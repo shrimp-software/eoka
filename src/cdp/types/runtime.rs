@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RuntimeGetProperties {
+pub(crate) struct RuntimeGetProperties {
     pub object_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_properties: Option<bool>,
@@ -12,14 +12,14 @@ pub struct RuntimeGetProperties {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RuntimeGetPropertiesResult {
+pub(crate) struct RuntimeGetPropertiesResult {
     #[serde(default)]
     pub result: Vec<PropertyDescriptor>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PropertyDescriptor {
+pub(crate) struct PropertyDescriptor {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -28,7 +28,7 @@ pub struct PropertyDescriptor {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RuntimeEvaluate {
+pub(crate) struct RuntimeEvaluate {
     pub expression: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object_group: Option<String>,
@@ -40,7 +40,7 @@ pub struct RuntimeEvaluate {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RuntimeEvaluateResult {
+pub(crate) struct RuntimeEvaluateResult {
     #[serde(default)]
     pub result: RemoteObject,
     #[serde(default)]
@@ -49,7 +49,7 @@ pub struct RuntimeEvaluateResult {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteObject {
+pub(crate) struct RemoteObject {
     #[serde(default)]
     pub r#type: String,
     #[serde(default)]
@@ -64,7 +64,7 @@ pub struct RemoteObject {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExceptionDetails {
+pub(crate) struct ExceptionDetails {
     #[serde(default)]
     pub text: String,
     #[serde(default)]
@@ -77,7 +77,7 @@ pub struct ExceptionDetails {
 
 impl ExceptionDetails {
     /// Format the browser's exception description without including evaluated source.
-    pub fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         let description = self
             .exception
             .as_ref()

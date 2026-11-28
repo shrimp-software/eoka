@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
 
     // Wait for page to fully load and network to settle
     println!("Waiting for page to load...");
-    page.wait_for_network_idle(Duration::from_millis(1000), Duration::from_millis(15000))
+    page.wait_for_network_idle(Duration::from_secs(1), Duration::from_secs(15))
         .await?;
 
     // Handle any cookie consent/privacy banners
@@ -141,7 +141,7 @@ async fn main() -> Result<()> {
 
     // Wait for cart update / modal to appear
     println!("\nWaiting for cart response...");
-    page.wait(Duration::from_millis(3000)).await;
+    page.wait(Duration::from_secs(3)).await;
 
     // Take screenshot after clicking
     let screenshot = page.screenshot().await?;
@@ -175,10 +175,10 @@ async fn main() -> Result<()> {
         // Option to go to cart
         if page.try_click_by_text("Go to Cart").await? {
             println!("Clicking 'Go to Cart'...");
-            page.wait(Duration::from_millis(2000)).await;
+            page.wait(Duration::from_secs(2)).await;
         } else if page.try_click_by_text("View Cart").await? {
             println!("Clicking 'View Cart'...");
-            page.wait(Duration::from_millis(2000)).await;
+            page.wait(Duration::from_secs(2)).await;
         }
     }
 

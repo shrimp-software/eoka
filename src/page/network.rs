@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::{Page, ResponseBody};
-use crate::error::{Error, ErrorCode, Result};
+use crate::error::{Error, Result};
 use crate::fetch::{BrowserFetchOutcome, BrowserFetchRequest, BrowserFetchResponse};
 use crate::session::{BrowserState, SessionCookie};
 
@@ -67,8 +67,7 @@ impl Page {
         requests: Vec<BrowserFetchRequest>,
     ) -> Result<Vec<BrowserFetchOutcome>> {
         if requests.len() > 100 {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "fetch_many accepts at most 100 requests",
             ));
         }
@@ -291,7 +290,7 @@ impl Page {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&body)
-                .map_err(|e| Error::coded(crate::ErrorCode::DecodeFailed, e.to_string()))?;
+                .map_err(|e| Error::decode(e.to_string()))?;
             Ok(ResponseBody::Binary(bytes))
         } else {
             Ok(ResponseBody::Text(body))

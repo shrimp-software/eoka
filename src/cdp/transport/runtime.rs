@@ -9,7 +9,7 @@ impl RuntimeDirectory {
     pub(crate) fn create(root: Option<&str>) -> Result<Self> {
         let root = root.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         if !root.is_absolute() {
-            return Err(Error::launch("runtime_dir must be absolute"));
+            return Err(Error::invalid_argument("runtime_dir must be absolute"));
         }
         std::fs::create_dir_all(&root)?;
         let root = std::fs::canonicalize(root)?;

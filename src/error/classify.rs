@@ -159,8 +159,7 @@ mod tests {
                 "{message}"
             );
         }
-        assert!(!frame_discovery_raced(&Error::coded(
-            crate::ErrorCode::DecodeFailed,
+        assert!(!frame_discovery_raced(&Error::decode(
             "No target with given id found"
         )));
     }
@@ -176,8 +175,7 @@ mod tests {
         assert!(!node_left_document(&Error::cdp_msg(
             "Could not find object"
         )));
-        assert!(!node_left_document(&Error::coded(
-            crate::ErrorCode::DecodeFailed,
+        assert!(!node_left_document(&Error::decode(
             "Node with given id does not belong to the document"
         )));
     }

@@ -1,6 +1,6 @@
 use tokio::sync::OwnedMutexGuard;
 
-use super::{held_mouse_down, held_mouse_move, held_mouse_up, input_state_error, HeldInputState};
+use super::{held_mouse_down, held_mouse_move, held_mouse_up, HeldInputState};
 use crate::cdp::Session;
 use crate::error::Result;
 use crate::page::MouseButton;
@@ -14,7 +14,7 @@ impl DragInput {
     pub(crate) async fn acquire(session: &Session) -> Result<Self> {
         let state = session.held_input().lock_owned().await;
         if state.mouse_buttons.contains_key(&MouseButton::Left) {
-            return Err(input_state_error("mouse button is already held"));
+            return Err(crate::Error::input_state("mouse button is already held"));
         }
         Ok(Self {
             session: session.clone(),

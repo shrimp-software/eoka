@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageNavigate {
+pub(crate) struct PageNavigate {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub referrer: Option<String>,
@@ -13,7 +13,7 @@ pub struct PageNavigate {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageNavigateResult {
+pub(crate) struct PageNavigateResult {
     /// Whether Chrome converted this navigation into a download.
     #[serde(default)]
     pub is_download: Option<bool>,
@@ -21,11 +21,11 @@ pub struct PageNavigateResult {
     pub error_text: Option<String>,
 }
 
-pub type PageEnable = Empty;
+pub(crate) type PageEnable = Empty;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageAddScriptToEvaluateOnNewDocument {
+pub(crate) struct PageAddScriptToEvaluateOnNewDocument {
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_name: Option<String>,
@@ -35,14 +35,14 @@ pub struct PageAddScriptToEvaluateOnNewDocument {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageAddScriptToEvaluateOnNewDocumentResult {
+pub(crate) struct PageAddScriptToEvaluateOnNewDocumentResult {
     #[serde(default)]
     pub identifier: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageViewport {
+pub(crate) struct PageViewport {
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -52,14 +52,14 @@ pub struct PageViewport {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageVisualViewport {
+pub(crate) struct PageVisualViewport {
     pub page_x: f64,
     pub page_y: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageContentSize {
+pub(crate) struct PageContentSize {
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -68,14 +68,14 @@ pub struct PageContentSize {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageGetLayoutMetricsResult {
+pub(crate) struct PageGetLayoutMetricsResult {
     pub css_visual_viewport: PageVisualViewport,
     pub css_content_size: PageContentSize,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageCaptureScreenshot {
+pub(crate) struct PageCaptureScreenshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<crate::ScreenshotFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,23 +87,23 @@ pub struct PageCaptureScreenshot {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct PageCaptureScreenshotResult {
+pub(crate) struct PageCaptureScreenshotResult {
     #[serde(default)]
     pub data: String,
 }
 
-pub type PageGetFrameTree = Empty;
+pub(crate) type PageGetFrameTree = Empty;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageGetFrameTreeResult {
+pub(crate) struct PageGetFrameTreeResult {
     #[serde(default)]
     pub frame_tree: FrameTree,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FrameTree {
+pub(crate) struct FrameTree {
     #[serde(default)]
     pub frame: Frame,
     #[serde(default)]
@@ -112,7 +112,7 @@ pub struct FrameTree {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Frame {
+pub(crate) struct Frame {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -127,14 +127,14 @@ pub struct Frame {
 /// Page.setBypassCSP — disable CSP enforcement for the current page
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageSetBypassCSP {
+pub(crate) struct PageSetBypassCSP {
     pub enabled: bool,
 }
 
 /// Page.handleJavaScriptDialog — accept or dismiss an open JS dialog
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageHandleJavaScriptDialog {
+pub(crate) struct PageHandleJavaScriptDialog {
     pub accept: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_text: Option<String>,

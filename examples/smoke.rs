@@ -12,7 +12,7 @@ async fn main() -> Result<()> {
 
     // === Element finding ===
     page.goto(r#"data:text/html,<button id="btn">Click Me</button><input type="text" class="input" value="test">"#).await?;
-    page.wait_for("#btn", Duration::from_millis(5000)).await?;
+    page.wait_for("#btn", Duration::from_secs(5)).await?;
     assert!(page.exists("#btn").await);
     assert!(!page.exists("#nope").await);
     let text: String = page
@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
 
     // === Click ===
     page.goto(r#"data:text/html,<button id="btn" onclick="this.textContent='Clicked!'">Click Me</button>"#).await?;
-    page.wait_for("#btn", Duration::from_millis(5000)).await?;
+    page.wait_for("#btn", Duration::from_secs(5)).await?;
     page.locator("#btn")
         .click(ActionOptions::expecting(Expectation::Text {
             target: LocatorSpec::css("#btn"),
@@ -85,7 +85,7 @@ async fn main() -> Result<()> {
     // === Fill ===
     page.goto(r#"data:text/html,<input id="email" type="text" value="old">"#)
         .await?;
-    page.wait_for("#email", Duration::from_millis(5000)).await?;
+    page.wait_for("#email", Duration::from_secs(5)).await?;
     page.fill("#email", "new@test.com").await?;
     let val: String = page
         .evaluate("document.getElementById('email').value")
@@ -96,7 +96,7 @@ async fn main() -> Result<()> {
     // === Type into ===
     page.goto(r#"data:text/html,<input id="inp" type="text">"#)
         .await?;
-    page.wait_for("#inp", Duration::from_millis(5000)).await?;
+    page.wait_for("#inp", Duration::from_secs(5)).await?;
     page.type_into("#inp", "hello")
         .expecting(Expectation::Value {
             target: LocatorSpec::css("#inp"),
@@ -111,13 +111,13 @@ async fn main() -> Result<()> {
 
     // === Wait for text ===
     page.goto(r#"data:text/html,<script>setTimeout(() => { document.body.innerHTML = '<div>Loaded!</div>'; }, 200);</script>"#).await?;
-    page.wait_for_text("Loaded!", Duration::from_millis(5000))
+    page.wait_for_text("Loaded!", Duration::from_secs(5))
         .await?;
     println!("8. Wait for text: ok");
 
     // === Wait for visible ===
     page.goto(r#"data:text/html,<div id="box" style="display:none">Hidden</div><script>setTimeout(() => document.getElementById('box').style.display='block', 200);</script>"#).await?;
-    page.wait_for_visible("#box", Duration::from_millis(5000))
+    page.wait_for_visible("#box", Duration::from_secs(5))
         .await?;
     println!("9. Wait for visible: ok");
 
@@ -199,7 +199,7 @@ async fn main() -> Result<()> {
     println!("17. Element::text: ok");
 
     // === wait_for_url_contains ===
-    page.wait_for_url_contains("data:", Duration::from_millis(5000))
+    page.wait_for_url_contains("data:", Duration::from_secs(5))
         .await?;
     println!("18. wait_for_url_contains: ok");
 

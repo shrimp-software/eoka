@@ -286,6 +286,18 @@ impl Error {
         Self::coded(ErrorCode::LaunchFailed, message)
     }
 
+    pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
+        Self::coded(ErrorCode::InvalidArgument, message)
+    }
+
+    pub(crate) fn decode(message: impl Into<String>) -> Self {
+        Self::coded(ErrorCode::DecodeFailed, message)
+    }
+
+    pub(crate) fn input_state(message: impl Into<String>) -> Self {
+        Self::coded(ErrorCode::InputState, message)
+    }
+
     /// The stable code of this error, when it has one: every
     /// [`Error::Coded`] and [`Error::Action`], plus
     /// [`Error::ValueMismatch`], [`Error::InvalidUrl`],
@@ -395,10 +407,10 @@ mod tests {
         assert!(!Error::ChromeNotFound.is_retryable());
         assert!(Error::timeout("x").is_retryable());
         assert!(Error::launch("x").is_retryable());
-        assert!(Error::coded(ErrorCode::DecodeFailed, "x").is_retryable());
+        assert!(Error::decode("x").is_retryable());
         assert!(Error::coded(ErrorCode::NavigationFailed, "x").is_retryable());
-        assert!(!Error::coded(ErrorCode::InputState, "x").is_retryable());
-        assert!(!Error::coded(ErrorCode::InvalidArgument, "x").is_retryable());
+        assert!(!Error::input_state("x").is_retryable());
+        assert!(!Error::invalid_argument("x").is_retryable());
         assert_eq!(Error::timeout("x").code(), Some(ErrorCode::Timeout));
         assert_eq!(Error::timeout("x").to_string(), "timeout: x");
         assert_eq!(

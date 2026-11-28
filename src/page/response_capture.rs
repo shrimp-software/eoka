@@ -234,8 +234,7 @@ impl Page {
         options: FrameResponseCaptureOptions,
     ) -> Result<FrameResponseCapture> {
         if options.url_patterns.is_empty() || options.max_responses == 0 {
-            return Err(Error::coded(
-                crate::ErrorCode::DecodeFailed,
+            return Err(Error::invalid_argument(
                 "response capture requires URL patterns and a positive record limit",
             ));
         }

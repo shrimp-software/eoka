@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetCreateTarget {
+pub(crate) struct TargetCreateTarget {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
@@ -15,26 +15,26 @@ pub struct TargetCreateTarget {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetCreateTargetResult {
+pub(crate) struct TargetCreateTargetResult {
     #[serde(default)]
     pub target_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetCloseTarget {
+pub(crate) struct TargetCloseTarget {
     pub target_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct TargetCloseTargetResult {
+pub(crate) struct TargetCloseTargetResult {
     #[serde(default)]
     pub success: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetAttachToTarget {
+pub(crate) struct TargetAttachToTarget {
     pub target_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flatten: Option<bool>,
@@ -42,42 +42,42 @@ pub struct TargetAttachToTarget {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetAttachToTargetResult {
+pub(crate) struct TargetAttachToTargetResult {
     #[serde(default)]
     pub session_id: String,
 }
 
-pub type TargetGetTargets = Empty;
+pub(crate) type TargetGetTargets = Empty;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetGetTargetsResult {
+pub(crate) struct TargetGetTargetsResult {
     #[serde(default)]
     pub target_infos: Vec<TargetInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetActivateTarget {
+pub(crate) struct TargetActivateTarget {
     pub target_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetInfo {
+pub(crate) struct TargetInfo {
     pub target_id: String,
     pub r#type: String,
     pub title: String,
     pub url: String,
 }
 
-pub type BrowserGetVersion = Empty;
+pub(crate) type BrowserGetVersion = Empty;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BrowserGetVersionResult {
+pub(crate) struct BrowserGetVersionResult {
     #[serde(default)]
     pub product: String,
 }
 
-pub type BrowserClose = Empty;
+pub(crate) type BrowserClose = Empty;

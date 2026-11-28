@@ -17,7 +17,7 @@ pub(super) struct DestinationWatch {
 }
 
 impl DestinationWatch {
-    pub async fn begin(origin: &Page, scope: Destination) -> Result<Self> {
+    pub(super) async fn begin(origin: &Page, scope: Destination) -> Result<Self> {
         let events = origin.session().transport().subscribe();
         origin
             .session()
@@ -72,7 +72,7 @@ impl DestinationWatch {
         Ok(())
     }
 
-    pub async fn check(&mut self, expect: &Expectation) -> Result<Option<String>> {
+    pub(super) async fn check(&mut self, expect: &Expectation) -> Result<Option<String>> {
         loop {
             match self.events.try_recv().as_deref() {
                 Ok(CdpMessage::Event { method, params, .. })

@@ -5,20 +5,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct NetworkGetCookies {
+pub(crate) struct NetworkGetCookies {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub urls: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct NetworkGetCookiesResult {
+pub(crate) struct NetworkGetCookiesResult {
     #[serde(default)]
     pub cookies: Vec<Cookie>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Cookie {
+pub(crate) struct Cookie {
     pub name: String,
     pub value: String,
     pub domain: String,
@@ -37,7 +37,7 @@ pub struct Cookie {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CookiePartitionKey {
+pub(crate) struct CookiePartitionKey {
     pub top_level_site: String,
     #[serde(default)]
     pub has_cross_site_ancestor: bool,
@@ -62,7 +62,7 @@ fn partition_key<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkSetCookie {
+pub(crate) struct NetworkSetCookie {
     pub name: String,
     pub value: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,14 +120,14 @@ mod cookie_tests {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct NetworkSetCookieResult {
+pub(crate) struct NetworkSetCookieResult {
     #[serde(default)]
     pub success: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkDeleteCookies {
+pub(crate) struct NetworkDeleteCookies {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -139,22 +139,22 @@ pub struct NetworkDeleteCookies {
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkEnable {
+pub(crate) struct NetworkEnable {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_post_data_size: Option<i64>,
 }
 
-pub type NetworkDisable = Empty;
+pub(crate) type NetworkDisable = Empty;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkGetResponseBody {
+pub(crate) struct NetworkGetResponseBody {
     pub request_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkGetResponseBodyResult {
+pub(crate) struct NetworkGetResponseBodyResult {
     #[serde(default)]
     pub body: String,
     #[serde(default)]
@@ -163,7 +163,7 @@ pub struct NetworkGetResponseBodyResult {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkRequest {
+pub(crate) struct NetworkRequest {
     pub url: String,
     pub method: String,
     #[serde(default)]
@@ -174,7 +174,7 @@ pub struct NetworkRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkResponse {
+pub(crate) struct NetworkResponse {
     pub status: i32,
     pub status_text: String,
     #[serde(default)]
@@ -185,7 +185,7 @@ pub struct NetworkResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkRequestWillBeSentEvent {
+pub(crate) struct NetworkRequestWillBeSentEvent {
     pub request_id: String,
     pub request: NetworkRequest,
     pub timestamp: f64,
@@ -195,21 +195,21 @@ pub struct NetworkRequestWillBeSentEvent {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkResponseReceivedEvent {
+pub(crate) struct NetworkResponseReceivedEvent {
     pub request_id: String,
     pub response: NetworkResponse,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkLoadingFinishedEvent {
+pub(crate) struct NetworkLoadingFinishedEvent {
     pub request_id: String,
     pub encoded_data_length: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkLoadingFailedEvent {
+pub(crate) struct NetworkLoadingFailedEvent {
     pub request_id: String,
     pub error_text: String,
     #[serde(default)]
@@ -217,19 +217,19 @@ pub struct NetworkLoadingFailedEvent {
 }
 
 /// Network.clearBrowserCookies — wipe all cookies for this browser context
-pub type NetworkClearBrowserCookies = Empty;
+pub(crate) type NetworkClearBrowserCookies = Empty;
 
 /// Network.setCookies — bulk-set multiple cookies at once
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkSetCookies {
+pub(crate) struct NetworkSetCookies {
     pub cookies: Vec<NetworkSetCookie>,
 }
 
 /// A URL pattern used to filter which requests Fetch.enable intercepts
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RequestPattern {
+pub(crate) struct RequestPattern {
     /// Glob URL pattern, e.g. "*/api/*" (matches all if omitted)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url_pattern: Option<String>,
@@ -244,7 +244,7 @@ pub struct RequestPattern {
 /// Fetch.enable — optionally with URL patterns for request interception
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FetchEnable {
+pub(crate) struct FetchEnable {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub patterns: Option<Vec<RequestPattern>>,
     #[serde(skip_serializing_if = "Option::is_none")]

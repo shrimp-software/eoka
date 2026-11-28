@@ -67,6 +67,8 @@
 #![deny(missing_docs)]
 // Every public type must be nameable from the crate's public paths.
 #![deny(unnameable_types)]
+// `pub` means public: items only the crate uses are `pub(crate)`.
+#![deny(unreachable_pub)]
 
 mod action;
 mod bounded_fetch;
@@ -77,7 +79,7 @@ mod element;
 pub use action::{
     Action, ActionCall, ActionDefaults, ActionOptions, ActionOutcome, ActionReceipt, ControlState,
     Destination, DispatchObserver, DispatchState, Expectation, InputMode, Locator, LocatorQuery,
-    LocatorSpec, TryActionCall,
+    LocatorSpec, TryActionCall, MAX_ACTION_TIMEOUT_MS,
 };
 mod error;
 mod fetch;

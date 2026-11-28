@@ -408,7 +408,7 @@ impl Session {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD
                 .decode(&result.data)
-                .map_err(|error| Error::coded(crate::ErrorCode::DecodeFailed, error.to_string()))
+                .map_err(|error| Error::decode(error.to_string()))
         });
         tokio::time::timeout(timeout, task)
             .await

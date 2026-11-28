@@ -10,7 +10,7 @@ use super::{
     dispatch::Dispatch,
     locator::resolve,
     perform::{self, Verification},
-    *,
+    MAX_ACTION_TIMEOUT_MS, *,
 };
 use crate::{
     cdp::transport::CdpMessage,
@@ -103,7 +103,7 @@ impl Page {
             dispatch: dispatch.clone(),
         };
         let execution = async {
-            if options.timeout_ms == 0 || options.timeout_ms > 86_400_000 {
+            if options.timeout_ms == 0 || options.timeout_ms > MAX_ACTION_TIMEOUT_MS {
                 return Err(Error::coded(
                     ErrorCode::InvalidTimeout,
                     "action timeout must be between 1 and 86400000ms",
@@ -117,8 +117,7 @@ impl Page {
             }
             cleanup.gate = Some(state.gate.clone().lock_owned().await);
             if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::coded(
-                    crate::ErrorCode::InputState,
+                return Err(Error::input_state(
                     "Previous action input cleanup failed; release_all_inputs is required",
                 ));
             }
@@ -362,7 +361,7 @@ impl Page {
             Ok(())
         };
         let result = tokio::time::timeout(
-            Duration::from_millis(options.timeout_ms.min(86_400_000)),
+            Duration::from_millis(options.timeout_ms.min(MAX_ACTION_TIMEOUT_MS)),
             execution,
         )
         .await
@@ -499,7 +498,7 @@ impl Page {
     ) -> Result<()> {
         let timeout_ms = super::types::duration_to_ms(timeout);
         validate_expectation(expectation, 0)?;
-        if timeout_ms == 0 || timeout_ms > 86_400_000 {
+        if timeout_ms == 0 || timeout_ms > MAX_ACTION_TIMEOUT_MS {
             return Err(Error::coded(
                 ErrorCode::InvalidTimeout,
                 "observation timeout must be between 1 and 86400000ms",
@@ -617,10 +616,7 @@ mod code_tests {
     fn action_codes_keep_their_pre_coded_mapping() {
         let cases = [
             (Error::timeout("x"), ErrorCode::ActionTimeout),
-            (
-                Error::coded(ErrorCode::InputState, "x"),
-                ErrorCode::InputState,
-            ),
+            (Error::input_state("x"), ErrorCode::InputState),
             (
                 Error::coded(ErrorCode::NavigationFailed, "x"),
                 ErrorCode::NavigationFailed,
@@ -630,10 +626,7 @@ mod code_tests {
                 ErrorCode::TargetUnavailable,
             ),
             (Error::launch("x"), ErrorCode::ActionFailed),
-            (
-                Error::coded(ErrorCode::DecodeFailed, "x"),
-                ErrorCode::ActionFailed,
-            ),
+            (Error::decode("x"), ErrorCode::ActionFailed),
             (Error::InvalidUrl("x".into()), ErrorCode::ActionFailed),
             (Error::cdp_msg("x"), ErrorCode::ActionFailed),
         ];

@@ -159,9 +159,7 @@ async fn malformed_network_metadata_cannot_report_false_idle_or_lose_request_com
     peer.send(Message::Text(request.into())).await.unwrap();
     reader_barrier(&mut peer, &mut events).await;
     assert!(matches!(
-        monitor
-            .wait(Duration::from_millis(0), Duration::from_millis(0))
-            .await,
+        monitor.wait(Duration::ZERO, Duration::ZERO).await,
         Err(Error::Coded {
             code: crate::ErrorCode::Timeout,
             ..
@@ -172,10 +170,7 @@ async fn malformed_network_metadata_cannot_report_false_idle_or_lose_request_com
         .await
         .unwrap();
     reader_barrier(&mut peer, &mut events).await;
-    monitor
-        .wait(Duration::from_millis(0), Duration::from_millis(0))
-        .await
-        .unwrap();
+    monitor.wait(Duration::ZERO, Duration::ZERO).await.unwrap();
 
     // An unrepairable event must invalidate accounting, not be mistaken for a
     // quiet network or leave the active request waiting until the idle deadline.
@@ -184,7 +179,7 @@ async fn malformed_network_metadata_cannot_report_false_idle_or_lose_request_com
     peer.send(Message::Text("{".into())).await.unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(1),
-        monitor.wait(Duration::from_millis(0), Duration::from_millis(30_000)),
+        monitor.wait(Duration::ZERO, Duration::from_millis(30_000)),
     )
     .await
     .expect("network idle must be notified of protocol failure");

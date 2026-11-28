@@ -444,7 +444,8 @@ pub struct ActionOptions {
     #[serde(default = "wait_for_target")]
     pub wait_for_target: bool,
     #[serde(default = "default_timeout")]
-    /// Total action deadline in milliseconds, including queueing.
+    /// Total action deadline in milliseconds, including queueing:
+    /// 1..=[`MAX_ACTION_TIMEOUT_MS`] (24 hours).
     pub timeout_ms: u64,
     #[serde(default)]
     /// Completion condition; required for actions without an intrinsic result.
@@ -514,6 +515,9 @@ fn wait_for_target() -> bool {
 /// Whole milliseconds for an action deadline, rounding a sub-millisecond
 /// remainder up so that only a zero duration becomes zero, and saturating so
 /// that an oversized duration still fails the range check.
+/// Longest accepted action deadline: 24 hours.
+pub const MAX_ACTION_TIMEOUT_MS: u64 = 86_400_000;
+
 pub(crate) fn duration_to_ms(duration: Duration) -> u64 {
     let ms = duration.as_millis() + u128::from(duration.subsec_nanos() % 1_000_000 != 0);
     u64::try_from(ms).unwrap_or(u64::MAX)

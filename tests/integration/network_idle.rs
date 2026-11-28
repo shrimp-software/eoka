@@ -106,7 +106,7 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     body_gate.add_permits(1);
     browser.close().await.unwrap();
     assert!(page
-        .wait_for_network_idle(Duration::from_millis(0), Duration::from_millis(500))
+        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(500))
         .await
         .is_err());
 }
@@ -166,7 +166,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .await
         .unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::from_millis(0), Duration::from_millis(1000))
+        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(1000))
         .await
         .unwrap_err()
         .to_string()
@@ -176,7 +176,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .await
         .unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::from_millis(0), Duration::from_millis(1000))
+        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(1000))
         .await
         .unwrap_err()
         .to_string()
@@ -190,7 +190,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .unwrap();
     browser.close_tab(attached.target_id()).await.unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::from_millis(0), Duration::from_millis(500))
+        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(500))
         .await
         .is_err());
     browser.close().await.unwrap();

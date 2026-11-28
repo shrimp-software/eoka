@@ -117,13 +117,15 @@ impl Page {
     ) -> Result<ShadowClickReceipt> {
         let selector = selector.trim();
         if selector.is_empty() || selector.len() > SHADOW_SELECTOR_LIMIT {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "Shadow selector must be 1..=4096 characters",
             ));
         }
         if timeout.is_zero() {
-            return Err(Error::timeout("Shadow click deadline must be positive"));
+            return Err(Error::coded(
+                crate::ErrorCode::InvalidTimeout,
+                "Shadow click deadline must be positive",
+            ));
         }
         let deadline = tokio::time::Instant::now() + timeout;
         let operation = async {
@@ -131,8 +133,7 @@ impl Page {
             let state = self.session.action_state();
             let _gate = state.gate.clone().lock_owned().await;
             if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::coded(
-                    crate::ErrorCode::InputState,
+                return Err(Error::input_state(
                     "Previous action input cleanup failed; release_all_inputs is required",
                 ));
             }

@@ -314,7 +314,7 @@ impl Transport {
         })
         .await
         .map_err(|_| {
-            // Transport, not Timeout: callers treat a dead command as a
+            // Transport, not ErrorCode::Timeout: callers treat a dead command as a
             // connection-level failure, not as an action or wait timeout.
             Error::transport(format!(
                 "CDP command {method} (id={id}) exceeded its {:?} deadline",

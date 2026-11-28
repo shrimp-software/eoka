@@ -4,7 +4,8 @@ use std::fmt;
 
 /// Stable machine-readable code for failures eoka raises itself (as opposed
 /// to errors Chrome reports through CDP). Carried by [`crate::Error::Coded`]
-/// and [`crate::Error::Action`].
+/// and [`crate::Error::Action`]; [`crate::Error::code`] also reports one for
+/// `ValueMismatch`, `InvalidUrl`, `EvaluationTooLarge` and `ChromeNotFound`.
 ///
 /// `#[non_exhaustive]`: match with a `_ =>` arm. Codes compare equal to their
 /// snake_case string form, so `code == "history_unavailable"` works.

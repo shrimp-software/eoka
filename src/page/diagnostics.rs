@@ -42,8 +42,7 @@ pub struct ScreenshotOptions {
 
 impl ScreenshotOptions {
     pub(crate) fn validate(&self) -> Result<()> {
-        let invalid =
-            |message: &str| crate::Error::coded(crate::ErrorCode::InvalidArgument, message);
+        let invalid = |message: &str| crate::Error::invalid_argument(message);
         if let Some(quality) = self.quality {
             if quality > 100 {
                 return Err(invalid("quality must be between 0 and 100"));

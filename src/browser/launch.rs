@@ -273,17 +273,17 @@ pub(super) fn prepare_browser_launch(
 
 fn validate_executable(path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() {
-        return Err(Error::launch("chrome_path must be absolute"));
+        return Err(Error::invalid_argument("chrome_path must be absolute"));
     }
     let metadata = std::fs::metadata(path).map_err(|error| {
-        Error::launch(format!(
+        Error::invalid_argument(format!(
             "Invalid Chrome executable {}: {}",
             path.display(),
             error
         ))
     })?;
     if !metadata.is_file() {
-        return Err(Error::launch(format!(
+        return Err(Error::invalid_argument(format!(
             "Chrome executable is not a file: {}",
             path.display()
         )));
@@ -292,14 +292,14 @@ fn validate_executable(path: &Path) -> Result<PathBuf> {
     {
         use std::os::unix::fs::PermissionsExt;
         if metadata.permissions().mode() & 0o111 == 0 {
-            return Err(Error::launch(format!(
+            return Err(Error::invalid_argument(format!(
                 "Chrome executable is not executable: {}",
                 path.display()
             )));
         }
     }
     std::fs::File::open(path).map_err(|error| {
-        Error::launch(format!(
+        Error::invalid_argument(format!(
             "Cannot read Chrome executable {}: {}",
             path.display(),
             error
@@ -332,7 +332,7 @@ fn disables_sandbox(arg: &str) -> bool {
 fn validate_sandbox_args(config: &StealthConfig) -> Result<()> {
     for arg in &config.extra_args {
         if disables_sandbox(arg) {
-            return Err(Error::launch(format!(
+            return Err(Error::invalid_argument(format!(
                 "Sandbox arguments must use StealthConfig.sandbox, not extra_args: {}",
                 arg,
             )));

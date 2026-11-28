@@ -82,8 +82,7 @@ impl DownloadWatch {
         })?;
         let directory = std::fs::canonicalize(directory)?;
         if !directory.is_dir() {
-            return Err(Error::coded(
-                crate::ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "Download directory is not a directory",
             ));
         }
