@@ -17,6 +17,8 @@ fn retry_if_not_found<T>(result: Result<T>) -> Result<Option<T>> {
     }
 }
 
+/// Wait timeouts, `wait` and `with_retry` delays use each `Duration` as given,
+/// without rounding to whole milliseconds.
 impl Page {
     /// Generic polling helper — calls `check` every `POLL_INTERVAL_MS` until it
     /// returns `Ok(Some(value))`, then returns that value. Operational errors
