@@ -219,7 +219,11 @@ mod tests {
             tokio_tungstenite::accept_async(socket).await.unwrap()
         });
         (
-            Arc::new(Transport::connect(&address, 30).await.unwrap()),
+            Arc::new(
+                Transport::connect(&address, Duration::from_secs(30))
+                    .await
+                    .unwrap(),
+            ),
             server.await.unwrap(),
         )
     }

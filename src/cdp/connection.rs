@@ -418,13 +418,17 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) async fn wait_for_network_idle(&self, idle_ms: u64, timeout_ms: u64) -> Result<()> {
-        tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), async {
+    pub(crate) async fn wait_for_network_idle(
+        &self,
+        idle: std::time::Duration,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
+        tokio::time::timeout(timeout, async {
             self.target.headers.wait().await?;
             let monitor = self.target.monitor.lock().await.clone().ok_or_else(|| {
                 crate::Error::cdp_msg("Network idle monitoring is not initialized")
             })?;
-            monitor.wait(idle_ms, timeout_ms).await
+            monitor.wait(idle, timeout).await
         })
         .await
         .map_err(|_| crate::Error::timeout("Network did not become idle before the deadline"))?

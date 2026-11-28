@@ -259,7 +259,11 @@ mod tests {
             }
         });
         (
-            Arc::new(Transport::connect(&address, 2).await.unwrap()),
+            Arc::new(
+                Transport::connect(&address, Duration::from_secs(2))
+                    .await
+                    .unwrap(),
+            ),
             task,
         )
     }

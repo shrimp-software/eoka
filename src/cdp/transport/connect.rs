@@ -5,7 +5,7 @@ use super::*;
 impl Transport {
     /// Create a new transport connecting to Chrome via WebSocket
     pub async fn new(child: Child, ws_url: &str) -> Result<Self> {
-        Self::new_with_options(child, ws_url, None, 30, false).await
+        Self::new_with_options(child, ws_url, None, Duration::from_secs(30), false).await
     }
 
     /// Connect the WebSocket and return the stream.
@@ -35,15 +35,14 @@ impl Transport {
         child: Option<Child>,
         stream: WsStream,
         proxy_auth: Option<(String, String)>,
-        cdp_timeout_secs: u64,
+        cdp_timeout: Duration,
         filter_cdp: bool,
         strip_x_client_data: bool,
     ) -> Result<Self> {
         let mut child = child.map(ChildCleanupGuard::new);
         let shutdown_socket = duplicate_socket(&stream)?;
         let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
-        let cmd_timeout = std::time::Duration::from_secs(cdp_timeout_secs);
-        tracing::debug!("CDP timeout set to {}s", cdp_timeout_secs);
+        tracing::debug!("CDP timeout set to {:?}", cdp_timeout);
 
         let (sink, source) = stream.split();
         let writer: SharedSink = Arc::new(Mutex::new(sink));
@@ -79,7 +78,7 @@ impl Transport {
         let writer_state = writer::WriterState {
             closed: Arc::clone(&closed),
             reason,
-            write_timeout: cmd_timeout,
+            write_timeout: cdp_timeout,
             shutdown: SocketShutdownGuard(Arc::clone(&shutdown_socket)),
             failed: writer_failed,
         };
@@ -127,7 +126,7 @@ impl Transport {
             idle_routes,
             request_base_auth,
             request_base_strip: strip_x_client_data,
-            cmd_timeout,
+            cmd_timeout: cdp_timeout,
             reader_handle,
             filter_cdp,
         })
@@ -139,14 +138,14 @@ impl Transport {
         child: Child,
         ws_url: &str,
         proxy_auth: Option<(String, String)>,
-        cdp_timeout_secs: u64,
+        cdp_timeout: Duration,
         strip_x_client_data: bool,
     ) -> Result<Self> {
         Self::new_with_runtime_options(
             child,
             ws_url,
             proxy_auth,
-            cdp_timeout_secs,
+            cdp_timeout,
             true,
             strip_x_client_data,
             None,
@@ -158,18 +157,18 @@ impl Transport {
         child: Child,
         ws_url: &str,
         proxy_auth: Option<(String, String)>,
-        cdp_timeout_secs: u64,
+        cdp_timeout: Duration,
         filter_cdp: bool,
         strip_x_client_data: bool,
         runtime: Option<RuntimeDirectory>,
     ) -> Result<Self> {
         let mut child = ChildCleanupGuard::new(child);
-        let stream = Self::ws_connect(ws_url, Duration::from_secs(cdp_timeout_secs)).await?;
+        let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
         let mut transport = Self::build(
             Some(child.take()?),
             stream,
             proxy_auth,
-            cdp_timeout_secs,
+            cdp_timeout,
             filter_cdp,
             strip_x_client_data,
         )?;
@@ -183,45 +182,39 @@ impl Transport {
 
     /// Connect to an existing Chrome instance at the given WebSocket URL.
     /// Does not manage a Chrome process — caller owns the browser lifecycle.
-    /// `cdp_timeout_secs` bounds connection establishment and each CDP command.
-    pub async fn connect(ws_url: &str, cdp_timeout_secs: u64) -> Result<Self> {
-        Self::connect_with_options(ws_url, cdp_timeout_secs, true, false).await
+    /// `cdp_timeout` bounds connection establishment and each CDP command.
+    pub async fn connect(ws_url: &str, cdp_timeout: Duration) -> Result<Self> {
+        Self::connect_with_options(ws_url, cdp_timeout, true, false).await
     }
 
     /// Connect to an existing Chrome with full options control. Use
     /// `filter_cdp = false` to allow `Runtime.enable` and friends — needed
     /// when driving a user-owned browser where stealth filtering is unwanted.
-    /// `cdp_timeout_secs` bounds connection establishment and each CDP command.
+    /// `cdp_timeout` bounds connection establishment and each CDP command.
     pub async fn connect_with_options(
         ws_url: &str,
-        cdp_timeout_secs: u64,
+        cdp_timeout: Duration,
         filter_cdp: bool,
         strip_x_client_data: bool,
     ) -> Result<Self> {
-        Self::connect_with_proxy_auth(
-            ws_url,
-            None,
-            cdp_timeout_secs,
-            filter_cdp,
-            strip_x_client_data,
-        )
-        .await
+        Self::connect_with_proxy_auth(ws_url, None, cdp_timeout, filter_cdp, strip_x_client_data)
+            .await
     }
 
     /// Connect with proxy credentials answered by the reader, as on launch.
     pub(crate) async fn connect_with_proxy_auth(
         ws_url: &str,
         proxy_auth: Option<(String, String)>,
-        cdp_timeout_secs: u64,
+        cdp_timeout: Duration,
         filter_cdp: bool,
         strip_x_client_data: bool,
     ) -> Result<Self> {
-        let stream = Self::ws_connect(ws_url, Duration::from_secs(cdp_timeout_secs)).await?;
+        let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
         let mut transport = Self::build(
             None,
             stream,
             proxy_auth,
-            cdp_timeout_secs,
+            cdp_timeout,
             filter_cdp,
             strip_x_client_data,
         )?;

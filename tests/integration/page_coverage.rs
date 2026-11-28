@@ -1,4 +1,5 @@
 use crate::support;
+use std::time::Duration;
 
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, LocatorSpec};
 
@@ -175,10 +176,13 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
                 .unwrap(),
             "{selector}"
         );
-        page.wait_for_hidden(selector, 500).await.unwrap();
+        page.wait_for_hidden(selector, Duration::from_millis(500))
+            .await
+            .unwrap();
         assert!(
             matches!(
-                page.wait_for_visible(selector, 100).await,
+                page.wait_for_visible(selector, Duration::from_millis(100))
+                    .await,
                 Err(Error::Coded {
                     code: eoka::ErrorCode::Timeout,
                     ..
@@ -197,14 +201,19 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
                 .unwrap(),
             "{selector}"
         );
-        page.wait_for_visible(selector, 500).await.unwrap();
+        page.wait_for_visible(selector, Duration::from_millis(500))
+            .await
+            .unwrap();
     }
     page.execute(
         "setTimeout(()=>document.querySelector('#hidden').style.visibility='visible',100)",
     )
     .await
     .unwrap();
-    let element = page.wait_for_visible("#hidden", 2000).await.unwrap();
+    let element = page
+        .wait_for_visible("#hidden", Duration::from_millis(2000))
+        .await
+        .unwrap();
     assert!(element.is_visible().await.unwrap());
     browser.close().await.unwrap();
     assert!(element.is_visible().await.is_err());
@@ -378,7 +387,7 @@ async fn with_retry_stops_on_permanent_errors() {
     let page = browser.new_blank_page().await.unwrap();
     let calls = std::sync::atomic::AtomicU32::new(0);
     let error = page
-        .with_retry(5, 1, || async {
+        .with_retry(5, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err::<(), _>(Error::InvalidUrl("bad".into()))
         })
@@ -389,7 +398,7 @@ async fn with_retry_stops_on_permanent_errors() {
 
     let calls = std::sync::atomic::AtomicU32::new(0);
     let error = page
-        .with_retry(3, 1, || async {
+        .with_retry(3, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err::<(), _>(Error::timeout("slow"))
         })
@@ -462,7 +471,7 @@ async fn locators_run_outside_the_page_world() {
     assert_eq!(page.evaluate::<u32>("window.calls").await.unwrap(), 0);
     // After a navigation the cached world is gone; the next locator recovers.
     page.execute("location.reload()").await.unwrap();
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     page.execute("document.body.innerHTML='<p id=again>x</p>'")
         .await
         .unwrap();

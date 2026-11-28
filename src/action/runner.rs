@@ -489,11 +489,15 @@ impl Page {
     }
 
     /// Wait for observable page state without dispatching input or replaying an action.
+    ///
+    /// The timeout must be between 1ms and 24h; a sub-millisecond remainder
+    /// rounds up to a whole millisecond.
     pub async fn wait_for_expectation(
         &self,
         expectation: &Expectation,
-        timeout_ms: u64,
+        timeout: Duration,
     ) -> Result<()> {
+        let timeout_ms = super::types::duration_to_ms(timeout);
         validate_expectation(expectation, 0)?;
         if timeout_ms == 0 || timeout_ms > 86_400_000 {
             return Err(Error::coded(

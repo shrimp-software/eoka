@@ -126,7 +126,8 @@ actionability checks, one deadline, per-target serialization and bounded held-in
 cleanup. Through `act` and `Locator`, click/type/key/submit/drag require an explicit
 expectation. Page and Element shorthand for those actions returns `ActionCall`
 (`src/action/call.rs`), which runs through `explore`: a plain `.await` proves dispatch
-only (`OutcomeUnknown`), and `.expecting(..)` proves one call. `try_*` returns
+only (`OutcomeUnknown`), `.expecting(..)` proves one call and `.timeout(Duration)`
+sets its deadline (1ms..=24h; sub-millisecond rounds up). `try_*` returns
 `TryActionCall`, where `Ok(false)` means no input was sent (preparation may have
 scrolled). `type_text` requires an editable focus. Page handles carry
 `ActionDefaults` (`with_action_defaults`) and never an expectation. Element handles
@@ -188,15 +189,15 @@ live in `tests/page_coverage.rs`.
 - `page.human_type(selector, text)` - Type with `InputMode::Human` (`ActionCall`)
 
 ### Page - Waiting
-- `page.wait_for(selector, timeout)` - Wait for element in DOM
+- `page.wait_for(selector, timeout)` - Wait for element in DOM; every wait/retry timing is a `std::time::Duration`
 - `page.wait_for_visible(selector, timeout)` - Wait for a rendered element with visible CSS and a nonzero box
 - `page.wait_for_hidden(selector, timeout)` - Wait for element to disappear
 - `page.wait_for_any(&[selectors], timeout)` - Wait for any selector
 - `page.wait_for_text(text, timeout)` - Wait for text to appear
 - `page.wait_for_url_contains(pattern, timeout)` - Wait for URL pattern
 - `page.wait_for_url_change(timeout)` - Wait for navigation
-- `page.wait_for_network_idle(idle_ms, timeout)` - Private CDP tracking of the loaded top document's fetch/XHR requests through body completion, including preexisting requests. Excludes workers/subframes/WebSockets. Previously untracked attached tabs need full navigation/reload; same-document navigation is insufficient. Tracking failures/disconnection return errors; the entire wait obeys the timeout.
-- `page.wait(ms)` - Fixed delay
+- `page.wait_for_network_idle(idle, timeout)` - Private CDP tracking of the loaded top document's fetch/XHR requests through body completion, including preexisting requests. Excludes workers/subframes/WebSockets. Previously untracked attached tabs need full navigation/reload; same-document navigation is insufficient. Tracking failures/disconnection return errors; the entire wait obeys the timeout.
+- `page.wait(duration)` - Fixed delay
 
 ### Page - Info & Debug
 - `page.url()` / `page.title()` / `page.content()` / `page.text()`
@@ -255,7 +256,7 @@ live in `tests/page_coverage.rs`.
 - `page.dismiss_dialog()` - Dismiss dialog
 
 ### Page - Utilities
-- `page.with_retry(attempts, delay_ms, operation)` - Retry flaky operations
+- `page.with_retry(attempts, delay, operation)` - Retry flaky operations
 
 ### Element
 - `elem.click()` / `elem.human_click()` - Click (`ActionCall`)

@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome; disposable canvas document"]
@@ -16,7 +17,9 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
             .new_page("data:text/html,<body><p id=ready>canvas fixture</p></body>")
             .await
             .unwrap();
-        page.wait_for("#ready", 10_000).await.unwrap();
+        page.wait_for("#ready", Duration::from_millis(10_000))
+            .await
+            .unwrap();
         let tree: Value = page
             .session()
             .send("Page.getFrameTree", &json!({}))

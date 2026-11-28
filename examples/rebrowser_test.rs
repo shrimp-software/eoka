@@ -4,6 +4,7 @@
 //! Or visible: cargo run --example rebrowser_test -- --visible
 
 use eoka::{Browser, Result};
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -32,7 +33,7 @@ async fn main() -> Result<()> {
 
     // Wait for tests to complete
     println!("Waiting for tests to run...");
-    page.wait(8000).await;
+    page.wait(Duration::from_millis(8000)).await;
 
     // Take screenshot
     let screenshot = page.screenshot().await?;

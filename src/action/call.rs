@@ -1,6 +1,6 @@
 //! Per-call builders behind the shorthand input methods such as `Page::click`.
 
-use std::{future::Future, future::IntoFuture, pin::Pin};
+use std::{future::Future, future::IntoFuture, pin::Pin, time::Duration};
 
 use super::{Action, ActionOptions, ActionReceipt, Destination, Expectation};
 use crate::{DispatchState, Error, ErrorCode, Page, Result};
@@ -41,9 +41,11 @@ impl ActionCall {
         self
     }
 
-    /// Set the total deadline in milliseconds, including queueing and verification.
-    pub fn timeout_ms(mut self, timeout_ms: u64) -> Self {
-        self.options.timeout_ms = timeout_ms;
+    /// Set the total deadline, including queueing and verification. It must be
+    /// between 1ms and 24h; a sub-millisecond remainder rounds up to a whole
+    /// millisecond, and zero is rejected with `invalid_timeout`.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.options.timeout_ms = super::types::duration_to_ms(timeout);
         self
     }
 
@@ -84,9 +86,9 @@ impl TryActionCall {
         Self(self.0.expecting(expect))
     }
 
-    /// Set the total deadline in milliseconds, including queueing and verification.
-    pub fn timeout_ms(self, timeout_ms: u64) -> Self {
-        Self(self.0.timeout_ms(timeout_ms))
+    /// Set the total deadline, as for [`ActionCall::timeout`].
+    pub fn timeout(self, timeout: Duration) -> Self {
+        Self(self.0.timeout(timeout))
     }
 
     /// Set where the expectation may be observed. Does not change the input target.

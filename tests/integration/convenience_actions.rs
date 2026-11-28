@@ -1,6 +1,7 @@
 //! Shorthand input methods work without configuration and report what is known.
 
 use crate::support;
+use std::time::Duration;
 
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, LocatorSpec};
 use std::future::IntoFuture;
@@ -25,7 +26,9 @@ async fn open() -> (support::HttpFixture, eoka::Browser, eoka::Page) {
     let server = support::HttpFixture::html(FIXTURE).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.wait_for("#result", 2000).await.unwrap();
+    page.wait_for("#result", Duration::from_millis(2000))
+        .await
+        .unwrap();
     (server, browser, page)
 }
 
@@ -67,7 +70,7 @@ async fn an_unmet_expectation_fails_without_replaying_the_click() {
     let error = page
         .click("#noop")
         .expecting(done())
-        .timeout_ms(400)
+        .timeout(Duration::from_millis(400))
         .await
         .unwrap_err();
     let Error::Action { code, receipt, .. } = error else {
@@ -99,7 +102,11 @@ async fn try_click_reports_whether_anything_was_dispatched() {
 async fn unavailable_targets_are_errors_and_receive_no_input() {
     let (_server, browser, page) = open().await;
     for selector in ["#missing", "#hidden", "#covered"] {
-        let error = page.click(selector).timeout_ms(300).await.unwrap_err();
+        let error = page
+            .click(selector)
+            .timeout(Duration::from_millis(300))
+            .await
+            .unwrap_err();
         let Error::Action { code, receipt, .. } = error else {
             panic!("expected an action error for {selector}");
         };
@@ -168,7 +175,7 @@ async fn calls_can_move_to_another_task_and_do_nothing_until_awaited() {
 async fn handle_defaults_apply_to_shorthand_and_found_elements() {
     let (_server, browser, page) = open().await;
     let quick = page.with_action_defaults(eoka::ActionDefaults {
-        timeout_ms: 300,
+        timeout: Duration::from_millis(300),
         ..Default::default()
     });
     let started = std::time::Instant::now();
@@ -192,7 +199,9 @@ async fn type_text_requires_an_editable_focus() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.wait_for("#go", 2000).await.unwrap();
+    page.wait_for("#go", Duration::from_millis(2000))
+        .await
+        .unwrap();
 
     for focus in [
         "document.activeElement.blur()",
@@ -234,7 +243,9 @@ async fn try_click_on_a_covered_target_sends_no_input_but_may_scroll() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.wait_for("#go", 2000).await.unwrap();
+    page.wait_for("#go", Duration::from_millis(2000))
+        .await
+        .unwrap();
     assert!(!page.try_click("#go").await.unwrap());
     assert_eq!(
         page.evaluate::<Option<u8>>("window.hits ?? null")

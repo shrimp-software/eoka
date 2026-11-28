@@ -265,7 +265,11 @@ mod tests {
                     .unwrap();
             }
         });
-        let connection = Connection::new(Transport::connect(&url, 30).await.unwrap());
+        let connection = Connection::new(
+            Transport::connect(&url, Duration::from_secs(30))
+                .await
+                .unwrap(),
+        );
         let page = Page::new(
             connection.attach_to_target("origin").await.unwrap(),
             Arc::default(),

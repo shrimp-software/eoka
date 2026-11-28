@@ -4,6 +4,7 @@
 //! Or visible: cargo run --example basic -- --visible
 
 use eoka::{Browser, Result};
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -31,7 +32,7 @@ async fn main() -> Result<()> {
     let page = browser.new_page("https://example.com").await?;
 
     // Wait for page to load
-    page.wait(1000).await;
+    page.wait(Duration::from_millis(1000)).await;
 
     // Get page info
     let url = page.url().await?;

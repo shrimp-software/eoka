@@ -1,4 +1,5 @@
 use eoka::Browser;
+use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
@@ -150,7 +151,7 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         .expect("Failed to install range listener");
     assert!(page
         .with_action_defaults(eoka::ActionDefaults {
-            timeout_ms: 300,
+            timeout: Duration::from_millis(300),
             ..Default::default()
         })
         .fill("#range", "8")

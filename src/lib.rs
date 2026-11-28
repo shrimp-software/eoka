@@ -181,9 +181,9 @@ pub struct StealthConfig {
     pub proxy_username: Option<String>,
     /// Proxy password for authenticated proxies
     pub proxy_password: Option<String>,
-    /// CDP command, automatic-reply write, and WebSocket connection timeout in
-    /// seconds (default: 30, increase for slow proxies).
-    pub cdp_timeout: u64,
+    /// CDP command, automatic-reply write, and WebSocket connection timeout
+    /// (default: 30s, increase for slow proxies). Used as given, without rounding.
+    pub cdp_timeout: std::time::Duration,
     /// IANA timezone (default: random from common US/EU timezones).
     /// Set to a specific value like "America/New_York" to control the timezone.
     pub timezone: Option<String>,
@@ -319,7 +319,7 @@ impl Default for StealthConfig {
             profile_dir: None,
             proxy_username: None,
             proxy_password: None,
-            cdp_timeout: 30,
+            cdp_timeout: std::time::Duration::from_secs(30),
             timezone: None, // Random from common timezones
             extra_args: Vec::new(),
             live_session: false,

@@ -131,7 +131,8 @@ async fn reader_abort_shuts_down_socket_before_first_poll_with_writer_retained()
         .await
         .unwrap();
     let mut peer = server.await.unwrap();
-    let transport = Transport::build(None, stream, None, 1, false, false).unwrap();
+    let transport =
+        Transport::build(None, stream, None, Duration::from_secs(1), false, false).unwrap();
     // No await between build and abort: this current-thread runtime cannot poll
     // the spawned reader before its abort request. Keep both socket owners.
     transport.reader_handle.abort();
