@@ -440,7 +440,9 @@ Minimal by design:
 
 ## Exported Types
 
-See the `pub use` block in `src/lib.rs`; it is the source of truth. Highlights:
+Modules are private (`#![deny(unnameable_types)]` keeps every public type
+nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
+`eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
 `Browser`, `Page`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `TryActionCall`, `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `ErrorCode`, `Result`, `RequestCapture`,

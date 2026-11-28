@@ -92,11 +92,6 @@ impl Drop for ChildCleanupGuard {
     }
 }
 
-/// Launch Chrome and get the WebSocket debugging URL
-pub fn launch_chrome(path: &std::path::Path, args: &[String]) -> Result<(Child, String)> {
-    launch_chrome_impl(path, args, None, false, None, None)
-}
-
 pub(crate) fn launch_chrome_with_profile_dir(
     path: &std::path::Path,
     args: &[String],

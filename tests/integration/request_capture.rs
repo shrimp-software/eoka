@@ -4,7 +4,7 @@ use crate::support;
 
 use std::time::Duration;
 
-use eoka::network::RequestCaptureOptions;
+use eoka::RequestCaptureOptions;
 use eoka::ResponseBody;
 
 // A data: icon keeps a stray /favicon.ico request out of the capture.

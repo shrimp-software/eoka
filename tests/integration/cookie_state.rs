@@ -455,7 +455,7 @@ async fn partitioned_cookies_keep_their_partition() {
     let mut partitioned = cookie("chips", "embed.test");
     partitioned.secure = true;
     partitioned.same_site = Some("None".into());
-    partitioned.partition_key = Some(eoka::session::CookiePartitionKey {
+    partitioned.partition_key = Some(eoka::CookiePartitionKey {
         top_level_site: "https://top.test".into(),
         has_cross_site_ancestor: false,
     });

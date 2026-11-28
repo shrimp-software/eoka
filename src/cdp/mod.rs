@@ -9,12 +9,12 @@
 //! - Warns on risky commands like `Emulation.setUserAgentOverride`
 //! - Uses a single WebSocket transport over TCP
 
-pub mod connection;
-pub mod discover;
+pub(crate) mod connection;
+pub(crate) mod discover;
 mod headers;
 mod network_idle;
 mod poll;
-pub mod transport;
+pub(crate) mod transport;
 pub(crate) mod types;
 
 // Deliberate low-level escape hatch: `Connection`/`Session` (with only their
@@ -24,5 +24,5 @@ pub(crate) mod types;
 pub(crate) use connection::ObjectGroup;
 pub use connection::{Connection, Session};
 pub use discover::{auto_connect, discover_browser_ws, discover_pages, PageTarget};
-pub use transport::Transport;
+pub use transport::{CdpMessage, CommandDispatch, RequestPause, Transport, EVENT_CHANNEL_CAPACITY};
 pub(crate) use types::*;

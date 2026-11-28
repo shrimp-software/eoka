@@ -471,7 +471,7 @@ Fetch headers do not prove which cookies were sent on the wire.
 `RequestPause::continue_request()` preserves the header-stripping policy. For
 cancellable work, use `continue_request_with_dispatch()` or
 `Transport::send_to_session_with_dispatch()` with a fresh
-`eoka::cdp::transport::CommandDispatch` token. `may_have_been_sent()` is
+`eoka::cdp::CommandDispatch` token. `may_have_been_sent()` is
 irreversible uncertainty, **not** acknowledgment: never replay a possibly sent
 resolution after an error/timeout. A false observation permits handoff only
 after the originating future has terminated or been dropped. Tokens cannot be

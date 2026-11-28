@@ -97,7 +97,7 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
         browser.close_tab(page.target_id()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(4), async {
             loop {
-                if let eoka::cdp::transport::CdpMessage::Event { method, params, .. } =
+                if let eoka::cdp::CdpMessage::Event { method, params, .. } =
                     &*events.recv().await.unwrap()
                 {
                     if method == "Target.detachedFromTarget"

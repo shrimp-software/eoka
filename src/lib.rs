@@ -65,25 +65,27 @@
 //! ```
 
 #![deny(missing_docs)]
+// Every public type must be nameable from the crate's public paths.
+#![deny(unnameable_types)]
 
-pub mod action;
-pub mod bounded_fetch;
-pub mod browser;
+mod action;
+mod bounded_fetch;
+mod browser;
 pub mod cdp;
-pub mod download;
-pub mod element;
+mod download;
+mod element;
 pub use action::{
     Action, ActionCall, ActionDefaults, ActionOptions, ActionOutcome, ActionReceipt, ControlState,
     Destination, DispatchObserver, DispatchState, Expectation, InputMode, Locator, LocatorQuery,
     LocatorSpec, TryActionCall,
 };
-pub mod error;
-pub mod fetch;
+mod error;
+mod fetch;
 mod keyboard;
-pub mod network;
-pub mod page;
+mod network;
+mod page;
 mod recording;
-pub mod session;
+mod session;
 pub mod stealth;
 
 // Static assertions: ensure core types are Send + Sync for use across async tasks
@@ -120,7 +122,7 @@ pub use page::{
 };
 pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, RecordingError};
-pub use session::{BrowserSession, BrowserState, SessionCookie};
+pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
 pub use stealth::{Fingerprint, HumanSpeed};
 
 /// Configuration for stealth features. `Debug` omits proxy credentials.

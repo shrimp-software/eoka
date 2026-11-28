@@ -141,7 +141,7 @@ pub struct PageTarget {
 /// Resolve the browser-level DevTools WebSocket URL for a running Chrome.
 ///
 /// ```no_run
-/// let url = eoka::cdp::discover::discover_browser_ws("127.0.0.1", 9222)?;
+/// let url = eoka::cdp::discover_browser_ws("127.0.0.1", 9222)?;
 /// # Ok::<(), eoka::Error>(())
 /// ```
 pub fn discover_browser_ws(host: &str, port: u16) -> Result<String> {

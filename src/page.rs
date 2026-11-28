@@ -33,9 +33,7 @@ pub(crate) use input::{
     HeldInputState,
 };
 
-// Re-export so the historical `eoka::page::Element` / `eoka::page::BoundingBox`
-// paths keep resolving after the split into `element.rs`.
-pub use crate::element::{BoundingBox, Element};
+use crate::element::Element;
 
 /// Brief pause (ms) between micro-interactions (e.g. focus→type, select_all→delete).
 pub(crate) const INTERACTION_DELAY_MS: u64 = 50;

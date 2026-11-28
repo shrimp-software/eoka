@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use eoka::network::RequestCaptureOptions;
+use eoka::RequestCaptureOptions;
 use eoka::{Browser, ResponseBody, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

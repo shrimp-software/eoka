@@ -41,7 +41,6 @@ use pending::{
     CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, WithdrawOnDrop,
     DISPATCH_CLAIMED, DISPATCH_SENT,
 };
-pub use process::launch_chrome;
 use process::ChildCleanupGuard;
 pub(crate) use process::{chrome_version_output, launch_chrome_with_profile_dir, stop_child};
 pub(crate) use runtime::RuntimeDirectory;

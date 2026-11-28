@@ -50,7 +50,7 @@ async fn explicit_and_live_debug_ports_ignore_stale_profile_discovery() {
             .await
             .unwrap());
         if explicit {
-            assert!(eoka::cdp::discover::discover_browser_ws("127.0.0.1", port).is_ok());
+            assert!(eoka::cdp::discover_browser_ws("127.0.0.1", port).is_ok());
         }
         browser.close().await.unwrap();
         std::fs::remove_dir_all(profile).unwrap();
