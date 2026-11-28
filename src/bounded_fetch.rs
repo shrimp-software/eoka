@@ -1,6 +1,6 @@
 //! Bounded text inspection through the active browser session.
 
-use crate::{Error, ErrorCode, Page, Result};
+use crate::{Error, Page, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -73,14 +73,12 @@ impl Page {
         request: &BoundedFetchRequest,
     ) -> Result<BoundedFetchResponse> {
         if request.max_bytes > MAX_TEXT_FETCH_BYTES {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "max_body must not exceed 16777216 bytes",
             ));
         }
         if !matches!(request.redirect.as_str(), "follow" | "manual" | "error") {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "redirect must be follow, manual, or error",
             ));
         }

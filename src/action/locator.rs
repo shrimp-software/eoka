@@ -242,7 +242,7 @@ pub(super) struct Node {
 }
 
 impl Node {
-    pub fn call_params(&self, body: &str, args: Vec<Value>) -> Value {
+    pub(super) fn call_params(&self, body: &str, args: Vec<Value>) -> Value {
         json!({
             "objectId":self.object, "functionDeclaration":body,
             "arguments":args.into_iter().map(|value| json!({"value":value})).collect::<Vec<_>>(),
@@ -250,7 +250,7 @@ impl Node {
         })
     }
 
-    pub async fn call(&self, body: &str, args: Vec<Value>) -> Result<Value> {
+    pub(super) async fn call(&self, body: &str, args: Vec<Value>) -> Result<Value> {
         let result: Value = self
             .session
             .send("Runtime.callFunctionOn", &self.call_params(body, args))
@@ -258,7 +258,7 @@ impl Node {
         call_value(result)
     }
 
-    pub fn property(properties: &Value, field: &str) -> Value {
+    pub(super) fn property(properties: &Value, field: &str) -> Value {
         let mut actual = properties[field].clone();
         if field == "selected" {
             if let Some(values) = actual.as_array_mut() {
@@ -268,7 +268,7 @@ impl Node {
         actual
     }
 
-    pub async fn properties(&self) -> Result<Value> {
+    pub(super) async fn properties(&self) -> Result<Value> {
         let mut properties = self.call(include_str!("properties.js"), vec![]).await?;
         if let Some(observer) = &self.hover_observer {
             let result: Value = self.session.send("Runtime.callFunctionOn", &json!({"objectId":observer,"functionDeclaration":"function(){return this.seen}","returnByValue":true})).await?;
@@ -277,7 +277,7 @@ impl Node {
         Ok(properties)
     }
 
-    pub async fn arm_hover(&mut self) -> Result<()> {
+    pub(super) async fn arm_hover(&mut self) -> Result<()> {
         let result: Value = self.session.send("Runtime.callFunctionOn", &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
             "functionDeclaration":"function(){const target=this;const state={seen:false};const doc=this.ownerDocument;const handler=e=>{if(e.isTrusted && (e.target===target || target.contains(e.target))){state.seen=true;state.dispose()}};const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}"})).await?;
         self.hover_observer = Some(
@@ -422,7 +422,7 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
         return Err(if stale {
             Error::cdp_msg("Invalid locator query")
         } else {
-            Error::coded(ErrorCode::InvalidArgument, "invalid locator query")
+            Error::invalid_argument("invalid locator query")
         });
     }
     node.object = result["result"]["objectId"]

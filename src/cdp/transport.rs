@@ -41,7 +41,6 @@ use pending::{
     CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, WithdrawOnDrop,
     DISPATCH_CLAIMED, DISPATCH_SENT,
 };
-pub use process::launch_chrome;
 use process::ChildCleanupGuard;
 pub(crate) use process::{chrome_version_output, launch_chrome_with_profile_dir, stop_child};
 pub(crate) use runtime::RuntimeDirectory;
@@ -131,6 +130,9 @@ const MAX_CDP_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Broadcast capacity for CDP events; see [`Transport::subscribe`] for lag.
 pub const EVENT_CHANNEL_CAPACITY: usize = 4096;
+
+/// Default per-command CDP response timeout.
+pub(crate) const DEFAULT_CDP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Check if a command should be blocked (highly detectable by anti-bot)
 fn is_blocked(method: &str) -> bool {
@@ -315,7 +317,7 @@ impl Transport {
         })
         .await
         .map_err(|_| {
-            // Transport, not Timeout: callers treat a dead command as a
+            // Transport, not ErrorCode::Timeout: callers treat a dead command as a
             // connection-level failure, not as an action or wait timeout.
             Error::transport(format!(
                 "CDP command {method} (id={id}) exceeded its {:?} deadline",
@@ -439,7 +441,7 @@ impl Transport {
         let written = tokio::time::timeout(self.cmd_timeout, self.write_command(data, claim))
             .await
             .unwrap_or_else(|_| {
-                Err(Error::Timeout(format!(
+                Err(Error::timeout(format!(
                     "CDP command {method} (id={id}) write exceeded its deadline"
                 )))
             });

@@ -18,7 +18,7 @@ pub(crate) struct Dispatch {
 }
 
 impl Dispatch {
-    pub fn new(observer: Option<Arc<dyn DispatchObserver>>) -> Self {
+    pub(crate) fn new(observer: Option<Arc<dyn DispatchObserver>>) -> Self {
         Self {
             observer,
             tokens: Mutex::new(Vec::new()),
@@ -27,7 +27,7 @@ impl Dispatch {
         }
     }
 
-    pub fn state(&self) -> DispatchState {
+    pub(crate) fn state(&self) -> DispatchState {
         let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         if !tokens.iter().any(|(token, _)| token.may_have_been_sent()) {
             DispatchState::NotSent
@@ -41,19 +41,19 @@ impl Dispatch {
         }
     }
 
-    pub fn prepared(&self) -> bool {
+    pub(crate) fn prepared(&self) -> bool {
         self.preparation.load(Ordering::Acquire)
     }
 
-    pub fn note(&self, context: &'static str) {
+    pub(crate) fn note(&self, context: &'static str) {
         *self.context.lock().unwrap_or_else(|e| e.into_inner()) = context;
     }
 
-    pub fn context(&self) -> &'static str {
+    pub(crate) fn context(&self) -> &'static str {
         *self.context.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub async fn send(
+    pub(crate) async fn send(
         &self,
         session: &Session,
         method: &str,

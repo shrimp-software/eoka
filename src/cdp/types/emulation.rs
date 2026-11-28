@@ -5,14 +5,14 @@ use serde::Serialize;
 /// Emulation.setScriptExecutionDisabled — switch JS execution off/on for the page
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EmulationSetScriptExecutionDisabled {
+pub(crate) struct EmulationSetScriptExecutionDisabled {
     pub value: bool,
 }
 
 /// Desktop viewport dimensions in CSS pixels and the physical-pixel scale.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EmulationSetDeviceMetricsOverride {
+pub(crate) struct EmulationSetDeviceMetricsOverride {
     pub width: i32,
     pub height: i32,
     pub device_scale_factor: f64,
@@ -22,14 +22,12 @@ pub struct EmulationSetDeviceMetricsOverride {
 impl EmulationSetDeviceMetricsOverride {
     pub(crate) fn new(width: u32, height: u32, device_scale_factor: f64) -> crate::Result<Self> {
         if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
-            return Err(crate::Error::coded(
-                crate::ErrorCode::InvalidArgument,
+            return Err(crate::Error::invalid_argument(
                 "Viewport dimensions must be positive and no greater than i32::MAX",
             ));
         }
         if !device_scale_factor.is_finite() || device_scale_factor <= 0.0 {
-            return Err(crate::Error::coded(
-                crate::ErrorCode::InvalidArgument,
+            return Err(crate::Error::invalid_argument(
                 "Viewport device scale factor must be positive and finite",
             ));
         }
@@ -44,7 +42,7 @@ impl EmulationSetDeviceMetricsOverride {
 
 /// A single (brand, version) entry in `Sec-CH-UA` client-hint brand lists.
 #[derive(Debug, Clone, Serialize)]
-pub struct UserAgentBrandVersion {
+pub(crate) struct UserAgentBrandVersion {
     pub brand: String,
     pub version: String,
 }
@@ -52,7 +50,7 @@ pub struct UserAgentBrandVersion {
 /// Emulation.UserAgentMetadata — drives the `Sec-CH-UA*` client-hint headers.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UserAgentMetadata {
+pub(crate) struct UserAgentMetadata {
     pub brands: Vec<UserAgentBrandVersion>,
     pub full_version_list: Vec<UserAgentBrandVersion>,
     pub platform: String,
@@ -68,7 +66,7 @@ pub struct UserAgentMetadata {
 /// strings and (optionally) the client-hint metadata.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EmulationSetUserAgentOverride {
+pub(crate) struct EmulationSetUserAgentOverride {
     pub user_agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accept_language: Option<String>,
@@ -81,7 +79,7 @@ pub struct EmulationSetUserAgentOverride {
 /// Security.setIgnoreCertificateErrors — bypass TLS errors for this session
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SecuritySetIgnoreCertificateErrors {
+pub(crate) struct SecuritySetIgnoreCertificateErrors {
     pub ignore: bool,
 }
 
@@ -89,7 +87,7 @@ pub struct SecuritySetIgnoreCertificateErrors {
 /// this session. Unlike a JS shim, this makes `Date.toString()`, `getHours()`,
 /// `Intl` and friends natively consistent with the claimed timezone.
 #[derive(Debug, Clone, Serialize)]
-pub struct EmulationSetTimezoneOverride {
+pub(crate) struct EmulationSetTimezoneOverride {
     #[serde(rename = "timezoneId")]
     pub timezone_id: String,
 }

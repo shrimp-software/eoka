@@ -4,6 +4,7 @@
 //! Or visible: cargo run --example bestbuy_cart -- --visible
 
 use eoka::{Browser, Result};
+use std::time::Duration;
 
 const PRODUCT_URL: &str = "https://www.bestbuy.com/product/steelseries-apex-3-full-size-wired-membrane-whisper-quiet-switch-gaming-keyboard-with-10-zone-rgb-backlighting-black/J3LG47VT9S";
 
@@ -33,13 +34,14 @@ async fn main() -> Result<()> {
 
     // Wait for page to fully load and network to settle
     println!("Waiting for page to load...");
-    page.wait_for_network_idle(1000, 15000).await?;
+    page.wait_for_network_idle(Duration::from_secs(1), Duration::from_secs(15))
+        .await?;
 
     // Handle any cookie consent/privacy banners
     println!("Checking for cookie banners...");
     let _ = page.try_click_by_text("Accept").await;
     let _ = page.try_click_by_text("Close").await;
-    page.wait(500).await;
+    page.wait(Duration::from_millis(500)).await;
 
     // Take initial screenshot
     let screenshot = page.screenshot().await?;
@@ -59,7 +61,7 @@ async fn main() -> Result<()> {
     // Scroll down a bit to get the Add to Cart button area in view
     println!("\nScrolling to Add to Cart section...");
     page.execute("window.scrollBy(0, 300)").await?;
-    page.wait(500).await;
+    page.wait(Duration::from_millis(500)).await;
 
     // Look for the Add to Cart button - Best Buy uses various selectors
     let add_to_cart_selectors = [
@@ -90,7 +92,7 @@ async fn main() -> Result<()> {
             if elem.is_visible().await.unwrap_or(false) {
                 println!("Button is visible, scrolling into view...");
                 elem.scroll_into_view().await?;
-                page.wait(300).await;
+                page.wait(Duration::from_millis(300)).await;
 
                 // Take screenshot before click
                 let screenshot = page.screenshot().await?;
@@ -113,7 +115,7 @@ async fn main() -> Result<()> {
             if elem.is_visible().await.unwrap_or(false) {
                 println!("Found visible 'Add to Cart' text element");
                 elem.scroll_into_view().await?;
-                page.wait(300).await;
+                page.wait(Duration::from_millis(300)).await;
 
                 let screenshot = page.screenshot().await?;
                 std::fs::write("bestbuy_2_before_click.png", screenshot)?;
@@ -139,7 +141,7 @@ async fn main() -> Result<()> {
 
     // Wait for cart update / modal to appear
     println!("\nWaiting for cart response...");
-    page.wait(3000).await;
+    page.wait(Duration::from_secs(3)).await;
 
     // Take screenshot after clicking
     let screenshot = page.screenshot().await?;
@@ -173,10 +175,10 @@ async fn main() -> Result<()> {
         // Option to go to cart
         if page.try_click_by_text("Go to Cart").await? {
             println!("Clicking 'Go to Cart'...");
-            page.wait(2000).await;
+            page.wait(Duration::from_secs(2)).await;
         } else if page.try_click_by_text("View Cart").await? {
             println!("Clicking 'View Cart'...");
-            page.wait(2000).await;
+            page.wait(Duration::from_secs(2)).await;
         }
     }
 

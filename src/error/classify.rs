@@ -134,7 +134,7 @@ mod tests {
             None
         );
         assert_eq!(
-            cdp_failure(&Error::Timeout("Execution context was destroyed".into())),
+            cdp_failure(&Error::timeout("Execution context was destroyed")),
             None
         );
     }
@@ -159,8 +159,8 @@ mod tests {
                 "{message}"
             );
         }
-        assert!(!frame_discovery_raced(&Error::Decode(
-            "No target with given id found".into()
+        assert!(!frame_discovery_raced(&Error::decode(
+            "No target with given id found"
         )));
     }
 
@@ -175,8 +175,8 @@ mod tests {
         assert!(!node_left_document(&Error::cdp_msg(
             "Could not find object"
         )));
-        assert!(!node_left_document(&Error::Decode(
-            "Node with given id does not belong to the document".into()
+        assert!(!node_left_document(&Error::decode(
+            "Node with given id does not belong to the document"
         )));
     }
 }
@@ -263,7 +263,7 @@ mod recording_tests {
             );
         }
         assert_eq!(
-            recording_start_failure(&Error::Timeout("not supported".into())),
+            recording_start_failure(&Error::timeout("not supported")),
             None
         );
     }

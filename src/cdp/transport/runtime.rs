@@ -9,7 +9,7 @@ impl RuntimeDirectory {
     pub(crate) fn create(root: Option<&str>) -> Result<Self> {
         let root = root.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         if !root.is_absolute() {
-            return Err(Error::Launch("runtime_dir must be absolute".into()));
+            return Err(Error::invalid_argument("runtime_dir must be absolute"));
         }
         std::fs::create_dir_all(&root)?;
         let root = std::fs::canonicalize(root)?;
@@ -28,8 +28,8 @@ impl RuntimeDirectory {
                 Err(error) => return Err(error.into()),
             }
         }
-        Err(Error::Launch(
-            "Cannot allocate a unique browser runtime directory".into(),
+        Err(Error::launch(
+            "Cannot allocate a unique browser runtime directory",
         ))
     }
 

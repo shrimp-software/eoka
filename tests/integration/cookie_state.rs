@@ -1,6 +1,7 @@
 //! Browser-level cookie capture, restore and scoped export.
 
 use crate::support;
+use std::time::Duration;
 
 use eoka::{BrowserSession, Page, SessionCookie};
 use serde_json::{json, Value};
@@ -92,7 +93,9 @@ async fn exported_header_matches_what_the_browser_sends() {
     .await
     .unwrap();
     page.goto(&url).await.unwrap();
-    page.wait_for("body", 2000).await.unwrap();
+    page.wait_for("body", Duration::from_millis(2000))
+        .await
+        .unwrap();
     let sent: String = page.evaluate("document.body.textContent").await.unwrap();
 
     let session = BrowserSession::new(
@@ -452,7 +455,7 @@ async fn partitioned_cookies_keep_their_partition() {
     let mut partitioned = cookie("chips", "embed.test");
     partitioned.secure = true;
     partitioned.same_site = Some("None".into());
-    partitioned.partition_key = Some(eoka::session::CookiePartitionKey {
+    partitioned.partition_key = Some(eoka::CookiePartitionKey {
         top_level_site: "https://top.test".into(),
         has_cross_site_ancestor: false,
     });

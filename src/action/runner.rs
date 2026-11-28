@@ -103,10 +103,10 @@ impl Page {
             dispatch: dispatch.clone(),
         };
         let execution = async {
-            if options.timeout_ms == 0 || options.timeout_ms > 86_400_000 {
+            if options.timeout_ms == 0 || options.timeout_ms > MAX_ACTION_TIMEOUT_MS {
                 return Err(Error::coded(
                     ErrorCode::InvalidTimeout,
-                    "action timeout must be between 1 and 86400000ms",
+                    format!("action timeout must be between 1 and {MAX_ACTION_TIMEOUT_MS}ms"),
                 ));
             }
             if action.requires_expectation() && options.expect.is_none() && !exploratory {
@@ -117,8 +117,8 @@ impl Page {
             }
             cleanup.gate = Some(state.gate.clone().lock_owned().await);
             if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::InputState(
-                    "Previous action input cleanup failed; release_all_inputs is required".into(),
+                return Err(Error::input_state(
+                    "Previous action input cleanup failed; release_all_inputs is required",
                 ));
             }
             if let Some(expect) = &options.expect {
@@ -361,12 +361,12 @@ impl Page {
             Ok(())
         };
         let result = tokio::time::timeout(
-            Duration::from_millis(options.timeout_ms.min(86_400_000)),
+            Duration::from_millis(options.timeout_ms.min(MAX_ACTION_TIMEOUT_MS)),
             execution,
         )
         .await
         .unwrap_or_else(|_| {
-            Err(Error::Timeout(format!(
+            Err(Error::timeout(format!(
                 "Action deadline exceeded during {}",
                 dispatch.context()
             )))
@@ -488,16 +488,20 @@ impl Page {
     }
 
     /// Wait for observable page state without dispatching input or replaying an action.
+    ///
+    /// The timeout must be between 1ms and 24h; a sub-millisecond remainder
+    /// rounds up to a whole millisecond.
     pub async fn wait_for_expectation(
         &self,
         expectation: &Expectation,
-        timeout_ms: u64,
+        timeout: Duration,
     ) -> Result<()> {
+        let timeout_ms = super::types::duration_to_ms(timeout);
         validate_expectation(expectation, 0)?;
-        if timeout_ms == 0 || timeout_ms > 86_400_000 {
+        if timeout_ms == 0 || timeout_ms > MAX_ACTION_TIMEOUT_MS {
             return Err(Error::coded(
                 ErrorCode::InvalidTimeout,
-                "observation timeout must be between 1 and 86400000ms",
+                format!("observation timeout must be between 1 and {MAX_ACTION_TIMEOUT_MS}ms"),
             ));
         }
         if matches!(expectation, Expectation::DownloadStarted) {
@@ -513,7 +517,7 @@ impl Page {
             Ok(())
         })
         .await
-        .map_err(|_| Error::Timeout("Page expectation was not satisfied".into()))?
+        .map_err(|_| Error::timeout("Page expectation was not satisfied"))?
     }
 }
 
@@ -531,13 +535,22 @@ fn value_mismatch(action: &Action, expected: &Value, actual: &Value) -> Error {
 
 /// The stable code an action failure reports for its underlying cause.
 fn action_code(source: &Error) -> ErrorCode {
-    source.code().unwrap_or(match source {
-        Error::Timeout(_) => ErrorCode::ActionTimeout,
-        Error::InputState(_) => ErrorCode::InputState,
+    match source {
         Error::ElementNotFound(_) | Error::ElementNotVisible { .. } => ErrorCode::TargetUnavailable,
-        Error::Navigation(_) => ErrorCode::NavigationFailed,
-        _ => ErrorCode::ActionFailed,
-    })
+        _ => match source.code() {
+            Some(ErrorCode::Timeout) => ErrorCode::ActionTimeout,
+            // Not action-specific: keep reporting them as a generic failure.
+            Some(
+                ErrorCode::LaunchFailed
+                | ErrorCode::DecodeFailed
+                | ErrorCode::ChromeNotFound
+                | ErrorCode::InvalidUrl
+                | ErrorCode::ResultTooLarge,
+            )
+            | None => ErrorCode::ActionFailed,
+            Some(code) => code,
+        },
+    }
 }
 
 fn validate_expectation(expectation: &Expectation, depth: usize) -> Result<()> {
@@ -591,6 +604,40 @@ fn committed_after_lag(
         (None, Some(current)) if previous != Some(current) => Some(true),
         // A same-document entry keeps the loader: its commit is not visible.
         (None, _) => None,
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::action_code;
+    use crate::{Error, ErrorCode};
+
+    #[test]
+    fn action_codes_keep_their_pre_coded_mapping() {
+        let cases = [
+            (Error::timeout("x"), ErrorCode::ActionTimeout),
+            (Error::input_state("x"), ErrorCode::InputState),
+            (
+                Error::coded(ErrorCode::NavigationFailed, "x"),
+                ErrorCode::NavigationFailed,
+            ),
+            (
+                Error::ElementNotFound("x".into()),
+                ErrorCode::TargetUnavailable,
+            ),
+            (Error::launch("x"), ErrorCode::ActionFailed),
+            (Error::decode("x"), ErrorCode::ActionFailed),
+            (Error::InvalidUrl("x".into()), ErrorCode::ActionFailed),
+            (Error::ChromeNotFound, ErrorCode::ActionFailed),
+            (
+                Error::EvaluationTooLarge { maximum_bytes: 1 },
+                ErrorCode::ActionFailed,
+            ),
+            (Error::cdp_msg("x"), ErrorCode::ActionFailed),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(action_code(&error), expected, "{error}");
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::support;
 
-use eoka::cdp::transport::CdpMessage;
+use eoka::cdp::CdpMessage;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use support::{HttpFixture, Response};

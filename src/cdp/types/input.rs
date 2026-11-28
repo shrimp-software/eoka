@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InputDispatchMouseEvent {
+pub(crate) struct InputDispatchMouseEvent {
     pub r#type: MouseEventType,
     pub x: f64,
     pub y: f64,
@@ -30,7 +30,7 @@ pub struct InputDispatchMouseEvent {
 // Variants serialize to the exact CDP event-type strings ("mousePressed", …),
 // so the shared `Mouse` prefix is intentional and must not be renamed.
 #[allow(clippy::enum_variant_names)]
-pub enum MouseEventType {
+pub(crate) enum MouseEventType {
     MousePressed,
     MouseReleased,
     MouseMoved,
@@ -39,7 +39,7 @@ pub enum MouseEventType {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum MouseButton {
+pub(crate) enum MouseButton {
     None,
     Left,
     Middle,
@@ -50,7 +50,7 @@ pub enum MouseButton {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum KeyEventType {
+pub(crate) enum KeyEventType {
     #[default]
     KeyDown,
     KeyUp,
@@ -60,7 +60,7 @@ pub enum KeyEventType {
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InputDispatchKeyEventFull {
+pub(crate) struct InputDispatchKeyEventFull {
     pub r#type: KeyEventType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modifiers: Option<i32>,
@@ -79,9 +79,9 @@ pub struct InputDispatchKeyEventFull {
 }
 
 /// Modifier flags for key events
-pub mod modifiers {
-    pub const ALT: i32 = 1;
-    pub const CTRL: i32 = 2;
-    pub const META: i32 = 4; // Cmd on Mac
-    pub const SHIFT: i32 = 8;
+pub(crate) mod modifiers {
+    pub(crate) const ALT: i32 = 1;
+    pub(crate) const CTRL: i32 = 2;
+    pub(crate) const META: i32 = 4; // Cmd on Mac
+    pub(crate) const SHIFT: i32 = 8;
 }

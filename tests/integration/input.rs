@@ -1,4 +1,5 @@
 use eoka::{Browser, Expectation, LocatorSpec};
+use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
@@ -28,7 +29,7 @@ async fn test_click_element() {
         .expect("Failed to click");
 
     // Wait a bit for the click to process
-    page.wait(100).await;
+    page.wait(Duration::from_millis(100)).await;
 
     // Check that the button text changed
     let content = page.content().await.expect("Failed to get content");
@@ -52,7 +53,7 @@ async fn test_hover() {
         .expect("Failed to navigate");
 
     // Small delay for page to render
-    page.wait(200).await;
+    page.wait(Duration::from_millis(200)).await;
 
     // Hover over the element
     page.hover("#target").await.expect("Failed to hover");
@@ -91,7 +92,7 @@ async fn test_press_key() {
     .expect("Failed to navigate");
 
     // Wait for autofocus
-    page.wait(100).await;
+    page.wait(Duration::from_millis(100)).await;
 
     // Press Enter
     page.press_key("Enter")

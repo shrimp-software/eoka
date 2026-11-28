@@ -1,5 +1,6 @@
 use crate::support;
 use eoka::Browser;
+use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
@@ -215,7 +216,7 @@ async fn test_wait_for_element() {
 
     // Wait for element to appear
     let element = page
-        .wait_for("#delayed", 5000)
+        .wait_for("#delayed", Duration::from_millis(5000))
         .await
         .expect("Element not found");
     let html = element.outer_html().await.expect("Failed to get HTML");
@@ -238,7 +239,9 @@ async fn test_wait_for_element_timeout() {
         .expect("Failed to navigate");
 
     // Should timeout
-    let result = page.wait_for("#never-exists", 500).await;
+    let result = page
+        .wait_for("#never-exists", Duration::from_millis(500))
+        .await;
     assert!(result.is_err());
 
     browser.close().await.expect("Failed to close browser");
@@ -292,7 +295,7 @@ async fn test_text_lookup_after_page_initiated_navigation() {
 
     load_origin(&page, &fixture).await;
     let link = page
-        .wait_for_text("Destination link", 5000)
+        .wait_for_text("Destination link", Duration::from_millis(5000))
         .await
         .expect("wait_for_text across a page-initiated navigation");
     assert!(link

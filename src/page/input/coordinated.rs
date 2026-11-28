@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::held::{held_key_from_combo, input_state_error, HeldInputState, HeldKey};
+use super::held::{held_key_from_combo, HeldInputState, HeldKey};
 use super::MouseButton;
 use crate::cdp::{MouseEventType, Session};
 use crate::error::Result;
@@ -40,7 +40,7 @@ pub(crate) async fn held_mouse_down(
 ) -> Result<()> {
     let buttons = state
         .reserve_mouse_down(button, (x, y))
-        .map_err(input_state_error)?;
+        .map_err(crate::Error::input_state)?;
     let result = dispatch_coordinated_mouse_event(
         session,
         MouseEventType::MousePressed,
@@ -65,7 +65,9 @@ pub(crate) async fn held_mouse_up(
     y: f64,
     button: MouseButton,
 ) -> Result<()> {
-    let buttons = state.mouse_up_mask(button).map_err(input_state_error)?;
+    let buttons = state
+        .mouse_up_mask(button)
+        .map_err(crate::Error::input_state)?;
     let result = dispatch_coordinated_mouse_event(
         session,
         MouseEventType::MouseReleased,
@@ -148,7 +150,7 @@ pub(crate) async fn coordinated_key_down(
     let mut state = held_input.lock().await;
     let modifiers = state
         .reserve_key_down(id.clone(), held_key.clone())
-        .map_err(input_state_error)?
+        .map_err(crate::Error::input_state)?
         | held_key.combo_modifiers;
     let result = dispatch_coordinated_key_event(
         session,
@@ -170,7 +172,7 @@ pub(crate) async fn coordinated_key_up(
 ) -> Result<()> {
     let (id, _) = held_key_from_combo(key);
     let mut state = held_input.lock().await;
-    let (held_key, modifiers) = state.key_up_event(&id).map_err(input_state_error)?;
+    let (held_key, modifiers) = state.key_up_event(&id).map_err(crate::Error::input_state)?;
     let result = dispatch_coordinated_key_event(
         session,
         &held_key,

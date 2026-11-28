@@ -82,8 +82,7 @@ impl DownloadWatch {
         })?;
         let directory = std::fs::canonicalize(directory)?;
         if !directory.is_dir() {
-            return Err(Error::coded(
-                crate::ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "Download directory is not a directory",
             ));
         }
@@ -175,7 +174,7 @@ impl DownloadWatch {
                 .send::<_, Value>("Browser.cancelDownload", &json!({"guid": guid})),
         )
         .await
-        .map_err(|_| Error::Timeout("Download cancellation timed out".into()))??;
+        .map_err(|_| Error::timeout("Download cancellation timed out"))??;
         Ok(())
     }
 
@@ -203,7 +202,7 @@ async fn restore(transport: &Transport) -> Result<()> {
         Ok(())
     })
     .await
-    .map_err(|_| Error::Timeout("Download configuration restoration timed out".into()))?
+    .map_err(|_| Error::timeout("Download configuration restoration timed out"))?
 }
 
 impl Drop for DownloadWatch {
@@ -259,7 +258,11 @@ mod tests {
             }
         });
         (
-            Arc::new(Transport::connect(&address, 2).await.unwrap()),
+            Arc::new(
+                Transport::connect(&address, Duration::from_secs(2))
+                    .await
+                    .unwrap(),
+            ),
             task,
         )
     }

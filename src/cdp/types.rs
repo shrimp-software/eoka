@@ -3,25 +3,25 @@
 use serde::Serialize;
 
 mod browser;
-pub use browser::*;
+pub(crate) use browser::*;
 mod page;
-pub use page::*;
+pub(crate) use page::*;
 mod input;
-pub use input::*;
+pub(crate) use input::*;
 mod network;
-pub use network::*;
+pub(crate) use network::*;
 mod dom;
-pub use dom::*;
+pub(crate) use dom::*;
 mod runtime;
-pub use runtime::*;
+pub(crate) use runtime::*;
 mod emulation;
-pub use emulation::*;
+pub(crate) use emulation::*;
 mod recording;
 pub(crate) use recording::*;
 
 /// Empty params for CDP commands that take no arguments
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Empty {}
+pub(crate) struct Empty {}
 
 #[cfg(test)]
 mod tests;

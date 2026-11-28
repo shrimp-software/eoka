@@ -1,5 +1,6 @@
 use super::{is_element_cdp_error, is_navigation_race, sleep_ms, Element, Page};
 use crate::error::{Error, Result};
+use std::time::Duration;
 
 /// Polling interval (ms) used by wait_for_* loop iterations.
 const POLL_INTERVAL_MS: u64 = 100;
@@ -16,16 +17,17 @@ fn retry_if_not_found<T>(result: Result<T>) -> Result<Option<T>> {
     }
 }
 
+/// Wait timeouts, `wait` and `with_retry` delays use each `Duration` as given,
+/// without rounding to whole milliseconds.
 impl Page {
     /// Generic polling helper — calls `check` every `POLL_INTERVAL_MS` until it
     /// returns `Ok(Some(value))`, then returns that value. Operational errors
     /// propagate immediately; `Ok(None)` retries until the timeout.
-    async fn poll_until<T, F, Fut>(timeout_ms: u64, error_msg: String, check: F) -> Result<T>
+    async fn poll_until<T, F, Fut>(timeout: Duration, error_msg: String, check: F) -> Result<T>
     where
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<Option<T>>>,
     {
-        let timeout = std::time::Duration::from_millis(timeout_ms);
         tokio::time::timeout(timeout, async {
             loop {
                 if let Some(val) = check().await? {
@@ -35,14 +37,14 @@ impl Page {
             }
         })
         .await
-        .map_err(|_| Error::Timeout(error_msg))?
+        .map_err(|_| Error::timeout(error_msg))?
     }
 
     /// Wait for an element to appear in the DOM
-    pub async fn wait_for(&self, selector: &str, timeout_ms: u64) -> Result<Element> {
+    pub async fn wait_for(&self, selector: &str, timeout: Duration) -> Result<Element> {
         Self::poll_until(
-            timeout_ms,
-            format!("Element '{}' not found within {}ms", selector, timeout_ms),
+            timeout,
+            format!("Element '{}' not found within {:?}", selector, timeout),
             || async { retry_if_not_found(self.find(selector).await) },
         )
         .await
@@ -50,10 +52,10 @@ impl Page {
 
     /// Wait for a rendered element with a nonzero box and visible CSS visibility.
     /// Actions separately wait for enabled state, stability and hit testing.
-    pub async fn wait_for_visible(&self, selector: &str, timeout_ms: u64) -> Result<Element> {
+    pub async fn wait_for_visible(&self, selector: &str, timeout: Duration) -> Result<Element> {
         Self::poll_until(
-            timeout_ms,
-            format!("Element '{}' not visible within {}ms", selector, timeout_ms),
+            timeout,
+            format!("Element '{}' not visible within {:?}", selector, timeout),
             || async {
                 let Some(element) = retry_if_not_found(self.find(selector).await)? else {
                     return Ok(None);
@@ -72,13 +74,10 @@ impl Page {
     }
 
     /// Wait for an element to disappear
-    pub async fn wait_for_hidden(&self, selector: &str, timeout_ms: u64) -> Result<()> {
+    pub async fn wait_for_hidden(&self, selector: &str, timeout: Duration) -> Result<()> {
         Self::poll_until(
-            timeout_ms,
-            format!(
-                "Element '{}' still visible after {}ms",
-                selector, timeout_ms
-            ),
+            timeout,
+            format!("Element '{}' still visible after {:?}", selector, timeout),
             || async {
                 match self.find(selector).await {
                     Err(Error::ElementNotFound(_)) => Ok(Some(())),
@@ -98,17 +97,17 @@ impl Page {
     }
 
     /// Wait for a fixed duration
-    pub async fn wait(&self, ms: u64) {
-        sleep_ms(ms).await;
+    pub async fn wait(&self, duration: Duration) {
+        tokio::time::sleep(duration).await;
     }
 
     /// Wait for an element with specific text to appear
-    pub async fn wait_for_text(&self, text: &str, timeout_ms: u64) -> Result<Element> {
+    pub async fn wait_for_text(&self, text: &str, timeout: Duration) -> Result<Element> {
         Self::poll_until(
-            timeout_ms,
+            timeout,
             format!(
-                "Element with text '{}' not found within {}ms",
-                text, timeout_ms
+                "Element with text '{}' not found within {:?}",
+                text, timeout
             ),
             || async { retry_if_not_found(self.find_by_text(text).await) },
         )
@@ -116,10 +115,10 @@ impl Page {
     }
 
     /// Wait for the URL to contain a specific string
-    pub async fn wait_for_url_contains(&self, pattern: &str, timeout_ms: u64) -> Result<()> {
+    pub async fn wait_for_url_contains(&self, pattern: &str, timeout: Duration) -> Result<()> {
         Self::poll_until(
-            timeout_ms,
-            format!("URL did not contain '{}' within {}ms", pattern, timeout_ms),
+            timeout,
+            format!("URL did not contain '{}' within {:?}", pattern, timeout),
             || async {
                 let url = self.url().await?;
                 Ok(url.contains(pattern).then_some(()))
@@ -129,14 +128,14 @@ impl Page {
     }
 
     /// Wait for URL to change from current URL
-    pub async fn wait_for_url_change(&self, timeout_ms: u64) -> Result<String> {
-        tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), async {
+    pub async fn wait_for_url_change(&self, timeout: Duration) -> Result<String> {
+        tokio::time::timeout(timeout, async {
             let original_url = self.url().await?;
             Self::poll_until(
-                timeout_ms,
+                timeout,
                 format!(
-                    "URL did not change from '{}' within {}ms",
-                    original_url, timeout_ms
+                    "URL did not change from '{}' within {:?}",
+                    original_url, timeout
                 ),
                 || async {
                     let url = self.url().await?;
@@ -146,18 +145,18 @@ impl Page {
             .await
         })
         .await
-        .map_err(|_| Error::Timeout("URL did not change before the deadline".into()))?
+        .map_err(|_| Error::timeout("URL did not change before the deadline"))?
     }
 
     /// Wait for any of the given selectors to appear
     ///
     /// Returns the first selector that matches.
-    pub async fn wait_for_any(&self, selectors: &[&str], timeout_ms: u64) -> Result<Element> {
+    pub async fn wait_for_any(&self, selectors: &[&str], timeout: Duration) -> Result<Element> {
         Self::poll_until(
-            timeout_ms,
+            timeout,
             format!(
-                "None of selectors found within {}ms: {:?}",
-                timeout_ms, selectors
+                "None of the selectors found within {:?}: {:?}",
+                timeout, selectors
             ),
             || async { retry_if_not_found(self.find_any(selectors).await) },
         )
@@ -165,15 +164,13 @@ impl Page {
     }
 
     /// Wait for the loaded top document's fetch/XHR requests to finish and stay
-    /// idle for `idle_time_ms`. Includes response bodies and requests started
+    /// idle for `idle`. Includes response bodies and requests started
     /// before this call. WebSockets, workers and subframes are outside this scope.
     /// Newly attached, previously untracked tabs require a full navigation or
     /// reload first; Eoka never reloads automatically. The timeout bounds the
     /// complete wait, including any pending header cleanup.
-    pub async fn wait_for_network_idle(&self, idle_time_ms: u64, timeout_ms: u64) -> Result<()> {
-        self.session
-            .wait_for_network_idle(idle_time_ms, timeout_ms)
-            .await
+    pub async fn wait_for_network_idle(&self, idle: Duration, timeout: Duration) -> Result<()> {
+        self.session.wait_for_network_idle(idle, timeout).await
     }
 
     /// Retry an operation multiple times with delays between attempts.
@@ -184,7 +181,7 @@ impl Page {
     pub async fn with_retry<F, Fut, T>(
         &self,
         attempts: u32,
-        delay_ms: u64,
+        delay: Duration,
         operation: F,
     ) -> Result<T>
     where
@@ -206,7 +203,7 @@ impl Page {
                 }
                 Err(_) => {
                     attempt += 1;
-                    sleep_ms(delay_ms).await;
+                    tokio::time::sleep(delay).await;
                 }
             }
         }
@@ -220,13 +217,20 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn slow_command_cannot_overrun_poll_deadline() {
         let start = tokio::time::Instant::now();
-        let result: Result<()> = Page::poll_until(100, "bounded".into(), || async {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            Ok(Some(()))
-        })
-        .await;
-        assert!(matches!(result, Err(Error::Timeout(_))));
-        assert_eq!(start.elapsed(), std::time::Duration::from_millis(100));
+        let result: Result<()> =
+            Page::poll_until(Duration::from_millis(100), "bounded".into(), || async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                Ok(Some(()))
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err(Error::Coded {
+                code: crate::ErrorCode::Timeout,
+                ..
+            })
+        ));
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -444,7 +444,8 @@ pub struct ActionOptions {
     #[serde(default = "wait_for_target")]
     pub wait_for_target: bool,
     #[serde(default = "default_timeout")]
-    /// Total action deadline in milliseconds, including queueing.
+    /// Total action deadline in milliseconds, including queueing:
+    /// 1..=[`MAX_ACTION_TIMEOUT_MS`] (24 hours).
     pub timeout_ms: u64,
     #[serde(default)]
     /// Completion condition; required for actions without an intrinsic result.
@@ -462,8 +463,10 @@ pub struct ActionOptions {
 pub struct ActionDefaults {
     /// Wait for target actionability; `try_*` calls always skip immediately.
     pub wait_for_target: bool,
-    /// Total action deadline in milliseconds, including queueing.
-    pub timeout_ms: u64,
+    /// Total action deadline, including queueing (default 30s). It must be
+    /// between 1ms and 24h; a sub-millisecond remainder rounds up to a whole
+    /// millisecond.
+    pub timeout: Duration,
     /// Optional durable intent hook, invoked before mutation.
     pub observer: Option<Arc<dyn DispatchObserver>>,
 }
@@ -478,7 +481,7 @@ impl Default for ActionDefaults {
         } = ActionOptions::default();
         Self {
             wait_for_target,
-            timeout_ms,
+            timeout: Duration::from_millis(timeout_ms),
             observer,
         }
     }
@@ -488,7 +491,7 @@ impl std::fmt::Debug for ActionDefaults {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ActionDefaults")
             .field("wait_for_target", &self.wait_for_target)
-            .field("timeout_ms", &self.timeout_ms)
+            .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
 }
@@ -498,7 +501,7 @@ impl ActionDefaults {
         ActionOptions {
             destination: Destination::default(),
             wait_for_target: self.wait_for_target,
-            timeout_ms: self.timeout_ms,
+            timeout_ms: duration_to_ms(self.timeout),
             expect: None,
             observer: self.observer.clone(),
         }
@@ -507,6 +510,19 @@ impl ActionDefaults {
 
 fn wait_for_target() -> bool {
     true
+}
+
+/// Longest accepted action deadline: 24 hours, in the milliseconds of the
+/// serialized [`ActionOptions::timeout_ms`]. `Duration` timeouts are checked
+/// against it after rounding up to whole milliseconds.
+pub const MAX_ACTION_TIMEOUT_MS: u64 = 86_400_000;
+
+/// Whole milliseconds for an action deadline, rounding a sub-millisecond
+/// remainder up so that only a zero duration becomes zero, and saturating so
+/// that an oversized duration still fails the range check.
+pub(crate) fn duration_to_ms(duration: Duration) -> u64 {
+    let ms = duration.as_millis() + u128::from(duration.subsec_nanos() % 1_000_000 != 0);
+    u64::try_from(ms).unwrap_or(u64::MAX)
 }
 
 fn default_timeout() -> u64 {
@@ -600,5 +616,30 @@ impl std::fmt::Debug for ActionOptions {
             .field("timeout_ms", &self.timeout_ms)
             .field("expect", &self.expect.as_ref().map(Expectation::kind))
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+
+    #[test]
+    fn action_timeouts_round_sub_millisecond_up_and_saturate() {
+        assert_eq!(duration_to_ms(Duration::ZERO), 0);
+        assert_eq!(duration_to_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(duration_to_ms(Duration::from_millis(1)), 1);
+        assert_eq!(duration_to_ms(Duration::from_micros(1_500)), 2);
+        assert_eq!(duration_to_ms(Duration::from_secs(86_400)), 86_400_000);
+        assert_eq!(
+            duration_to_ms(Duration::from_secs(86_400) + Duration::from_nanos(1)),
+            86_400_001
+        );
+        assert_eq!(duration_to_ms(Duration::MAX), u64::MAX);
+        let defaults = ActionDefaults {
+            timeout: Duration::from_nanos(1),
+            ..ActionDefaults::default()
+        };
+        assert_eq!(defaults.options().timeout_ms, 1);
+        assert_eq!(ActionDefaults::default().timeout, Duration::from_secs(30));
     }
 }

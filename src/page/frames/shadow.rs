@@ -117,24 +117,24 @@ impl Page {
     ) -> Result<ShadowClickReceipt> {
         let selector = selector.trim();
         if selector.is_empty() || selector.len() > SHADOW_SELECTOR_LIMIT {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "Shadow selector must be 1..=4096 characters",
             ));
         }
         if timeout.is_zero() {
-            return Err(Error::Timeout(
-                "Shadow click deadline must be positive".into(),
+            return Err(Error::coded(
+                crate::ErrorCode::InvalidTimeout,
+                "Shadow click deadline must be positive",
             ));
         }
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = crate::deadline_after(tokio::time::Instant::now(), timeout);
         let operation = async {
             // Serialize with the action engine and other shadow clicks.
             let state = self.session.action_state();
             let _gate = state.gate.clone().lock_owned().await;
             if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::InputState(
-                    "Previous action input cleanup failed; release_all_inputs is required".into(),
+                return Err(Error::input_state(
+                    "Previous action input cleanup failed; release_all_inputs is required",
                 ));
             }
             // Keep the snapshot alive: its AttachedFrame guards detach OOPIF sessions.
@@ -181,7 +181,7 @@ impl Page {
                     Err(error) => return Err(error),
                 }
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(Error::Timeout(format!(
+                    return Err(Error::timeout(format!(
                         "Shadow selector {selector:?} was not clickable in frame {} within {timeout:?}: {last}",
                         frame.frame_id
                     )));
@@ -191,7 +191,7 @@ impl Page {
         };
         match tokio::time::timeout_at(deadline, operation).await {
             Ok(result) => result,
-            Err(_) => Err(Error::Timeout(format!(
+            Err(_) => Err(Error::timeout(format!(
                 "Shadow click did not complete within {timeout:?}"
             ))),
         }

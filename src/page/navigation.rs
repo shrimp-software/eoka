@@ -9,7 +9,7 @@ impl Page {
     fn check_nav_result(result: &crate::cdp::types::PageNavigateResult) -> Result<()> {
         if let Some(ref error) = result.error_text {
             if error != "net::ERR_HTTP_RESPONSE_CODE_FAILURE" {
-                return Err(Error::Navigation(error.clone()));
+                return Err(Error::navigation(error.clone()));
             }
         }
         Ok(())

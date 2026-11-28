@@ -125,7 +125,7 @@ fn try_attach_existing(
             .as_ref()
             .is_none_or(|argv| argv.iter().any(|arg| disables_sandbox(arg)))
     {
-        return Err(Error::Launch(format!(
+        return Err(Error::launch(format!(
             "A Chrome instance (pid {}) is already running on profile {} without a verifiable \
              sandbox; close it, or set StealthConfig.sandbox = false to borrow it",
             pid,
@@ -143,7 +143,7 @@ fn try_attach_existing(
             } else {
                 ("non-headless", "headless")
             };
-            return Err(Error::Launch(format!(
+            return Err(Error::launch(format!(
                 "A {} Chrome instance (pid {}) is already running on profile {}; close it \
                  before requesting {} mode, or drop that flag for this launch",
                 running,
@@ -155,7 +155,7 @@ fn try_attach_existing(
     }
 
     let Some(port) = discover::read_devtools_active_port(profile_dir) else {
-        return Err(Error::Launch(format!(
+        return Err(Error::launch(format!(
             "A Chrome instance (pid {}) is already running on profile {}, but it wasn't \
              launched with a debug port; close it first or relaunch it with \
              --remote-debugging-port",
@@ -165,7 +165,7 @@ fn try_attach_existing(
     };
 
     let ws_url = discover::discover_browser_ws("127.0.0.1", port).map_err(|e| {
-        Error::Launch(format!(
+        Error::launch(format!(
             "A Chrome instance (pid {}) is already running on profile {}, but its DevTools \
              port {} isn't responding: {}",
             pid,
@@ -183,7 +183,7 @@ pub(super) fn prepare_browser_launch(
     cancelled: Arc<AtomicBool>,
 ) -> Result<PreparedBrowserLaunch> {
     if cancelled.load(Ordering::Acquire) {
-        return Err(Error::Launch("Browser launch was cancelled".into()));
+        return Err(Error::launch("Browser launch was cancelled"));
     }
     crate::cdp::types::EmulationSetDeviceMetricsOverride::new(
         config.viewport_width,
@@ -206,8 +206,8 @@ pub(super) fn prepare_browser_launch(
             && crate::cdp::discover::read_singleton_lock(&profile.path)
                 .is_some_and(crate::cdp::discover::pid_is_alive)
         {
-            return Err(Error::Launch(
-                "A Chrome instance is already running on this profile; explicit executable or runtime policy requires a new process".into(),
+            return Err(Error::launch(
+                "A Chrome instance is already running on this profile; explicit executable or runtime policy requires a new process",
             ));
         }
         if let Some(ws_url) = try_attach_existing(&profile.path, config.headless, config.sandbox)? {
@@ -273,17 +273,17 @@ pub(super) fn prepare_browser_launch(
 
 fn validate_executable(path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() {
-        return Err(Error::Launch("chrome_path must be absolute".into()));
+        return Err(Error::invalid_argument("chrome_path must be absolute"));
     }
     let metadata = std::fs::metadata(path).map_err(|error| {
-        Error::Launch(format!(
+        Error::invalid_argument(format!(
             "Invalid Chrome executable {}: {}",
             path.display(),
             error
         ))
     })?;
     if !metadata.is_file() {
-        return Err(Error::Launch(format!(
+        return Err(Error::invalid_argument(format!(
             "Chrome executable is not a file: {}",
             path.display()
         )));
@@ -292,14 +292,14 @@ fn validate_executable(path: &Path) -> Result<PathBuf> {
     {
         use std::os::unix::fs::PermissionsExt;
         if metadata.permissions().mode() & 0o111 == 0 {
-            return Err(Error::Launch(format!(
+            return Err(Error::invalid_argument(format!(
                 "Chrome executable is not executable: {}",
                 path.display()
             )));
         }
     }
     std::fs::File::open(path).map_err(|error| {
-        Error::Launch(format!(
+        Error::invalid_argument(format!(
             "Cannot read Chrome executable {}: {}",
             path.display(),
             error
@@ -332,7 +332,7 @@ fn disables_sandbox(arg: &str) -> bool {
 fn validate_sandbox_args(config: &StealthConfig) -> Result<()> {
     for arg in &config.extra_args {
         if disables_sandbox(arg) {
-            return Err(Error::Launch(format!(
+            return Err(Error::invalid_argument(format!(
                 "Sandbox arguments must use StealthConfig.sandbox, not extra_args: {}",
                 arg,
             )));

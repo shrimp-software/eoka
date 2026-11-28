@@ -92,11 +92,6 @@ impl Drop for ChildCleanupGuard {
     }
 }
 
-/// Launch Chrome and get the WebSocket debugging URL
-pub fn launch_chrome(path: &std::path::Path, args: &[String]) -> Result<(Child, String)> {
-    launch_chrome_impl(path, args, None, false, None, None)
-}
-
 pub(crate) fn launch_chrome_with_profile_dir(
     path: &std::path::Path,
     args: &[String],
@@ -172,14 +167,14 @@ fn launch_chrome_impl(
         .stderr(Stdio::piped()); // We need stderr to get the DevTools URL
 
     if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
-        return Err(Error::Launch("Browser launch was cancelled".into()));
+        return Err(Error::launch("Browser launch was cancelled"));
     }
     if let Some(profile) = fallback_profile_dir {
         // Chrome leaves this file behind on exit. Discovery must only consume
         // the endpoint written by the process we are about to spawn.
         if let Err(error) = std::fs::remove_file(profile.join("DevToolsActivePort")) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(Error::Launch(format!(
+                return Err(Error::launch(format!(
                     "Failed to remove stale DevToolsActivePort before launch: {error}"
                 )));
             }
@@ -187,7 +182,7 @@ fn launch_chrome_impl(
     }
     let mut guard = ChildCleanupGuard::new(
         spawn_executable(&mut cmd, cancelled)
-            .map_err(|e| Error::Launch(format!("Failed to launch Chrome: {}", e)))?,
+            .map_err(|e| Error::launch(format!("Failed to launch Chrome: {}", e)))?,
     );
     let child = guard
         .child
@@ -196,7 +191,7 @@ fn launch_chrome_impl(
     let stderr = child
         .stderr
         .take()
-        .ok_or(Error::Launch("No stderr from Chrome".into()))?;
+        .ok_or(Error::launch("No stderr from Chrome"))?;
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || drain_chrome_stderr(BufReader::new(stderr), tx));
@@ -209,7 +204,7 @@ fn launch_chrome_impl(
                     guard.child = None;
                     Err(error)
                 }
-                Err(cleanup) => Err(Error::Launch(format!(
+                Err(cleanup) => Err(Error::launch(format!(
                     "{}; Chrome cleanup failed: {}",
                     error, cleanup
                 ))),
@@ -280,7 +275,7 @@ fn wait_for_chrome_devtools_url(
 
     poll_blocking(Some(deadline), Duration::from_millis(50), || {
         if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
-            return Some(Err(Error::Launch("Browser launch was cancelled".into())));
+            return Some(Err(Error::launch("Browser launch was cancelled")));
         }
         match rx.try_recv() {
             Ok(Ok(url)) => return Some(Ok(url)),
@@ -291,16 +286,15 @@ fn wait_for_chrome_devtools_url(
                     .flatten()
                     .map(|status| status.to_string())
                     .unwrap_or_else(|| "still running".to_string());
-                return Some(Err(Error::Launch(format!(
+                return Some(Err(Error::launch(format!(
                     "Failed waiting for Chrome DevTools URL: process {}; {}",
                     status, stderr
                 ))));
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                return Some(Err(Error::Launch(
-                    "Failed waiting for Chrome DevTools URL: stderr reader exited unexpectedly"
-                        .into(),
+                return Some(Err(Error::launch(
+                    "Failed waiting for Chrome DevTools URL: stderr reader exited unexpectedly",
                 )));
             }
         }
@@ -309,7 +303,7 @@ fn wait_for_chrome_devtools_url(
             if let Some(port) = crate::cdp::discover::read_devtools_active_port(dir) {
                 return Some(
                     crate::cdp::discover::discover_browser_ws("127.0.0.1", port).map_err(|error| {
-                        Error::Launch(format!(
+                        Error::launch(format!(
                             "Chrome wrote DevToolsActivePort ({}) but discovery failed: {}",
                             port, error
                         ))
@@ -324,7 +318,7 @@ fn wait_for_chrome_devtools_url(
                 .ok()
                 .and_then(|result| result.err())
                 .unwrap_or_else(|| "Chrome exited before printing DevTools URL".to_string());
-            return Some(Err(Error::Launch(format!(
+            return Some(Err(Error::launch(format!(
                 "Failed waiting for Chrome DevTools URL: process {}; {}",
                 status, stderr
             ))));
@@ -333,8 +327,8 @@ fn wait_for_chrome_devtools_url(
         None
     })
     .unwrap_or_else(|| {
-        Err(Error::Launch(
-            "Failed waiting for Chrome DevTools URL after 30s".into(),
+        Err(Error::launch(
+            "Failed waiting for Chrome DevTools URL after 30s",
         ))
     })
 }

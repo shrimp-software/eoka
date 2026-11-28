@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use super::MouseButton;
-use crate::error::Error;
 use crate::keyboard::{key_to_codes, parse_key_combo};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,10 +34,6 @@ impl HeldInputState {
     pub(crate) fn pointer(&self) -> Option<(f64, f64)> {
         self.pointer
     }
-}
-
-pub(super) fn input_state_error(message: impl Into<String>) -> Error {
-    Error::InputState(message.into())
 }
 
 fn modifier_bit_for_key(key: &str) -> i32 {

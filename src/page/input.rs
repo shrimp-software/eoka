@@ -10,8 +10,8 @@ pub(crate) use coordinated::{
 };
 use coordinated::{dispatch_coordinated_key_event, dispatch_coordinated_mouse_event, key_event};
 pub(crate) use drag::DragInput;
+use held::held_key_from_combo;
 pub(crate) use held::HeldInputState;
-use held::{held_key_from_combo, input_state_error};
 
 use super::{sleep_ms, MouseButton, Page, INTERACTION_DELAY_MS};
 use crate::action::ActionCall;
@@ -53,7 +53,7 @@ impl Page {
     /// The press remains held until [`Page::mouse_up`] or
     /// [`Page::release_all_inputs`]. If this future is cancelled while CDP is
     /// in flight, its reservation is retained for `release_all_inputs`.
-    /// Calling this twice for the same button returns [`Error::InputState`](crate::Error::InputState).
+    /// Calling this twice for the same button returns an [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
     pub async fn mouse_down(&self, x: f64, y: f64, button: MouseButton) -> Result<()> {
         coordinated_mouse_down(&self.session, &self.held_input, x, y, button).await
     }
@@ -181,7 +181,7 @@ impl Page {
     /// then call `key_down("A")`. Printable key-downs can insert text; key-up and
     /// cleanup never insert text. A literal `"A"` means uppercase, while `"a"`
     /// means lowercase unless Shift is held. Duplicate key-down calls return
-    /// [`Error::InputState`](crate::Error::InputState).
+    /// an [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
     pub async fn key_down(&self, key: &str) -> Result<()> {
         coordinated_key_down(&self.session, &self.held_input, key).await
     }

@@ -132,7 +132,7 @@ impl Browser {
             tokio::task::spawn_blocking(move || prepare_browser_launch(launch_config, cancelled))
                 .await
                 .map_err(|error| {
-                    Error::Launch(format!("Browser launch worker failed: {}", error))
+                    Error::launch(format!("Browser launch worker failed: {}", error))
                 })??;
 
         let spawned = prepared.child.is_some();
@@ -174,7 +174,7 @@ impl Browser {
         let fingerprint = prepared
             .fingerprint
             .take()
-            .ok_or_else(|| Error::Launch("Browser launch lost its fingerprint".into()))?;
+            .ok_or_else(|| Error::launch("Browser launch lost its fingerprint"))?;
         let evasion_script = build_evasion_script_for(&config, &fingerprint);
 
         let mut browser = Self {

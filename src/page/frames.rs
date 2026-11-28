@@ -248,10 +248,7 @@ impl Page {
         hit_test: bool,
     ) -> Result<(f64, f64)> {
         if !x.is_finite() || !y.is_finite() {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
-                "Frame coordinates must be finite",
-            ));
+            return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
         let snapshot = Snapshot::capture(self).await?;
         let mut id = frame_id;
@@ -387,10 +384,7 @@ impl Page {
         expression: &str,
     ) -> Result<T> {
         if frame_selector.len() > 4096 {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
-                "Frame selector exceeds 4096 bytes",
-            ));
+            return Err(Error::invalid_argument("Frame selector exceeds 4096 bytes"));
         }
         let root = self.session.get_frame_tree().await?.frame.id;
         let context = self.session.create_isolated_world(&root).await?;
@@ -463,8 +457,7 @@ impl Page {
         index: usize,
     ) -> Result<[f64; 8]> {
         if index >= 64 || selector.len() > 4096 {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "Frame quad selection limit exceeded",
             ));
         }
@@ -611,7 +604,10 @@ mod tests {
                     .unwrap();
                 }
             });
-            let transport = crate::cdp::Transport::connect(&url, 30).await.unwrap();
+            let transport =
+                crate::cdp::Transport::connect(&url, std::time::Duration::from_secs(30))
+                    .await
+                    .unwrap();
             let connection = crate::cdp::Connection::new(transport);
             let session = connection.attach_to_target("root").await.unwrap();
             let page = Page::new(session, Arc::new(crate::StealthConfig::default()));

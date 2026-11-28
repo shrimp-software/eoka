@@ -65,25 +65,29 @@
 //! ```
 
 #![deny(missing_docs)]
+// Every public type must be nameable from the crate's public paths.
+#![deny(unnameable_types)]
+// `pub` means public: items only the crate uses are `pub(crate)`.
+#![deny(unreachable_pub)]
 
-pub mod action;
-pub mod bounded_fetch;
-pub mod browser;
+mod action;
+mod bounded_fetch;
+mod browser;
 pub mod cdp;
-pub mod download;
-pub mod element;
+mod download;
+mod element;
 pub use action::{
     Action, ActionCall, ActionDefaults, ActionOptions, ActionOutcome, ActionReceipt, ControlState,
     Destination, DispatchObserver, DispatchState, Expectation, InputMode, Locator, LocatorQuery,
-    LocatorSpec, TryActionCall,
+    LocatorSpec, TryActionCall, MAX_ACTION_TIMEOUT_MS,
 };
-pub mod error;
-pub mod fetch;
+mod error;
+mod fetch;
 mod keyboard;
-pub mod network;
-pub mod page;
+mod network;
+mod page;
 mod recording;
-pub mod session;
+mod session;
 pub mod stealth;
 
 // Static assertions: ensure core types are Send + Sync for use across async tasks
@@ -120,7 +124,7 @@ pub use page::{
 };
 pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, RecordingError};
-pub use session::{BrowserSession, BrowserState, SessionCookie};
+pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
 pub use stealth::{Fingerprint, HumanSpeed};
 
 /// Configuration for stealth features. `Debug` omits proxy credentials.
@@ -181,9 +185,9 @@ pub struct StealthConfig {
     pub proxy_username: Option<String>,
     /// Proxy password for authenticated proxies
     pub proxy_password: Option<String>,
-    /// CDP command, automatic-reply write, and WebSocket connection timeout in
-    /// seconds (default: 30, increase for slow proxies).
-    pub cdp_timeout: u64,
+    /// CDP command, automatic-reply write, and WebSocket connection timeout
+    /// (default: 30s, increase for slow proxies). Used as given, without rounding.
+    pub cdp_timeout: std::time::Duration,
     /// IANA timezone (default: random from common US/EU timezones).
     /// Set to a specific value like "America/New_York" to control the timezone.
     pub timezone: Option<String>,
@@ -319,7 +323,7 @@ impl Default for StealthConfig {
             profile_dir: None,
             proxy_username: None,
             proxy_password: None,
-            cdp_timeout: 30,
+            cdp_timeout: cdp::transport::DEFAULT_CDP_TIMEOUT,
             timezone: None, // Random from common timezones
             extra_args: Vec::new(),
             live_session: false,
@@ -385,6 +389,17 @@ impl StealthConfig {
             ..Default::default()
         }
     }
+}
+
+/// `start + timeout`, saturating a timeout too large for an `Instant` to
+/// roughly 30 years, as `tokio::time::timeout` does.
+pub(crate) fn deadline_after(
+    start: tokio::time::Instant,
+    timeout: std::time::Duration,
+) -> tokio::time::Instant {
+    start
+        .checked_add(timeout)
+        .unwrap_or_else(|| start + std::time::Duration::from_secs(86_400 * 365 * 30))
 }
 
 #[cfg(test)]
@@ -474,6 +489,14 @@ mod tests {
             assert!(!printed.contains(secret), "{secret} leaked: {printed}");
         }
         assert!(printed.contains("Cookie"), "header names stay useful");
+    }
+
+    #[test]
+    fn deadline_after_saturates_oversized_timeouts() {
+        let start = tokio::time::Instant::now();
+        let short = std::time::Duration::from_secs(5);
+        assert_eq!(super::deadline_after(start, short), start + short);
+        assert!(super::deadline_after(start, std::time::Duration::MAX) > start + short);
     }
 
     #[test]

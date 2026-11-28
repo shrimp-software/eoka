@@ -245,16 +245,18 @@ async fn cancel_state(
     .await
 }
 
+/// Upper bound on waiting for an explicit cleanup acknowledgement.
+const CLEANUP_ACK_TIMEOUT: Duration = Duration::from_secs(40);
+
 async fn bounded_cleanup(
     operation: impl Future<Output = Result<(), RecordingError>> + Send + 'static,
 ) -> Result<(), RecordingError> {
-    tokio::time::timeout(Duration::from_secs(40), owned(operation))
+    tokio::time::timeout(CLEANUP_ACK_TIMEOUT, owned(operation))
         .await
         .map_err(|_| {
-            RecordingError::CleanupUncertain(
-                "Cleanup acknowledgement exceeded 40 seconds; owned cleanup remains scheduled"
-                    .into(),
-            )
+            RecordingError::CleanupUncertain(format!(
+                "Cleanup acknowledgement exceeded {CLEANUP_ACK_TIMEOUT:?}; owned cleanup remains scheduled"
+            ))
         })?
 }
 
@@ -262,16 +264,16 @@ pub(super) fn decode_chunk(response: IoReadResult) -> Result<RecordingChunk, Rec
     let data = if response.base64_encoded {
         // Reject an oversized protocol chunk before decoded allocation.
         if response.data.len() > CHUNK_BYTES.div_ceil(3) * 4 {
-            return Err(Error::Decode("IO.read exceeded the requested 64 KiB bound".into()).into());
+            return Err(Error::decode("IO.read exceeded the requested 64 KiB bound").into());
         }
         base64::engine::general_purpose::STANDARD
             .decode(response.data)
-            .map_err(|error| Error::Decode(format!("Recording IO.read base64: {error}")))?
+            .map_err(|error| Error::decode(format!("Recording IO.read base64: {error}")))?
     } else {
         response.data.into_bytes()
     };
     if data.len() > CHUNK_BYTES {
-        return Err(Error::Decode("IO.read exceeded the requested 64 KiB bound".into()).into());
+        return Err(Error::decode("IO.read exceeded the requested 64 KiB bound").into());
     }
     Ok(RecordingChunk {
         data,

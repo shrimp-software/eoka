@@ -280,7 +280,7 @@ impl Page {
             }
         }
         Err(Error::ElementNotFound(format!(
-            "None of selectors found: {:?}",
+            "None of the selectors found: {:?}",
             selectors
         )))
     }

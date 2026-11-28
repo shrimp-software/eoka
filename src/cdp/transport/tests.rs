@@ -11,12 +11,12 @@ async fn pending_test_peer() -> (Transport, WebSocketStream<TcpStream>) {
 
 async fn test_peer_with_proxy_credentials() -> (Transport, WebSocketStream<TcpStream>) {
     let credentials = ("fixture-user".into(), "fixture-password".into());
-    test_peer(Some(credentials), 2, false, false).await
+    test_peer(Some(credentials), Duration::from_secs(2), false, false).await
 }
 
 async fn test_peer(
     proxy_auth: Option<(String, String)>,
-    timeout_secs: u64,
+    timeout: Duration,
     filter_cdp: bool,
     strip: bool,
 ) -> (Transport, WebSocketStream<TcpStream>) {
@@ -29,8 +29,7 @@ async fn test_peer(
     let stream = Transport::ws_connect(&url, Duration::from_secs(30))
         .await
         .unwrap();
-    let transport =
-        Transport::build(None, stream, proxy_auth, timeout_secs, filter_cdp, strip).unwrap();
+    let transport = Transport::build(None, stream, proxy_auth, timeout, filter_cdp, strip).unwrap();
     (transport, server.await.unwrap())
 }
 
@@ -105,7 +104,7 @@ async fn auth_without_proxy_credentials_is_left_to_the_caller() {
 }
 
 async fn test_peer_with_header_policy(strip: bool) -> (Transport, WebSocketStream<TcpStream>) {
-    test_peer(None, 30, false, strip).await
+    test_peer(None, Duration::from_secs(30), false, strip).await
 }
 
 async fn assert_peer_terminated(peer: &mut WebSocketStream<TcpStream>) {

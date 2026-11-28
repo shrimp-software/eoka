@@ -1,4 +1,5 @@
 use crate::support;
+use std::time::Duration;
 
 use base64::Engine;
 use std::sync::{
@@ -31,7 +32,7 @@ async fn proxy_credentials_are_not_sent_to_origin_servers() {
         c.patch_binary = false;
         c.proxy_username = Some("fixture-user".into());
         c.proxy_password = Some("fixture-password".into());
-        c.cdp_timeout = 5;
+        c.cdp_timeout = Duration::from_secs(5);
     })
     .await
     .unwrap();
@@ -77,7 +78,7 @@ async fn explicit_proxy_challenge_receives_credentials() {
         c.proxy = Some(proxy.url.trim_end_matches('/').into());
         c.proxy_username = Some("fixture-user".into());
         c.proxy_password = Some("fixture-password".into());
-        c.cdp_timeout = 5;
+        c.cdp_timeout = Duration::from_secs(5);
     })
     .await
     .unwrap();
@@ -129,7 +130,7 @@ async fn connected_browser_answers_proxy_challenges() {
         eoka::StealthConfig {
             proxy_username: Some("fixture-user".into()),
             proxy_password: Some("fixture-password".into()),
-            cdp_timeout: 5,
+            cdp_timeout: Duration::from_secs(5),
             ..eoka::StealthConfig::live()
         },
     )

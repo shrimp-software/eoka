@@ -4,6 +4,43 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-28
+
+### Breaking
+
+- Modules are private; the root re-exports are the API. `eoka::cdp` keeps the
+  raw-protocol escape hatch as a flat list (`Transport`, `Connection`,
+  `Session`, `CdpMessage`, `CommandDispatch`, `RequestPause`,
+  `EVENT_CHANNEL_CAPACITY`, `auto_connect`, `discover_browser_ws`,
+  `discover_pages`, `PageTarget`); `eoka::stealth` re-exports its types and
+  keeps `evasions`. Paths like `eoka::cdp::transport::CdpMessage` or
+  `eoka::network::RequestCaptureOptions` become `eoka::cdp::CdpMessage` and
+  `eoka::RequestCaptureOptions`. `CookiePartitionKey`, `SpeechVoice` and
+  `MediaDevicesSpec` are newly nameable. `cdp::transport::launch_chrome` is
+  removed.
+- `Error::Timeout`, `Launch`, `Navigation`, `InputState`, `Decode` and
+  `InvalidScreenshotOptions` are now `Error::Coded` with
+  `ErrorCode::Timeout`, `LaunchFailed`, `NavigationFailed`, `InputState`,
+  `DecodeFailed` and `InvalidArgument` (`Error::timeout`/`Error::launch`
+  build them). `Error::code()` also covers `InvalidUrl`,
+  `EvaluationTooLarge` (`result_too_large`) and `ChromeNotFound`. Held-input
+  errors, invalid launch configuration (`chrome_path`, `runtime_dir`, sandbox
+  flags in `extra_args`), invalid response-capture options and a zero shadow
+  click deadline (`invalid_timeout`) are no longer retried; a malformed geo
+  lookup reports `decode_failed` instead of `launch_failed`. Shadow clicks and
+  `wait_for_network_idle` accept any `Duration`, saturating oversized ones. These errors display as `{code}: {message}`
+  (`timeout: …` instead of `Timeout: …`); match on `Error::code()`, not text.
+- Timing parameters take `std::time::Duration`: the `Page::wait_for*` family,
+  `wait`, `with_retry`, `wait_for_network_idle`, `wait_for_expectation`,
+  `ActionCall`/`TryActionCall::timeout` (was `timeout_ms`),
+  `ActionDefaults::timeout`, `StealthConfig::cdp_timeout` and the
+  `Transport` constructors. `ActionOptions::timeout_ms` and receipt
+  timestamps stay integer milliseconds (serialized), with the new
+  `MAX_ACTION_TIMEOUT_MS` bound. Wait timeout messages print the `Duration`
+  (`within 5s`).
+- Items only the crate uses are `pub(crate)`, enforced by
+  `#![deny(unreachable_pub)]`.
+
 ## [0.11.0] - 2026-11-28
 
 ### Breaking

@@ -39,7 +39,9 @@ async fn mock(
             }
         }
     });
-    let transport = Transport::connect(&url, 5).await.unwrap();
+    let transport = Transport::connect(&url, Duration::from_secs(5))
+        .await
+        .unwrap();
     (Connection::new(transport), commands, inject)
 }
 
@@ -160,7 +162,7 @@ async fn chrome() -> crate::Browser {
         config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
         config.patch_binary = false;
         config.strip_x_client_data = false;
-        config.cdp_timeout = 5;
+        config.cdp_timeout = Duration::from_secs(5);
     })
     .await
     .unwrap()

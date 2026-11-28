@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::{Page, ResponseBody};
-use crate::error::{Error, ErrorCode, Result};
+use crate::error::{Error, Result};
 use crate::fetch::{BrowserFetchOutcome, BrowserFetchRequest, BrowserFetchResponse};
 use crate::session::{BrowserState, SessionCookie};
 
@@ -67,8 +67,7 @@ impl Page {
         requests: Vec<BrowserFetchRequest>,
     ) -> Result<Vec<BrowserFetchOutcome>> {
         if requests.len() > 100 {
-            return Err(Error::coded(
-                ErrorCode::InvalidArgument,
+            return Err(Error::invalid_argument(
                 "fetch_many accepts at most 100 requests",
             ));
         }
@@ -217,7 +216,7 @@ impl Page {
             .await?;
         match landed {
             StorageRestore { written: true, .. } => self.goto(&state.url).await,
-            StorageRestore { saved, actual, .. } if has_storage => Err(Error::Navigation(format!(
+            StorageRestore { saved, actual, .. } if has_storage => Err(Error::navigation(format!(
                 "restore_state restored cookies, but the saved URL (origin {saved}) loaded on origin {actual}; storage was not written"
             ))),
             _ => Ok(()),
@@ -291,7 +290,7 @@ impl Page {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&body)
-                .map_err(|e| Error::Decode(e.to_string()))?;
+                .map_err(|e| Error::decode(e.to_string()))?;
             Ok(ResponseBody::Binary(bytes))
         } else {
             Ok(ResponseBody::Text(body))

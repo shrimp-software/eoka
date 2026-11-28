@@ -140,12 +140,7 @@ impl IdleState {
 
     async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
         let start = Instant::now();
-        let deadline = start.checked_add(timeout).ok_or_else(|| {
-            Error::coded(
-                crate::ErrorCode::InvalidArgument,
-                "Network idle timeout is too large",
-            )
-        })?;
+        let deadline = crate::deadline_after(start, timeout);
         let mut changes = self.changed.subscribe();
         loop {
             let wake_at = {
@@ -162,8 +157,8 @@ impl IdleState {
                 // A busy executor may resume after both the quiet timer and deadline.
                 // Do not turn that expired wait into a successful idle observation.
                 if !timeout.is_zero() && Instant::now() > deadline {
-                    return Err(Error::Timeout(
-                        "Network did not become idle before the deadline".into(),
+                    return Err(Error::timeout(
+                        "Network did not become idle before the deadline",
                     ));
                 }
                 let quiet_since = state.last_activity.max(start);
@@ -180,8 +175,8 @@ impl IdleState {
                 }
             };
             if Instant::now() >= deadline {
-                return Err(Error::Timeout(
-                    "Network did not become idle before the deadline".into(),
+                return Err(Error::timeout(
+                    "Network did not become idle before the deadline",
                 ));
             }
             let timer = std::pin::pin!(tokio::time::sleep_until(wake_at));
@@ -309,13 +304,8 @@ impl NetworkMonitor {
         Ok(monitor)
     }
 
-    pub(crate) async fn wait(&self, idle_ms: u64, timeout_ms: u64) -> Result<()> {
-        self.state
-            .wait(
-                Duration::from_millis(idle_ms),
-                Duration::from_millis(timeout_ms),
-            )
-            .await
+    pub(crate) async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
+        self.state.wait(idle, timeout).await
     }
 
     pub(crate) fn closed(&self) {
@@ -485,7 +475,10 @@ mod tests {
             state
                 .wait(Duration::from_secs(1), Duration::from_millis(100))
                 .await,
-            Err(Error::Timeout(_))
+            Err(Error::Coded {
+                code: crate::ErrorCode::Timeout,
+                ..
+            })
         ));
         assert_eq!(start.elapsed(), Duration::from_millis(100));
     }
@@ -502,6 +495,12 @@ mod tests {
             ))
             .is_pending());
         tokio::time::advance(Duration::from_millis(200)).await;
-        assert!(matches!(wait.await, Err(Error::Timeout(_))));
+        assert!(matches!(
+            wait.await,
+            Err(Error::Coded {
+                code: crate::ErrorCode::Timeout,
+                ..
+            })
+        ));
     }
 }

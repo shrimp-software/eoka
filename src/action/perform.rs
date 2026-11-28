@@ -191,8 +191,8 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
         )
         .await?;
     if result["result"]["value"] != true {
-        return Err(Error::InputState(
-            "No editable element has focus; focus one, or use type_into".into(),
+        return Err(Error::input_state(
+            "No editable element has focus; focus one, or use type_into",
         ));
     }
     Ok(())
@@ -256,10 +256,7 @@ pub(super) async fn perform(
         }
         Action::Drag { dx, dy, .. } => {
             if !dx.is_finite() || !dy.is_finite() {
-                return Err(Error::coded(
-                    ErrorCode::InvalidArgument,
-                    "drag offset must be finite",
-                ));
+                return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let (x, y) = point(page, required()?, true).await?;
             input.drag(dispatch, x, y, *dx, *dy).await?;
@@ -385,23 +382,16 @@ pub(super) async fn perform(
                         let path = std::fs::canonicalize(path)?;
                         let metadata = path.metadata()?;
                         if !metadata.is_file() {
-                            return Err(Error::coded(
-                                ErrorCode::InvalidArgument,
-                                "upload requires regular files",
-                            ));
+                            return Err(Error::invalid_argument("upload requires regular files"));
                         }
-                        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-                            Error::coded(ErrorCode::InvalidArgument, "upload path is not UTF-8")
-                        })?;
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?;
                         evidence.push(json!({"name":name,"size":metadata.len()}));
                         paths_out.push(
                             path.to_str()
-                                .ok_or_else(|| {
-                                    Error::coded(
-                                        ErrorCode::InvalidArgument,
-                                        "upload path is not UTF-8",
-                                    )
-                                })?
+                                .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?
                                 .into(),
                         );
                     }
@@ -541,11 +531,8 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
         .as_str()
         .is_some_and(|e| e != "net::ERR_HTTP_RESPONSE_CODE_FAILURE")
     {
-        return Err(Error::Navigation(
-            result["errorText"]
-                .as_str()
-                .unwrap_or("Navigation failed")
-                .into(),
+        return Err(Error::navigation(
+            result["errorText"].as_str().unwrap_or("Navigation failed"),
         ));
     }
     Ok(Verification::Navigation {

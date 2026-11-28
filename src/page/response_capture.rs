@@ -234,8 +234,8 @@ impl Page {
         options: FrameResponseCaptureOptions,
     ) -> Result<FrameResponseCapture> {
         if options.url_patterns.is_empty() || options.max_responses == 0 {
-            return Err(Error::Decode(
-                "response capture requires URL patterns and a positive record limit".into(),
+            return Err(Error::invalid_argument(
+                "response capture requires URL patterns and a positive record limit",
             ));
         }
         let target = self.frame_target_id(frame_id).await?;

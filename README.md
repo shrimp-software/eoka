@@ -46,6 +46,7 @@ async fn main() -> Result<()> {
 
 ```rust
 use eoka::{ActionOptions, Browser, Expectation, LocatorSpec, Result};
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -55,7 +56,7 @@ async fn main() -> Result<()> {
     page.locator_text("Sign In").human_click(ActionOptions::expecting(
         Expectation::Visible { target: LocatorSpec::css("#email") },
     )).await?;
-    page.wait_for_visible("#email", 10_000).await?;
+    page.wait_for_visible("#email", Duration::from_secs(10)).await?;
     page.human_fill("#email", "user@example.com").await?;
     page.human_fill("#password", "secret123").await?;
     page.locator_text("Log In").human_click(ActionOptions::expecting(
@@ -158,7 +159,7 @@ captures viewport JPEG. Typed options also support WebP. JPEG/WebP quality must
 be 0–100; PNG rejects quality. Crop coordinates are document-relative CSS pixels,
 including portions outside the visible viewport, with finite nonnegative positions
 and finite positive dimensions. Crop and full-page are mutually exclusive.
-Invalid options return `Error::InvalidScreenshotOptions` before contacting Chrome,
+Invalid options return an `ErrorCode::InvalidArgument` error before contacting Chrome,
 including out-of-range quality supplied to `screenshot_jpeg`.
 
 Viewport DPR is the only render scale: a 320×180 crop at DPR 2 yields 640×360
@@ -264,7 +265,7 @@ page.click("#button")
         value: "Done".into(),
         contains: false,
     })
-    .timeout_ms(5_000)
+    .timeout(Duration::from_secs(5))
     .await?;
 
 // Skip instead of waiting. Ok(false) means no click was sent, though an off-screen
@@ -312,14 +313,15 @@ date/time input fails with `unsupported_input`: use `fill` for those.
 ### Waiting
 
 ```rust
-page.wait_for("#results", 10_000).await?;           // in DOM
-page.wait_for_visible("#email", 10_000).await?;     // visible CSS + nonzero box
-page.wait_for_hidden(".loading", 5_000).await?;
-page.wait_for_any(&["#ok", ".error"], 10_000).await?;
-page.wait_for_text("Success", 10_000).await?;
-page.wait_for_url_contains("dashboard", 10_000).await?;
-page.wait_for_url_change(10_000).await?;
-page.wait_for_network_idle(500, 30_000).await?;     // XHR/fetch idle
+let t = Duration::from_secs(10);
+page.wait_for("#results", t).await?;                // in DOM
+page.wait_for_visible("#email", t).await?;          // visible CSS + nonzero box
+page.wait_for_hidden(".loading", Duration::from_secs(5)).await?;
+page.wait_for_any(&["#ok", ".error"], t).await?;
+page.wait_for_text("Success", t).await?;
+page.wait_for_url_contains("dashboard", t).await?;
+page.wait_for_url_change(t).await?;
+page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
 ```
 
 Network idle uses a private CDP session installed before a new page navigates.
@@ -469,7 +471,7 @@ Fetch headers do not prove which cookies were sent on the wire.
 `RequestPause::continue_request()` preserves the header-stripping policy. For
 cancellable work, use `continue_request_with_dispatch()` or
 `Transport::send_to_session_with_dispatch()` with a fresh
-`eoka::cdp::transport::CommandDispatch` token. `may_have_been_sent()` is
+`eoka::cdp::CommandDispatch` token. `may_have_been_sent()` is
 irreversible uncertainty, **not** acknowledgment: never replay a possibly sent
 resolution after an error/timeout. A false observation permits handoff only
 after the originating future has terminated or been dropped. Tokens cannot be
@@ -625,8 +627,9 @@ or use `new_blank_page()` + `ignore_cert_errors(true)` + `goto()`.
 
 ### Retry
 
-Use a locator with one deadline for actions. `with_retry` never retries an
-`Error::Action`, including an uncertain timeout. It remains available for
+Use a locator with one deadline for actions. `with_retry` retries only
+`Error::is_retryable` errors: an `Error::Action` qualifies only when no input
+was sent, so an uncertain timeout is never replayed. It remains available for
 caller-chosen read-only operations.
 
 ```rust

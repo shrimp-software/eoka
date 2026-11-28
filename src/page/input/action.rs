@@ -1,6 +1,6 @@
 use super::{
     dispatch_coordinated_key_event, dispatch_coordinated_mouse_event, held_key_from_combo,
-    input_state_error, key_event, sleep_ms, HeldInputState, MouseButton, MouseEventType, Session,
+    key_event, sleep_ms, HeldInputState, MouseButton, MouseEventType, Session,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
@@ -13,19 +13,19 @@ pub(crate) struct ActionInput {
 }
 
 impl ActionInput {
-    pub fn has_held_input(&self) -> bool {
+    pub(crate) fn has_held_input(&self) -> bool {
         !self.state.keys.is_empty() || !self.state.mouse_buttons.is_empty()
     }
 
-    pub fn discard_unsent_reservations(&mut self) {
+    pub(crate) fn discard_unsent_reservations(&mut self) {
         self.state.keys.clear();
         self.state.mouse_buttons.clear();
     }
 
-    pub async fn acquire(session: &Session) -> Result<Self> {
+    pub(crate) async fn acquire(session: &Session) -> Result<Self> {
         let state = session.held_input().lock_owned().await;
         if !state.mouse_buttons.is_empty() || !state.keys.is_empty() {
-            return Err(input_state_error(
+            return Err(crate::Error::input_state(
                 "Release held input before a high-level action",
             ));
         }
@@ -35,7 +35,7 @@ impl ActionInput {
         })
     }
 
-    pub async fn move_to(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
+    pub(crate) async fn move_to(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
         dispatch
             .send(
                 &self.session,
@@ -49,11 +49,11 @@ impl ActionInput {
     }
 
     /// Record a pointer position dispatched outside this helper.
-    pub fn record_pointer(&mut self, x: f64, y: f64) {
+    pub(crate) fn record_pointer(&mut self, x: f64, y: f64) {
         self.state.pointer = Some((x, y));
     }
 
-    pub async fn human_move(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
+    pub(crate) async fn human_move(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
         // Start where the pointer really is; only an untouched page has no
         // position, and then the path comes in from a nearby point.
         let start = self.state.pointer.unwrap_or_else(|| {
@@ -69,7 +69,7 @@ impl ActionInput {
         Ok(())
     }
 
-    pub async fn click(
+    pub(crate) async fn click(
         &mut self,
         dispatch: &Dispatch,
         x: f64,
@@ -80,7 +80,7 @@ impl ActionInput {
         let buttons = self
             .state
             .reserve_mouse_down(MouseButton::Left, (x, y))
-            .map_err(input_state_error)?;
+            .map_err(crate::Error::input_state)?;
         dispatch.send(&self.session, "Input.dispatchMouseEvent", json!({"type":"mousePressed","x":x,"y":y,"button":"left","buttons":buttons,"clickCount":count,"force":0.5}), false).await?;
         self.state.pointer = Some((x, y));
         if human {
@@ -91,12 +91,12 @@ impl ActionInput {
         Ok(())
     }
 
-    pub async fn key(&mut self, dispatch: &Dispatch, key: &str) -> Result<()> {
+    pub(crate) async fn key(&mut self, dispatch: &Dispatch, key: &str) -> Result<()> {
         let (id, held) = held_key_from_combo(key);
         let modifiers = self
             .state
             .reserve_key_down(id.clone(), held.clone())
-            .map_err(input_state_error)?
+            .map_err(crate::Error::input_state)?
             | held.combo_modifiers;
         dispatch
             .send(
@@ -122,7 +122,7 @@ impl ActionInput {
         Ok(())
     }
 
-    pub async fn text<F: std::future::Future<Output = Result<()>>>(
+    pub(crate) async fn text<F: std::future::Future<Output = Result<()>>>(
         &mut self,
         dispatch: &Dispatch,
         text: &str,
@@ -192,7 +192,7 @@ impl ActionInput {
         Ok(())
     }
 
-    pub async fn drag(
+    pub(crate) async fn drag(
         &mut self,
         dispatch: &Dispatch,
         x: f64,
@@ -203,7 +203,7 @@ impl ActionInput {
         self.move_to(dispatch, x, y).await?;
         self.state
             .reserve_mouse_down(MouseButton::Left, (x, y))
-            .map_err(input_state_error)?;
+            .map_err(crate::Error::input_state)?;
         dispatch.send(&self.session,"Input.dispatchMouseEvent",json!({"type":"mousePressed","x":x,"y":y,"button":"left","buttons":1,"clickCount":1,"force":0.5}),false).await?;
         for step in 1..=24 {
             let t = f64::from(step) / 24.0;
@@ -228,9 +228,12 @@ impl ActionInput {
         Ok(())
     }
 
-    pub async fn cleanup(&mut self) -> Result<()> {
+    pub(crate) async fn cleanup(&mut self) -> Result<()> {
         while let Some(id) = self.state.keys.keys().next().cloned() {
-            let (key, modifiers) = self.state.key_up_event(&id).map_err(input_state_error)?;
+            let (key, modifiers) = self
+                .state
+                .key_up_event(&id)
+                .map_err(crate::Error::input_state)?;
             dispatch_coordinated_key_event(
                 &self.session,
                 &key,
@@ -244,7 +247,7 @@ impl ActionInput {
             let buttons = self
                 .state
                 .mouse_up_mask(button)
-                .map_err(input_state_error)?;
+                .map_err(crate::Error::input_state)?;
             dispatch_coordinated_mouse_event(
                 &self.session,
                 MouseEventType::MouseReleased,

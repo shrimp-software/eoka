@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMGetDocument {
+pub(crate) struct DOMGetDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -12,62 +12,62 @@ pub struct DOMGetDocument {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct DOMGetDocumentResult {
+pub(crate) struct DOMGetDocumentResult {
     #[serde(default)]
     pub root: DOMNode,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMNode {
+pub(crate) struct DOMNode {
     #[serde(default)]
     pub node_id: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMQuerySelector {
+pub(crate) struct DOMQuerySelector {
     pub node_id: i32,
     pub selector: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMQuerySelectorResult {
+pub(crate) struct DOMQuerySelectorResult {
     #[serde(default)]
     pub node_id: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMQuerySelectorAll {
+pub(crate) struct DOMQuerySelectorAll {
     pub node_id: i32,
     pub selector: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMQuerySelectorAllResult {
+pub(crate) struct DOMQuerySelectorAllResult {
     #[serde(default)]
     pub node_ids: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct DOMGetBoxModelResult {
+pub(crate) struct DOMGetBoxModelResult {
     #[serde(default)]
     pub model: BoxModel,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BoxModel {
+pub(crate) struct BoxModel {
     #[serde(default)]
     pub content: Vec<f64>,
 }
 
 impl BoxModel {
     /// Center of the content quad, or `None` if the box model is degenerate.
-    pub fn try_center(&self) -> Option<(f64, f64)> {
+    pub(crate) fn try_center(&self) -> Option<(f64, f64)> {
         if self.content.len() >= 8 {
             let x = (self.content[0] + self.content[2] + self.content[4] + self.content[6]) / 4.0;
             let y = (self.content[1] + self.content[3] + self.content[5] + self.content[7]) / 4.0;
@@ -80,13 +80,13 @@ impl BoxModel {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMRequestNode {
+pub(crate) struct DOMRequestNode {
     pub object_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DOMRequestNodeResult {
+pub(crate) struct DOMRequestNodeResult {
     #[serde(default)]
     pub node_id: i32,
 }
