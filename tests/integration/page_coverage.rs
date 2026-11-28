@@ -179,7 +179,10 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
         assert!(
             matches!(
                 page.wait_for_visible(selector, 100).await,
-                Err(Error::Timeout(_))
+                Err(Error::Coded {
+                    code: eoka::ErrorCode::Timeout,
+                    ..
+                })
             ),
             "{selector}"
         );
@@ -388,13 +391,13 @@ async fn with_retry_stops_on_permanent_errors() {
     let error = page
         .with_retry(3, 1, || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err::<(), _>(Error::Timeout("slow".into()))
+            Err::<(), _>(Error::timeout("slow"))
         })
         .await
         .unwrap_err();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(
-        matches!(error, Error::RetryExhausted { attempts: 3, ref source, .. } if matches!(**source, Error::Timeout(_)))
+        matches!(error, Error::RetryExhausted { attempts: 3, ref source, .. } if matches!(**source, Error::Coded { code: eoka::ErrorCode::Timeout, .. }))
     );
     browser.close().await.unwrap();
 }

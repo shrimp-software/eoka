@@ -286,8 +286,8 @@ fn read_more(
 ) -> Result<usize> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Err(Error::Timeout(
-            "HTTP discovery response exceeded its deadline".into(),
+        return Err(Error::timeout(
+            "HTTP discovery response exceeded its deadline",
         ));
     }
     stream
@@ -298,7 +298,7 @@ fn read_more(
             error.kind(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
         ) {
-            Error::Timeout("HTTP discovery response exceeded its deadline".into())
+            Error::timeout("HTTP discovery response exceeded its deadline")
         } else {
             Error::transport_io("HTTP read", error)
         }
@@ -483,7 +483,13 @@ mod http_get_regression_tests {
         server.join().unwrap();
         client.join().unwrap();
         assert!(
-            matches!(result, Ok(Err(Error::Timeout(_)))),
+            matches!(
+                result,
+                Ok(Err(Error::Coded {
+                    code: crate::ErrorCode::Timeout,
+                    ..
+                }))
+            ),
             "continuous progress must not reset the HTTP discovery deadline: {result:?}"
         );
     }

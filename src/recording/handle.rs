@@ -262,16 +262,29 @@ pub(super) fn decode_chunk(response: IoReadResult) -> Result<RecordingChunk, Rec
     let data = if response.base64_encoded {
         // Reject an oversized protocol chunk before decoded allocation.
         if response.data.len() > CHUNK_BYTES.div_ceil(3) * 4 {
-            return Err(Error::Decode("IO.read exceeded the requested 64 KiB bound".into()).into());
+            return Err(Error::coded(
+                crate::ErrorCode::DecodeFailed,
+                "IO.read exceeded the requested 64 KiB bound",
+            )
+            .into());
         }
         base64::engine::general_purpose::STANDARD
             .decode(response.data)
-            .map_err(|error| Error::Decode(format!("Recording IO.read base64: {error}")))?
+            .map_err(|error| {
+                Error::coded(
+                    crate::ErrorCode::DecodeFailed,
+                    format!("Recording IO.read base64: {error}"),
+                )
+            })?
     } else {
         response.data.into_bytes()
     };
     if data.len() > CHUNK_BYTES {
-        return Err(Error::Decode("IO.read exceeded the requested 64 KiB bound".into()).into());
+        return Err(Error::coded(
+            crate::ErrorCode::DecodeFailed,
+            "IO.read exceeded the requested 64 KiB bound",
+        )
+        .into());
     }
     Ok(RecordingChunk {
         data,

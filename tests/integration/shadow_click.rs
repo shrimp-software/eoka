@@ -104,7 +104,16 @@ async fn missing_shadow_selector_times_out() {
         .click_shadow_with_timeout(None, "#missing", Duration::from_millis(300))
         .await
         .unwrap_err();
-    assert!(matches!(error, Error::Timeout(_)), "got {error:?}");
+    assert!(
+        matches!(
+            error,
+            Error::Coded {
+                code: eoka::ErrorCode::Timeout,
+                ..
+            }
+        ),
+        "got {error:?}"
+    );
     browser.close().await.unwrap();
 }
 

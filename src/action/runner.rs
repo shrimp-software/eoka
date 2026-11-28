@@ -117,8 +117,9 @@ impl Page {
             }
             cleanup.gate = Some(state.gate.clone().lock_owned().await);
             if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::InputState(
-                    "Previous action input cleanup failed; release_all_inputs is required".into(),
+                return Err(Error::coded(
+                    crate::ErrorCode::InputState,
+                    "Previous action input cleanup failed; release_all_inputs is required",
                 ));
             }
             if let Some(expect) = &options.expect {
@@ -366,7 +367,7 @@ impl Page {
         )
         .await
         .unwrap_or_else(|_| {
-            Err(Error::Timeout(format!(
+            Err(Error::timeout(format!(
                 "Action deadline exceeded during {}",
                 dispatch.context()
             )))
@@ -513,7 +514,7 @@ impl Page {
             Ok(())
         })
         .await
-        .map_err(|_| Error::Timeout("Page expectation was not satisfied".into()))?
+        .map_err(|_| Error::timeout("Page expectation was not satisfied"))?
     }
 }
 
@@ -531,13 +532,22 @@ fn value_mismatch(action: &Action, expected: &Value, actual: &Value) -> Error {
 
 /// The stable code an action failure reports for its underlying cause.
 fn action_code(source: &Error) -> ErrorCode {
-    source.code().unwrap_or(match source {
-        Error::Timeout(_) => ErrorCode::ActionTimeout,
-        Error::InputState(_) => ErrorCode::InputState,
+    match source {
         Error::ElementNotFound(_) | Error::ElementNotVisible { .. } => ErrorCode::TargetUnavailable,
-        Error::Navigation(_) => ErrorCode::NavigationFailed,
-        _ => ErrorCode::ActionFailed,
-    })
+        _ => match source.code() {
+            Some(ErrorCode::Timeout) => ErrorCode::ActionTimeout,
+            // Not action-specific: keep reporting them as a generic failure.
+            Some(
+                ErrorCode::LaunchFailed
+                | ErrorCode::DecodeFailed
+                | ErrorCode::ChromeNotFound
+                | ErrorCode::InvalidUrl
+                | ErrorCode::ResultTooLarge,
+            )
+            | None => ErrorCode::ActionFailed,
+            Some(code) => code,
+        },
+    }
 }
 
 fn validate_expectation(expectation: &Expectation, depth: usize) -> Result<()> {
@@ -591,6 +601,41 @@ fn committed_after_lag(
         (None, Some(current)) if previous != Some(current) => Some(true),
         // A same-document entry keeps the loader: its commit is not visible.
         (None, _) => None,
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::action_code;
+    use crate::{Error, ErrorCode};
+
+    #[test]
+    fn action_codes_keep_their_pre_coded_mapping() {
+        let cases = [
+            (Error::timeout("x"), ErrorCode::ActionTimeout),
+            (
+                Error::coded(ErrorCode::InputState, "x"),
+                ErrorCode::InputState,
+            ),
+            (
+                Error::coded(ErrorCode::NavigationFailed, "x"),
+                ErrorCode::NavigationFailed,
+            ),
+            (
+                Error::ElementNotFound("x".into()),
+                ErrorCode::TargetUnavailable,
+            ),
+            (Error::launch("x"), ErrorCode::ActionFailed),
+            (
+                Error::coded(ErrorCode::DecodeFailed, "x"),
+                ErrorCode::ActionFailed,
+            ),
+            (Error::InvalidUrl("x".into()), ErrorCode::ActionFailed),
+            (Error::cdp_msg("x"), ErrorCode::ActionFailed),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(action_code(&error), expected, "{error}");
+        }
     }
 }
 

@@ -38,7 +38,10 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     received.recv().await.unwrap();
     assert!(matches!(
         page.wait_for_network_idle(10, 80).await,
-        Err(eoka::Error::Timeout(_))
+        Err(eoka::Error::Coded {
+            code: eoka::ErrorCode::Timeout,
+            ..
+        })
     ));
     page.enable_request_capture().await.unwrap();
     page.disable_request_capture().await.unwrap();

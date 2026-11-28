@@ -353,21 +353,23 @@ moved, covered and stale targets when no input was sent.
 ## Error Types
 
 ```rust
-Error::Coded { code: ErrorCode, message } // eoka's own usage/policy/state errors
+Error::Coded { code: ErrorCode, message } // eoka's own failures: usage/policy/state, timeout,
+                                          // launch_failed, navigation_failed, input_state, decode_failed
 Error::Action { code: ErrorCode, receipt, source }
 Error::ElementNotFound(selector)      // Not in DOM
 Error::ElementNotVisible { selector } // In DOM but not rendered
-Error::Timeout(message)
-Error::InvalidUrl(message)            // Unusable URL; message omits it
-Error::InvalidScreenshotOptions(message) // Invalid format/quality/crop combination
+Error::InvalidUrl(message)            // Unusable URL; message omits it (code invalid_url)
 Error::ValueMismatch { selector, expected_chars, actual_chars } // never the values
 Error::RetryExhausted { attempts, last_error, source }
 Error::Cdp { method, code, message }  // Chrome protocol errors, plus remaining internal invariant failures
 ```
 
-Raise new eoka-side failures with `Error::coded(ErrorCode::X, msg)`, never with a
+Raise new eoka-side failures with `Error::coded(ErrorCode::X, msg)` (or
+`Error::timeout`/`Error::launch`), never with a
 code prefix inside `Error::cdp_msg`. `ErrorCode` compares equal to its
-snake_case string. `Error::is_retryable` drives `with_retry`.
+snake_case string. `Error::code()` also covers `ValueMismatch`, `InvalidUrl`,
+`EvaluationTooLarge` (`result_too_large`) and `ChromeNotFound`; element
+not-found/not-visible stay uncoded outside actions. `Error::is_retryable` drives `with_retry`.
 
 ## Evasion Scripts
 

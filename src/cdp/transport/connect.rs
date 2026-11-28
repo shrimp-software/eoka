@@ -24,7 +24,7 @@ impl Transport {
             connect_async_with_config(ws_url, Some(config), false),
         )
         .await
-        .map_err(|_| Error::Timeout("WebSocket connection exceeded its deadline".into()))?
+        .map_err(|_| Error::timeout("WebSocket connection exceeded its deadline"))?
         .map_err(|e| Error::transport(format!("WebSocket connect failed: {}", e)))?;
         tracing::debug!("WebSocket connected to {}", ws_url);
         Ok(stream)

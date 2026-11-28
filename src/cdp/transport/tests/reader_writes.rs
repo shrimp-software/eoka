@@ -70,7 +70,13 @@ async fn silent_websocket_upgrade_obeys_connection_deadline() {
     let result = tokio::time::timeout(Duration::from_secs(2), &mut connection).await;
     connection.abort();
     assert!(
-        matches!(result, Ok(Ok(Err(Error::Timeout(_))))),
+        matches!(
+            result,
+            Ok(Ok(Err(Error::Coded {
+                code: crate::ErrorCode::Timeout,
+                ..
+            })))
+        ),
         "connection waited beyond its deadline for the WebSocket upgrade"
     );
 }

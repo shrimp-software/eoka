@@ -439,7 +439,7 @@ impl Transport {
         let written = tokio::time::timeout(self.cmd_timeout, self.write_command(data, claim))
             .await
             .unwrap_or_else(|_| {
-                Err(Error::Timeout(format!(
+                Err(Error::timeout(format!(
                     "CDP command {method} (id={id}) write exceeded its deadline"
                 )))
             });

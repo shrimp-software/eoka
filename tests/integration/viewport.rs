@@ -761,19 +761,28 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
     for options in &invalid {
         assert!(matches!(
             page.screenshot_with_options(options).await,
-            Err(Error::InvalidScreenshotOptions(_))
+            Err(Error::Coded {
+                code: eoka::ErrorCode::InvalidArgument,
+                ..
+            })
         ));
         assert_eq!(metrics(&page).await, before);
     }
     assert!(matches!(
         page.screenshot_jpeg(101).await,
-        Err(Error::InvalidScreenshotOptions(_))
+        Err(Error::Coded {
+            code: eoka::ErrorCode::InvalidArgument,
+            ..
+        })
     ));
     browser.close().await.unwrap();
     for options in &invalid {
         assert!(matches!(
             page.screenshot_with_options(options).await,
-            Err(Error::InvalidScreenshotOptions(_))
+            Err(Error::Coded {
+                code: eoka::ErrorCode::InvalidArgument,
+                ..
+            })
         ));
     }
 }

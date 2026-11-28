@@ -162,8 +162,8 @@ impl IdleState {
                 // A busy executor may resume after both the quiet timer and deadline.
                 // Do not turn that expired wait into a successful idle observation.
                 if !timeout.is_zero() && Instant::now() > deadline {
-                    return Err(Error::Timeout(
-                        "Network did not become idle before the deadline".into(),
+                    return Err(Error::timeout(
+                        "Network did not become idle before the deadline",
                     ));
                 }
                 let quiet_since = state.last_activity.max(start);
@@ -180,8 +180,8 @@ impl IdleState {
                 }
             };
             if Instant::now() >= deadline {
-                return Err(Error::Timeout(
-                    "Network did not become idle before the deadline".into(),
+                return Err(Error::timeout(
+                    "Network did not become idle before the deadline",
                 ));
             }
             let timer = std::pin::pin!(tokio::time::sleep_until(wake_at));
@@ -485,7 +485,10 @@ mod tests {
             state
                 .wait(Duration::from_secs(1), Duration::from_millis(100))
                 .await,
-            Err(Error::Timeout(_))
+            Err(Error::Coded {
+                code: crate::ErrorCode::Timeout,
+                ..
+            })
         ));
         assert_eq!(start.elapsed(), Duration::from_millis(100));
     }
@@ -502,6 +505,12 @@ mod tests {
             ))
             .is_pending());
         tokio::time::advance(Duration::from_millis(200)).await;
-        assert!(matches!(wait.await, Err(Error::Timeout(_))));
+        assert!(matches!(
+            wait.await,
+            Err(Error::Coded {
+                code: crate::ErrorCode::Timeout,
+                ..
+            })
+        ));
     }
 }

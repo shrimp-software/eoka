@@ -26,8 +26,9 @@ pub enum Error {
         /// Underlying cause of the failure.
         source: Box<Error>,
     },
-    /// A failure eoka raised itself (usage, policy or state), with a stable
-    /// code. Chrome's own protocol errors stay [`Error::Cdp`].
+    /// A failure eoka raised itself (usage, policy, state, timeouts, launch,
+    /// navigation and decode failures), with a stable code. Branch on
+    /// [`Error::code`]. Chrome's own protocol errors stay [`Error::Cdp`].
     #[error("{code}: {message}")]
     Coded {
         /// Stable machine-readable code.
@@ -35,10 +36,6 @@ pub enum Error {
         /// Human-readable detail. Never contains caller-supplied secrets.
         message: String,
     },
-
-    /// Failed to launch Chrome
-    #[error("Failed to launch Chrome: {0}")]
-    Launch(String),
 
     /// Transport error
     #[error(fmt = transport_fmt)]
@@ -62,10 +59,6 @@ pub enum Error {
         message: String,
     },
 
-    /// Navigation error
-    #[error("Navigation error: {0}")]
-    Navigation(String),
-
     /// Element not found in DOM
     #[error("Element not found: {0}")]
     ElementNotFound(String),
@@ -80,18 +73,6 @@ pub enum Error {
     /// A URL could not be used. The message omits the URL, which may hold secrets.
     #[error("Invalid URL: {0}")]
     InvalidUrl(String),
-
-    /// Timeout
-    #[error("Timeout: {0}")]
-    Timeout(String),
-
-    /// Input action could not be completed because its held-input state was invalid.
-    #[error("Input state error: {0}")]
-    InputState(String),
-
-    /// Screenshot encoding or extent options were invalid.
-    #[error("Invalid screenshot options: {0}")]
-    InvalidScreenshotOptions(String),
 
     /// A form control settled on a different value than requested, for
     /// example because of a mask, `maxlength` or trimming. Values are not
@@ -116,10 +97,6 @@ pub enum Error {
         /// Maximum encoded result size accepted by the caller.
         maximum_bytes: usize,
     },
-
-    /// Decode error (e.g., base64)
-    #[error("Decode error: {0}")]
-    Decode(String),
 
     /// IO error
     #[error("IO error: {0}")]
@@ -171,7 +148,6 @@ impl Clone for Error {
                 code: *code,
                 message: message.clone(),
             },
-            Self::Launch(s) => Self::Launch(s.clone()),
             Self::Transport { context, source } => Self::Transport {
                 context: context.clone(),
                 source: source
@@ -187,15 +163,11 @@ impl Clone for Error {
                 code: *code,
                 message: message.clone(),
             },
-            Self::Navigation(s) => Self::Navigation(s.clone()),
             Self::ElementNotFound(s) => Self::ElementNotFound(s.clone()),
             Self::ElementNotVisible { selector } => Self::ElementNotVisible {
                 selector: selector.clone(),
             },
             Self::InvalidUrl(s) => Self::InvalidUrl(s.clone()),
-            Self::Timeout(s) => Self::Timeout(s.clone()),
-            Self::InputState(s) => Self::InputState(s.clone()),
-            Self::InvalidScreenshotOptions(s) => Self::InvalidScreenshotOptions(s.clone()),
             Self::ValueMismatch {
                 selector,
                 expected_chars,
@@ -209,7 +181,6 @@ impl Clone for Error {
             Self::EvaluationTooLarge { maximum_bytes } => Self::EvaluationTooLarge {
                 maximum_bytes: *maximum_bytes,
             },
-            Self::Decode(s) => Self::Decode(s.clone()),
             Self::Io(e) => Self::Io(std::io::Error::new(e.kind(), e.to_string())),
             Self::ChromeNotFound => Self::ChromeNotFound,
             Self::Patching { operation, message } => Self::Patching {
@@ -305,11 +276,27 @@ impl Error {
         }
     }
 
-    /// The stable code of a [`Error::Coded`] or [`Error::Action`] error.
+    /// Create an [`ErrorCode::Timeout`] error.
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self::coded(ErrorCode::Timeout, message)
+    }
+
+    /// Create an [`ErrorCode::LaunchFailed`] error.
+    pub fn launch(message: impl Into<String>) -> Self {
+        Self::coded(ErrorCode::LaunchFailed, message)
+    }
+
+    /// The stable code of this error, when it has one: every
+    /// [`Error::Coded`] and [`Error::Action`], plus
+    /// [`Error::ValueMismatch`], [`Error::InvalidUrl`],
+    /// [`Error::EvaluationTooLarge`] and [`Error::ChromeNotFound`].
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
             Self::Coded { code, .. } | Self::Action { code, .. } => Some(*code),
             Self::ValueMismatch { .. } => Some(ErrorCode::ValueMismatch),
+            Self::InvalidUrl(_) => Some(ErrorCode::InvalidUrl),
+            Self::EvaluationTooLarge { .. } => Some(ErrorCode::ResultTooLarge),
+            Self::ChromeNotFound => Some(ErrorCode::ChromeNotFound),
             _ => None,
         }
     }
@@ -317,7 +304,8 @@ impl Error {
     /// Whether retrying the same call unchanged can succeed.
     ///
     /// Usage errors (invalid URLs, arguments or options, serialization,
-    /// oversized results, a missing Chrome) are permanent. An action error is
+    /// oversized results, a missing Chrome, invalid held-input state) are
+    /// permanent; a [`Error::Coded`] error follows [`ErrorCode::is_transient`]. An action error is
     /// transient only when no input was sent and its code is transient, so a
     /// retry never repeats input that may have landed.
     pub fn is_retryable(&self) -> bool {
@@ -327,7 +315,6 @@ impl Error {
             }
             Self::Coded { code, .. } => code.is_transient(),
             Self::InvalidUrl(_)
-            | Self::InvalidScreenshotOptions(_)
             | Self::Serialization(_)
             | Self::EvaluationTooLarge { .. }
             | Self::ChromeNotFound
@@ -406,7 +393,26 @@ mod tests {
         assert!(!Error::InvalidUrl("x".into()).is_retryable());
         assert!(!Error::coded(ErrorCode::AmbiguousTarget, "x").is_retryable());
         assert!(!Error::ChromeNotFound.is_retryable());
-        assert!(Error::Timeout("x".into()).is_retryable());
+        assert!(Error::timeout("x").is_retryable());
+        assert!(Error::launch("x").is_retryable());
+        assert!(Error::coded(ErrorCode::DecodeFailed, "x").is_retryable());
+        assert!(Error::coded(ErrorCode::NavigationFailed, "x").is_retryable());
+        assert!(!Error::coded(ErrorCode::InputState, "x").is_retryable());
+        assert!(!Error::coded(ErrorCode::InvalidArgument, "x").is_retryable());
+        assert_eq!(Error::timeout("x").code(), Some(ErrorCode::Timeout));
+        assert_eq!(Error::timeout("x").to_string(), "timeout: x");
+        assert_eq!(
+            Error::ChromeNotFound.code(),
+            Some(ErrorCode::ChromeNotFound)
+        );
+        assert_eq!(
+            Error::InvalidUrl("x".into()).code(),
+            Some(ErrorCode::InvalidUrl)
+        );
+        assert_eq!(
+            Error::EvaluationTooLarge { maximum_bytes: 1 }.code(),
+            Some(ErrorCode::ResultTooLarge)
+        );
         assert!(Error::coded(ErrorCode::ActionabilityChanged, "x").is_retryable());
     }
 

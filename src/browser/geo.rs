@@ -109,7 +109,7 @@ pub(super) async fn lookup(page: &Page) -> Result<GeoInfo> {
         return Ok(geo);
     }
     let text = read_remote_text(page, GEO_TRACE_URL).await?;
-    parse_geo_trace(&text).ok_or_else(|| Error::Launch("geo response missing loc".into()))
+    parse_geo_trace(&text).ok_or_else(|| Error::launch("geo response missing loc"))
 }
 
 #[cfg(test)]

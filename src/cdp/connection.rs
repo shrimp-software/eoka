@@ -427,9 +427,7 @@ impl Session {
             monitor.wait(idle_ms, timeout_ms).await
         })
         .await
-        .map_err(|_| {
-            crate::Error::Timeout("Network did not become idle before the deadline".into())
-        })?
+        .map_err(|_| crate::Error::timeout("Network did not become idle before the deadline"))?
     }
 
     pub(crate) async fn attach_frame_target(&self, target_id: &str) -> Result<Session> {

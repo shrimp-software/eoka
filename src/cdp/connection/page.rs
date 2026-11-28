@@ -109,7 +109,7 @@ impl Session {
             Arc::clone(&self.target.viewport).lock_owned(),
         )
         .await
-        .map_err(|_| Error::Timeout("Viewport is awaiting native command completion".into()))
+        .map_err(|_| Error::timeout("Viewport is awaiting native command completion"))
     }
 
     /// Enable the Fetch domain, optionally handling auth challenges (proxy auth).
@@ -185,7 +185,7 @@ impl Session {
         });
         tokio::time::timeout(timeout, task)
             .await
-            .map_err(|_| Error::Timeout("Viewport command exceeded its deadline".into()))?
+            .map_err(|_| Error::timeout("Viewport command exceeded its deadline"))?
             .map_err(|error| Error::transport(format!("Viewport task failed: {error}")))?
     }
 
@@ -258,7 +258,7 @@ impl Session {
         });
         tokio::time::timeout(timeout, task)
             .await
-            .map_err(|_| Error::Timeout("Viewport reset exceeded its deadline".into()))?
+            .map_err(|_| Error::timeout("Viewport reset exceeded its deadline"))?
             .map_err(|error| Error::transport(format!("Viewport reset task failed: {error}")))?
     }
 
@@ -408,14 +408,12 @@ impl Session {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD
                 .decode(&result.data)
-                .map_err(|error| Error::Decode(error.to_string()))
+                .map_err(|error| Error::coded(crate::ErrorCode::DecodeFailed, error.to_string()))
         });
         tokio::time::timeout(timeout, task)
             .await
             .map_err(|_| {
-                Error::Timeout(
-                    "Screenshot exceeded its deadline; native completion is pending".into(),
-                )
+                Error::timeout("Screenshot exceeded its deadline; native completion is pending")
             })?
             .map_err(|error| Error::transport(format!("Screenshot task failed: {error}")))?
     }

@@ -38,7 +38,7 @@ impl HeldInputState {
 }
 
 pub(super) fn input_state_error(message: impl Into<String>) -> Error {
-    Error::InputState(message.into())
+    Error::coded(crate::ErrorCode::InputState, message.into())
 }
 
 fn modifier_bit_for_key(key: &str) -> i32 {

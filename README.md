@@ -158,7 +158,7 @@ captures viewport JPEG. Typed options also support WebP. JPEG/WebP quality must
 be 0–100; PNG rejects quality. Crop coordinates are document-relative CSS pixels,
 including portions outside the visible viewport, with finite nonnegative positions
 and finite positive dimensions. Crop and full-page are mutually exclusive.
-Invalid options return `Error::InvalidScreenshotOptions` before contacting Chrome,
+Invalid options return an `ErrorCode::InvalidArgument` error before contacting Chrome,
 including out-of-range quality supplied to `screenshot_jpeg`.
 
 Viewport DPR is the only render scale: a 320×180 crop at DPR 2 yields 640×360

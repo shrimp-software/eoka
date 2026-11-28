@@ -35,7 +35,7 @@ impl Page {
             }
         })
         .await
-        .map_err(|_| Error::Timeout(error_msg))?
+        .map_err(|_| Error::timeout(error_msg))?
     }
 
     /// Wait for an element to appear in the DOM
@@ -146,7 +146,7 @@ impl Page {
             .await
         })
         .await
-        .map_err(|_| Error::Timeout("URL did not change before the deadline".into()))?
+        .map_err(|_| Error::timeout("URL did not change before the deadline"))?
     }
 
     /// Wait for any of the given selectors to appear
@@ -225,7 +225,13 @@ mod tests {
             Ok(Some(()))
         })
         .await;
-        assert!(matches!(result, Err(Error::Timeout(_))));
+        assert!(matches!(
+            result,
+            Err(Error::Coded {
+                code: crate::ErrorCode::Timeout,
+                ..
+            })
+        ));
         assert_eq!(start.elapsed(), std::time::Duration::from_millis(100));
     }
 

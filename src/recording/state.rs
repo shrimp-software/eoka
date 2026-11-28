@@ -84,7 +84,7 @@ impl RecordingState {
             transport.send_to_session(&self.session_id, method, params),
         )
         .await
-        .map_err(|_| Error::Timeout(format!("{method} did not complete within 10 seconds")))?
+        .map_err(|_| Error::timeout(format!("{method} did not complete within 10 seconds")))?
         .map_err(RecordingError::Core)
     }
 

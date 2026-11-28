@@ -214,7 +214,7 @@ async fn main() -> Result<()> {
             let current = attempt_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             async move {
                 if current < 3 {
-                    Err(eoka::Error::Timeout("not yet".into()))
+                    Err(eoka::Error::timeout("not yet"))
                 } else {
                     Ok("done")
                 }

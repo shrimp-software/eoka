@@ -191,8 +191,9 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
         )
         .await?;
     if result["result"]["value"] != true {
-        return Err(Error::InputState(
-            "No editable element has focus; focus one, or use type_into".into(),
+        return Err(Error::coded(
+            crate::ErrorCode::InputState,
+            "No editable element has focus; focus one, or use type_into",
         ));
     }
     Ok(())
@@ -541,11 +542,9 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
         .as_str()
         .is_some_and(|e| e != "net::ERR_HTTP_RESPONSE_CODE_FAILURE")
     {
-        return Err(Error::Navigation(
-            result["errorText"]
-                .as_str()
-                .unwrap_or("Navigation failed")
-                .into(),
+        return Err(Error::coded(
+            crate::ErrorCode::NavigationFailed,
+            result["errorText"].as_str().unwrap_or("Navigation failed"),
         ));
     }
     Ok(Verification::Navigation {

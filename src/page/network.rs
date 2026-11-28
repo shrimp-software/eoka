@@ -217,7 +217,7 @@ impl Page {
             .await?;
         match landed {
             StorageRestore { written: true, .. } => self.goto(&state.url).await,
-            StorageRestore { saved, actual, .. } if has_storage => Err(Error::Navigation(format!(
+            StorageRestore { saved, actual, .. } if has_storage => Err(Error::coded(crate::ErrorCode::NavigationFailed, format!(
                 "restore_state restored cookies, but the saved URL (origin {saved}) loaded on origin {actual}; storage was not written"
             ))),
             _ => Ok(()),
@@ -291,7 +291,7 @@ impl Page {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&body)
-                .map_err(|e| Error::Decode(e.to_string()))?;
+                .map_err(|e| Error::coded(crate::ErrorCode::DecodeFailed, e.to_string()))?;
             Ok(ResponseBody::Binary(bytes))
         } else {
             Ok(ResponseBody::Text(body))

@@ -163,7 +163,7 @@ impl RequestCapture {
             }
         })
         .await
-        .map_err(|_| Error::Timeout("No captured request matched before the deadline".into()))?
+        .map_err(|_| Error::timeout("No captured request matched before the deadline"))?
     }
 
     /// Body of a captured request, available once it is `complete` and while

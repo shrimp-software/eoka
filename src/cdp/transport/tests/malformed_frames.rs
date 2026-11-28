@@ -158,7 +158,13 @@ async fn malformed_network_metadata_cannot_report_false_idle_or_lose_request_com
     let request = r#"{"method":"Network.requestWillBeSent","sessionId":"monitor","params":{"requestId":"binary","loaderId":"loader","frameId":"main","type":"Fetch","request":{"postData":"\uD800"}}}"#;
     peer.send(Message::Text(request.into())).await.unwrap();
     reader_barrier(&mut peer, &mut events).await;
-    assert!(matches!(monitor.wait(0, 0).await, Err(Error::Timeout(_))));
+    assert!(matches!(
+        monitor.wait(0, 0).await,
+        Err(Error::Coded {
+            code: crate::ErrorCode::Timeout,
+            ..
+        })
+    ));
 
     peer.send(Message::Text(r#"{"method":"Network.loadingFailed","sessionId":"monitor","params":{"requestId":"binary","errorText":"\uDC00"}}"#.into()))
         .await

@@ -13,6 +13,18 @@ use std::fmt;
 pub enum ErrorCode {
     /// The action deadline passed.
     ActionTimeout,
+    /// A wait, command or operation outside an action exceeded its deadline.
+    Timeout,
+    /// Chrome could not be launched or its launch was cancelled.
+    LaunchFailed,
+    /// No Chrome executable was found.
+    ChromeNotFound,
+    /// A URL could not be used.
+    InvalidUrl,
+    /// A checked JavaScript result exceeded its JSON byte limit.
+    ResultTooLarge,
+    /// Data from Chrome (base64, a stream chunk, a body) could not be decoded.
+    DecodeFailed,
     /// The action failed for a reason without a more specific code.
     ActionFailed,
     /// Held input state was invalid or its cleanup failed.
@@ -71,6 +83,12 @@ impl ErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ActionTimeout => "action_timeout",
+            Self::Timeout => "timeout",
+            Self::LaunchFailed => "launch_failed",
+            Self::ChromeNotFound => "chrome_not_found",
+            Self::InvalidUrl => "invalid_url",
+            Self::ResultTooLarge => "result_too_large",
+            Self::DecodeFailed => "decode_failed",
             Self::ActionFailed => "action_failed",
             Self::InputState => "input_state",
             Self::UnsupportedInput => "unsupported_input",
@@ -105,6 +123,9 @@ impl ErrorCode {
         matches!(
             self,
             Self::ActionTimeout
+                | Self::Timeout
+                | Self::LaunchFailed
+                | Self::DecodeFailed
                 | Self::TargetUnavailable
                 | Self::ActionabilityChanged
                 | Self::NavigationFailed

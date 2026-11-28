@@ -123,9 +123,7 @@ impl Page {
             ));
         }
         if timeout.is_zero() {
-            return Err(Error::Timeout(
-                "Shadow click deadline must be positive".into(),
-            ));
+            return Err(Error::timeout("Shadow click deadline must be positive"));
         }
         let deadline = tokio::time::Instant::now() + timeout;
         let operation = async {
@@ -133,8 +131,9 @@ impl Page {
             let state = self.session.action_state();
             let _gate = state.gate.clone().lock_owned().await;
             if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::InputState(
-                    "Previous action input cleanup failed; release_all_inputs is required".into(),
+                return Err(Error::coded(
+                    crate::ErrorCode::InputState,
+                    "Previous action input cleanup failed; release_all_inputs is required",
                 ));
             }
             // Keep the snapshot alive: its AttachedFrame guards detach OOPIF sessions.
@@ -181,7 +180,7 @@ impl Page {
                     Err(error) => return Err(error),
                 }
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(Error::Timeout(format!(
+                    return Err(Error::timeout(format!(
                         "Shadow selector {selector:?} was not clickable in frame {} within {timeout:?}: {last}",
                         frame.frame_id
                     )));
@@ -191,7 +190,7 @@ impl Page {
         };
         match tokio::time::timeout_at(deadline, operation).await {
             Ok(result) => result,
-            Err(_) => Err(Error::Timeout(format!(
+            Err(_) => Err(Error::timeout(format!(
                 "Shadow click did not complete within {timeout:?}"
             ))),
         }
