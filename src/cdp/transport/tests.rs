@@ -29,8 +29,15 @@ async fn test_peer(
     let stream = Transport::ws_connect(&url, Duration::from_secs(30))
         .await
         .unwrap();
-    let transport =
-        Transport::build(None, stream, proxy_auth, timeout_secs, filter_cdp, strip).unwrap();
+    let transport = Transport::build(
+        None,
+        stream,
+        proxy_auth,
+        Duration::from_secs(timeout_secs),
+        filter_cdp,
+        strip,
+    )
+    .unwrap();
     (transport, server.await.unwrap())
 }
 

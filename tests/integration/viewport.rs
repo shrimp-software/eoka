@@ -4,6 +4,7 @@ use eoka::{
     StealthConfig,
 };
 use serde_json::{json, Value};
+use std::time::Duration;
 
 const FIXTURE: &str = "data:text/html,<meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0;overflow:hidden}div{width:100vw;height:100vh}</style><div></div>";
 const METRICS: &str = r#"(() => {
@@ -487,7 +488,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
     let owner = Browser::launch_with(|config| {
         config.patch_binary = false;
         config.live_session = true;
-        config.cdp_timeout = 5;
+        config.cdp_timeout = Duration::from_secs(5);
         config
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
@@ -515,7 +516,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         port,
         StealthConfig {
             live_session: true,
-            cdp_timeout: 5,
+            cdp_timeout: Duration::from_secs(5),
             ..Default::default()
         },
     )

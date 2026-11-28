@@ -1,5 +1,6 @@
 #![allow(dead_code)] // Each integration binary uses a different fixture subset.
 
+use std::time::Duration;
 use std::{collections::HashMap, future::Future, sync::Arc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -117,7 +118,7 @@ pub async fn browser_with(configure: impl FnOnce(&mut eoka::StealthConfig)) -> e
     launch(|c| {
         c.patch_binary = false;
         c.strip_x_client_data = false;
-        c.cdp_timeout = 5;
+        c.cdp_timeout = Duration::from_secs(5);
         configure(c);
     })
     .await

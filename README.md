@@ -46,6 +46,7 @@ async fn main() -> Result<()> {
 
 ```rust
 use eoka::{ActionOptions, Browser, Expectation, LocatorSpec, Result};
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -55,7 +56,7 @@ async fn main() -> Result<()> {
     page.locator_text("Sign In").human_click(ActionOptions::expecting(
         Expectation::Visible { target: LocatorSpec::css("#email") },
     )).await?;
-    page.wait_for_visible("#email", 10_000).await?;
+    page.wait_for_visible("#email", Duration::from_secs(10)).await?;
     page.human_fill("#email", "user@example.com").await?;
     page.human_fill("#password", "secret123").await?;
     page.locator_text("Log In").human_click(ActionOptions::expecting(
@@ -264,7 +265,7 @@ page.click("#button")
         value: "Done".into(),
         contains: false,
     })
-    .timeout_ms(5_000)
+    .timeout(Duration::from_secs(5))
     .await?;
 
 // Skip instead of waiting. Ok(false) means no click was sent, though an off-screen
@@ -312,14 +313,15 @@ date/time input fails with `unsupported_input`: use `fill` for those.
 ### Waiting
 
 ```rust
-page.wait_for("#results", 10_000).await?;           // in DOM
-page.wait_for_visible("#email", 10_000).await?;     // visible CSS + nonzero box
-page.wait_for_hidden(".loading", 5_000).await?;
-page.wait_for_any(&["#ok", ".error"], 10_000).await?;
-page.wait_for_text("Success", 10_000).await?;
-page.wait_for_url_contains("dashboard", 10_000).await?;
-page.wait_for_url_change(10_000).await?;
-page.wait_for_network_idle(500, 30_000).await?;     // XHR/fetch idle
+let t = Duration::from_secs(10);
+page.wait_for("#results", t).await?;                // in DOM
+page.wait_for_visible("#email", t).await?;          // visible CSS + nonzero box
+page.wait_for_hidden(".loading", Duration::from_secs(5)).await?;
+page.wait_for_any(&["#ok", ".error"], t).await?;
+page.wait_for_text("Success", t).await?;
+page.wait_for_url_contains("dashboard", t).await?;
+page.wait_for_url_change(t).await?;
+page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
 ```
 
 Network idle uses a private CDP session installed before a new page navigates.

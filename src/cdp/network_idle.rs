@@ -309,13 +309,8 @@ impl NetworkMonitor {
         Ok(monitor)
     }
 
-    pub(crate) async fn wait(&self, idle_ms: u64, timeout_ms: u64) -> Result<()> {
-        self.state
-            .wait(
-                Duration::from_millis(idle_ms),
-                Duration::from_millis(timeout_ms),
-            )
-            .await
+    pub(crate) async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
+        self.state.wait(idle, timeout).await
     }
 
     pub(crate) fn closed(&self) {

@@ -139,7 +139,9 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
         options.timeout_ms = 4000;
         first.locator("#go").click(options).await
     });
-    page.wait_for_text("Go", 1000).await.unwrap();
+    page.wait_for_text("Go", Duration::from_millis(1000))
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while page.evaluate::<u32>("window.hits").await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;

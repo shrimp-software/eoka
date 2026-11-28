@@ -211,7 +211,7 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
         let browser = eoka::Browser::launch_with(|config| {
             config.patch_binary = false;
             config.strip_x_client_data = strip_x_client_data;
-            config.cdp_timeout = 5;
+            config.cdp_timeout = Duration::from_secs(5);
         })
         .await
         .unwrap();
@@ -252,7 +252,7 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
 async fn javascript_lone_surrogates_return_without_stalling_the_transport() {
     let browser = eoka::Browser::launch_with(|config| {
         config.patch_binary = false;
-        config.cdp_timeout = 5;
+        config.cdp_timeout = Duration::from_secs(5);
     })
     .await
     .unwrap();

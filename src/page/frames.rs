@@ -611,7 +611,10 @@ mod tests {
                     .unwrap();
                 }
             });
-            let transport = crate::cdp::Transport::connect(&url, 30).await.unwrap();
+            let transport =
+                crate::cdp::Transport::connect(&url, std::time::Duration::from_secs(30))
+                    .await
+                    .unwrap();
             let connection = crate::cdp::Connection::new(transport);
             let session = connection.attach_to_target("root").await.unwrap();
             let page = Page::new(session, Arc::new(crate::StealthConfig::default()));

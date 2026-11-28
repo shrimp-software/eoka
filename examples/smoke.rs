@@ -3,6 +3,7 @@
 //! Run with: cargo run --example smoke
 
 use eoka::{ActionOptions, Browser, Expectation, LocatorSpec, Result};
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -11,7 +12,7 @@ async fn main() -> Result<()> {
 
     // === Element finding ===
     page.goto(r#"data:text/html,<button id="btn">Click Me</button><input type="text" class="input" value="test">"#).await?;
-    page.wait_for("#btn", 5000).await?;
+    page.wait_for("#btn", Duration::from_millis(5000)).await?;
     assert!(page.exists("#btn").await);
     assert!(!page.exists("#nope").await);
     let text: String = page
@@ -22,7 +23,7 @@ async fn main() -> Result<()> {
 
     // === Click ===
     page.goto(r#"data:text/html,<button id="btn" onclick="this.textContent='Clicked!'">Click Me</button>"#).await?;
-    page.wait_for("#btn", 5000).await?;
+    page.wait_for("#btn", Duration::from_millis(5000)).await?;
     page.locator("#btn")
         .click(ActionOptions::expecting(Expectation::Text {
             target: LocatorSpec::css("#btn"),
@@ -30,7 +31,7 @@ async fn main() -> Result<()> {
             contains: false,
         }))
         .await?;
-    page.wait(100).await;
+    page.wait(Duration::from_millis(100)).await;
     let text: String = page
         .evaluate("document.getElementById('btn').textContent")
         .await?;
@@ -39,7 +40,7 @@ async fn main() -> Result<()> {
 
     // === Text finding + tag_name on focusable element ===
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button>Submit</button><div>Hello World</div>"#).await?;
-    page.wait(500).await;
+    page.wait(Duration::from_millis(500)).await;
     let link = page.find_by_text("Sign In").await?;
     let tag = link.tag_name().await?;
     assert_eq!(tag, "a");
@@ -50,7 +51,7 @@ async fn main() -> Result<()> {
     // === Element inspection on UNFOCUSABLE elements (the bug fix) ===
     page.goto("data:text/html,<div id='info' class='test'>Some Text</div><span>Plain</span>")
         .await?;
-    page.wait(500).await;
+    page.wait(Duration::from_millis(500)).await;
     let div = page.find("#info").await?;
     let tag = div.tag_name().await?;
     assert_eq!(tag, "div");
@@ -67,7 +68,7 @@ async fn main() -> Result<()> {
     // === Try-click ===
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button onclick="this.textContent='Submitted'">Submit</button>"#)
         .await?;
-    page.wait(500).await;
+    page.wait(Duration::from_millis(500)).await;
     let found = page.try_click("#nonexistent").await?;
     assert!(!found);
     let found = page
@@ -84,7 +85,7 @@ async fn main() -> Result<()> {
     // === Fill ===
     page.goto(r#"data:text/html,<input id="email" type="text" value="old">"#)
         .await?;
-    page.wait_for("#email", 5000).await?;
+    page.wait_for("#email", Duration::from_millis(5000)).await?;
     page.fill("#email", "new@test.com").await?;
     let val: String = page
         .evaluate("document.getElementById('email').value")
@@ -95,7 +96,7 @@ async fn main() -> Result<()> {
     // === Type into ===
     page.goto(r#"data:text/html,<input id="inp" type="text">"#)
         .await?;
-    page.wait_for("#inp", 5000).await?;
+    page.wait_for("#inp", Duration::from_millis(5000)).await?;
     page.type_into("#inp", "hello")
         .expecting(Expectation::Value {
             target: LocatorSpec::css("#inp"),
@@ -110,25 +111,27 @@ async fn main() -> Result<()> {
 
     // === Wait for text ===
     page.goto(r#"data:text/html,<script>setTimeout(() => { document.body.innerHTML = '<div>Loaded!</div>'; }, 200);</script>"#).await?;
-    page.wait_for_text("Loaded!", 5000).await?;
+    page.wait_for_text("Loaded!", Duration::from_millis(5000))
+        .await?;
     println!("8. Wait for text: ok");
 
     // === Wait for visible ===
     page.goto(r#"data:text/html,<div id="box" style="display:none">Hidden</div><script>setTimeout(() => document.getElementById('box').style.display='block', 200);</script>"#).await?;
-    page.wait_for_visible("#box", 5000).await?;
+    page.wait_for_visible("#box", Duration::from_millis(5000))
+        .await?;
     println!("9. Wait for visible: ok");
 
     // === Find any (selector fallback) ===
     page.goto(r#"data:text/html,<input name="email" type="text">"#)
         .await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let _el = page.find_any(&["#email", "input[name='email']"]).await?;
     println!("10. Find any: ok");
 
     // === Debug state ===
     page.goto("data:text/html,<form><input><input><button>Go</button></form><a>Link</a>")
         .await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let state = page.debug_state().await?;
     assert_eq!(state.input_count, 2);
     assert_eq!(state.button_count, 1);
@@ -154,7 +157,7 @@ async fn main() -> Result<()> {
 
     // === is_visible + bounding_box ===
     page.goto(r#"data:text/html,<div id="vis">Visible</div><div id="hid" style="display:none">Hidden</div>"#).await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let vis = page.find("#vis").await?;
     assert!(vis.is_visible().await?);
     let bbox = vis.bounding_box().await;
@@ -167,7 +170,7 @@ async fn main() -> Result<()> {
 
     // === is_checked + value ===
     page.goto(r#"data:text/html,<input id="cb" type="checkbox"><input id="txt" type="text" value="hello">"#).await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let cb = page.find("#cb").await?;
     assert!(!cb.is_checked().await?);
     page.execute("document.getElementById('cb').checked = true")
@@ -180,7 +183,7 @@ async fn main() -> Result<()> {
 
     // === css computed style ===
     page.goto(r#"data:text/html,<div id="styled" style="color: rgb(255, 0, 0); font-size: 20px;">Red</div>"#).await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let el = page.find("#styled").await?;
     let color = el.css("color").await?;
     assert_eq!(color, "rgb(255, 0, 0)");
@@ -189,20 +192,21 @@ async fn main() -> Result<()> {
     // === Element::text ===
     page.goto(r#"data:text/html,<p id="t">Hello World</p>"#)
         .await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let el = page.find("#t").await?;
     let text = el.text().await?;
     assert_eq!(text, "Hello World");
     println!("17. Element::text: ok");
 
     // === wait_for_url_contains ===
-    page.wait_for_url_contains("data:", 5000).await?;
+    page.wait_for_url_contains("data:", Duration::from_millis(5000))
+        .await?;
     println!("18. wait_for_url_contains: ok");
 
     // === find_all_by_text ===
     page.goto(r#"data:text/html,<div>Apple</div><span>Apple</span><p>Apple</p><div>Banana</div>"#)
         .await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let matches = page.find_all_by_text("Apple").await?;
     assert_eq!(matches.len(), 3);
     println!("19. find_all_by_text: ok (found {})", matches.len());
@@ -210,7 +214,7 @@ async fn main() -> Result<()> {
     // === with_retry ===
     let attempt_count = std::sync::atomic::AtomicU32::new(0);
     let result = page
-        .with_retry(3, 100, || {
+        .with_retry(3, Duration::from_millis(100), || {
             let current = attempt_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             async move {
                 if current < 3 {
@@ -227,7 +231,7 @@ async fn main() -> Result<()> {
     // === content + text (page-level) ===
     page.goto(r#"data:text/html,<!DOCTYPE html><html><body><p>Page text here</p></body></html>"#)
         .await?;
-    page.wait(300).await;
+    page.wait(Duration::from_millis(300)).await;
     let html = page.content().await?;
     assert!(html.contains("<p>Page text here</p>"));
     let text = page.text().await?;
@@ -244,7 +248,7 @@ async fn main() -> Result<()> {
     // === Network: real page (last because cross-origin nav disrupts CDP) ===
     page.enable_request_capture().await?;
     page.goto("https://example.com").await?;
-    page.wait(2000).await;
+    page.wait(Duration::from_millis(2000)).await;
     let url = page.url().await?;
     assert!(url.contains("example.com"));
     let title = page.title().await?;
