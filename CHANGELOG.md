@@ -24,7 +24,8 @@ All notable changes to this project will be documented in this file.
   `DecodeFailed` and `InvalidArgument` (`Error::timeout`/`Error::launch`
   build them). `Error::code()` also covers `InvalidUrl`,
   `EvaluationTooLarge` (`result_too_large`) and `ChromeNotFound`. Held-input
-  errors are no longer retried.
+  errors are no longer retried. These errors display as `{code}: {message}`
+  (`timeout: …` instead of `Timeout: …`); match on `Error::code()`, not text.
 - Timing parameters take `std::time::Duration`: the `Page::wait_for*` family,
   `wait`, `with_retry`, `wait_for_network_idle`, `wait_for_expectation`,
   `ActionCall`/`TryActionCall::timeout` (was `timeout_ms`),
