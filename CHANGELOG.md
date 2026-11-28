@@ -26,7 +26,9 @@ All notable changes to this project will be documented in this file.
   `EvaluationTooLarge` (`result_too_large`) and `ChromeNotFound`. Held-input
   errors, invalid launch configuration (`chrome_path`, `runtime_dir`, sandbox
   flags in `extra_args`), invalid response-capture options and a zero shadow
-  click deadline (`invalid_timeout`) are no longer retried. These errors display as `{code}: {message}`
+  click deadline (`invalid_timeout`) are no longer retried; a malformed geo
+  lookup reports `decode_failed` instead of `launch_failed`. Shadow clicks and
+  `wait_for_network_idle` accept any `Duration`, saturating oversized ones. These errors display as `{code}: {message}`
   (`timeout: …` instead of `Timeout: …`); match on `Error::code()`, not text.
 - Timing parameters take `std::time::Duration`: the `Page::wait_for*` family,
   `wait`, `with_retry`, `wait_for_network_idle`, `wait_for_expectation`,

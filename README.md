@@ -627,8 +627,9 @@ or use `new_blank_page()` + `ignore_cert_errors(true)` + `goto()`.
 
 ### Retry
 
-Use a locator with one deadline for actions. `with_retry` never retries an
-`Error::Action`, including an uncertain timeout. It remains available for
+Use a locator with one deadline for actions. `with_retry` retries only
+`Error::is_retryable` errors: an `Error::Action` qualifies only when no input
+was sent, so an uncertain timeout is never replayed. It remains available for
 caller-chosen read-only operations.
 
 ```rust

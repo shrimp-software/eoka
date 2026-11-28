@@ -155,7 +155,7 @@ impl Page {
         Self::poll_until(
             timeout,
             format!(
-                "None of selectors found within {:?}: {:?}",
+                "None of the selectors found within {:?}: {:?}",
                 timeout, selectors
             ),
             || async { retry_if_not_found(self.find_any(selectors).await) },
@@ -219,7 +219,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         let result: Result<()> =
             Page::poll_until(Duration::from_millis(100), "bounded".into(), || async {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
                 Ok(Some(()))
             })
             .await;
@@ -230,7 +230,7 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(start.elapsed(), std::time::Duration::from_millis(100));
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
     }
 
     #[test]

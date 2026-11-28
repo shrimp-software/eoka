@@ -3,9 +3,10 @@
 use super::*;
 
 impl Transport {
-    /// Create a new transport connecting to Chrome via WebSocket
+    /// Create a new transport connecting to Chrome via WebSocket, with a
+    /// 30-second command timeout.
     pub async fn new(child: Child, ws_url: &str) -> Result<Self> {
-        Self::new_with_options(child, ws_url, None, Duration::from_secs(30), false).await
+        Self::new_with_options(child, ws_url, None, DEFAULT_CDP_TIMEOUT, false).await
     }
 
     /// Connect the WebSocket and return the stream.

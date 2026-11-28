@@ -10,7 +10,7 @@ use super::{
     dispatch::Dispatch,
     locator::resolve,
     perform::{self, Verification},
-    MAX_ACTION_TIMEOUT_MS, *,
+    *,
 };
 use crate::{
     cdp::transport::CdpMessage,
@@ -106,7 +106,7 @@ impl Page {
             if options.timeout_ms == 0 || options.timeout_ms > MAX_ACTION_TIMEOUT_MS {
                 return Err(Error::coded(
                     ErrorCode::InvalidTimeout,
-                    "action timeout must be between 1 and 86400000ms",
+                    format!("action timeout must be between 1 and {MAX_ACTION_TIMEOUT_MS}ms"),
                 ));
             }
             if action.requires_expectation() && options.expect.is_none() && !exploratory {
@@ -501,7 +501,7 @@ impl Page {
         if timeout_ms == 0 || timeout_ms > MAX_ACTION_TIMEOUT_MS {
             return Err(Error::coded(
                 ErrorCode::InvalidTimeout,
-                "observation timeout must be between 1 and 86400000ms",
+                format!("observation timeout must be between 1 and {MAX_ACTION_TIMEOUT_MS}ms"),
             ));
         }
         if matches!(expectation, Expectation::DownloadStarted) {
@@ -628,6 +628,11 @@ mod code_tests {
             (Error::launch("x"), ErrorCode::ActionFailed),
             (Error::decode("x"), ErrorCode::ActionFailed),
             (Error::InvalidUrl("x".into()), ErrorCode::ActionFailed),
+            (Error::ChromeNotFound, ErrorCode::ActionFailed),
+            (
+                Error::EvaluationTooLarge { maximum_bytes: 1 },
+                ErrorCode::ActionFailed,
+            ),
             (Error::cdp_msg("x"), ErrorCode::ActionFailed),
         ];
         for (error, expected) in cases {

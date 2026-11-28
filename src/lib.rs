@@ -323,7 +323,7 @@ impl Default for StealthConfig {
             profile_dir: None,
             proxy_username: None,
             proxy_password: None,
-            cdp_timeout: std::time::Duration::from_secs(30),
+            cdp_timeout: cdp::transport::DEFAULT_CDP_TIMEOUT,
             timezone: None, // Random from common timezones
             extra_args: Vec::new(),
             live_session: false,
@@ -389,6 +389,17 @@ impl StealthConfig {
             ..Default::default()
         }
     }
+}
+
+/// `start + timeout`, saturating a timeout too large for an `Instant` to
+/// roughly 30 years, as `tokio::time::timeout` does.
+pub(crate) fn deadline_after(
+    start: tokio::time::Instant,
+    timeout: std::time::Duration,
+) -> tokio::time::Instant {
+    start
+        .checked_add(timeout)
+        .unwrap_or_else(|| start + std::time::Duration::from_secs(86_400 * 365 * 30))
 }
 
 #[cfg(test)]
@@ -478,6 +489,14 @@ mod tests {
             assert!(!printed.contains(secret), "{secret} leaked: {printed}");
         }
         assert!(printed.contains("Cookie"), "header names stay useful");
+    }
+
+    #[test]
+    fn deadline_after_saturates_oversized_timeouts() {
+        let start = tokio::time::Instant::now();
+        let short = std::time::Duration::from_secs(5);
+        assert_eq!(super::deadline_after(start, short), start + short);
+        assert!(super::deadline_after(start, std::time::Duration::MAX) > start + short);
     }
 
     #[test]

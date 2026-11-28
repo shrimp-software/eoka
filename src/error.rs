@@ -276,7 +276,9 @@ impl Error {
         }
     }
 
-    /// Create an [`ErrorCode::Timeout`] error.
+    /// Create an [`ErrorCode::Timeout`] error. This and [`Error::launch`] are
+    /// shortcuts for the codes callers commonly raise; use [`Error::coded`]
+    /// for any other code.
     pub fn timeout(message: impl Into<String>) -> Self {
         Self::coded(ErrorCode::Timeout, message)
     }
@@ -284,6 +286,10 @@ impl Error {
     /// Create an [`ErrorCode::LaunchFailed`] error.
     pub fn launch(message: impl Into<String>) -> Self {
         Self::coded(ErrorCode::LaunchFailed, message)
+    }
+
+    pub(crate) fn navigation(message: impl Into<String>) -> Self {
+        Self::coded(ErrorCode::NavigationFailed, message)
     }
 
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {

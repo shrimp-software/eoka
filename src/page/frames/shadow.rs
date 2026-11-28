@@ -127,7 +127,7 @@ impl Page {
                 "Shadow click deadline must be positive",
             ));
         }
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = crate::deadline_after(tokio::time::Instant::now(), timeout);
         let operation = async {
             // Serialize with the action engine and other shadow clicks.
             let state = self.session.action_state();

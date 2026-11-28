@@ -512,12 +512,14 @@ fn wait_for_target() -> bool {
     true
 }
 
+/// Longest accepted action deadline: 24 hours, in the milliseconds of the
+/// serialized [`ActionOptions::timeout_ms`]. `Duration` timeouts are checked
+/// against it after rounding up to whole milliseconds.
+pub const MAX_ACTION_TIMEOUT_MS: u64 = 86_400_000;
+
 /// Whole milliseconds for an action deadline, rounding a sub-millisecond
 /// remainder up so that only a zero duration becomes zero, and saturating so
 /// that an oversized duration still fails the range check.
-/// Longest accepted action deadline: 24 hours.
-pub const MAX_ACTION_TIMEOUT_MS: u64 = 86_400_000;
-
 pub(crate) fn duration_to_ms(duration: Duration) -> u64 {
     let ms = duration.as_millis() + u128::from(duration.subsec_nanos() % 1_000_000 != 0);
     u64::try_from(ms).unwrap_or(u64::MAX)

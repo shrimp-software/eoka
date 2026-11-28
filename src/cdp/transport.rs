@@ -131,6 +131,9 @@ const MAX_CDP_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 /// Broadcast capacity for CDP events; see [`Transport::subscribe`] for lag.
 pub const EVENT_CHANNEL_CAPACITY: usize = 4096;
 
+/// Default per-command CDP response timeout.
+pub(crate) const DEFAULT_CDP_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Check if a command should be blocked (highly detectable by anti-bot)
 fn is_blocked(method: &str) -> bool {
     matches!(

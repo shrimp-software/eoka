@@ -140,9 +140,7 @@ impl IdleState {
 
     async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
         let start = Instant::now();
-        let deadline = start
-            .checked_add(timeout)
-            .ok_or_else(|| Error::invalid_argument("Network idle timeout is too large"))?;
+        let deadline = crate::deadline_after(start, timeout);
         let mut changes = self.changed.subscribe();
         loop {
             let wake_at = {

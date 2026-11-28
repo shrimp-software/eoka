@@ -531,8 +531,7 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
         .as_str()
         .is_some_and(|e| e != "net::ERR_HTTP_RESPONSE_CODE_FAILURE")
     {
-        return Err(Error::coded(
-            crate::ErrorCode::NavigationFailed,
+        return Err(Error::navigation(
             result["errorText"].as_str().unwrap_or("Navigation failed"),
         ));
     }
