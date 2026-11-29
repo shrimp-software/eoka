@@ -1,9 +1,9 @@
-use super::{is_element_cdp_error, is_navigation_race, sleep_ms, Element, Page};
+use super::{is_element_cdp_error, is_navigation_race, Element, Page};
 use crate::error::{Error, Result};
 use std::time::Duration;
 
-/// Polling interval (ms) used by wait_for_* loop iterations.
-const POLL_INTERVAL_MS: u64 = 100;
+/// Polling interval used by wait_for_* loop iterations.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Convert a missing element, or a lookup that a navigation raced, into a
 /// polling miss while preserving operational failures such as a closed
@@ -20,7 +20,7 @@ fn retry_if_not_found<T>(result: Result<T>) -> Result<Option<T>> {
 /// Wait timeouts, `wait` and `with_retry` delays use each `Duration` as given,
 /// without rounding to whole milliseconds.
 impl Page {
-    /// Generic polling helper — calls `check` every `POLL_INTERVAL_MS` until it
+    /// Generic polling helper — calls `check` every `POLL_INTERVAL` until it
     /// returns `Ok(Some(value))`, then returns that value. Operational errors
     /// propagate immediately; `Ok(None)` retries until the timeout.
     async fn poll_until<T, F, Fut>(timeout: Duration, error_msg: String, check: F) -> Result<T>
@@ -33,7 +33,7 @@ impl Page {
                 if let Some(val) = check().await? {
                     return Ok(val);
                 }
-                sleep_ms(POLL_INTERVAL_MS).await;
+                tokio::time::sleep(POLL_INTERVAL).await;
             }
         })
         .await
@@ -44,7 +44,7 @@ impl Page {
     pub async fn wait_for(&self, selector: &str, timeout: Duration) -> Result<Element> {
         Self::poll_until(
             timeout,
-            format!("Element '{}' not found within {:?}", selector, timeout),
+            format!("Element '{selector}' not found within {timeout:?}"),
             || async { retry_if_not_found(self.find(selector).await) },
         )
         .await
@@ -55,7 +55,7 @@ impl Page {
     pub async fn wait_for_visible(&self, selector: &str, timeout: Duration) -> Result<Element> {
         Self::poll_until(
             timeout,
-            format!("Element '{}' not visible within {:?}", selector, timeout),
+            format!("Element '{selector}' not visible within {timeout:?}"),
             || async {
                 let Some(element) = retry_if_not_found(self.find(selector).await)? else {
                     return Ok(None);
@@ -77,7 +77,7 @@ impl Page {
     pub async fn wait_for_hidden(&self, selector: &str, timeout: Duration) -> Result<()> {
         Self::poll_until(
             timeout,
-            format!("Element '{}' still visible after {:?}", selector, timeout),
+            format!("Element '{selector}' still visible after {timeout:?}"),
             || async {
                 match self.find(selector).await {
                     Err(Error::ElementNotFound(_)) => Ok(Some(())),
@@ -105,10 +105,7 @@ impl Page {
     pub async fn wait_for_text(&self, text: &str, timeout: Duration) -> Result<Element> {
         Self::poll_until(
             timeout,
-            format!(
-                "Element with text '{}' not found within {:?}",
-                text, timeout
-            ),
+            format!("Element with text '{text}' not found within {timeout:?}"),
             || async { retry_if_not_found(self.find_by_text(text).await) },
         )
         .await
@@ -118,7 +115,7 @@ impl Page {
     pub async fn wait_for_url_contains(&self, pattern: &str, timeout: Duration) -> Result<()> {
         Self::poll_until(
             timeout,
-            format!("URL did not contain '{}' within {:?}", pattern, timeout),
+            format!("URL did not contain '{pattern}' within {timeout:?}"),
             || async {
                 let url = self.url().await?;
                 Ok(url.contains(pattern).then_some(()))
@@ -133,10 +130,7 @@ impl Page {
             let original_url = self.url().await?;
             Self::poll_until(
                 timeout,
-                format!(
-                    "URL did not change from '{}' within {:?}",
-                    original_url, timeout
-                ),
+                format!("URL did not change from '{original_url}' within {timeout:?}"),
                 || async {
                     let url = self.url().await?;
                     Ok((url != original_url).then_some(url))
@@ -154,10 +148,7 @@ impl Page {
     pub async fn wait_for_any(&self, selectors: &[&str], timeout: Duration) -> Result<Element> {
         Self::poll_until(
             timeout,
-            format!(
-                "None of the selectors found within {:?}: {:?}",
-                timeout, selectors
-            ),
+            format!("None of the selectors found within {timeout:?}: {selectors:?}"),
             || async { retry_if_not_found(self.find_any(selectors).await) },
         )
         .await

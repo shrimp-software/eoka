@@ -31,6 +31,11 @@ impl NativeRecordingOptions {
                 "fps must be an integer in 1..=120 (native frameRate is an integer)".into(),
             ));
         }
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "fps was validated above as an integral value in 1..=120"
+        )]
         Ok(PageStartScreenRecording {
             audio: false,
             max_width: self.max_width,

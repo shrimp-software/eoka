@@ -254,7 +254,7 @@ async fn main() -> Result<()> {
     let title = page.title().await?;
     assert!(!title.is_empty());
     page.disable_request_capture().await?;
-    println!("23. Network + real page: ok (url={}, title={})", url, title);
+    println!("23. Network + real page: ok (url={url}, title={title})");
 
     // === Cookies ===
     page.set_cookie("test_cookie", "test_value", Some("example.com"), Some("/"))

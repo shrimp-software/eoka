@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::*;
+use crate::util::LockExt;
 
 pub(crate) type RecordingSlot = Arc<Mutex<Option<Arc<RecordingState>>>>;
 type RecordingRegistry = HashMap<String, HashMap<String, Weak<Mutex<Option<Arc<RecordingState>>>>>>;
@@ -11,7 +12,7 @@ pub(crate) fn recording_for_target(endpoint: Option<&str>, target_id: &str) -> R
     let Some(endpoint) = endpoint else {
         return Arc::default();
     };
-    let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut registry = REGISTRY.lock_unpoisoned();
     if let Some(slot) = registry
         .get(endpoint)
         .and_then(|targets| targets.get(target_id))

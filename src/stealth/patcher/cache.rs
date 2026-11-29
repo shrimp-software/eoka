@@ -28,7 +28,7 @@ const LEFTOVER_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60 
 
 fn fnv1a(state: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(state, |hash, byte| {
-        (hash ^ *byte as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
@@ -45,7 +45,7 @@ fn content_hash(data: &[u8]) -> u64 {
         hash = (hash ^ word).wrapping_mul(MULTIPLIER).rotate_left(31);
     }
     for byte in words.remainder() {
-        hash = (hash ^ *byte as u64).wrapping_mul(MULTIPLIER);
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(MULTIPLIER);
     }
     hash ^ (hash >> 29)
 }
@@ -82,8 +82,7 @@ impl SourceIdentity {
         let mtime_ns = metadata
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |duration| duration.as_nanos());
         Ok(Self {
             path,
             len: metadata.len(),

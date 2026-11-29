@@ -31,13 +31,11 @@ struct AttachedFrame(Session);
 impl Drop for AttachedFrame {
     fn drop(&mut self) {
         let session = self.0.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                if let Err(error) = session.detach().await {
-                    tracing::debug!("Frame session detach failed: {error}");
-                }
-            });
-        }
+        crate::util::spawn_detached(async move {
+            if let Err(error) = session.detach().await {
+                tracing::debug!("Frame session detach failed: {error}");
+            }
+        });
     }
 }
 

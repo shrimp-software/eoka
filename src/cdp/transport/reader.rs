@@ -2,6 +2,7 @@
 
 use super::interception::{EventAction, FetchInterceptor};
 use super::*;
+use crate::util::LockExt;
 
 impl Transport {
     /// Deliver command replies, route private monitoring and Fetch events, then
@@ -52,7 +53,7 @@ impl Transport {
                     }
                     continue;
                 }
-                Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => continue,
+                Some(Ok(Message::Pong(_) | Message::Frame(_))) => continue,
                 Some(Ok(Message::Close(_))) => {
                     exit_reason = "WebSocket closed by server".to_string();
                     tracing::debug!("{}", exit_reason);
@@ -67,7 +68,7 @@ impl Transport {
                     break;
                 }
                 Some(Err(e)) => {
-                    exit_reason = format!("WebSocket read error: {}", e);
+                    exit_reason = format!("WebSocket read error: {e}");
                     tracing::debug!("{}", exit_reason);
                     break;
                 }
@@ -77,16 +78,13 @@ impl Transport {
                     break;
                 }
             };
-            let text = match message.to_text() {
-                Ok(text) => text,
-                Err(_) => {
-                    exit_reason = "Invalid UTF-8 in CDP message".to_string();
-                    tracing::warn!(
-                        bytes = message.len(),
-                        "Invalid UTF-8 in CDP message; payload omitted"
-                    );
-                    break;
-                }
+            let Ok(text) = message.to_text() else {
+                exit_reason = "Invalid UTF-8 in CDP message".to_string();
+                tracing::warn!(
+                    bytes = message.len(),
+                    "Invalid UTF-8 in CDP message; payload omitted"
+                );
+                break;
             };
 
             let mut msg = match parse_message(text) {
@@ -110,7 +108,7 @@ impl Transport {
             };
 
             // Check if response or event
-            if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
+            if let Some(id) = msg.get("id").and_then(serde_json::Value::as_u64) {
                 let Some(request) = lock_pending(&pending).remove(&id) else {
                     tracing::trace!("Response for unknown id: {}", id);
                     continue;
@@ -119,22 +117,21 @@ impl Transport {
                     // CDP replies omit the method; `CommandResponse::wait` adds it.
                     Err(Error::Cdp {
                         method: None,
-                        code: Some(error.get("code").and_then(|c| c.as_i64()).unwrap_or(-1)),
+                        code: Some(
+                            error
+                                .get("code")
+                                .and_then(serde_json::Value::as_i64)
+                                .unwrap_or(-1),
+                        ),
                         message: error_message(error),
                     })
                 } else {
-                    Ok(msg
-                        .get_mut("result")
-                        .map(Value::take)
-                        .unwrap_or_else(|| json!({})))
+                    Ok(msg.get_mut("result").map_or_else(|| json!({}), Value::take))
                 };
 
                 drop(request.sender.send(result));
             } else if let Some(Value::String(method)) = msg.get_mut("method").map(Value::take) {
-                let mut params = msg
-                    .get_mut("params")
-                    .map(Value::take)
-                    .unwrap_or_else(|| json!({}));
+                let mut params = msg.get_mut("params").map_or_else(|| json!({}), Value::take);
                 let session_id = match msg.get_mut("sessionId").map(Value::take) {
                     Some(Value::String(session)) => Some(session),
                     _ => None,
@@ -184,19 +181,19 @@ impl Transport {
         }
         closed.store(true, Ordering::Release);
         // A stalled writer shuts the socket down; report its reason, not EOF.
-        if let Some(writer_reason) = reason.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(writer_reason) = reason.lock_unpoisoned().clone() {
             exit_reason = writer_reason;
         }
         // Do not acquire the writer or flush frames on terminal failure: either
         // can be indefinitely blocked while the retained sink owns the socket.
         drop(shutdown);
-        lifecycle.lock().unwrap_or_else(|e| e.into_inner()).take();
+        lifecycle.lock_unpoisoned().take();
         interception.shutdown();
 
         // Drain all pending requests so callers fail immediately instead of
         // hanging until the per-command timeout fires.
         network_idle::disconnect(&idle_routes);
-        let context = format!("WebSocket connection lost: {}", exit_reason);
+        let context = format!("WebSocket connection lost: {exit_reason}");
         let n = fail_pending(&pending, &context);
         if n > 0 {
             tracing::error!(
@@ -245,7 +242,7 @@ fn session_lifecycle(
     params: &Value,
 ) {
     let notify = |event: TargetLifecycle| {
-        if let Some(sender) = lifecycle.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(sender) = lifecycle.lock_unpoisoned().as_ref() {
             drop(sender.send(event));
         }
     };

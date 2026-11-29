@@ -35,7 +35,7 @@ pub(super) fn pattern_matcher() -> Result<&'static AhoCorasick> {
     let ac = AhoCorasick::new(PATCH_PATTERNS).map_err(|e| {
         Error::patching(
             "init",
-            format!("Failed to build Aho-Corasick automaton: {}", e),
+            format!("Failed to build Aho-Corasick automaton: {e}"),
         )
     })?;
     Ok(PATTERN_MATCHER.get_or_init(|| ac))
@@ -77,6 +77,10 @@ fn file_range(base: u64, offset: u64, size: u64, file_len: usize) -> Option<Rang
     if end > file_len as u64 {
         return None;
     }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "start <= end <= file_len, which is a usize"
+    )]
     Some(start as usize..end as usize)
 }
 
@@ -95,7 +99,7 @@ fn data_ranges(data: &[u8]) -> Result<Vec<Range<usize>>> {
         Some([0xcf, 0xfa, 0xed, 0xfe]) => {
             macho64_data_ranges(data, 0, data.len()).ok_or_else(|| malformed("Mach-O"))
         }
-        Some([0xca, 0xfe, 0xba, 0xbe]) | Some([0xca, 0xfe, 0xba, 0xbf]) => {
+        Some([0xca, 0xfe, 0xba, 0xbe | 0xbf]) => {
             fat_data_ranges(data).ok_or_else(|| malformed("universal Mach-O"))
         }
         Some([b'M', b'Z', ..]) => pe_data_ranges(data).ok_or_else(|| malformed("PE")),
@@ -126,17 +130,17 @@ fn elf_data_ranges(data: &[u8]) -> Option<Vec<Range<usize>>> {
         (
             read_u64(data, 0x28, big)?,
             read_u16(data, 0x3a, big)?,
-            read_u16(data, 0x3c, big)? as u64,
+            u64::from(read_u16(data, 0x3c, big)?),
         )
     } else {
         (
-            read_u32(data, 0x20, big)? as u64,
+            u64::from(read_u32(data, 0x20, big)?),
             read_u16(data, 0x2e, big)?,
-            read_u16(data, 0x30, big)? as u64,
+            u64::from(read_u16(data, 0x30, big)?),
         )
     };
     let min_entry = if wide { 0x40 } else { 0x28 };
-    if shoff == 0 || (shentsize as u64) < min_entry {
+    if shoff == 0 || u64::from(shentsize) < min_entry {
         return None;
     }
     // Extended numbering: the real count lives in section 0's sh_size.
@@ -144,12 +148,12 @@ fn elf_data_ranges(data: &[u8]) -> Option<Vec<Range<usize>>> {
         shnum = if wide {
             read_u64(data, shoff + 0x20, big)?
         } else {
-            read_u32(data, shoff + 0x14, big)? as u64
+            u64::from(read_u32(data, shoff + 0x14, big)?)
         };
     }
     let mut ranges = Vec::new();
     for index in 0..shnum {
-        let header = shoff.checked_add(index.checked_mul(shentsize as u64)?)?;
+        let header = shoff.checked_add(index.checked_mul(u64::from(shentsize))?)?;
         let kind = read_u32(data, header + 4, big)?;
         let (flags, offset, size) = if wide {
             (
@@ -159,9 +163,9 @@ fn elf_data_ranges(data: &[u8]) -> Option<Vec<Range<usize>>> {
             )
         } else {
             (
-                read_u32(data, header + 0x08, big)? as u64,
-                read_u32(data, header + 0x10, big)? as u64,
-                read_u32(data, header + 0x14, big)? as u64,
+                u64::from(read_u32(data, header + 0x08, big)?),
+                u64::from(read_u32(data, header + 0x10, big)?),
+                u64::from(read_u32(data, header + 0x14, big)?),
             )
         };
         if kind == SHT_NOBITS || flags & SHF_ALLOC == 0 || flags & SHF_EXECINSTR != 0 || size == 0 {
@@ -188,19 +192,19 @@ fn macho64_data_ranges(data: &[u8], base: usize, len: usize) -> Option<Vec<Range
     let mut ranges = Vec::new();
     for _ in 0..ncmds {
         let cmd = read_u32(image, command, false)?;
-        let cmdsize = read_u32(image, command + 4, false)? as u64;
+        let cmdsize = u64::from(read_u32(image, command + 4, false)?);
         if cmdsize < 8 {
             return None;
         }
         if cmd == LC_SEGMENT_64 {
-            let nsects = read_u32(image, command + 64, false)? as u64;
+            let nsects = u64::from(read_u32(image, command + 64, false)?);
             if 72 + nsects.checked_mul(80)? > cmdsize {
                 return None;
             }
             for index in 0..nsects {
                 let section = command + 72 + index * 80;
                 let size = read_u64(image, section + 40, false)?;
-                let offset = read_u32(image, section + 48, false)? as u64;
+                let offset = u64::from(read_u32(image, section + 48, false)?);
                 let flags = read_u32(image, section + 64, false)?;
                 if ZEROFILL_TYPES.contains(&(flags & 0xff))
                     || flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
@@ -218,7 +222,7 @@ fn macho64_data_ranges(data: &[u8], base: usize, len: usize) -> Option<Vec<Range
 
 fn fat_data_ranges(data: &[u8]) -> Option<Vec<Range<usize>>> {
     let wide = data.get(3)? == &0xbf;
-    let count = read_u32(data, 4, true)? as u64;
+    let count = u64::from(read_u32(data, 4, true)?);
     let entry_size = if wide { 32 } else { 20 };
     let mut ranges = Vec::new();
     for index in 0..count {
@@ -230,8 +234,8 @@ fn fat_data_ranges(data: &[u8]) -> Option<Vec<Range<usize>>> {
             )
         } else {
             (
-                read_u32(data, entry + 8, true)? as u64,
-                read_u32(data, entry + 12, true)? as u64,
+                u64::from(read_u32(data, entry + 8, true)?),
+                u64::from(read_u32(data, entry + 12, true)?),
             )
         };
         let slice = file_range(0, offset, size, data.len())?;
@@ -244,18 +248,18 @@ fn pe_data_ranges(data: &[u8]) -> Option<Vec<Range<usize>>> {
     const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
     const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 
-    let pe = read_u32(data, 0x3c, false)? as u64;
+    let pe = u64::from(read_u32(data, 0x3c, false)?);
     if read_bytes(data, pe, 4)? != b"PE\0\0" {
         return None;
     }
-    let sections = read_u16(data, pe + 6, false)? as u64;
-    let optional = read_u16(data, pe + 20, false)? as u64;
+    let sections = u64::from(read_u16(data, pe + 6, false)?);
+    let optional = u64::from(read_u16(data, pe + 20, false)?);
     let table = pe + 24 + optional;
     let mut ranges = Vec::new();
     for index in 0..sections {
         let header = table + index * 40;
-        let size = read_u32(data, header + 16, false)? as u64;
-        let offset = read_u32(data, header + 20, false)? as u64;
+        let size = u64::from(read_u32(data, header + 16, false)?);
+        let offset = u64::from(read_u32(data, header + 20, false)?);
         let characteristics = read_u32(data, header + 36, false)?;
         if characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE) != 0 || size == 0 {
             continue;

@@ -104,13 +104,13 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
 
     // Named profile within user_data_dir
     if let Some(ref profile_dir) = config.profile_dir {
-        args.push(format!("--profile-directory={}", profile_dir));
+        args.push(format!("--profile-directory={profile_dir}"));
     }
 
     // Proxy. WebRTC sends UDP straight from the host (STUN reveals the real
     // public IP); with a proxy, keep it to proxied transports only.
     if let Some(ref proxy) = config.proxy {
-        args.push(format!("--proxy-server={}", proxy));
+        args.push(format!("--proxy-server={proxy}"));
         args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
     }
 

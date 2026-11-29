@@ -201,6 +201,10 @@ impl Clone for Error {
 }
 
 /// Display for the `Cdp` variant, including method/code context when present.
+#[allow(
+    clippy::ref_option,
+    reason = "thiserror's `fmt =` passes each field by reference"
+)]
 fn cdp_fmt(
     method: &Option<String>,
     code: &Option<i64>,
@@ -208,21 +212,25 @@ fn cdp_fmt(
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
     match (method, code) {
-        (Some(m), Some(c)) => write!(f, "CDP error in {}: {} (code {})", m, message, c),
-        (Some(m), None) => write!(f, "CDP error in {}: {}", m, message),
-        _ => write!(f, "CDP error: {}", message),
+        (Some(m), Some(c)) => write!(f, "CDP error in {m}: {message} (code {c})"),
+        (Some(m), None) => write!(f, "CDP error in {m}: {message}"),
+        _ => write!(f, "CDP error: {message}"),
     }
 }
 
 /// Display for the `Transport` variant, including the io error cause when present.
+#[allow(
+    clippy::ref_option,
+    reason = "thiserror's `fmt =` passes each field by reference"
+)]
 fn transport_fmt(
     context: &str,
     source: &Option<std::io::Error>,
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
     match source {
-        Some(err) => write!(f, "Transport error: {}: {}", context, err),
-        None => write!(f, "Transport error: {}", context),
+        Some(err) => write!(f, "Transport error: {context}: {err}"),
+        None => write!(f, "Transport error: {context}"),
     }
 }
 
@@ -362,7 +370,7 @@ mod tests {
             "Failed to connect",
             std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "boom"),
         );
-        let msg = format!("{}", err);
+        let msg = format!("{err}");
         // Both the context and the underlying io cause must appear.
         assert!(
             msg.contains("Failed to connect"),
@@ -448,7 +456,7 @@ mod tests {
     #[test]
     fn test_transport_display_plain_message() {
         let err = Error::transport("plain msg");
-        let msg = format!("{}", err);
+        let msg = format!("{err}");
         assert!(msg.contains("plain msg"), "missing message in: {msg}");
         // No source for the context-only constructor.
         assert!(err.source().is_none());

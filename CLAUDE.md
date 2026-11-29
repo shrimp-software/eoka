@@ -34,6 +34,10 @@ cargo clippy --all-features --all-targets -- -D warnings   # lint (CI-equivalent
 cargo lint                           # alias for the above
 ```
 
+Extra Clippy lints live in `[lints.clippy]` in `Cargo.toml`. Fix a hit, or
+use a scoped `#[allow(..., reason = "...")]` when the value is provably
+bounded or the item is public API.
+
 Pre-push gates (mirrors CI in `.github/workflows/ci.yml`; browser checks need
 Chrome and Xvfb):
 
@@ -77,6 +81,7 @@ src/
 ├── network.rs          # NetworkWatcher; network/{capture,store}.rs (RequestCapture)
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
 ├── error.rs            # Error enum; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
+├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after
 ├── action/             # Action engine: runner, perform, locator, destination
 ├── cdp/
 │   ├── transport.rs    # WebSocket commands, cancellation and routes

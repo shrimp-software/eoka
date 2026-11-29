@@ -13,7 +13,7 @@ pub(crate) use drag::DragInput;
 use held::held_key_from_combo;
 pub(crate) use held::HeldInputState;
 
-use super::{sleep_ms, MouseButton, Page, INTERACTION_DELAY_MS};
+use super::{MouseButton, Page, INTERACTION_DELAY};
 use crate::action::ActionCall;
 use crate::cdp::{MouseButton as CdpMouseButton, MouseEventType, Session};
 use crate::error::Result;
@@ -44,7 +44,7 @@ impl Page {
     /// Click at coordinates with the primary mouse button.
     pub async fn click_at(&self, x: f64, y: f64) -> Result<()> {
         self.mouse_down(x, y, MouseButton::Left).await?;
-        sleep_ms(INTERACTION_DELAY_MS).await;
+        tokio::time::sleep(INTERACTION_DELAY).await;
         self.mouse_up(x, y, MouseButton::Left).await
     }
 
@@ -85,9 +85,8 @@ impl Page {
         // cancelled cleanup therefore retains the remaining inputs for retry.
         let key_ids = state.keys.keys().cloned().collect::<Vec<_>>();
         for id in key_ids {
-            let (key, modifiers) = match state.key_up_event(&id) {
-                Ok(value) => value,
-                Err(_) => continue,
+            let Ok((key, modifiers)) = state.key_up_event(&id) else {
+                continue;
             };
             if let Err(error) = dispatch_coordinated_key_event(
                 &self.session,
@@ -109,9 +108,8 @@ impl Page {
             .map(|(button, position)| (*button, *position))
             .collect::<Vec<_>>();
         for (button, (x, y)) in mouse_buttons {
-            let buttons = match state.mouse_up_mask(button) {
-                Ok(buttons) => buttons,
-                Err(_) => continue,
+            let Ok(buttons) = state.mouse_up_mask(button) else {
+                continue;
             };
             if let Err(error) = dispatch_coordinated_mouse_event(
                 &self.session,

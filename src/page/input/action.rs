@@ -1,11 +1,23 @@
 use super::{
     dispatch_coordinated_key_event, dispatch_coordinated_mouse_event, held_key_from_combo,
-    key_event, sleep_ms, HeldInputState, MouseButton, MouseEventType, Session,
+    key_event, HeldInputState, MouseButton, MouseEventType, Session,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
 use serde_json::json;
+use std::ops::Range;
+use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
+
+/// Pause after each sequentially inserted character.
+const SEQUENTIAL_CHAR_PAUSE: Duration = Duration::from_millis(30);
+/// Pause between the pointer moves of a drag.
+const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
+
+/// Sleep a uniformly random number of milliseconds in `range`.
+async fn pause_ms(range: Range<u64>) {
+    tokio::time::sleep(Duration::from_millis(fastrand::u64(range))).await;
+}
 
 pub(crate) struct ActionInput {
     session: Session,
@@ -64,7 +76,7 @@ impl ActionInput {
         });
         for (px, py) in crate::stealth::human::bezier_curve(start, (x, y), 24) {
             self.move_to(dispatch, px, py).await?;
-            sleep_ms(5 + fastrand::u64(0..8)).await;
+            pause_ms(5..13).await;
         }
         Ok(())
     }
@@ -84,7 +96,7 @@ impl ActionInput {
         dispatch.send(&self.session, "Input.dispatchMouseEvent", json!({"type":"mousePressed","x":x,"y":y,"button":"left","buttons":buttons,"clickCount":count,"force":0.5}), false).await?;
         self.state.pointer = Some((x, y));
         if human {
-            sleep_ms(50 + fastrand::u64(0..70)).await;
+            pause_ms(50..120).await;
         }
         dispatch.send(&self.session, "Input.dispatchMouseEvent", json!({"type":"mouseReleased","x":x,"y":y,"button":"left","buttons":0,"clickCount":count,"force":0.0}), false).await?;
         self.state.finish_mouse_up(MouseButton::Left);
@@ -149,7 +161,7 @@ impl ActionInput {
                         false,
                     )
                     .await?;
-                sleep_ms(fastrand::u64(15..45)).await;
+                pause_ms(15..45).await;
                 event["type"] = json!("keyUp");
                 if let Some(fields) = event.as_object_mut() {
                     fields.remove("text");
@@ -158,12 +170,12 @@ impl ActionInput {
                 dispatch
                     .send(&self.session, "Input.dispatchKeyEvent", event, false)
                     .await?;
-                let pause = if ch == ' ' || ch.is_ascii_punctuation() {
-                    fastrand::u64(90..220)
+                pause_ms(if ch == ' ' || ch.is_ascii_punctuation() {
+                    90..220
                 } else {
-                    fastrand::u64(50..150)
-                };
-                sleep_ms(pause).await;
+                    50..150
+                })
+                .await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
             for ch in text.chars() {
@@ -176,7 +188,7 @@ impl ActionInput {
                         false,
                     )
                     .await?;
-                sleep_ms(30).await;
+                tokio::time::sleep(SEQUENTIAL_CHAR_PAUSE).await;
             }
         } else {
             before_insert().await?;
@@ -220,7 +232,7 @@ impl ActionInput {
                 )
                 .await?;
             self.state.pointer = Some((px, py));
-            sleep_ms(8).await;
+            tokio::time::sleep(DRAG_STEP_PAUSE).await;
         }
         dispatch.send(&self.session,"Input.dispatchMouseEvent",json!({"type":"mouseReleased","x":x+dx,"y":y+dy,"button":"left","buttons":0,"clickCount":1,"force":0.0}),false).await?;
         self.state.finish_mouse_up(MouseButton::Left);

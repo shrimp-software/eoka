@@ -84,10 +84,10 @@ async fn main() -> Result<()> {
     "#,
         )
         .await
-        .unwrap_or_else(|e| format!("Error: {}", e));
+        .unwrap_or_else(|e| format!("Error: {e}"));
 
     println!("\n--- Detection Results ---\n");
-    println!("{}", results);
+    println!("{results}");
 
     browser.close().await?;
     println!("\n=== Test Complete ===");

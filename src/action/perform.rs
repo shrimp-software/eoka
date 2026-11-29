@@ -38,7 +38,7 @@ pub(super) async fn mutation(
     let result = dispatch
         .send(&node.session, "Runtime.callFunctionOn", params, preparation)
         .await?;
-    super::locator::call_value(result)
+    super::locator::call_value(&result)
 }
 
 pub(super) async fn prepare(
@@ -106,10 +106,10 @@ pub(super) async fn prepare(
             let stable = node.call("function(){return new Promise(resolve=>requestAnimationFrame(()=>{const a=this.getBoundingClientRect();requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))})}))}",vec![]).await?;
             let current = node.properties().await?;
             if stable != true || (pointer && current["receives"] != true) {
-                dispatch.note(if stable != true {
-                    "preparation: target moving"
-                } else {
+                dispatch.note(if stable == true {
                     "preparation: target covered"
+                } else {
+                    "preparation: target moving"
                 });
                 if !wait {
                     return Err(Error::ElementNotVisible {

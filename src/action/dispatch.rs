@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use super::{DispatchObserver, DispatchState};
+use crate::util::LockExt;
 use crate::{
     cdp::{transport::CommandDispatch, Session},
     Result,
@@ -28,7 +29,7 @@ impl Dispatch {
     }
 
     pub(crate) fn state(&self) -> DispatchState {
-        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        let tokens = self.tokens.lock_unpoisoned();
         if !tokens.iter().any(|(token, _)| token.may_have_been_sent()) {
             DispatchState::NotSent
         } else if tokens
@@ -46,11 +47,11 @@ impl Dispatch {
     }
 
     pub(crate) fn note(&self, context: &'static str) {
-        *self.context.lock().unwrap_or_else(|e| e.into_inner()) = context;
+        *self.context.lock_unpoisoned() = context;
     }
 
     pub(crate) fn context(&self) -> &'static str {
-        *self.context.lock().unwrap_or_else(|e| e.into_inner())
+        *self.context.lock_unpoisoned()
     }
 
     pub(crate) async fn send(
@@ -69,8 +70,7 @@ impl Dispatch {
             self.preparation.store(true, Ordering::Release);
         } else {
             self.tokens
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .lock_unpoisoned()
                 .push((token.clone(), acknowledged.clone()));
         }
         let result = session.send_tracked(method, &params, &token).await;

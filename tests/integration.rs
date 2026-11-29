@@ -2,6 +2,8 @@
 //! Run with `cargo test --test integration -- --ignored --test-threads=1`;
 //! select a file with its module path, e.g. `-- --ignored page_coverage::`.
 
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 mod support;
 
 #[path = "integration/actions.rs"]

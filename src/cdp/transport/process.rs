@@ -182,7 +182,7 @@ fn launch_chrome_impl(
     }
     let mut guard = ChildCleanupGuard::new(
         spawn_executable(&mut cmd, cancelled)
-            .map_err(|e| Error::launch(format!("Failed to launch Chrome: {}", e)))?,
+            .map_err(|e| Error::launch(format!("Failed to launch Chrome: {e}")))?,
     );
     let child = guard
         .child
@@ -205,8 +205,7 @@ fn launch_chrome_impl(
                     Err(error)
                 }
                 Err(cleanup) => Err(Error::launch(format!(
-                    "{}; Chrome cleanup failed: {}",
-                    error, cleanup
+                    "{error}; Chrome cleanup failed: {cleanup}"
                 ))),
             };
         }
@@ -284,11 +283,9 @@ fn wait_for_chrome_devtools_url(
                     .try_wait()
                     .ok()
                     .flatten()
-                    .map(|status| status.to_string())
-                    .unwrap_or_else(|| "still running".to_string());
+                    .map_or_else(|| "still running".to_string(), |status| status.to_string());
                 return Some(Err(Error::launch(format!(
-                    "Failed waiting for Chrome DevTools URL: process {}; {}",
-                    status, stderr
+                    "Failed waiting for Chrome DevTools URL: process {status}; {stderr}"
                 ))));
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -304,8 +301,7 @@ fn wait_for_chrome_devtools_url(
                 return Some(
                     crate::cdp::discover::discover_browser_ws("127.0.0.1", port).map_err(|error| {
                         Error::launch(format!(
-                            "Chrome wrote DevToolsActivePort ({}) but discovery failed: {}",
-                            port, error
+                            "Chrome wrote DevToolsActivePort ({port}) but discovery failed: {error}"
                         ))
                     }),
                 );
@@ -316,11 +312,10 @@ fn wait_for_chrome_devtools_url(
             let stderr = rx
                 .recv_timeout(Duration::from_millis(250))
                 .ok()
-                .and_then(|result| result.err())
+                .and_then(std::result::Result::err)
                 .unwrap_or_else(|| "Chrome exited before printing DevTools URL".to_string());
             return Some(Err(Error::launch(format!(
-                "Failed waiting for Chrome DevTools URL: process {}; {}",
-                status, stderr
+                "Failed waiting for Chrome DevTools URL: process {status}; {stderr}"
             ))));
         }
 

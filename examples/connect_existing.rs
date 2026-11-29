@@ -20,7 +20,7 @@ async fn main() -> eoka::Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(9222);
 
-    println!("Discovering Chrome on 127.0.0.1:{}...", port);
+    println!("Discovering Chrome on 127.0.0.1:{port}...");
     let pages = discover_pages("127.0.0.1", port)?;
     let tabs: Vec<_> = pages.iter().filter(|p| p.kind == "page").collect();
     println!("Found {} tab(s):", tabs.len());

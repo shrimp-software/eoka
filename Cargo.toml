@@ -1,6 +1,6 @@
 [package]
 name = "eoka"
-version = "0.12.0"
+version = "0.12.1"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -59,3 +59,22 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Examples are auto-discovered from examples/*.rs — no explicit [[example]] tables needed.
+
+[lints.clippy]
+uninlined_format_args = "warn"
+redundant_closure_for_method_calls = "warn"
+cast_lossless = "warn"
+map_unwrap_or = "warn"
+manual_let_else = "warn"
+unnested_or_patterns = "warn"
+semicolon_if_nothing_returned = "warn"
+trivially_copy_pass_by_ref = "warn"
+unnecessary_debug_formatting = "warn"
+unused_async = "warn"
+needless_continue = "warn"
+if_not_else = "warn"
+items_after_statements = "warn"
+ref_option = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+needless_pass_by_value = "warn"

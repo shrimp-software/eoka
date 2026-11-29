@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::Session;
 use crate::cdp::types::*;
+use crate::util::LockExt;
 use crate::{Error, Result};
 
 type ViewportRegistry = HashMap<String, HashMap<String, Weak<tokio::sync::Mutex<ViewportState>>>>;
@@ -30,9 +31,7 @@ pub(super) fn viewport_for_target(
     let Some(endpoint) = endpoint else {
         return Arc::default();
     };
-    let mut registry = REGISTRY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut registry = REGISTRY.lock_unpoisoned();
     if let Some(state) = registry
         .get(endpoint)
         .and_then(|targets| targets.get(target_id))
@@ -356,6 +355,7 @@ impl Session {
         let options = *options;
         let timeout = transport.command_timeout();
         let task = tokio::spawn(async move {
+            use base64::Engine;
             let clip = if let Some(clip) = options.clip {
                 Some(PageViewport {
                     x: clip.x,
@@ -405,7 +405,6 @@ impl Session {
             // timeout, releases the coordinator after native capture restoration.
             drop(viewport);
             let result: PageCaptureScreenshotResult = serde_json::from_value(value)?;
-            use base64::Engine;
             base64::engine::general_purpose::STANDARD
                 .decode(&result.data)
                 .map_err(|error| Error::decode(error.to_string()))

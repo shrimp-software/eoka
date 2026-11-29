@@ -36,7 +36,7 @@ pub(super) async fn discover_browser_ws(port: u16) -> Result<String> {
         crate::cdp::discover::discover_browser_ws("127.0.0.1", port)
     })
     .await
-    .map_err(|error| Error::transport(format!("Browser discovery worker failed: {}", error)))?
+    .map_err(|error| Error::transport(format!("Browser discovery worker failed: {error}")))?
 }
 
 /// Profile location; ephemeral profiles are owned by the runtime directory.
@@ -179,8 +179,8 @@ fn try_attach_existing(
 }
 
 pub(super) fn prepare_browser_launch(
-    config: Arc<StealthConfig>,
-    cancelled: Arc<AtomicBool>,
+    config: &StealthConfig,
+    cancelled: &AtomicBool,
 ) -> Result<PreparedBrowserLaunch> {
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::launch("Browser launch was cancelled"));
@@ -190,14 +190,14 @@ pub(super) fn prepare_browser_launch(
         config.viewport_height,
         config.device_scale_factor,
     )?;
-    validate_sandbox_args(&config)?;
+    validate_sandbox_args(config)?;
     let explicit_chrome = config
         .chrome_path
         .as_deref()
         .map(|path| validate_executable(Path::new(path)))
         .transpose()?;
     let runtime = RuntimeDirectory::create(config.runtime_dir.as_deref())?;
-    let profile = BrowserProfile::create(&config, &runtime)?;
+    let profile = BrowserProfile::create(config, &runtime)?;
 
     // Only a durable, user-owned profile can already have a live Chrome on
     // it — ephemeral profiles are freshly created above and can't collide.
@@ -240,7 +240,7 @@ pub(super) fn prepare_browser_launch(
     };
 
     let detected_user_agent = if config.user_agent.is_none() {
-        installed_chrome_user_agent(&chrome_path, runtime.path(), &cancelled)
+        installed_chrome_user_agent(&chrome_path, runtime.path(), cancelled)
     } else {
         None
     };
@@ -251,7 +251,7 @@ pub(super) fn prepare_browser_launch(
         (!profile.owned).then_some(profile.path.as_path()),
     )?;
 
-    let mut args = stealth_args(&config, &fingerprint);
+    let mut args = stealth_args(config, &fingerprint);
     args.push(format!("--user-data-dir={}", profile.path.display()));
 
     tracing::info!("Launching Chrome from {:?}", chrome_path);
@@ -261,7 +261,7 @@ pub(super) fn prepare_browser_launch(
         &profile.path,
         config.live_session,
         runtime.path(),
-        &cancelled,
+        cancelled,
     )?;
     Ok(PreparedBrowserLaunch {
         child: Some(child),
@@ -333,8 +333,7 @@ fn validate_sandbox_args(config: &StealthConfig) -> Result<()> {
     for arg in &config.extra_args {
         if disables_sandbox(arg) {
             return Err(Error::invalid_argument(format!(
-                "Sandbox arguments must use StealthConfig.sandbox, not extra_args: {}",
-                arg,
+                "Sandbox arguments must use StealthConfig.sandbox, not extra_args: {arg}",
             )));
         }
     }
@@ -445,8 +444,7 @@ mod try_attach_existing_tests {
             .to_string();
         assert!(
             error.contains("non-headless") && error.contains("requesting headless mode"),
-            "expected a headless/headed mismatch error, got: {}",
-            error
+            "expected a headless/headed mismatch error, got: {error}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -463,8 +461,7 @@ mod try_attach_existing_tests {
             .to_string();
         assert!(
             error.contains("debug port"),
-            "expected a missing-debug-port error, got: {}",
-            error
+            "expected a missing-debug-port error, got: {error}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -481,8 +478,7 @@ mod try_attach_existing_tests {
             .to_string();
         assert!(
             error.contains("isn't responding"),
-            "expected an unresponsive-port error, got: {}",
-            error
+            "expected an unresponsive-port error, got: {error}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

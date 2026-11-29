@@ -1,6 +1,7 @@
 //! Serializes temporary header scopes and retains cleanup across cancellation.
 
 use super::Transport;
+use crate::util::LockExt;
 use crate::{Error, Result};
 use serde_json::{json, Value};
 use std::{
@@ -29,8 +30,7 @@ impl HeaderState {
         loop {
             let receiver = self
                 .cleanup
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .lock_unpoisoned()
                 .as_ref()
                 .map(|cleanup| cleanup.result.clone());
             let Some(mut receiver) = receiver else {
@@ -44,8 +44,7 @@ impl HeaderState {
             // scope while this waiter was suspended. Fence the latest one too.
             let current = self
                 .cleanup
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .lock_unpoisoned()
                 .as_ref()
                 .is_some_and(|cleanup| cleanup.result.same_channel(&receiver));
             if !current {
@@ -93,8 +92,7 @@ impl HeaderState {
         let lock = self.serial.clone().lock_owned().await;
         let mut sessions = if self.wait().await.is_err() {
             self.cleanup
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .lock_unpoisoned()
                 .as_ref()
                 .map(|c| c.sessions.clone())
                 .unwrap_or_default()
@@ -121,7 +119,7 @@ impl HeaderState {
         lock: OwnedMutexGuard<()>,
     ) {
         let (finished, result) = watch::channel(None);
-        *self.cleanup.lock().unwrap_or_else(|e| e.into_inner()) = Some(Cleanup {
+        *self.cleanup.lock_unpoisoned() = Some(Cleanup {
             sessions: sessions.clone(),
             result,
         });
