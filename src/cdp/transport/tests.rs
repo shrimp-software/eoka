@@ -6,19 +6,18 @@ mod reader_writes;
 mod stream_shutdown;
 
 async fn pending_test_peer() -> (Transport, WebSocketStream<TcpStream>) {
-    test_peer_with_header_policy(false).await
+    test_peer(None, Duration::from_secs(30), false).await
 }
 
 async fn test_peer_with_proxy_credentials() -> (Transport, WebSocketStream<TcpStream>) {
     let credentials = ("fixture-user".into(), "fixture-password".into());
-    test_peer(Some(credentials), Duration::from_secs(2), false, false).await
+    test_peer(Some(credentials), Duration::from_secs(2), false).await
 }
 
 async fn test_peer(
     proxy_auth: Option<(String, String)>,
     timeout: Duration,
     filter_cdp: bool,
-    strip: bool,
 ) -> (Transport, WebSocketStream<TcpStream>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -29,7 +28,7 @@ async fn test_peer(
     let stream = Transport::ws_connect(&url, Duration::from_secs(30))
         .await
         .unwrap();
-    let transport = Transport::build(None, stream, proxy_auth, timeout, filter_cdp, strip).unwrap();
+    let transport = Transport::build(None, stream, proxy_auth, timeout, filter_cdp).unwrap();
     (transport, server.await.unwrap())
 }
 
@@ -103,10 +102,6 @@ async fn auth_without_proxy_credentials_is_left_to_the_caller() {
     transport.close().await.unwrap();
 }
 
-async fn test_peer_with_header_policy(strip: bool) -> (Transport, WebSocketStream<TcpStream>) {
-    test_peer(None, Duration::from_secs(30), false, strip).await
-}
-
 async fn assert_peer_terminated(peer: &mut WebSocketStream<TcpStream>) {
     // Shutdown preserves bytes already accepted by the OS. Drain buffered
     // frames, then require termination within one deadline without logging data.
@@ -122,7 +117,7 @@ async fn assert_peer_terminated(peer: &mut WebSocketStream<TcpStream>) {
 }
 
 #[tokio::test]
-async fn owned_request_pauses_resolve_once_and_fallback_preserves_header_policy() {
+async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     async fn pause(peer: &mut WebSocketStream<TcpStream>, id: &str) {
         peer.send(Message::Text(json!({
             "method":"Fetch.requestPaused", "sessionId":"owned",
@@ -138,13 +133,10 @@ async fn owned_request_pauses_resolve_once_and_fallback_preserves_header_policy(
         let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
         assert_eq!(command["method"], "Fetch.continueRequest");
         assert_eq!(command["sessionId"], "owned");
-        assert_eq!(
-            command["params"],
-            json!({"requestId":id,"headers":[{"name":"Other","value":"keep"}]})
-        );
+        assert_eq!(command["params"], json!({"requestId":id}));
         command
     }
-    let (transport, mut peer) = test_peer_with_header_policy(true).await;
+    let (transport, mut peer) = pending_test_peer().await;
     let (sender, mut receiver) = mpsc::channel(1);
     let dropped = Arc::new(AtomicU64::new(0));
     transport
@@ -234,28 +226,22 @@ mod unicode_post_data {
     }
 
     #[tokio::test]
-    async fn repaired_unowned_pauses_preserve_session_and_header_policy() {
-        for strip in [false, true] {
-            let (transport, mut peer) = test_peer_with_header_policy(strip).await;
-            for (index, (raw, _)) in CASES.iter().enumerate() {
-                let id = format!("binary-{index}-\"quoted\"");
-                pause(&mut peer, "unowned-binary", &id, raw, false).await;
-                let reply = next_command(&mut peer).await;
-                assert_eq!(reply["method"], "Fetch.continueRequest");
-                assert_eq!(reply["sessionId"], "unowned-binary");
-                let mut expected = json!({"requestId":id});
-                if strip {
-                    expected["headers"] = json!([{"name":"Other","value":"keep"}]);
-                }
-                assert_eq!(reply["params"], expected);
-            }
-            transport.close().await.unwrap();
+    async fn repaired_unowned_pauses_preserve_session() {
+        let (transport, mut peer) = pending_test_peer().await;
+        for (index, (raw, _)) in CASES.iter().enumerate() {
+            let id = format!("binary-{index}-\"quoted\"");
+            pause(&mut peer, "unowned-binary", &id, raw, false).await;
+            let reply = next_command(&mut peer).await;
+            assert_eq!(reply["method"], "Fetch.continueRequest");
+            assert_eq!(reply["sessionId"], "unowned-binary");
+            assert_eq!(reply["params"], json!({"requestId":id}));
         }
+        transport.close().await.unwrap();
     }
 
     #[tokio::test]
     async fn repaired_request_pauses_remain_owned_and_deliver_repaired_post_data() {
-        let (transport, mut peer) = test_peer_with_header_policy(true).await;
+        let (transport, mut peer) = pending_test_peer().await;
         let (sender, mut receiver) = mpsc::channel(1);
         let dropped = Arc::new(AtomicU64::new(0));
         transport
@@ -282,10 +268,7 @@ mod unicode_post_data {
                 let continuation = next_command(&mut peer).await;
                 assert_eq!(continuation["method"], "Fetch.continueRequest");
                 assert_eq!(continuation["sessionId"], "owned-binary");
-                assert_eq!(
-                    continuation["params"],
-                    json!({"requestId":id,"headers":[{"name":"Other","value":"keep"}]})
-                );
+                assert_eq!(continuation["params"], json!({"requestId":id}));
                 peer.send(Message::Text(
                     json!({"id":continuation["id"],"result":{}})
                         .to_string()
@@ -303,7 +286,7 @@ mod unicode_post_data {
 
     #[tokio::test]
     async fn repaired_response_pauses_keep_response_route_ownership() {
-        let (transport, mut peer) = test_peer_with_header_policy(true).await;
+        let (transport, mut peer) = pending_test_peer().await;
         let (response_sender, mut responses) = mpsc::channel(1);
         let (request_sender, mut requests) = mpsc::channel(1);
         let dropped = Arc::new(AtomicU64::new(0));

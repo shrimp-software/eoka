@@ -106,6 +106,22 @@ browser.close_tab(id).await?;
 browser.close().await?;
 ```
 
+### Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
+
+```rust
+let mut options = eoka::cdp::CdpProxyOptions::default();
+options.runtime = eoka::cdp::RuntimeMode::Emulate; // keep Runtime.enable off Chrome
+let proxy = browser.serve_cdp(options).await?;
+println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
+```
+
+Pages the client opens get eoka's fingerprint and evasions, and keep them after
+the client disconnects. The default `RuntimeMode::Forward` passes
+`Runtime.enable` through, which detectors can see.
+`RuntimeMode::Emulate` synthesizes the execution-context events those clients
+need; console and page-error events are not delivered in that mode. Run
+`cargo run --example cdp_proxy` for a ready endpoint.
+
 ### Viewport and device scale
 
 ```rust
@@ -655,12 +671,10 @@ let browser = Browser::launch_with(|config| {
 }).await?;
 ```
 
-Two server-side reputation signals are handled automatically for spawned
-stealth browsers (see `StealthConfig`):
+Server-side reputation signals (see `StealthConfig`):
 
-- `strip_x_client_data: true` (default) — Chrome's `X-Client-Data` request
-  header (field-trial variation IDs) is stripped via CDP Fetch interception on
-  every page, and `--disable-field-trial-config` is passed at launch.
+- `X-Client-Data` is left as Chrome sends it, like a real install;
+  `--disable-field-trial-config` keeps Chromium's test-only variations out of it.
 - `geo_align: false` — opt-in. Aligns timezone and `navigator.languages` with
   the browser's apparent public IP via a one-shot lookup before the first real
   navigation. Ignored when `timezone` is set explicitly.

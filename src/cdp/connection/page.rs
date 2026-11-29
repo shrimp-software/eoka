@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::Session;
 use crate::cdp::types::*;
+use crate::cdp::Transport;
 use crate::util::LockExt;
 use crate::{Error, Result};
 
@@ -288,6 +289,33 @@ impl Session {
             .await
     }
 
+    /// Override `navigator.hardwareConcurrency` for this page and its workers.
+    pub(crate) async fn set_hardware_concurrency_override(&self, count: u8) -> Result<()> {
+        self.send_void(
+            "Emulation.setHardwareConcurrencyOverride",
+            &serde_json::json!({ "hardwareConcurrency": count }),
+        )
+        .await
+    }
+
+    /// Give this page's out-of-process iframes and dedicated workers the
+    /// page's identity; page-level overrides and init scripts do not reach
+    /// them. Auto-attach pauses each child until its setup is sent. Iframe
+    /// children get the same treatment for their own children.
+    pub(crate) async fn set_up_children(&self, setup: Arc<ChildSetup>) -> Result<()> {
+        // Subscribe first: attach events can arrive before the reply.
+        let events = self.transport().subscribe();
+        self.send_void("Target.setAutoAttach", &auto_attach(true))
+            .await?;
+        tokio::spawn(child_listener(
+            events,
+            Arc::downgrade(self.transport()),
+            self.session_id().to_owned(),
+            setup,
+        ));
+        Ok(())
+    }
+
     /// Set the browser-native ICU timezone for this session.
     pub(crate) async fn set_timezone_override(&self, timezone_id: &str) -> Result<()> {
         self.send_void(
@@ -423,4 +451,147 @@ impl Session {
             self.send("Page.getFrameTree", &PageGetFrameTree {}).await?;
         Ok(result.frame_tree)
     }
+}
+
+/// What eoka sends to a page's out-of-process iframes and dedicated workers.
+pub(crate) struct ChildSetup {
+    /// Commands for an iframe session, in order.
+    pub(crate) frame: Vec<(&'static str, serde_json::Value)>,
+    /// Commands for a dedicated worker session, in order.
+    pub(crate) worker: Vec<(&'static str, serde_json::Value)>,
+}
+
+fn auto_attach(enabled: bool) -> serde_json::Value {
+    serde_json::json!({
+        "autoAttach": enabled,
+        "waitForDebuggerOnStart": enabled,
+        "flatten": true,
+        "filter": [{ "type": "worker" }, { "type": "iframe" }, { "exclude": true }],
+    })
+}
+
+type Parents = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
+/// Set up each child that attaches to the root session or one of its
+/// iframes, until the root detaches.
+async fn child_listener(
+    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpMessage>>,
+    transport: std::sync::Weak<Transport>,
+    root: String,
+    setup: Arc<ChildSetup>,
+) {
+    use crate::cdp::CdpMessage;
+    use tokio::sync::broadcast::error::RecvError;
+    let parents: Parents = Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
+        root.clone(),
+    ])));
+    loop {
+        match events.recv().await.as_deref() {
+            Ok(CdpMessage::Event {
+                method,
+                params,
+                session_id: Some(source),
+            }) if method == "Target.attachedToTarget"
+                && parents.lock_unpoisoned().contains(source) =>
+            {
+                let Some(child) = params["sessionId"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let kind = params["targetInfo"]["type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let Some(transport) = transport.upgrade() else {
+                    break;
+                };
+                tokio::spawn(set_up_child(
+                    transport,
+                    child,
+                    kind,
+                    Arc::clone(&setup),
+                    Arc::clone(&parents),
+                ));
+            }
+            Ok(CdpMessage::Event { method, params, .. })
+                if method == "Target.detachedFromTarget" =>
+            {
+                let Some(session) = params["sessionId"].as_str() else {
+                    continue;
+                };
+                if session == root {
+                    break;
+                }
+                parents.lock_unpoisoned().remove(session);
+            }
+            Ok(_) => {}
+            Err(RecvError::Lagged(skipped)) => {
+                tracing::warn!("Child setup listener lagged by {skipped} events; re-attaching");
+                let Some(transport) = transport.upgrade() else {
+                    break;
+                };
+                tokio::spawn(reattach_children(transport, Arc::clone(&parents)));
+            }
+            Err(RecvError::Closed) => break,
+        }
+    }
+}
+
+/// A missed attach would leave that child paused. Turning auto-attach off
+/// detaches (and so releases) every child; turning it back on re-attaches
+/// them for setup.
+async fn reattach_children(transport: Arc<Transport>, parents: Parents) {
+    let sessions: Vec<String> = parents.lock_unpoisoned().iter().cloned().collect();
+    for session in sessions {
+        for enabled in [false, true] {
+            let _ = transport
+                .send_to_session::<_, serde_json::Value>(
+                    &session,
+                    "Target.setAutoAttach",
+                    &auto_attach(enabled),
+                )
+                .await;
+        }
+    }
+}
+
+async fn set_up_child(
+    transport: Arc<Transport>,
+    child: String,
+    kind: String,
+    setup: Arc<ChildSetup>,
+    parents: Parents,
+) {
+    let commands: &[(&'static str, serde_json::Value)] = match kind.as_str() {
+        "worker" => &setup.worker,
+        "iframe" => {
+            parents.lock_unpoisoned().insert(child.clone());
+            &setup.frame
+        }
+        _ => &[],
+    };
+    for (method, params) in commands {
+        if let Err(error) = transport
+            .send_to_session::<_, serde_json::Value>(&child, method, params)
+            .await
+        {
+            tracing::debug!("{kind} setup {method} failed: {error}");
+        }
+    }
+    if kind == "iframe" {
+        let _ = transport
+            .send_to_session::<_, serde_json::Value>(
+                &child,
+                "Target.setAutoAttach",
+                &auto_attach(true),
+            )
+            .await;
+    }
+    // Always resume, or the child never starts.
+    let _ = transport
+        .send_to_session::<_, serde_json::Value>(
+            &child,
+            "Runtime.runIfWaitingForDebugger",
+            &serde_json::json!({}),
+        )
+        .await;
 }

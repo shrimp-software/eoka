@@ -205,13 +205,14 @@ pub struct StealthConfig {
     /// certs (e.g. .onion services) hit on the very first load. Defaults to
     /// false.
     pub ignore_cert_errors: bool,
-    /// Strip Chromium's `X-Client-Data` request header via CDP Fetch
-    /// interception. Chrome sends this header with field-trial variation IDs on
-    /// requests to Google-owned properties; a fresh automation profile carries
-    /// a distinctive (often empty) variation set that server-side bot scoring
-    /// can read before any JavaScript runs. Also launches Chrome with
-    /// `--disable-field-trial-config`. Defaults to true for spawned stealth
-    /// browsers; ignored (never applied) for attached live sessions.
+    /// Has no effect. Chrome adds `X-Client-Data` after CDP Fetch
+    /// interception sees a request, so it could never be stripped there, and a
+    /// real Chrome sends the header anyway. Launches always pass
+    /// `--disable-field-trial-config`, so no test-only variation set is sent.
+    #[deprecated(
+        since = "0.13.0",
+        note = "has no effect; Chrome adds X-Client-Data after Fetch interception"
+    )]
     pub strip_x_client_data: bool,
     /// Resolve timezone and interface language from the browser's apparent
     /// public IP via a one-shot navigation to Cloudflare's trace endpoint
@@ -231,6 +232,7 @@ impl std::fmt::Debug for Redacted {
     }
 }
 
+#[allow(deprecated, reason = "prints every field, including deprecated ones")]
 impl std::fmt::Debug for StealthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Exhaustive, so that adding a field forces a decision about printing it.
@@ -300,6 +302,10 @@ impl std::fmt::Debug for StealthConfig {
     }
 }
 
+#[allow(
+    deprecated,
+    reason = "initialises every field, including deprecated ones"
+)]
 impl Default for StealthConfig {
     fn default() -> Self {
         Self {
@@ -327,7 +333,7 @@ impl Default for StealthConfig {
             live_session: false,
             filter_cdp: true,
             ignore_cert_errors: false,
-            strip_x_client_data: true,
+            strip_x_client_data: false,
             geo_align: false,
         }
     }
@@ -337,11 +343,6 @@ impl StealthConfig {
     /// Proxy credentials the transport answers `Proxy` challenges with.
     pub(crate) fn proxy_credentials(&self) -> Option<(String, String)> {
         self.proxy_username.clone().zip(self.proxy_password.clone())
-    }
-
-    /// Live sessions never strip headers: their tabs belong to the user.
-    pub(crate) fn strips_x_client_data(&self) -> bool {
-        self.strip_x_client_data && !self.live_session
     }
 
     /// Create a minimal config (no spoofing, no patching)

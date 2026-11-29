@@ -102,8 +102,7 @@ async fn automatic_reply_socket_backpressure_cannot_strand_native_completion() {
         tokio_tungstenite::client_async(format!("ws://{address}"), MaybeTlsStream::Plain(socket))
             .await
             .unwrap();
-    let transport =
-        Transport::build(None, stream, None, Duration::from_secs(1), false, true).unwrap();
+    let transport = Transport::build(None, stream, None, Duration::from_secs(1), false).unwrap();
     let mut peer = server.await.unwrap();
     let session: Arc<str> = "backpressure".into();
     let dispatch = CommandDispatch::new();
@@ -116,13 +115,12 @@ async fn automatic_reply_socket_backpressure_cannot_strand_native_completion() {
     // A single write can exceed SO_SNDBUF on Windows, and a brief stall can
     // recover after a delayed ACK on macOS. Keep requesting automatic replies
     // without reading them, up to 64 MiB, under one outer deadline. This lets the
-    // reader's own write deadline detect sustained socket backpressure.
+    // reader's own write deadline detect sustained socket backpressure. The
+    // 1 MiB request id makes each automatic continuation 1 MiB too.
     let pause = Message::Text(
         json!({
             "method":"Fetch.requestPaused", "sessionId":"backpressure",
-            "params":{"requestId":"blocked", "request":{"headers":{
-                "X-Client-Data":"remove", "Large":"x".repeat(1024 * 1024)
-            }}}
+            "params":{"requestId":"x".repeat(1024 * 1024), "request":{"headers":{}}}
         })
         .to_string()
         .into(),

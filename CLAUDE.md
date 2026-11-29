@@ -88,6 +88,7 @@ src/
 │   ├── transport/      # Connect, pending commands, reader, writer task, Fetch interception, shutdown, Chrome process lifecycle
 │   ├── connection.rs   # Connection and shared target/session state
 │   ├── connection/     # Session commands grouped by page/network/document/input
+│   ├── proxy.rs        # Browser::serve_cdp loopback endpoint; proxy/runtime.rs emulates Runtime.enable
 │   ├── headers.rs      # Target-scoped temporary header cleanup and recovery
 │   ├── network_idle.rs # Private CDP request tracking, independent of capture
 │   ├── types.rs        # Protocol type re-exports
@@ -162,6 +163,7 @@ live in `tests/page_coverage.rs`.
 - `browser.activate_tab(id)` - Focus a tab
 - `browser.close_tab(id)` - Close a specific tab
 - `browser.close()`
+- `browser.serve_cdp(CdpProxyOptions)` - Experimental loopback CDP endpoint for Playwright/Puppeteer/Browser Use; client pages get eoka's identity (`RuntimeMode::Emulate` keeps `Runtime.enable` off Chrome)
 
 ### Page - Finding Elements
 - `page.find(selector)` / `page.find_all(selector)` - By CSS selector
@@ -297,13 +299,14 @@ drops target state on `Target.targetDestroyed`, or on detach once
 1..=999,999,999 and automatic replies 1e9..=i32::MAX, both wrapping.
 
 ### X-Client-Data Header
-Chromium sends `X-Client-Data` (field-trial variation IDs) on requests to
-Google-owned domains; a fresh automation profile has a distinctive set that
-Google scores before any page JS runs. Eoka launches with
-`--disable-field-trial-config` and strips the header via CDP Fetch
-interception auto-continued in the transport (`StealthConfig.strip_x_client_data`).
-DevTools silently drops commands with ids above int32. Only targets eoka
-attaches are intercepted; out-of-process iframes and workers are not.
+Chrome sends `X-Client-Data` (variation IDs) to Google-owned domains, and eoka
+leaves it alone: a real install sends it too. Launches pass
+`--disable-field-trial-config` so Chromium's test-only variation set is never
+used. It cannot be stripped through Fetch (Chrome adds it after
+`Fetch.requestPaused`; verified with `--force-variation-ids`), so
+`StealthConfig.strip_x_client_data` is deprecated and does nothing; Fetch is
+enabled only for proxy credentials. DevTools silently drops commands with
+ids above int32.
 
 ### Proxy Authentication
 Configured proxy credentials answer only explicit `Proxy` challenges, on both
@@ -327,10 +330,15 @@ non-constructible, receiver checks) and only where Chrome reports something
 wrong; `window.chrome`, plugins, permissions, `webdriver` and connection are
 native in current Chrome. Timezone comes only from
 `Emulation.setTimezoneOverride`. Never define properties on instances.
-Cross-site (out-of-process) iframes and workers get no evasions.
+Each page auto-attaches its out-of-process iframes and dedicated workers
+(`Session::set_up_children`): iframes get the page's overrides and evasion
+script (`runImmediately`, after `Page.enable`), workers the CPU override and
+`build_worker_evasion_script`. A lagging listener toggles auto-attach to
+release paused children.
 
 ### Launch Flags
-User `--disable-features`, `--enable-features`, `--disable-blink-features`,
+No `--disable-ipc-flooding-protection` or `--disable-popup-blocking`: detectors flag
+both, so script-opened popups need a user gesture (tests click). User `--disable-features`, `--enable-features`, `--disable-blink-features`,
 `--enable-blink-features` and `--blink-settings` in `extra_args` are merged
 into eoka's (Chrome keeps only the last copy of a switch).
 
@@ -454,4 +462,5 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `RequestCaptureOptions`, `NetworkWatcher`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
-`StealthConfig`.
+`StealthConfig`; `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
+`RuntimeMode`.

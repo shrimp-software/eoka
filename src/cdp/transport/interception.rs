@@ -23,7 +23,6 @@ pub(super) struct FetchInterceptor {
     pub responses: ResponseRoutes,
     pub requests: RequestRoutes,
     pub proxy_auth: Option<(String, String)>,
-    pub strip: bool,
 }
 
 impl FetchInterceptor {
@@ -68,11 +67,11 @@ impl FetchInterceptor {
 
     fn paused_request(&self, session: Option<&str>, params: &mut Value) -> EventAction {
         if route_response_pause(&self.responses, session, params)
-            || route_request_pause(&self.requests, session, params, self.strip)
+            || route_request_pause(&self.requests, session, params)
         {
             return EventAction::Consumed;
         }
-        match continuation_params(params, self.strip) {
+        match continuation_params(params) {
             Some(params) => EventAction::Reply {
                 method: "Fetch.continueRequest",
                 params,
@@ -82,39 +81,10 @@ impl FetchInterceptor {
     }
 }
 
-/// Both queued and automatically continued pauses use the same header policy.
-fn continuation_params(params: &Value, strip: bool) -> Option<Value> {
+/// Both queued and automatically continued pauses continue unmodified.
+fn continuation_params(params: &Value) -> Option<Value> {
     let request_id = params["requestId"].as_str()?;
-    let mut continuation = json!({"requestId":request_id});
-    if strip
-        && params.get("responseStatusCode").is_none()
-        && params.get("responseErrorReason").is_none()
-    {
-        if let Some(headers) = params
-            .pointer("/request/headers")
-            .and_then(strip_client_data_header)
-        {
-            continuation["headers"] = Value::Array(headers);
-        }
-    }
-    Some(continuation)
-}
-
-/// Remove `X-Client-Data` from a CDP request-headers object (case-insensitive
-/// match, like HTTP header semantics). Returns `None` when the header is
-/// absent so callers can continue the request unmodified.
-fn strip_client_data_header(headers: &Value) -> Option<Vec<Value>> {
-    let map = headers.as_object()?;
-    let has_header = map.keys().any(|k| k.eq_ignore_ascii_case("x-client-data"));
-    if !has_header {
-        return None;
-    }
-    Some(
-        map.iter()
-            .filter(|(k, _)| !k.eq_ignore_ascii_case("x-client-data"))
-            .map(|(name, value)| json!({"name":name, "value":value}))
-            .collect(),
-    )
+    Some(json!({"requestId":request_id}))
 }
 
 pub(super) struct ResponseRoute {
@@ -147,7 +117,7 @@ pub struct RequestPause {
 }
 
 impl RequestPause {
-    /// Continue once with a one-shot dispatch token, preserving header policy.
+    /// Continue once with a one-shot dispatch token.
     ///
     /// A possibly dispatched command must not be retried on timeout, cancellation
     /// or error. False is safe for handoff only after this future is dropped or
@@ -168,7 +138,7 @@ impl RequestPause {
         Ok(())
     }
 
-    /// Continue on the originating transport, preserving its header-stripping policy.
+    /// Continue on the originating transport.
     pub async fn continue_request(&self, transport: &Transport) -> Result<()> {
         transport
             .send_to_session::<_, Value>(
@@ -182,14 +152,13 @@ impl RequestPause {
 }
 
 pub(super) fn request_interception_command(
-    strip: bool,
     auth: bool,
     patterns: Option<Vec<Value>>,
 ) -> (&'static str, Value) {
-    if patterns.is_none() && !strip && !auth {
+    if patterns.is_none() && !auth {
         return ("Fetch.disable", json!({}));
     }
-    let patterns = if strip || auth {
+    let patterns = if auth {
         vec![json!({"urlPattern":"*","requestStage":"Request"})]
     } else {
         patterns.unwrap_or_default()
@@ -200,12 +169,7 @@ pub(super) fn request_interception_command(
     )
 }
 
-fn route_request_pause(
-    routes: &RequestRoutes,
-    session: Option<&str>,
-    params: &mut Value,
-    strip: bool,
-) -> bool {
+fn route_request_pause(routes: &RequestRoutes, session: Option<&str>, params: &mut Value) -> bool {
     if params.get("responseStatusCode").is_some() || params.get("responseErrorReason").is_some() {
         return false;
     }
@@ -223,7 +187,7 @@ fn route_request_pause(
         route.dropped.fetch_add(1, Ordering::Relaxed);
         return false;
     };
-    let Some(continue_params) = continuation_params(params, strip) else {
+    let Some(continue_params) = continuation_params(params) else {
         return false;
     };
     permit.send(RequestPause {
@@ -261,27 +225,22 @@ fn route_response_pause(
 mod tests {
     use super::*;
     #[test]
-    fn manual_interception_preserves_and_restores_base_auth_and_header_policy() {
+    fn manual_interception_preserves_and_restores_base_auth() {
         let pattern = vec![json!({"urlPattern":"*/accepted","requestStage":"Request"})];
-        for (strip, auth) in [(true, false), (false, true), (true, true)] {
-            for patterns in [Some(pattern.clone()), None] {
-                let (method, params) = request_interception_command(strip, auth, patterns);
-                assert_eq!(method, "Fetch.enable");
-                assert_eq!(params["handleAuthRequests"], auth);
-                assert_eq!(params["patterns"][0]["urlPattern"], "*");
-            }
+        for patterns in [Some(pattern.clone()), None] {
+            let (method, params) = request_interception_command(true, patterns);
+            assert_eq!(method, "Fetch.enable");
+            assert_eq!(params["handleAuthRequests"], true);
+            assert_eq!(params["patterns"][0]["urlPattern"], "*");
         }
-        assert_eq!(
-            request_interception_command(false, false, None).0,
-            "Fetch.disable"
-        );
-        let (_, params) = request_interception_command(false, false, Some(pattern.clone()));
+        assert_eq!(request_interception_command(false, None).0, "Fetch.disable");
+        let (_, params) = request_interception_command(false, Some(pattern.clone()));
         assert_eq!(params["patterns"], json!(pattern));
         assert_eq!(params["handleAuthRequests"], false);
     }
 
     #[test]
-    fn request_routes_are_scoped_bounded_and_preserve_header_policy() {
+    fn request_routes_are_scoped_and_bounded() {
         let routes: RequestRoutes = Default::default();
         let (sender, mut receiver) = mpsc::channel(1);
         let dropped = Arc::new(AtomicU64::new(0));
@@ -296,66 +255,38 @@ mod tests {
         assert!(!route_request_pause(
             &routes,
             Some("other"),
-            &mut request.clone(),
-            true
+            &mut request.clone()
         ));
-        assert!(!route_request_pause(
-            &routes,
-            None,
-            &mut request.clone(),
-            true
-        ));
+        assert!(!route_request_pause(&routes, None, &mut request.clone()));
         let mut response = request.clone();
         response["responseStatusCode"] = json!(200);
-        assert!(!route_request_pause(
-            &routes,
-            Some("owned"),
-            &mut response,
-            true
-        ));
+        assert!(!route_request_pause(&routes, Some("owned"), &mut response));
         assert!(route_request_pause(
             &routes,
             Some("owned"),
-            &mut request.clone(),
-            true
+            &mut request.clone()
         ));
         assert!(!route_request_pause(
             &routes,
             Some("owned"),
-            &mut request.clone(),
-            true
+            &mut request.clone()
         ));
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
         let pause = receiver.try_recv().unwrap();
         assert_eq!(pause.session_id, "owned");
-        assert_eq!(
-            pause.continue_params,
-            json!({"requestId":"req", "headers":[{"name":"Other","value":"keep"}]})
-        );
-        assert!(route_request_pause(
-            &routes,
-            Some("owned"),
-            &mut request.clone(),
-            false
-        ));
-        assert_eq!(
-            receiver.try_recv().unwrap().continue_params,
-            json!({"requestId":"req"})
-        );
+        assert_eq!(pause.continue_params, json!({"requestId":"req"}));
         drop(receiver);
         assert!(!route_request_pause(
             &routes,
             Some("owned"),
-            &mut request.clone(),
-            false
+            &mut request.clone()
         ));
         assert_eq!(dropped.load(Ordering::Relaxed), 2);
         routes.lock().unwrap().remove("owned");
         assert!(!route_request_pause(
             &routes,
             Some("owned"),
-            &mut request.clone(),
-            true
+            &mut request.clone()
         ));
     }
 
@@ -401,39 +332,5 @@ mod tests {
             &mut response.clone()
         ));
         assert_eq!(dropped.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn strips_x_client_data_case_insensitively() {
-        let headers = json!({
-            "User-Agent": "test",
-            "X-Client-Data": "abc123",
-            "Accept": "*/*"
-        });
-        let stripped = strip_client_data_header(&headers).expect("header present");
-        assert_eq!(stripped.len(), 2);
-        assert!(stripped.contains(&json!({"name":"Accept", "value":"*/*"})));
-        assert!(stripped.contains(&json!({"name":"User-Agent", "value":"test"})));
-    }
-
-    #[test]
-    fn returns_none_when_header_absent() {
-        let headers = json!({ "User-Agent": "test", "Accept": "*/*" });
-        assert!(strip_client_data_header(&headers).is_none());
-        assert!(strip_client_data_header(&json!({})).is_none());
-        assert!(strip_client_data_header(&json!(null)).is_none());
-    }
-
-    #[test]
-    fn preserves_other_headers_verbatim() {
-        let headers = json!({
-            "sec-ch-ua": "\"Chromium\";v=\"140\"",
-            "x-client-data": "CJKxyz="
-        });
-        let stripped = strip_client_data_header(&headers).expect("header present");
-        assert_eq!(
-            stripped,
-            vec![json!({"name":"sec-ch-ua", "value":"\"Chromium\";v=\"140\""})]
-        );
     }
 }

@@ -68,17 +68,21 @@ async fn destination_survives_the_origin_window_closing() {
         }
         support::Response::html(if request.target == "/origin" {
             "<button id=go onclick=\"window.open('/ready');window.close()\">Continue</button>"
+        } else if request.target == "/opener" {
+            "<button id=open onclick=\"window.open('/origin')\">Open</button>"
         } else {
             "<button id=ready>Ready</button>"
         })
     })
     .await;
     let browser = support::browser().await;
-    let parent = browser.new_blank_page().await.unwrap();
-    parent
-        .execute(&format!("void window.open('{}origin')", server.url))
+    // Popup blocking is on, as in stock Chrome: open the origin window with a
+    // real click so it is a script-closable popup.
+    let parent = browser
+        .new_page(&format!("{}opener", server.url))
         .await
         .unwrap();
+    parent.click("#open").await.unwrap();
     let origin = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(tab) = browser

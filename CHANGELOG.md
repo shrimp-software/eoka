@@ -4,6 +4,47 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-29
+
+### Added
+
+- `Browser::serve_cdp` (experimental) serves a loopback CDP endpoint for
+  Playwright, Puppeteer or Browser Use. Pages those clients open get eoka's
+  identity through eoka's own session (fingerprint and evasions), kept after
+  the client disconnects. Puppeteer `sourceURL` markers are stripped and
+  Playwright's `UtilityScript` is renamed. `RuntimeMode::Emulate` answers
+  `Runtime.enable` locally and synthesizes execution-context events, at the
+  cost of console and exception events; the default `Forward` passes it to
+  Chrome. The endpoint binds to loopback, requires a loopback `Host` and
+  refuses browser `Origin` headers, so web pages cannot reach it; local
+  processes are trusted, as with Chrome's own debugging port.
+
+### Changed
+
+- Chrome no longer launches with `--disable-ipc-flooding-protection` or
+  `--disable-popup-blocking`, both automation tells. Popups a script opens
+  without a user gesture are now blocked, as in stock Chrome.
+- `navigator.hardwareConcurrency` comes from
+  `Emulation.setHardwareConcurrencyOverride`, applied to each page's
+  dedicated workers too, instead of a page-only script getter.
+- `Function.prototype.toString` is replaced with a plain method instead of a
+  Proxy, which a cyclic-`__proto__` check exposed.
+- Out-of-process iframes get the page's identity (user agent, timezone, CPU
+  count, evasion script); dedicated workers get the CPU count, WorkerNavigator
+  values and the WebGL spoof on `OffscreenCanvas`. Previously both reported
+  the real values.
+- Paused requests are always continued with their original headers; the
+  `strip_x_client_data` argument of `Transport::new_with_options` and
+  `Transport::connect_with_options` is ignored.
+
+### Deprecated
+
+- `StealthConfig.strip_x_client_data` has no effect and defaults to `false`.
+  Chrome adds `X-Client-Data` after Fetch interception sees a request, so the
+  header was never removed, and real Chrome sends it anyway. Pages no longer
+  enable Fetch interception for it, only for proxy credentials.
+  `--disable-field-trial-config` is still passed at launch.
+
 ## [0.12.1] - 2026-11-29
 
 ### Changed

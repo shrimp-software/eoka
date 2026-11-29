@@ -161,7 +161,6 @@ async fn chrome() -> crate::Browser {
     crate::Browser::launch_with(|config| {
         config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
         config.patch_binary = false;
-        config.strip_x_client_data = false;
         config.cdp_timeout = Duration::from_secs(5);
     })
     .await
