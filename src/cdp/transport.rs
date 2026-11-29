@@ -30,6 +30,7 @@ mod writer;
 
 use super::network_idle::{self, IdleRoutes, IdleState};
 use crate::error::{Error, Result};
+use crate::util::LockExt;
 pub use interception::RequestPause;
 use interception::{
     request_interception_command, FetchInterceptor, RequestRoute, RequestRoutes, ResponseRoute,
@@ -60,8 +61,7 @@ type CloseReason = Arc<std::sync::Mutex<Option<String>>>;
 
 fn record_close_reason(reason: &CloseReason, text: &str) {
     reason
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .lock_unpoisoned()
         .get_or_insert_with(|| text.to_owned());
 }
 
@@ -268,7 +268,7 @@ impl Transport {
     /// Receive target lifecycle notifications. Replaces any earlier receiver.
     pub(crate) fn watch_target_lifecycle(&self) -> mpsc::UnboundedReceiver<TargetLifecycle> {
         let (sender, receiver) = mpsc::unbounded_channel();
-        *self.lifecycle.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+        *self.lifecycle.lock_unpoisoned() = Some(sender);
         receiver
     }
 
@@ -308,7 +308,7 @@ impl Transport {
         let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
         self.check_filter(method)?;
         let session = session_id.map(Arc::<str>::from);
-        let (data, response) = self.prepare_command(session, method, params, false)?;
+        let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
         let id = response.registration.id;
         let result = tokio::time::timeout(self.cmd_timeout, async {
             self.write_command(data, claim).await?;
@@ -331,7 +331,7 @@ impl Transport {
     /// pending commands and wrap within the command range.
     fn prepare_command<C: Serialize>(
         &self,
-        session: Option<Arc<str>>,
+        session: Option<&Arc<str>>,
         method: &str,
         params: &C,
         completion: bool,
@@ -348,7 +348,7 @@ impl Transport {
         while pending.contains_key(&id) {
             id = self.next_command_id();
         }
-        let completion = match (&session, completion) {
+        let completion = match (session, completion) {
             (Some(session), true) => {
                 let mut routes = lock_completions(&self.completion_routes);
                 if routes.contains_key(session.as_ref()) {
@@ -367,7 +367,7 @@ impl Transport {
             id,
             PendingRequest {
                 sender,
-                session: session.clone(),
+                session: session.cloned(),
             },
         );
         drop(pending);
@@ -384,7 +384,7 @@ impl Transport {
             id,
             method,
             params: &params,
-            session_id: session.as_deref(),
+            session_id: session.map(AsRef::as_ref),
         })?;
         Ok((data, response))
     }
@@ -435,8 +435,7 @@ impl Transport {
         let claim = dispatch.claim()?;
         let withdraw = WithdrawOnDrop(Arc::clone(&claim));
         self.check_filter(method)?;
-        let (data, response) =
-            self.prepare_command(Some(Arc::clone(session_id)), method, params, true)?;
+        let (data, response) = self.prepare_command(Some(session_id), method, params, true)?;
         let id = response.registration.id;
         let written = tokio::time::timeout(self.cmd_timeout, self.write_command(data, claim))
             .await
@@ -499,16 +498,12 @@ impl Transport {
 
     pub(super) fn install_idle_route(&self, session: &str, state: &Arc<IdleState>) {
         self.idle_routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .lock_unpoisoned()
             .insert(session.into(), Arc::downgrade(state));
     }
 
     pub(super) fn remove_idle_route(&self, session: &str) {
-        self.idle_routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session);
+        self.idle_routes.lock_unpoisoned().remove(session);
     }
 
     /// Subscribe to CDP events. Each subscriber gets its own receiver; events
@@ -554,10 +549,7 @@ impl Transport {
         events: mpsc::Sender<RequestPause>,
         dropped: Arc<AtomicU64>,
     ) -> Result<()> {
-        let mut routes = self
-            .request_routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut routes = self.request_routes.lock_unpoisoned();
         // Check under the same lock used by shutdown to prevent late ownership.
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
@@ -574,10 +566,7 @@ impl Transport {
 
     /// Remove ownership of future pauses. Already-delivered pauses still need resolution.
     pub fn remove_request_route(&self, session: &str) {
-        self.request_routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session);
+        self.request_routes.lock_unpoisoned().remove(session);
     }
 
     pub(crate) fn install_response_route(
@@ -586,20 +575,14 @@ impl Transport {
         events: mpsc::Sender<Value>,
         dropped: Arc<AtomicU64>,
     ) {
-        let mut routes = self
-            .response_routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut routes = self.response_routes.lock_unpoisoned();
         if !self.is_closed() {
             routes.insert(session.to_owned(), ResponseRoute { events, dropped });
         }
     }
 
     pub(crate) fn remove_response_route(&self, session: &str) {
-        self.response_routes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session);
+        self.response_routes.lock_unpoisoned().remove(session);
     }
 }
 #[cfg(test)]

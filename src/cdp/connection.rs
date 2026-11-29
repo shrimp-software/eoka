@@ -17,6 +17,7 @@ use super::transport::{TargetLifecycle, Transport};
 use super::types::*;
 use crate::error::Result;
 use crate::page::HeldInputState;
+use crate::util::LockExt;
 
 type TargetRegistry = Arc<Mutex<HashMap<String, Arc<TargetState>>>>;
 
@@ -34,9 +35,7 @@ fn state_for_target(
     target_id: &str,
     transport: &Transport,
 ) -> Arc<TargetState> {
-    let mut targets = registry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut targets = registry.lock_unpoisoned();
     if let Some(state) = targets.get(target_id) {
         return Arc::clone(state);
     }
@@ -69,10 +68,7 @@ async fn attach_session(
 
 /// Release retained state for a target that no longer exists.
 async fn remove_target_state(registry: &TargetRegistry, target_id: &str) {
-    let state = registry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(target_id);
+    let state = registry.lock_unpoisoned().remove(target_id);
     if let Some(state) = state {
         if let Some(monitor) = state.monitor.lock().await.as_ref() {
             monitor.closed();
@@ -102,10 +98,7 @@ fn spawn_target_lifecycle(transport: &Arc<Transport>, registry: &TargetRegistry)
             let target_id = match event {
                 TargetLifecycle::Destroyed { target_id } => target_id,
                 TargetLifecycle::Detached { target_id } => {
-                    let known = targets
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .contains_key(&target_id);
+                    let known = targets.lock_unpoisoned().contains_key(&target_id);
                     if !known || !target_is_gone(&transport, &target_id).await {
                         continue;
                     }
@@ -292,8 +285,7 @@ impl Connection {
     async fn cancel_target_recording(&self, target_id: &str) -> Result<()> {
         let slot = self
             .targets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .lock_unpoisoned()
             .get(target_id)
             .map(|state| Arc::clone(&state.recording));
         if let Some(slot) = slot {
@@ -309,8 +301,7 @@ impl Connection {
     pub(crate) async fn cancel_recordings(&self) -> Result<()> {
         let slots: Vec<_> = self
             .targets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .lock_unpoisoned()
             .values()
             .map(|state| Arc::clone(&state.recording))
             .collect();

@@ -7,7 +7,7 @@ pub(crate) struct RuntimeDirectory {
 
 impl RuntimeDirectory {
     pub(crate) fn create(root: Option<&str>) -> Result<Self> {
-        let root = root.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let root = root.map_or_else(std::env::temp_dir, PathBuf::from);
         if !root.is_absolute() {
             return Err(Error::invalid_argument("runtime_dir must be absolute"));
         }
@@ -24,7 +24,7 @@ impl RuntimeDirectory {
             let created = std::fs::create_dir(&path);
             match created {
                 Ok(()) => return Ok(Self { path: Some(path) }),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -67,10 +67,7 @@ fn remove_dir_if_exists(path: &Path) -> std::io::Result<()> {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error)
-                if matches!(error.raw_os_error(), Some(39) | Some(66) | Some(145))
-                    && attempt < 9 =>
-            {
+            Err(error) if matches!(error.raw_os_error(), Some(39 | 66 | 145)) && attempt < 9 => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(error) => return Err(error),

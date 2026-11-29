@@ -8,6 +8,7 @@ use super::RequestStore;
 use crate::cdp::transport::CdpMessage;
 use crate::error::{Error, Result};
 use crate::page::{CapturedRequest, Page, ResponseBody};
+use crate::util::LockExt;
 
 /// Options for [`Page::capture_requests`](crate::Page::capture_requests).
 #[derive(Debug, Clone)]
@@ -44,7 +45,7 @@ struct Shared {
 
 impl Shared {
     fn store(&self) -> std::sync::MutexGuard<'_, RequestStore> {
-        self.store.lock().unwrap_or_else(|e| e.into_inner())
+        self.store.lock_unpoisoned()
     }
 }
 

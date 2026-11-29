@@ -50,11 +50,9 @@ impl HeldInputGuard {
 impl Drop for HeldInputGuard {
     fn drop(&mut self) {
         if let Some(page) = self.page.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = page.release_all_inputs().await;
-                });
-            }
+            crate::util::spawn_detached(async move {
+                let _ = page.release_all_inputs().await;
+            });
         }
     }
 }
@@ -127,7 +125,7 @@ impl Page {
                 "Shadow click deadline must be positive",
             ));
         }
-        let deadline = crate::deadline_after(tokio::time::Instant::now(), timeout);
+        let deadline = crate::util::deadline_after(tokio::time::Instant::now(), timeout);
         let operation = async {
             // Serialize with the action engine and other shadow clicks.
             let state = self.session.action_state();
@@ -249,8 +247,13 @@ impl Page {
                 .await?;
             if let Some(node_ids) = results.get("nodeIds").and_then(Value::as_array) {
                 for node_id in node_ids.iter().filter_map(Value::as_i64) {
-                    if Self::node_in_frame(frame, node_id as i32).await? {
-                        found = Some(node_id as i32);
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        reason = "CDP DOM.NodeId is an int32, so Chrome never reports a wider id"
+                    )]
+                    let node_id = node_id as i32;
+                    if Self::node_in_frame(frame, node_id).await? {
+                        found = Some(node_id);
                         break;
                     }
                 }

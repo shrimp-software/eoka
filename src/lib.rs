@@ -89,17 +89,15 @@ mod page;
 mod recording;
 mod session;
 pub mod stealth;
+mod util;
 
-// Static assertions: ensure core types are Send + Sync for use across async tasks
-#[allow(dead_code)]
-const _: () = {
+// Static assertions: core types are Send + Sync for use across async tasks.
+const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
-    fn _assertions() {
-        assert_send_sync::<browser::Browser>();
-        assert_send_sync::<page::Page>();
-        assert_send_sync::<ActionCall>();
-        assert_send_sync::<TryActionCall>();
-    }
+    assert_send_sync::<browser::Browser>();
+    assert_send_sync::<page::Page>();
+    assert_send_sync::<ActionCall>();
+    assert_send_sync::<TryActionCall>();
 };
 
 // Re-exports
@@ -391,17 +389,6 @@ impl StealthConfig {
     }
 }
 
-/// `start + timeout`, saturating a timeout too large for an `Instant` to
-/// roughly 30 years, as `tokio::time::timeout` does.
-pub(crate) fn deadline_after(
-    start: tokio::time::Instant,
-    timeout: std::time::Duration,
-) -> tokio::time::Instant {
-    start
-        .checked_add(timeout)
-        .unwrap_or_else(|| start + std::time::Duration::from_secs(86_400 * 365 * 30))
-}
-
 #[cfg(test)]
 mod tests {
     use super::StealthConfig;
@@ -489,14 +476,6 @@ mod tests {
             assert!(!printed.contains(secret), "{secret} leaked: {printed}");
         }
         assert!(printed.contains("Cookie"), "header names stay useful");
-    }
-
-    #[test]
-    fn deadline_after_saturates_oversized_timeouts() {
-        let start = tokio::time::Instant::now();
-        let short = std::time::Duration::from_secs(5);
-        assert_eq!(super::deadline_after(start, short), start + short);
-        assert!(super::deadline_after(start, std::time::Duration::MAX) > start + short);
     }
 
     #[test]

@@ -31,7 +31,12 @@ pub enum HumanSpeed {
 }
 
 impl HumanSpeed {
-    fn mouse_points(&self, distance: f64) -> usize {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "each count is clamped to a small positive range (at most 100)"
+    )]
+    fn mouse_points(self, distance: f64) -> usize {
         match self {
             HumanSpeed::Fast => (distance / 50.0).clamp(3.0, 10.0) as usize,
             HumanSpeed::Normal => (distance / 10.0).clamp(10.0, 50.0) as usize,
@@ -39,7 +44,7 @@ impl HumanSpeed {
         }
     }
 
-    fn move_delay_ms(&self) -> (u64, u64) {
+    fn move_delay_ms(self) -> (u64, u64) {
         match self {
             HumanSpeed::Fast => (1, 5),
             HumanSpeed::Normal => (5, 25),
@@ -47,7 +52,7 @@ impl HumanSpeed {
         }
     }
 
-    fn type_delay_ms(&self) -> (u64, u64) {
+    fn type_delay_ms(self) -> (u64, u64) {
         match self {
             HumanSpeed::Fast => (10, 30),
             HumanSpeed::Normal => (50, 150),
@@ -59,9 +64,7 @@ impl HumanSpeed {
 fn random_range(min: u64, max: u64) -> u64 {
     debug_assert!(
         min < max,
-        "random_range: min ({}) must be less than max ({})",
-        min,
-        max
+        "random_range: min ({min}) must be less than max ({max})"
     );
     if min >= max {
         return min;
@@ -77,9 +80,7 @@ async fn pause(min: u64, max: u64) {
 fn random_f64_range(min: f64, max: f64) -> f64 {
     debug_assert!(
         min < max,
-        "random_f64_range: min ({}) must be less than max ({})",
-        min,
-        max
+        "random_f64_range: min ({min}) must be less than max ({max})"
     );
     if min >= max {
         return min;
@@ -303,6 +304,11 @@ impl<'a> Human<'a> {
                 };
                 release.move_to(px, (py + jitter_y).max(0.0)).await?;
                 let delay = random_range(min_delay, max_delay);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a non-negative delay of at most 50ms scaled by at most 2.5"
+                )]
                 let eased = (delay as f64 * (0.5 + 2.0 * t * t)) as u64;
                 sleep(Duration::from_millis(eased.max(min_delay))).await;
             }
@@ -344,7 +350,7 @@ impl<'a> Human<'a> {
             };
             sleep(Duration::from_millis(100)).await;
             for i in 1..=points {
-                let t = i as f64 / points as f64;
+                let t = f64::from(i) / f64::from(points);
                 let next_x = x + dx * (t * t * (3.0 - 2.0 * t));
                 release.move_to(next_x, y).await?;
                 sleep(Duration::from_millis(delay)).await;
@@ -386,6 +392,10 @@ impl<'a> Human<'a> {
 
             // Occasional typo (slow mode only)
             if matches!(self.speed, HumanSpeed::Slow) && random_bool(0.01) && text.len() > 10 {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "random_range(0, 26) is below 26"
+                )]
                 let wrong_char = (b'a' + random_range(0, 26) as u8) as char;
                 coordinated_key_char(self.session, &self.held_input, &wrong_char.to_string())
                     .await?;

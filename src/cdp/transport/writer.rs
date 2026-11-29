@@ -74,8 +74,7 @@ pub(super) async fn writer_loop(
             }
             Ok(Err(error)) => format!("WebSocket write failed: {error}"),
             Err(_) => format!(
-                "WebSocket write exceeded its {:?} deadline; the connection is stalled",
-                write_timeout
+                "WebSocket write exceeded its {write_timeout:?} deadline; the connection is stalled"
             ),
         };
         tracing::debug!("CDP writer stopping: {}", failure);

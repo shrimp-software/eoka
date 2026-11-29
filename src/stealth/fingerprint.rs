@@ -90,12 +90,10 @@ impl MediaDevicesSpec {
 fn ua_for(platform: Platform, chrome_full_version: &str) -> String {
     match platform {
         Platform::MacOS => format!(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{} Safari/537.36",
-            chrome_full_version
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome_full_version} Safari/537.36"
         ),
         Platform::Windows => format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{} Safari/537.36",
-            chrome_full_version
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome_full_version} Safari/537.36"
         ),
         Platform::Linux => format!(
             "Mozilla/5.0 (X11; Linux {}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{} Safari/537.36",
@@ -248,9 +246,10 @@ impl Fingerprint {
                 } else {
                     Platform::Windows
                 };
-                let (major, full) = chrome_full_version_of(ua)
-                    .map(|full| (chrome_major_of(full), full))
-                    .unwrap_or_else(|| *choose(CHROME_VERSIONS));
+                let (major, full) = chrome_full_version_of(ua).map_or_else(
+                    || *choose(CHROME_VERSIONS),
+                    |full| (chrome_major_of(full), full),
+                );
                 let mut fp = Self::build(platform, major.to_string(), full.to_string());
                 fp.user_agent = ua.to_string();
                 fp
@@ -422,7 +421,7 @@ impl Fingerprint {
     /// JSON device list for the `mediaDevices.enumerateDevices` fallback,
     /// built from the spec and noise seed so IDs are stable per identity.
     pub fn media_devices_json(&self) -> String {
-        let mut seed = self.noise_seed as u64 ^ 0x9e37_79b9_7f4a_7c15;
+        let mut seed = u64::from(self.noise_seed) ^ 0x9e37_79b9_7f4a_7c15;
         let mut device_id = move || {
             let mut id = String::with_capacity(12);
             for _ in 0..12 {

@@ -125,16 +125,16 @@ impl Page {
         let remote = self.check_js_result(result)?;
 
         if remote.subtype.as_deref() == Some("null") {
-            return Err(Error::ElementNotFound(format!("text: {}", text)));
+            return Err(Error::ElementNotFound(format!("text: {text}")));
         }
 
         let object_id = remote
             .object_id
-            .ok_or_else(|| Error::ElementNotFound(format!("text: {}", text)))?;
+            .ok_or_else(|| Error::ElementNotFound(format!("text: {text}")))?;
 
         let node_id = self.request_nodes(std::slice::from_ref(&object_id)).await?[0];
         if node_id == 0 {
-            return Err(Error::ElementNotFound(format!("text: {}", text)));
+            return Err(Error::ElementNotFound(format!("text: {text}")));
         }
 
         Element::from_node_id(self, node_id).await
@@ -280,8 +280,7 @@ impl Page {
             }
         }
         Err(Error::ElementNotFound(format!(
-            "None of the selectors found: {:?}",
-            selectors
+            "None of the selectors found: {selectors:?}"
         )))
     }
 

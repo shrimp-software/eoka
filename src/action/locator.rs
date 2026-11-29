@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use serde_json::{json, Value};
 
 use super::{Action, ActionOptions, ActionReceipt, LocatorQuery, LocatorSpec};
+use crate::util::LockExt;
 use crate::{cdp::Session, error::classify, Error, ErrorCode, Page, Result};
 
 /// A read-only observation of a resolved control, without its input value.
@@ -223,7 +224,7 @@ impl Page {
     }
 }
 
-pub(super) fn call_value(result: Value) -> Result<Value> {
+pub(super) fn call_value(result: &Value) -> Result<Value> {
     if let Some(exception) = result.get("exceptionDetails").filter(|v| !v.is_null()) {
         let exception: crate::cdp::types::ExceptionDetails =
             serde_json::from_value(exception.clone())?;
@@ -255,7 +256,7 @@ impl Node {
             .session
             .send("Runtime.callFunctionOn", &self.call_params(body, args))
             .await?;
-        call_value(result)
+        call_value(&result)
     }
 
     pub(super) fn property(properties: &Value, field: &str) -> Value {
@@ -296,25 +297,23 @@ impl Drop for Node {
         let group = std::mem::take(&mut self.group);
         let attached = self.attached;
         let observer = self.hover_observer.take();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    if let Some(observer)=observer {
-                        let _=session.send::<_,Value>("Runtime.callFunctionOn",&json!({"objectId":observer,"functionDeclaration":"function(){this.dispose()}"})).await;
-                    }
-                    let _ = session
-                        .send::<_, Value>(
-                            "Runtime.releaseObjectGroup",
-                            &json!({"objectGroup":group}),
-                        )
-                        .await;
-                    if attached {
-                        let _ = session.detach().await;
-                    }
-                })
-                .await;
-            });
-        }
+        crate::util::spawn_detached(async move {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                if let Some(observer)=observer {
+                    let _=session.send::<_,Value>("Runtime.callFunctionOn",&json!({"objectId":observer,"functionDeclaration":"function(){this.dispose()}"})).await;
+                }
+                let _ = session
+                    .send::<_, Value>(
+                        "Runtime.releaseObjectGroup",
+                        &json!({"objectGroup":group}),
+                    )
+                    .await;
+                if attached {
+                    let _ = session.detach().await;
+                }
+            })
+            .await;
+        });
     }
 }
 
@@ -429,6 +428,10 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
         .as_str()
         .ok_or_else(|| Error::cdp_msg("Locator did not return an array"))?
         .into();
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a JavaScript array length is at most 2^32 - 1, which fits usize on 32- and 64-bit targets"
+    )]
     let count = node
         .call("function(){return this.length}", vec![])
         .await?
@@ -472,10 +475,7 @@ struct World {
 /// Cached worlds keyed by (session id, frame id).
 fn worlds() -> MutexGuard<'static, HashMap<(String, String), World>> {
     static WORLDS: OnceLock<Mutex<HashMap<(String, String), World>>> = OnceLock::new();
-    WORLDS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    WORLDS.get_or_init(Default::default).lock_unpoisoned()
 }
 
 /// The cached eoka isolated world for a frame, created on first use.

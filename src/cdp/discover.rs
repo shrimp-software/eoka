@@ -39,7 +39,7 @@ pub(crate) fn read_singleton_lock(user_data_dir: &std::path::Path) -> Option<u32
 pub(crate) fn pid_is_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
-        std::path::Path::new(&format!("/proc/{}", pid)).exists()
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -70,7 +70,7 @@ pub(crate) fn read_devtools_active_port(user_data_dir: &std::path::Path) -> Opti
 pub(crate) fn read_process_argv(pid: u32) -> Option<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
-        let raw = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
         // Reads as empty for zombies, kernel threads, and a process still in
         // execve. An empty argv proves nothing about its flags.
         let argv = parse_proc_cmdline(&raw);
@@ -147,7 +147,7 @@ pub struct PageTarget {
 pub fn discover_browser_ws(host: &str, port: u16) -> Result<String> {
     let body = http_get(host, port, "/json/version")?;
     let value: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|e| Error::transport(format!("Invalid JSON from /json/version: {}", e)))?;
+        .map_err(|e| Error::transport(format!("Invalid JSON from /json/version: {e}")))?;
     let raw = value
         .get("webSocketDebuggerUrl")
         .and_then(|v| v.as_str())
@@ -159,7 +159,7 @@ pub fn discover_browser_ws(host: &str, port: u16) -> Result<String> {
 pub fn discover_pages(host: &str, port: u16) -> Result<Vec<PageTarget>> {
     let body = http_get(host, port, "/json")?;
     let mut targets: Vec<PageTarget> = serde_json::from_str(&body)
-        .map_err(|e| Error::transport(format!("Invalid JSON from /json: {}", e)))?;
+        .map_err(|e| Error::transport(format!("Invalid JSON from /json: {e}")))?;
     for target in &mut targets {
         target.web_socket_debugger_url =
             rewrite_ws_url_host(&target.web_socket_debugger_url, host, port);
@@ -175,10 +175,7 @@ pub fn discover_pages(host: &str, port: u16) -> Result<Vec<PageTarget>> {
 /// actually connected to.
 fn rewrite_ws_url_host(raw: &str, host: &str, port: u16) -> String {
     let after_scheme = raw.split("://").nth(1).unwrap_or(raw);
-    let path = after_scheme
-        .find('/')
-        .map(|i| &after_scheme[i..])
-        .unwrap_or("");
+    let path = after_scheme.find('/').map_or("", |i| &after_scheme[i..]);
     format!("ws://{}{}", host_port(host, port), path)
 }
 
@@ -213,15 +210,14 @@ pub fn auto_connect(start: u16, end: u16) -> Option<(u16, String)> {
 fn http_get(host: &str, port: u16, path: &str) -> Result<String> {
     let addr = host_port(host, port);
     let mut stream = TcpStream::connect(&addr)
-        .map_err(|e| Error::transport_io(format!("Failed to connect to {}", addr), e))?;
+        .map_err(|e| Error::transport_io(format!("Failed to connect to {addr}"), e))?;
     let deadline = Instant::now() + HTTP_TIMEOUT;
     stream
         .set_write_timeout(Some(HTTP_TIMEOUT))
         .map_err(|e| Error::transport_io("set_write_timeout", e))?;
 
     let request = format!(
-        "GET {} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
-        path
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
@@ -244,8 +240,7 @@ fn http_get(host: &str, port: u16, path: &str) -> Result<String> {
     let status_line = header_text.lines().next().unwrap_or("");
     if !(status_line.starts_with("HTTP/1.1 200") || status_line.starts_with("HTTP/1.0 200")) {
         return Err(Error::transport(format!(
-            "HTTP {} from Chrome at {}: {}",
-            path, addr, status_line
+            "HTTP {path} from Chrome at {addr}: {status_line}"
         )));
     }
 
@@ -422,12 +417,11 @@ mod http_get_regression_tests {
 
         assert!(
             elapsed < HTTP_TIMEOUT,
-            "took {:?}, looks like it waited for connection close instead of Content-Length",
-            elapsed
+            "took {elapsed:?}, looks like it waited for connection close instead of Content-Length"
         );
         assert_eq!(
             ws_url,
-            format!("ws://127.0.0.1:{}/devtools/browser/regression-guid", port)
+            format!("ws://127.0.0.1:{port}/devtools/browser/regression-guid")
         );
     }
 
@@ -446,7 +440,7 @@ mod http_get_regression_tests {
         assert_eq!(pages.len(), 1);
         assert_eq!(
             pages[0].web_socket_debugger_url,
-            format!("ws://127.0.0.1:{}/devtools/page/regression-guid", port)
+            format!("ws://127.0.0.1:{port}/devtools/page/regression-guid")
         );
     }
 

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-11-29
+
+### Changed
+
+- Internal cleanup with no API change: shared helpers for poison-tolerant
+  locking, Drop-time task spawning and saturating deadlines (`src/util.rs`);
+  internal delays are named `Duration` constants; a selected set of stricter
+  Clippy lints (casts, pass-by-value, `let … else`, format args) is enforced
+  through `[lints.clippy]` in `Cargo.toml`.
+- The "Chrome binary not found" message prints the path without Debug quoting.
+
 ## [0.12.0] - 2026-11-28
 
 ### Breaking

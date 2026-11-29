@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 
 use crate::cdp::types::*;
 use crate::cdp::Transport;
+use crate::util::LockExt;
 use crate::Error;
 
 use super::*;
@@ -54,18 +55,16 @@ fn schedule_cleanup(state: &Arc<RecordingState>, slot: &RecordingSlot, transport
         return;
     }
     state.cleanup_requested.store(true, Ordering::Release);
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let state = Arc::clone(state);
-        let slot = Arc::clone(slot);
-        let transport = Arc::clone(transport);
-        runtime.spawn(async move {
-            let mut lifecycle = state.lifecycle.lock().await;
-            if let Err(error) = state.cleanup_locked(&mut lifecycle, &slot).await {
-                tracing::warn!("Dropped recording operation cleanup: {error}");
-            }
-            drop(transport);
-        });
-    }
+    let state = Arc::clone(state);
+    let slot = Arc::clone(slot);
+    let transport = Arc::clone(transport);
+    crate::util::spawn_detached(async move {
+        let mut lifecycle = state.lifecycle.lock().await;
+        if let Err(error) = state.cleanup_locked(&mut lifecycle, &slot).await {
+            tracing::warn!("Dropped recording operation cleanup: {error}");
+        }
+        drop(transport);
+    });
 }
 
 impl NativeRecording {
@@ -128,6 +127,10 @@ impl NativeRecording {
                     .rev()
                     .find_map(Option::as_deref)
                     .ok_or_else(|| RecordingError::InvalidState("native stream missing".into()))?;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "CHUNK_BYTES is the constant 64 KiB"
+                )]
                 let response: IoReadResult = state
                     .command(
                         "IO.read",
@@ -140,7 +143,7 @@ impl NativeRecording {
                 state.check_loss()?;
                 let chunk = decode_chunk(response)?;
                 if chunk.eof {
-                    lifecycle.phase = Phase::Eof
+                    lifecycle.phase = Phase::Eof;
                 }
                 Ok(chunk)
             }
@@ -213,7 +216,7 @@ pub(super) async fn owned<T: Send + 'static>(
 }
 
 pub(crate) async fn cancel_slot(slot: &RecordingSlot) -> Result<(), RecordingError> {
-    let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let state = slot.lock_unpoisoned().clone();
     let Some(state) = state else { return Ok(()) };
     cancel_state(state, Arc::clone(slot)).await
 }
@@ -223,7 +226,7 @@ pub(crate) async fn cancel_owned_slot(
     transport: &Arc<Transport>,
     session_id: Option<&str>,
 ) -> Result<(), RecordingError> {
-    let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let state = slot.lock_unpoisoned().clone();
     let Some(state) = state else { return Ok(()) };
     if !Weak::ptr_eq(&state.transport, &Arc::downgrade(transport))
         || session_id.is_some_and(|session_id| state.session_id != session_id)

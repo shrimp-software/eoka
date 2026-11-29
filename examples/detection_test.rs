@@ -68,7 +68,7 @@ async fn main() -> Result<()> {
 
     println!("Detection checks:");
     for line in webdriver_check.lines() {
-        println!("  {}", line);
+        println!("  {line}");
     }
 
     // Test 2: areyouheadless
@@ -120,7 +120,7 @@ async fn main() -> Result<()> {
         })()
         "#
     ).await.unwrap_or_else(|_| "Could not get results".to_string());
-    println!("Results:\n{}", incolumitas_result);
+    println!("Results:\n{incolumitas_result}");
 
     // Test 4: CreepJS (comprehensive fingerprinting)
     println!("\n--- Test 4: CreepJS ---\n");
@@ -147,7 +147,7 @@ async fn main() -> Result<()> {
         })()
         "#
     ).await.unwrap_or_else(|_| "Check screenshot".to_string());
-    println!("{}", creepjs_result);
+    println!("{creepjs_result}");
 
     // Test 5: Pixelscan
     println!("\n--- Test 5: Pixelscan ---\n");
@@ -175,7 +175,7 @@ async fn main() -> Result<()> {
         })()
         "#
     ).await.unwrap_or_else(|_| "Check screenshot".to_string());
-    println!("{}", pixelscan_result);
+    println!("{pixelscan_result}");
 
     // Test 6: BrowserLeaks WebRTC
     println!("\n--- Test 6: BrowserLeaks ---\n");
@@ -204,7 +204,7 @@ async fn main() -> Result<()> {
         )
         .await
         .unwrap_or_else(|_| "Check screenshot".to_string());
-    println!("{}", browserleaks_result);
+    println!("{browserleaks_result}");
 
     // Clean up
     println!("\nClosing browser...");

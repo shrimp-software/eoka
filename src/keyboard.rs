@@ -89,12 +89,6 @@ pub(crate) fn key_text(key: &str) -> Option<&str> {
 }
 
 pub(crate) fn key_to_codes(key: &str) -> (&str, &str, Option<i32>) {
-    if let Some((_, _, code, vk)) = PRINTABLE_KEYS
-        .iter()
-        .find(|(base, shifted, _, _)| *base == key || *shifted == key)
-    {
-        return (key, code, Some(*vk));
-    }
     static KEYS: &[(&str, &str, &str, i32)] = &[
         ("ctrl", "Control", "ControlLeft", 17),
         ("control", "Control", "ControlLeft", 17),
@@ -163,17 +157,23 @@ pub(crate) fn key_to_codes(key: &str) -> (&str, &str, Option<i32>) {
         ("f11", "F11", "F11", 122),
         ("f12", "F12", "F12", 123),
     ];
+    if let Some((_, _, code, vk)) = PRINTABLE_KEYS
+        .iter()
+        .find(|(base, shifted, _, _)| *base == key || *shifted == key)
+    {
+        return (key, code, Some(*vk));
+    }
     let lower = key.to_lowercase();
-    KEYS.iter()
-        .find(|(name, _, _, _)| *name == lower)
-        .map(|(_, k, c, vk)| {
+    KEYS.iter().find(|(name, _, _, _)| *name == lower).map_or(
+        (key, if key.chars().count() == 1 { "" } else { key }, None),
+        |(_, k, c, vk)| {
             (
                 if key.chars().count() == 1 { key } else { *k },
                 *c,
                 Some(*vk),
             )
-        })
-        .unwrap_or((key, if key.chars().count() == 1 { "" } else { key }, None))
+        },
+    )
 }
 
 #[cfg(test)]

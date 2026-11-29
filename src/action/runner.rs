@@ -44,17 +44,15 @@ impl Drop for Cleanup {
         let gate = self.gate.take();
         let state = self.state.clone();
         state.cleanup_failed.store(true, Ordering::Release);
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let succeeded = matches!(
-                    tokio::time::timeout(Duration::from_secs(5), input.cleanup()).await,
-                    Ok(Ok(()))
-                );
-                state.cleanup_failed.store(!succeeded, Ordering::Release);
-                drop(input);
-                drop(gate);
-            });
-        }
+        crate::util::spawn_detached(async move {
+            let succeeded = matches!(
+                tokio::time::timeout(Duration::from_secs(5), input.cleanup()).await,
+                Ok(Ok(()))
+            );
+            state.cleanup_failed.store(!succeeded, Ordering::Release);
+            drop(input);
+            drop(gate);
+        });
     }
 }
 

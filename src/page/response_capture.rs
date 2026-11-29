@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use super::Page;
+use crate::util::LockExt;
 use crate::{cdp::Session, Error, Result};
 
 /// Bounded, opt-in response interception for one frame, not its descendants.
@@ -143,11 +144,7 @@ pub struct FrameResponseCapture {
 impl FrameResponseCapture {
     /// Clone currently retained evidence without stopping the worker.
     pub fn snapshot(&self) -> FrameResponseCaptureReport {
-        let mut report = self
-            .report
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let mut report = self.report.lock_unpoisoned().clone();
         report.dropped_events = self.dropped.load(Ordering::Relaxed);
         report
     }
@@ -197,11 +194,9 @@ impl Drop for Lease {
             session
                 .transport()
                 .remove_response_route(session.session_id());
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    let _ = session.detach().await;
-                });
-            }
+            crate::util::spawn_detached(async move {
+                let _ = session.detach().await;
+            });
         }
     }
 }
@@ -271,7 +266,7 @@ impl Page {
             )
             .await;
             {
-                let mut report = worker_report.lock().unwrap_or_else(|e| e.into_inner());
+                let mut report = worker_report.lock_unpoisoned();
                 report.dropped_responses += report.in_flight;
                 report.in_flight = 0;
             }
@@ -418,7 +413,7 @@ async fn capture_loop(
     while let Some(params) = events.recv().await {
         if params["frameId"].as_str() == Some(frame_id) {
             let budget = {
-                let mut report = report.lock().unwrap_or_else(|e| e.into_inner());
+                let mut report = report.lock_unpoisoned();
                 if report.responses.len() >= options.max_responses {
                     report.dropped_responses += 1;
                     None
@@ -477,7 +472,7 @@ async fn capture_loop(
                     read_body(session, &params, budget, &mut response).await;
                 }
                 retained_bytes += response.body.as_ref().map_or(0, Vec::len);
-                let mut report = report.lock().unwrap_or_else(|e| e.into_inner());
+                let mut report = report.lock_unpoisoned();
                 report.responses.push(response);
                 report.in_flight -= 1;
             }
@@ -489,10 +484,7 @@ async fn capture_loop(
             )
             .await;
         if continued.is_err() {
-            report
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .continuation_errors += 1;
+            report.lock_unpoisoned().continuation_errors += 1;
             break;
         }
     }

@@ -35,13 +35,8 @@ pub(crate) use input::{
 
 use crate::element::Element;
 
-/// Brief pause (ms) between micro-interactions (e.g. focus→type, select_all→delete).
-pub(crate) const INTERACTION_DELAY_MS: u64 = 50;
-
-/// Async sleep for the given number of milliseconds.
-pub(crate) async fn sleep_ms(ms: u64) {
-    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-}
+/// Brief pause between micro-interactions (e.g. focus→type, select_all→delete).
+pub(crate) const INTERACTION_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Escape a string for safe use in JavaScript string literals (single pass).
 pub(crate) fn escape_js_string(s: &str) -> String {

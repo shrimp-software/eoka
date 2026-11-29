@@ -101,7 +101,7 @@ impl ChromePatcher {
         if !chrome_path.exists() {
             return Err(Error::patching(
                 "new",
-                format!("Chrome binary not found: {:?}", chrome_path),
+                format!("Chrome binary not found: {}", chrome_path.display()),
             ));
         }
         #[cfg(unix)]

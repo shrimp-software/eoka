@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use crate::cdp::types::*;
+use crate::util::LockExt;
 use crate::{Error, Page};
 
 use super::*;
@@ -32,7 +33,7 @@ impl Page {
         let params = options.params()?;
         let slot = self.session.recording_slot();
         let (state, transport) = {
-            let mut active = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut active = slot.lock_unpoisoned();
             if active.is_some() {
                 return Err(RecordingError::AlreadyActive);
             }

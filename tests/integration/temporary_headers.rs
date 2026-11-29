@@ -21,8 +21,7 @@ async fn headers_clear_after_success_error_timeout_and_task_abort() {
                 request
                     .headers
                     .get("x-fixture-secret")
-                    .map(String::as_str)
-                    .unwrap_or("absent"),
+                    .map_or("absent", String::as_str),
             )
         }
     })
@@ -105,8 +104,7 @@ async fn duplicate_attachments_serialize_navigation_and_header_changes() {
                 request
                     .headers
                     .get("x-fixture-secret")
-                    .map(String::as_str)
-                    .unwrap_or("absent"),
+                    .map_or("absent", String::as_str),
             )
         }
     })

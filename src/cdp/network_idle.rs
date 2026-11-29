@@ -1,6 +1,7 @@
 //! Native, top-document fetch/XHR accounting on a private CDP session.
 
 use super::Transport;
+use crate::util::LockExt;
 use crate::{Error, Result};
 use serde_json::{json, Value};
 use std::{
@@ -52,12 +53,12 @@ impl IdleState {
     }
 
     pub(super) fn fail(&self, reason: &'static str) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).failure = Some(reason);
+        self.state.lock_unpoisoned().failure = Some(reason);
         self.wake();
     }
 
     fn event(&self, method: &str, params: &Value) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock_unpoisoned();
         if state.failure.is_some() {
             return;
         }
@@ -140,11 +141,11 @@ impl IdleState {
 
     async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
         let start = Instant::now();
-        let deadline = crate::deadline_after(start, timeout);
+        let deadline = crate::util::deadline_after(start, timeout);
         let mut changes = self.changed.subscribe();
         loop {
             let wake_at = {
-                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let state = self.state.lock_unpoisoned();
                 if let Some(reason) = state.failure {
                     return Err(Error::transport(reason));
                 }
@@ -197,7 +198,7 @@ pub(super) fn route_event(
     method: &str,
     params: &Value,
 ) -> bool {
-    let routes = routes.lock().unwrap_or_else(|e| e.into_inner());
+    let routes = routes.lock_unpoisoned();
     if method == "Target.detachedFromTarget" {
         if let Some(id) = params["sessionId"].as_str() {
             if let Some(state) = routes.get(id) {
@@ -218,12 +219,7 @@ pub(super) fn route_event(
 }
 
 pub(super) fn disconnect(routes: &IdleRoutes) {
-    for state in routes
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .values()
-        .filter_map(Weak::upgrade)
-    {
+    for state in routes.lock_unpoisoned().values().filter_map(Weak::upgrade) {
         state.fail("Network idle transport disconnected");
     }
 }
@@ -267,11 +263,7 @@ impl NetworkMonitor {
             .await?;
         {
             let frame = &tree["frameTree"]["frame"];
-            let mut state = monitor
-                .state
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut state = monitor.state.state.lock_unpoisoned();
             state.frame = frame["id"]
                 .as_str()
                 .ok_or_else(|| Error::cdp_msg("Network idle monitor is missing its frame"))?
@@ -293,11 +285,7 @@ impl NetworkMonitor {
         {
             // Navigation during setup may have started requests before Network.enable.
             // An attached document only becomes trusted after a subsequent navigation.
-            let mut state = monitor
-                .state
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut state = monitor.state.state.lock_unpoisoned();
             state.armed = true;
             state.trusted = fresh;
         }
@@ -314,12 +302,7 @@ impl NetworkMonitor {
 
     /// Whether monitoring has failed permanently and must be recreated.
     pub(crate) fn failed(&self) -> bool {
-        self.state
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .failure
-            .is_some()
+        self.state.state.lock_unpoisoned().failure.is_some()
     }
 }
 

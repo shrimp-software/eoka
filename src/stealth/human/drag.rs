@@ -3,6 +3,7 @@ use std::{future::Future, pin::Pin, sync::Mutex, task::Poll, time::Duration};
 use super::{approach_start, bezier_curve, pause, Human};
 use crate::error::{Error, Result};
 use crate::page::DragInput;
+use crate::util::LockExt;
 
 pub(super) enum PendingRelease {
     Task(tokio::task::JoinHandle<Result<()>>),
@@ -67,8 +68,7 @@ impl DragRelease<'_> {
         self.armed = false;
         if result.is_err() {
             self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .lock_unpoisoned()
                 .push(PendingRelease::Finished(Err(Error::input_state(
                     "Mouse drag release failed",
                 ))));
@@ -94,10 +94,7 @@ impl Drop for DragRelease<'_> {
                 "Mouse drag cleanup requires an active runtime",
             ))),
         };
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(work);
+        self.pending.lock_unpoisoned().push(work);
     }
 }
 
@@ -107,7 +104,7 @@ async fn finish_releases(
 ) -> Result<()> {
     let _wait = wait.lock().await;
     std::future::poll_fn(|cx| {
-        let mut pending = releases.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = releases.lock_unpoisoned();
         let mut waiting = false;
         for work in pending.iter_mut() {
             if let PendingRelease::Task(task) = work {
@@ -116,7 +113,7 @@ async fn finish_releases(
                     Poll::Ready(result) => {
                         *work = PendingRelease::Finished(result.unwrap_or_else(|_| {
                             Err(Error::input_state("Mouse drag cleanup task failed"))
-                        }))
+                        }));
                     }
                 }
             }

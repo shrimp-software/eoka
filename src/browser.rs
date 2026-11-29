@@ -129,10 +129,10 @@ impl Browser {
         let cancellation = LaunchCancellation::new();
         let cancelled = Arc::clone(&cancellation.0);
         let mut prepared =
-            tokio::task::spawn_blocking(move || prepare_browser_launch(launch_config, cancelled))
+            tokio::task::spawn_blocking(move || prepare_browser_launch(&launch_config, &cancelled))
                 .await
                 .map_err(|error| {
-                    Error::launch(format!("Browser launch worker failed: {}", error))
+                    Error::launch(format!("Browser launch worker failed: {error}"))
                 })??;
 
         let spawned = prepared.child.is_some();

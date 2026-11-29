@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
 
     // Get browser version
     let version = browser.version().await?;
-    println!("Browser version: {}", version);
+    println!("Browser version: {version}");
 
     // Create a new page and navigate to example.com
     println!("Creating page and navigating to example.com...");
@@ -37,8 +37,8 @@ async fn main() -> Result<()> {
     // Get page info
     let url = page.url().await?;
     let title = page.title().await?;
-    println!("URL: {}", url);
-    println!("Title: {}", title);
+    println!("URL: {url}");
+    println!("Title: {title}");
 
     // Get page text
     let text = page.text().await?;

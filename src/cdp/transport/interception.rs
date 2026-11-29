@@ -1,6 +1,7 @@
 //! Fetch pause ownership and authentication/header policy.
 
 use super::{CommandDispatch, Transport};
+use crate::util::LockExt;
 use crate::Result;
 use serde_json::{json, Value};
 use std::{
@@ -132,8 +133,8 @@ pub(super) struct RequestRoute {
 /// Drop route senders without discarding pauses already queued for consumers.
 /// The transport marks itself closed before taking these installation locks.
 pub(super) fn close_routes(requests: &RequestRoutes, responses: &ResponseRoutes) {
-    requests.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    responses.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    requests.lock_unpoisoned().clear();
+    responses.lock_unpoisoned().clear();
 }
 
 /// An owned request-stage pause. The consumer must continue or fulfill it once.
@@ -211,19 +212,16 @@ fn route_request_pause(
     let Some(session) = session else {
         return false;
     };
-    let routes = routes.lock().unwrap_or_else(|e| e.into_inner());
+    let routes = routes.lock_unpoisoned();
     let Some(route) = routes.get(session) else {
         return false;
     };
     if params["requestId"].as_str().is_none() {
         return false;
     }
-    let permit = match route.events.try_reserve() {
-        Ok(permit) => permit,
-        Err(_) => {
-            route.dropped.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
+    let Ok(permit) = route.events.try_reserve() else {
+        route.dropped.fetch_add(1, Ordering::Relaxed);
+        return false;
     };
     let Some(continue_params) = continuation_params(params, strip) else {
         return false;
@@ -247,16 +245,13 @@ fn route_response_pause(
     let Some(session) = session else {
         return false;
     };
-    let routes = routes.lock().unwrap_or_else(|e| e.into_inner());
+    let routes = routes.lock_unpoisoned();
     let Some(route) = routes.get(session) else {
         return false;
     };
-    let permit = match route.events.try_reserve() {
-        Ok(permit) => permit,
-        Err(_) => {
-            route.dropped.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
+    let Ok(permit) = route.events.try_reserve() else {
+        route.dropped.fetch_add(1, Ordering::Relaxed);
+        return false;
     };
     permit.send(params.take());
     true

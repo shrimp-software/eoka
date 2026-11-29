@@ -22,7 +22,7 @@ fn test_device_memory_never_exceeds_chrome_cap() {
             "device_memory {} exceeds Chrome's cap of 8",
             fp.device_memory
         );
-        assert!([0.25_f64, 0.5, 1.0, 2.0, 4.0, 8.0].contains(&(fp.device_memory as f64)));
+        assert!([0.25_f64, 0.5, 1.0, 2.0, 4.0, 8.0].contains(&f64::from(fp.device_memory)));
     }
 }
 
@@ -276,25 +276,21 @@ fn test_screen_resolution_partitioned_by_platform() {
             Platform::Windows => {
                 assert!(
                     !mac_only.contains(&res),
-                    "windows fingerprint reported mac-only resolution {:?}",
-                    res
+                    "windows fingerprint reported mac-only resolution {res:?}"
                 );
                 assert!(
                     SCREEN_RESOLUTIONS_WINDOWS.contains(&res),
-                    "windows resolution {:?} not in windows list",
-                    res
+                    "windows resolution {res:?} not in windows list"
                 );
             }
             Platform::MacOS => {
                 assert!(
                     !windows_only.contains(&res),
-                    "mac fingerprint reported windows-only resolution {:?}",
-                    res
+                    "mac fingerprint reported windows-only resolution {res:?}"
                 );
                 assert!(
                     SCREEN_RESOLUTIONS_MAC.contains(&res),
-                    "mac resolution {:?} not in mac list",
-                    res
+                    "mac resolution {res:?} not in mac list"
                 );
             }
             Platform::Linux => {
@@ -379,13 +375,11 @@ fn test_ch_brands_shape() {
     assert_eq!(brands.len(), 3);
     assert!(
         brands.contains(&("Google Chrome".to_string(), "140".to_string())),
-        "ch_brands must include Google Chrome with major version: {:?}",
-        brands
+        "ch_brands must include Google Chrome with major version: {brands:?}"
     );
     assert!(
         brands.iter().any(|(b, _)| b == "Not?A_Brand"),
-        "ch_brands must include a GREASE Not?A_Brand entry: {:?}",
-        brands
+        "ch_brands must include a GREASE Not?A_Brand entry: {brands:?}"
     );
 }
 
@@ -399,13 +393,11 @@ fn test_ch_full_version_brands_shape() {
     assert_eq!(brands.len(), 3);
     assert!(
         brands.contains(&("Google Chrome".to_string(), "140.0.7312.86".to_string())),
-        "ch_full_version_brands must include Google Chrome with full version: {:?}",
-        brands
+        "ch_full_version_brands must include Google Chrome with full version: {brands:?}"
     );
     assert!(
         brands.iter().any(|(b, _)| b == "Not?A_Brand"),
-        "ch_full_version_brands must include a GREASE Not?A_Brand entry: {:?}",
-        brands
+        "ch_full_version_brands must include a GREASE Not?A_Brand entry: {brands:?}"
     );
 }
 
@@ -544,7 +536,7 @@ fn test_persisted_identity_is_owner_only() {
     assert_eq!(mode & 0o777, 0o600);
     let leftovers: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
         .collect();
     assert!(leftovers.is_empty());

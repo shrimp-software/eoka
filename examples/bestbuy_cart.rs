@@ -21,7 +21,7 @@ async fn main() -> Result<()> {
 
     println!("=== Best Buy Add to Cart ===\n");
     println!("Mode: {}", if visible { "visible" } else { "headless" });
-    println!("Product URL: {}\n", PRODUCT_URL);
+    println!("Product URL: {PRODUCT_URL}\n");
 
     println!("Launching browser...");
     let browser = if visible {
@@ -50,7 +50,7 @@ async fn main() -> Result<()> {
 
     // Check page title to verify we're on the right page
     let title = page.title().await?;
-    println!("Page title: {}", title);
+    println!("Page title: {title}");
 
     if title.contains("Not Found") || title.contains("Error") {
         println!("Product page not found!");
@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
     // First try specific selectors
     for selector in &add_to_cart_selectors {
         if let Ok(elem) = page.find(selector).await {
-            println!("Found button with selector: {}", selector);
+            println!("Found button with selector: {selector}");
 
             // Check if visible
             if elem.is_visible().await.unwrap_or(false) {
@@ -133,7 +133,7 @@ async fn main() -> Result<()> {
         println!("Error screenshot saved: bestbuy_error.png");
 
         let state = page.debug_state().await?;
-        println!("Page state: {:?}", state);
+        println!("Page state: {state:?}");
 
         browser.close().await?;
         return Ok(());
@@ -162,7 +162,7 @@ async fn main() -> Result<()> {
     let mut success = false;
     for indicator in &success_indicators {
         if page_text.to_lowercase().contains(&indicator.to_lowercase()) {
-            println!("\n✓ Success! Found: '{}'", indicator);
+            println!("\n✓ Success! Found: '{indicator}'");
             success = true;
             break;
         }
@@ -189,7 +189,7 @@ async fn main() -> Result<()> {
 
     // Get final URL
     let final_url = page.url().await?;
-    println!("\nFinal URL: {}", final_url);
+    println!("\nFinal URL: {final_url}");
 
     if final_url.contains("cart") {
         println!("\n✓ Successfully navigated to cart!");

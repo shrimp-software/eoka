@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use crate::cdp::transport::CdpMessage;
 use crate::cdp::types::*;
 use crate::cdp::Transport;
+use crate::util::LockExt;
 use crate::Error;
 
 use super::*;
@@ -168,7 +169,7 @@ impl RecordingState {
     pub(super) fn finish_locked(&self, lifecycle: &mut Lifecycle, slot: &RecordingSlot) {
         lifecycle.phase = Phase::Closed;
         self.finished.store(true, Ordering::Release);
-        let mut active = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = slot.lock_unpoisoned();
         if active
             .as_ref()
             .is_some_and(|state| std::ptr::eq(state.as_ref(), self))
@@ -219,7 +220,7 @@ impl RecordingState {
             lifecycle.stopped = true;
         } else if !lifecycle.stopped {
             if let Err(error) = self.stop_locked(lifecycle).await {
-                failure = Some(error)
+                failure = Some(error);
             }
         }
         // Both start and stop declare a stream. Close every distinct handle even

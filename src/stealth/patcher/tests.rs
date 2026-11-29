@@ -1,5 +1,7 @@
 //! Patcher tests.
 
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 pub(crate) mod fixtures {
     /// Minimal little-endian ELF64 with an executable `.text` and a data
     /// `.rodata` section (section headers only, which is all the patcher reads).
@@ -108,7 +110,7 @@ mod engine {
     fn test_random_string() {
         let s = random_string(10);
         assert_eq!(s.len(), 10);
-        assert!(s.chars().all(|c| c.is_alphanumeric()));
+        assert!(s.chars().all(char::is_alphanumeric));
     }
 
     #[test]

@@ -29,8 +29,7 @@ impl Drop for Directory {
 
 fn chrome() -> PathBuf {
     std::env::var_os("EOKA_TEST_CHROME_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| eoka::stealth::find_chrome().unwrap())
+        .map_or_else(|| eoka::stealth::find_chrome().unwrap(), PathBuf::from)
 }
 
 /// Stock Chrome contains none of ChromeDriver's markers: the patcher must

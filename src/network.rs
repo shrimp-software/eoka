@@ -178,11 +178,14 @@ impl NetworkWatcher {
     }
 
     /// Try to receive a network event without blocking
+    #[allow(
+        clippy::unused_async,
+        reason = "public API; removing async breaks callers that await it"
+    )]
     pub async fn try_recv(&self) -> Option<NetworkEvent> {
         // Use try_lock so a concurrent recv() doesn't block us.
-        let mut rx = match self.event_rx.try_lock() {
-            Ok(rx) => rx,
-            Err(_) => return None,
+        let Ok(mut rx) = self.event_rx.try_lock() else {
+            return None;
         };
         rx.try_recv().ok()
     }
@@ -351,8 +354,8 @@ mod tests {
     /// store should reflect every request.
     #[tokio::test]
     async fn test_pump_does_not_block_when_events_not_drained() {
-        let watcher = NetworkWatcher::new();
         const N: usize = 300;
+        let watcher = NetworkWatcher::new();
 
         for i in 0..N {
             let id = format!("req-{i}");

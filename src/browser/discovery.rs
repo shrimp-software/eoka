@@ -95,8 +95,8 @@ pub(crate) fn resolve_to_elf(path: &Path, explicit: bool) -> PathBuf {
         .unwrap_or("chromium-browser");
 
     let lib_candidates = [
-        format!("/usr/lib/{0}/{0}", name),
-        format!("/usr/lib64/{0}/{0}", name),
+        format!("/usr/lib/{name}/{name}"),
+        format!("/usr/lib64/{name}/{name}"),
     ];
 
     for lib_path in &lib_candidates {
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn test_find_chrome() {
         if let Ok(path) = find_chrome() {
-            println!("Found Chrome at: {:?}", path);
+            println!("Found Chrome at: {path:?}");
             assert!(path.exists());
         }
     }
@@ -164,8 +164,7 @@ mod tests {
         if let Ok(path) = find_chrome() {
             assert!(
                 is_elf(&path),
-                "find_chrome() returned {:?} which is not an ELF binary",
-                path,
+                "find_chrome() returned {path:?} which is not an ELF binary",
             );
         }
     }

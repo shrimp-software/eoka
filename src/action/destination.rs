@@ -221,15 +221,12 @@ impl Drop for DestinationWatch {
             .values()
             .filter_map(|p| p.as_ref().map(|p| p.session().clone()))
             .collect();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                for session in sessions {
-                    let _ =
-                        tokio::time::timeout(std::time::Duration::from_secs(2), session.detach())
-                            .await;
-                }
-            });
-        }
+        crate::util::spawn_detached(async move {
+            for session in sessions {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), session.detach()).await;
+            }
+        });
     }
 }
 

@@ -13,8 +13,7 @@ impl Transport {
     pub(super) async fn ws_connect(ws_url: &str, timeout: Duration) -> Result<WsStream> {
         if !ws_url.starts_with("ws://") {
             return Err(Error::transport(format!(
-                "Invalid WebSocket URL (expected ws://...): {}",
-                ws_url
+                "Invalid WebSocket URL (expected ws://...): {ws_url}"
             )));
         }
         let config = WebSocketConfig::default()
@@ -26,7 +25,7 @@ impl Transport {
         )
         .await
         .map_err(|_| Error::timeout("WebSocket connection exceeded its deadline"))?
-        .map_err(|e| Error::transport(format!("WebSocket connect failed: {}", e)))?;
+        .map_err(|e| Error::transport(format!("WebSocket connect failed: {e}")))?;
         tracing::debug!("WebSocket connected to {}", ws_url);
         Ok(stream)
     }

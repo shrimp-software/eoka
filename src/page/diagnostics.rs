@@ -127,9 +127,9 @@ impl Page {
             Some(dir) => {
                 // Ensure directory exists
                 std::fs::create_dir_all(dir)?;
-                format!("{}/{}_{}.png", dir, prefix, timestamp)
+                format!("{dir}/{prefix}_{timestamp}.png")
             }
-            None => format!("{}_{}.png", prefix, timestamp),
+            None => format!("{prefix}_{timestamp}.png"),
         };
 
         let screenshot = self.screenshot().await?;

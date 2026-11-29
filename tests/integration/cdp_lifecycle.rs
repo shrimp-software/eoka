@@ -94,8 +94,7 @@ async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
             request
                 .headers
                 .get("x-fixture-secret")
-                .map(String::as_str)
-                .unwrap_or("absent"),
+                .map_or("absent", String::as_str),
         )
     })
     .await;
@@ -140,8 +139,7 @@ async fn headers_cleared_while_network_is_disabled_stay_cleared_after_re_enablin
             request
                 .headers
                 .get("x-fixture-secret")
-                .map(String::as_str)
-                .unwrap_or("absent"),
+                .map_or("absent", String::as_str),
         )
     })
     .await;
