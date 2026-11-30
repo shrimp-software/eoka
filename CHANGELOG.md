@@ -6,7 +6,24 @@ All notable changes to this project will be documented in this file.
 
 ## [0.14.0] - 2026-11-30
 
+### Changed (breaking)
+
+- `StealthConfig.mode: Mode` (`Mode::Stealth` by default, or `Mode::Plain`)
+  replaces `live_session` and `filter_cdp`. `StealthConfig::live()` and
+  browsers eoka did not spawn use `Mode::Plain`.
+- `fingerprint_spoofing` (default true) replaces `webgl_spoof`,
+  `canvas_spoof` and `audio_spoof`, gating WebGL vendor/renderer, canvas
+  noise and audio noise together.
+- `proxy: Option<Proxy>` (`Proxy::new(server).with_credentials(user, pass)`)
+  replaces `proxy`, `proxy_username` and `proxy_password`; its `Debug`
+  redacts credentials, including any in the server URL.
+
 ### Removed
+- The deprecated `StealthConfig.strip_x_client_data`, and the ignored
+  `strip_x_client_data` parameter of `Transport::new_with_options` and
+  `Transport::connect_with_options`.
+- `RuntimeMode::Ack`; the default `RuntimeMode::Emulate` also serves Browser
+  Use's harness.
 
 - Evasion scripts that no longer change anything on supported Chrome
   (current stable and the two majors before it): `WEBDRIVER_EVASION`,
@@ -22,6 +39,8 @@ All notable changes to this project will be documented in this file.
 
 - `RuntimeMode::Emulate` is the default for `Browser::serve_cdp`; use
   `RuntimeMode::Forward` for console and exception events.
+- The `ActionOptions.timeout_ms` schema description is one line (no literal
+  newline in tool schemas).
 - Background tabs keep stock timer throttling: Chrome no longer launches
   with `--disable-renderer-backgrounding`,
   `--disable-background-timer-throttling` or

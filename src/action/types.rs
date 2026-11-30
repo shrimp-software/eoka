@@ -444,9 +444,9 @@ pub struct ActionOptions {
     #[serde(default = "wait_for_target")]
     pub wait_for_target: bool,
     #[serde(default = "default_timeout")]
-    // Plain text: this doc is also the JSON schema description clients see.
-    /// Total action deadline in milliseconds, including queueing, from 1 to
-    /// 86400000 (24 hours).
+    // Plain text on one line: this doc is also the JSON schema description,
+    // where a line break would show up as a literal newline.
+    /// Total action deadline in milliseconds, including queueing, from 1 to 86400000 (24 hours).
     pub timeout_ms: u64,
     #[serde(default)]
     /// Completion condition; required for actions without an intrinsic result.
