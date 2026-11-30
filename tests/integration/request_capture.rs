@@ -171,7 +171,7 @@ async fn stopping_a_capture_keeps_the_network_domain() {
     drop(second);
 
     // Explicitly disabling Network is what discards bodies.
-    page.disable_request_capture().await.unwrap();
+    support::set_network_domain(&page, false).await;
     assert!(page.get_response_body(&request.request_id).await.is_err());
     browser.close().await.unwrap();
 }
@@ -209,7 +209,7 @@ async fn stopping_a_capture_keeps_extra_headers() {
     );
 
     // Documented: an explicit disable drops them.
-    page.disable_request_capture().await.unwrap();
+    support::set_network_domain(&page, false).await;
     seen.lock().unwrap().clear();
     page.goto(&format!("{}again", server.url)).await.unwrap();
     assert_eq!(seen.lock().unwrap().first().cloned().flatten(), None);

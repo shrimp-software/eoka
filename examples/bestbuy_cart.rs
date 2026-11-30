@@ -3,7 +3,9 @@
 //! Run with: cargo run --example bestbuy_cart
 //! Or visible: cargo run --example bestbuy_cart -- --visible
 
-use eoka::{Browser, Result};
+use eoka::{
+    Action, ActionOptions, Browser, DispatchState, Error, Expectation, LocatorSpec, Page, Result,
+};
 use std::time::Duration;
 
 const PRODUCT_URL: &str = "https://www.bestbuy.com/product/steelseries-apex-3-full-size-wired-membrane-whisper-quiet-switch-gaming-keyboard-with-10-zone-rgb-backlighting-black/J3LG47VT9S";
@@ -24,11 +26,7 @@ async fn main() -> Result<()> {
     println!("Product URL: {PRODUCT_URL}\n");
 
     println!("Launching browser...");
-    let browser = if visible {
-        Browser::launch_visible().await?
-    } else {
-        Browser::launch().await?
-    };
+    let browser = Browser::launch_with(|c| c.headless = !visible).await?;
 
     let page = browser.new_page(PRODUCT_URL).await?;
 
@@ -39,8 +37,8 @@ async fn main() -> Result<()> {
 
     // Handle any cookie consent/privacy banners
     println!("Checking for cookie banners...");
-    let _ = page.try_click_by_text("Accept").await;
-    let _ = page.try_click_by_text("Close").await;
+    let _ = click_text_if_present(&page, "Accept").await;
+    let _ = click_text_if_present(&page, "Close").await;
     page.wait(Duration::from_millis(500)).await;
 
     // Take initial screenshot
@@ -101,7 +99,7 @@ async fn main() -> Result<()> {
 
                 // Use human-like click for stealth
                 println!("Clicking Add to Cart...");
-                elem.human_click().expecting(expected.clone()).await?;
+                human_click(&page, LocatorSpec::css(*selector), &expected).await?;
                 clicked = true;
                 break;
             }
@@ -120,7 +118,7 @@ async fn main() -> Result<()> {
                 let screenshot = page.screenshot().await?;
                 std::fs::write("bestbuy_2_before_click.png", screenshot)?;
 
-                elem.human_click().expecting(expected.clone()).await?;
+                human_click(&page, LocatorSpec::text("Add to Cart"), &expected).await?;
                 clicked = true;
             }
         }
@@ -173,10 +171,10 @@ async fn main() -> Result<()> {
         println!("Cart modal detected!");
 
         // Option to go to cart
-        if page.try_click_by_text("Go to Cart").await? {
+        if click_text_if_present(&page, "Go to Cart").await? {
             println!("Clicking 'Go to Cart'...");
             page.wait(Duration::from_secs(2)).await;
-        } else if page.try_click_by_text("View Cart").await? {
+        } else if click_text_if_present(&page, "View Cart").await? {
             println!("Clicking 'View Cart'...");
             page.wait(Duration::from_secs(2)).await;
         }
@@ -214,4 +212,45 @@ async fn main() -> Result<()> {
     println!("\nDone!");
 
     Ok(())
+}
+
+/// Click the first match with human-like motion (as `find`/`find_by_text`
+/// picked it) and require `expected` to become true.
+async fn human_click(page: &Page, target: LocatorSpec, expected: &Expectation) -> Result<()> {
+    let action = Action::Click {
+        target: LocatorSpec {
+            index: Some(0),
+            ..target
+        },
+        human: true,
+        double: false,
+    };
+    let options = ActionOptions {
+        expect: Some(expected.clone()),
+        ..page.action_options()
+    };
+    page.act(action, options).await?;
+    Ok(())
+}
+
+/// Click an element by text if it is there and actionable right now.
+/// `Ok(false)` means it was skipped and no click was sent.
+async fn click_text_if_present(page: &Page, text: &str) -> Result<bool> {
+    let action = Action::Click {
+        target: LocatorSpec::text(text),
+        human: false,
+        double: false,
+    };
+    let options = ActionOptions {
+        wait_for_target: false,
+        ..page.action_options()
+    };
+    match page.explore(action, options).await {
+        Ok(_) => Ok(true),
+        Err(Error::Action { receipt, .. }) if receipt.dispatch == DispatchState::NotSent => {
+            Ok(false)
+        }
+        Err(Error::ElementNotFound(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }

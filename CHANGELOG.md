@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-11-30
+
+### Added
+
+- `Page::action_options()`: this handle's `ActionDefaults` as `ActionOptions`,
+  the options its shorthand actions run with.
+
+### Changed
+
+- Schema descriptions of `InputMode` and `ActionOptions::wait_for_target`
+  no longer mention removed methods or the dropped 30ms character pause.
+  Tool manifests that pin these descriptions need regenerating.
+
+### Removed
+
+Breaking: duplicate shorthands and unused types are gone.
+
+- `Page`: `click_by_text`, `try_click`, `try_click_by_text`, `human_click`,
+  `human_type`, `human_click_by_text`, `try_human_click`,
+  `try_human_click_by_text`, `human_fill`, `human_hover`,
+  `enable_request_capture`, `disable_request_capture`.
+- `Locator::human_click`, `Locator::human_hover`.
+- `Browser::launch_visible`, `launch_debug`; `StealthConfig::debug` (same
+  as `visible`).
+- `TryActionCall`, `NetworkWatcher` and `NetworkEvent`. `RequestCapture`
+  is the one capture API.
+
+Migration:
+
+- By-text clicks: `page.locator_text(..).click(options)`, or `Action::Click` with
+  `LocatorSpec::text(..)`.
+- Human clicks: `page.act(Action::Click { target, human: true, double: false }, opts)`
+  with `LocatorSpec::css(..)`/`text(..)` or `locator.specification()` as the
+  target (`Locator::click` is not human); `element.human_click()` stays.
+  `opts` is `page.action_options()` plus an `expect`.
+- Human fill/type: `Action::Fill` / `Action::Type` with `input_mode: InputMode::Human`.
+  Human hover: `Action::Hover { human: true, .. }`.
+- `try_click`: `page.explore(action, ActionOptions { wait_for_target: false,
+  ..page.action_options() })`. The old `Ok(false)` is an `Error::Action` whose
+  `receipt.dispatch` is `DispatchState::NotSent`.
+- `launch_visible`/`launch_debug`: `Browser::launch_with(|c| c.headless = false)`
+  or `launch_with_config(StealthConfig::visible())`.
+- `enable_request_capture`: `page.capture_requests(..)` enables the Network domain.
+  `disable_request_capture`: `page.session().send::<_, serde_json::Value>("Network.disable",
+  &json!({}))`, which also drops extra headers.
+
 ## [0.14.3] - 2026-11-30
 
 ### Changed

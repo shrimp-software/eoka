@@ -90,7 +90,8 @@ impl Element {
         ActionCall::new(&self.page, Action::click(self.action_target(), false))
     }
 
-    /// Human-like click
+    /// Click this element with human-like mouse movement. Awaiting proves
+    /// dispatch only; see [`ActionCall`].
     pub fn human_click(&self) -> ActionCall {
         ActionCall::new(&self.page, Action::click(self.action_target(), true))
     }
@@ -182,10 +183,7 @@ impl Element {
 
     /// Type text into this element. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn type_text(&self, text: &str) -> ActionCall {
-        ActionCall::new(
-            &self.page,
-            Action::type_text(self.action_target(), text, Default::default()),
-        )
+        ActionCall::new(&self.page, Action::type_text(self.action_target(), text))
     }
 
     /// Focus this element

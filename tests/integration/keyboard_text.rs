@@ -1,7 +1,21 @@
 use crate::support;
 
-use eoka::{Browser, Expectation, LocatorSpec, Page};
+use eoka::{Action, Browser, Expectation, InputMode, LocatorSpec, Page};
 use serde_json::Value;
+
+/// Fill with trusted key events at irregular intervals; fill verifies the value.
+async fn human_fill(page: &Page, selector: &str, value: &str) {
+    page.act(
+        Action::Fill {
+            target: LocatorSpec::css(selector),
+            value: value.into(),
+            input_mode: InputMode::Human,
+        },
+        page.action_options(),
+    )
+    .await
+    .unwrap();
+}
 
 fn value(target: &str, value: &str) -> Expectation {
     Expectation::Value {
@@ -173,7 +187,7 @@ async fn human_typing_sends_key_events_and_verifies_the_value() {
     let browser = support::launch(|c| c.patch_binary = false).await;
     let page = browser.new_blank_page().await.unwrap();
     page.execute("document.body.innerHTML='<input id=f>';window.keys=[];const f=document.querySelector('#f');for(const t of ['keydown','keyup'])f.addEventListener(t,e=>keys.push([t,e.key,e.code,e.shiftKey,e.isTrusted]))").await.unwrap();
-    page.human_fill("#f", "Hi 2!").await.unwrap();
+    human_fill(&page, "#f", "Hi 2!").await;
     assert_eq!(
         page.evaluate::<String>("document.querySelector('#f').value")
             .await
@@ -197,7 +211,7 @@ async fn human_typing_handles_newlines_and_non_ascii() {
     page.execute("document.body.innerHTML='<textarea id=t></textarea>'")
         .await
         .unwrap();
-    page.human_fill("#t", "café\nnaïve").await.unwrap();
+    human_fill(&page, "#t", "café\nnaïve").await;
     assert_eq!(
         page.evaluate::<String>("document.querySelector('#t').value")
             .await

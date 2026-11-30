@@ -144,11 +144,6 @@ impl Session {
         self.send_void("Network.enable", &NETWORK_ENABLE).await
     }
 
-    /// Disable network events
-    pub(crate) async fn network_disable(&self) -> Result<()> {
-        self.send_void("Network.disable", &NetworkDisable {}).await
-    }
-
     /// Get response body for a request
     pub(crate) async fn get_response_body(&self, request_id: &str) -> Result<(String, bool)> {
         let result: NetworkGetResponseBodyResult = self

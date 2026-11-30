@@ -46,8 +46,8 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
             ..
         })
     ));
-    page.enable_request_capture().await.unwrap();
-    page.disable_request_capture().await.unwrap();
+    support::set_network_domain(&page, true).await;
+    support::set_network_domain(&page, false).await;
     assert!(page
         .wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(80))
         .await

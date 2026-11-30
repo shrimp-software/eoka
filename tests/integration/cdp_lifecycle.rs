@@ -100,8 +100,8 @@ async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    page.enable_request_capture().await.unwrap();
-    page.disable_request_capture().await.unwrap();
+    support::set_network_domain(&page, true).await;
+    support::set_network_domain(&page, false).await;
     page.clear_extra_headers().await.unwrap();
     let mut events = page.session().transport().subscribe();
     page.goto(&format!("{}after-clear", fixture.url))
@@ -153,10 +153,10 @@ async fn headers_cleared_while_network_is_disabled_stay_cleared_after_re_enablin
     .unwrap();
     page.goto(&format!("{}set", fixture.url)).await.unwrap();
     assert!(page.text().await.unwrap().contains("secret"));
-    page.disable_request_capture().await.unwrap();
+    support::set_network_domain(&page, false).await;
     // Cleared without enabling Network; Chrome must still store the empty set.
     page.clear_extra_headers().await.unwrap();
-    page.enable_request_capture().await.unwrap();
+    support::set_network_domain(&page, true).await;
     page.goto(&format!("{}re-enabled", fixture.url))
         .await
         .unwrap();

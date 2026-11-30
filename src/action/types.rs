@@ -203,14 +203,13 @@ impl Expectation {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum InputMode {
-    /// Deliver one native input event per Unicode scalar, 30ms apart.
+    /// Deliver one native input event per Unicode scalar.
     #[default]
     Sequential,
     /// Insert the whole string in one native input event.
     Bulk,
     /// Type like a person: a `keydown`/`keyup` pair per character (US layout
-    /// codes where one exists) at irregular 50–150ms intervals. Used by
-    /// `human_type` and `human_fill`.
+    /// codes where one exists) at irregular 50–150ms intervals.
     Human,
 }
 
@@ -440,7 +439,7 @@ pub struct ActionOptions {
     /// Scope of the completion expectation. Does not change the input target.
     #[serde(default)]
     pub destination: Destination,
-    /// Wait for target actionability; false makes try-actions skip immediately.
+    /// Wait for target actionability; false fails at once, without sending input, when the target is missing or not actionable.
     #[serde(default = "wait_for_target")]
     pub wait_for_target: bool,
     #[serde(default = "default_timeout")]
@@ -462,7 +461,8 @@ pub struct ActionOptions {
 /// set it per call with [`ActionCall::expecting`](crate::ActionCall::expecting).
 #[derive(Clone)]
 pub struct ActionDefaults {
-    /// Wait for target actionability; `try_*` calls always skip immediately.
+    /// Wait for target actionability; false fails at once when the target is
+    /// missing or not actionable, without sending input.
     pub wait_for_target: bool,
     /// Total action deadline, including queueing (default 30s). It must be
     /// between 1ms and 24h; a sub-millisecond remainder rounds up to a whole
@@ -630,23 +630,26 @@ impl Action {
         }
     }
 
-    pub(crate) fn hover(target: LocatorSpec, human: bool) -> Self {
-        Self::Hover { target, human }
-    }
-
-    pub(crate) fn type_text(target: LocatorSpec, text: &str, input_mode: InputMode) -> Self {
-        Self::Type {
+    pub(crate) fn hover(target: LocatorSpec) -> Self {
+        Self::Hover {
             target,
-            text: text.into(),
-            input_mode,
+            human: false,
         }
     }
 
-    pub(crate) fn fill(target: LocatorSpec, value: &str, input_mode: InputMode) -> Self {
+    pub(crate) fn type_text(target: LocatorSpec, text: &str) -> Self {
+        Self::Type {
+            target,
+            text: text.into(),
+            input_mode: InputMode::default(),
+        }
+    }
+
+    pub(crate) fn fill(target: LocatorSpec, value: &str) -> Self {
         Self::Fill {
             target,
             value: value.into(),
-            input_mode,
+            input_mode: InputMode::default(),
         }
     }
 }

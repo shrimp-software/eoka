@@ -64,8 +64,6 @@ impl Shared {
 /// or Drop ends collection but leaves the domain enabled, because other
 /// features (such as [`Page::set_extra_headers`](crate::Page::set_extra_headers))
 /// rely on it and `Network.disable` discards their state.
-/// [`Page::disable_request_capture`](crate::Page::disable_request_capture)
-/// turns it off explicitly.
 pub struct RequestCapture {
     shared: Arc<Shared>,
     page: Page,
@@ -98,7 +96,7 @@ impl RequestCapture {
                             params,
                             session_id: Some(source),
                         }) if *source == session_id && method.starts_with("Network.") => {
-                            if worker_shared.store().apply(method, params).is_some() {
+                            if worker_shared.store().apply(method, params) {
                                 worker_shared.notify();
                             }
                         }

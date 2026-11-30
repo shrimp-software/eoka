@@ -149,8 +149,6 @@ pub(crate) const NETWORK_ENABLE: NetworkEnable = NetworkEnable {
     max_post_data_size: Some(65536),
 };
 
-pub(crate) type NetworkDisable = Empty;
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkGetResponseBody {
@@ -209,16 +207,12 @@ pub(crate) struct NetworkResponseReceivedEvent {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkLoadingFinishedEvent {
     pub request_id: String,
-    pub encoded_data_length: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkLoadingFailedEvent {
     pub request_id: String,
-    pub error_text: String,
-    #[serde(default)]
-    pub canceled: Option<bool>,
 }
 
 /// Network.clearBrowserCookies — wipe all cookies for this browser context
