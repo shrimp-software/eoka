@@ -298,3 +298,48 @@ async fn chrome_removed_out_of_process_frame_releases_its_target_state() {
     until(|| !session.targets.lock().unwrap().contains_key(&frame)).await;
     browser.close().await.unwrap();
 }
+
+/// A child-setup listener that falls behind may have missed an attach, which
+/// would leave that child paused until it is released: it toggles auto-attach
+/// off and on for every parent session.
+#[tokio::test]
+async fn a_lagging_child_listener_toggles_auto_attach_to_release_children() {
+    let (connection, mut commands, _inject) = mock(attach_answer).await;
+    let transport = Arc::clone(connection.transport());
+    let (events, receiver) = tokio::sync::broadcast::channel(1);
+    let setup = Arc::new(page::ChildSetup {
+        frame: Vec::new(),
+        worker: Vec::new(),
+    });
+    let listener = tokio::spawn(page::child_listener(
+        receiver,
+        Arc::downgrade(&transport),
+        "root".into(),
+        setup,
+    ));
+    for _ in 0..3 {
+        let event = crate::cdp::CdpMessage::Event {
+            method: "Page.frameNavigated".into(),
+            params: json!({}),
+            session_id: Some("root".into()),
+        };
+        events.send(Arc::new(event)).unwrap();
+    }
+    let mut toggles = Vec::new();
+    while toggles.len() < 2 {
+        let command = tokio::time::timeout(Duration::from_secs(2), commands.recv())
+            .await
+            .expect("re-attach must follow the lag")
+            .unwrap();
+        if command["method"] == "Target.setAutoAttach" {
+            assert_eq!(command["sessionId"], "root");
+            toggles.push(command["params"]["autoAttach"].clone());
+        }
+    }
+    assert_eq!(toggles, [json!(false), json!(true)]);
+    drop(events);
+    tokio::time::timeout(Duration::from_secs(2), listener)
+        .await
+        .expect("a closed event channel ends the listener")
+        .unwrap();
+}

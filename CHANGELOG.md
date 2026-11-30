@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-11-30
+
+### Fixed
+
+- Canvas noise now covers `OffscreenCanvas` (`getImageData`,
+  `convertToBlob`) in pages and in dedicated workers. Before, an offscreen
+  or worker canvas read back unnoised pixels that contradicted the page's
+  canvas.
+
+### Documentation
+
+- `ErrorCode` docs group every code by category and say what to do about
+  it; a test keeps the table complete.
+
+### Tests
+
+- A child-setup listener that lags toggles auto-attach to release children
+  whose attach it may have missed.
+
 ## [0.14.1] - 2026-11-30
 
 ### Fixed

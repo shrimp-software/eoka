@@ -41,10 +41,11 @@ fn worker_script_placeholders_are_filled() {
 }
 
 #[test]
-fn worker_webgl_is_gated_by_fingerprint_spoofing() {
+fn worker_webgl_and_canvas_are_gated_by_fingerprint_spoofing() {
     let fp = Fingerprint::resolve(None, None);
     let on = build_worker_evasion_script(&StealthConfig::default(), &fp);
     assert!(on.contains("'getParameter'"));
+    assert!(on.contains("'convertToBlob'"));
     let off = build_worker_evasion_script(
         &StealthConfig {
             fingerprint_spoofing: false,
@@ -53,6 +54,7 @@ fn worker_webgl_is_gated_by_fingerprint_spoofing() {
         &fp,
     );
     assert!(!off.contains("'getParameter'"));
+    assert!(!off.contains("'convertToBlob'"));
 }
 
 #[test]
@@ -300,7 +302,7 @@ fn test_media_device_ids_are_seeded_per_fingerprint() {
 fn test_get_image_data_is_noised_with_fingerprint_spoofing() {
     let on = build_evasion_script(&StealthConfig::default());
     assert!(
-        on.contains("CanvasRenderingContext2D.prototype.getImageData"),
+        on.contains("'CanvasRenderingContext2D'") && on.contains("'getImageData'"),
         "getImageData must be hooked when canvas spoofing is on"
     );
 

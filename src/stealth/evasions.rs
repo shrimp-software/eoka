@@ -105,11 +105,12 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
 }
 
 /// The evasions that apply inside a dedicated worker: the shared prelude,
-/// WorkerNavigator values and (when enabled) WebGL on `OffscreenCanvas`.
+/// WorkerNavigator values and (when enabled) WebGL and canvas noise on
+/// `OffscreenCanvas`.
 pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerprint) -> String {
     let mut scripts = vec![NATIVE_TOSTRING_EVASION, WORKER_PROPS_EVASION];
     if config.fingerprint_spoofing {
-        scripts.push(WEBGL_EVASION);
+        scripts.extend([WEBGL_EVASION, CANVAS_EVASION]);
     }
     fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
 }
