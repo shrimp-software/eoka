@@ -81,7 +81,7 @@ async fn main() -> Result<()> {
 Actions use strict locators, visibility/enabled checks, stable hit-tested pointer
 positions and one deadline. `Page::act` and `Locator` require an explicit expected
 result for click, typing, key and drag actions; shorthand methods such as
-`page.click` make it optional. Successful actions and `Error::Action` failures carry
+`page.click` make it optional. Successful actions and action errors (`Error::receipt()`) carry
 receipts distinguishing not dispatched, unknown outcome and verified completion.
 No action is replayed after dispatch.
 Durable operation IDs and download recovery are provided by eoka-tools.
@@ -651,7 +651,7 @@ or use `new_blank_page()` + `ignore_cert_errors(true)` + `goto()`.
 ### Retry
 
 Use a locator with one deadline for actions. `with_retry` retries only
-`Error::is_retryable` errors: an `Error::Action` qualifies only when no input
+`Error::is_retryable` errors: an action error qualifies only when no input
 was sent, so an uncertain timeout is never replayed. It remains available for
 caller-chosen read-only operations.
 

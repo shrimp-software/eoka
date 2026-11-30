@@ -1,7 +1,7 @@
 use super::evaluate::check_js_result;
 use super::{Element, Page, TextMatch};
 use crate::action::ActionCall;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 use crate::{Action, LocatorSpec};
 
 /// A JavaScript expression evaluating to the elements `text` matches, in
@@ -46,7 +46,7 @@ impl Page {
             .await?;
 
         if node_id == 0 {
-            return Err(Error::ElementNotFound(selector.to_string()));
+            return Err(Error::element_not_found(selector.to_string()));
         }
 
         Element::from_node_id(self, node_id).await
@@ -93,16 +93,16 @@ impl Page {
         let remote = check_js_result(result)?;
 
         if remote.subtype.as_deref() == Some("null") {
-            return Err(Error::ElementNotFound(format!("text: {text}")));
+            return Err(Error::element_not_found(format!("text: {text}")));
         }
 
         let object_id = remote
             .object_id
-            .ok_or_else(|| Error::ElementNotFound(format!("text: {text}")))?;
+            .ok_or_else(|| Error::element_not_found(format!("text: {text}")))?;
 
         let node_id = self.request_nodes(std::slice::from_ref(&object_id)).await?[0];
         if node_id == 0 {
-            return Err(Error::ElementNotFound(format!("text: {text}")));
+            return Err(Error::element_not_found(format!("text: {text}")));
         }
 
         Element::from_node_id(self, node_id).await
@@ -195,11 +195,11 @@ impl Page {
         for selector in selectors {
             match self.find(selector).await {
                 Ok(element) => return Ok(element),
-                Err(Error::ElementNotFound(_)) => {}
+                Err(error) if error.code() == ErrorCode::ElementNotFound => {}
                 Err(error) => return Err(error),
             }
         }
-        Err(Error::ElementNotFound(format!(
+        Err(Error::element_not_found(format!(
             "None of the selectors found: {selectors:?}"
         )))
     }

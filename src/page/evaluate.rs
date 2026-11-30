@@ -22,7 +22,7 @@ impl JsonEvaluation {
     fn decode<T: serde::de::DeserializeOwned>(self, maximum_bytes: usize) -> Result<T> {
         match self {
             Self::Value { value } => Ok(serde_json::from_value(value)?),
-            Self::TooLarge => Err(Error::EvaluationTooLarge { maximum_bytes }),
+            Self::TooLarge => Err(Error::too_large(maximum_bytes)),
         }
     }
 }

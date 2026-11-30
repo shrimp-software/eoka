@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `Error` is one struct (`code`, `message`, `Detail`, source)
+  instead of an enum. Replace variant matches with `e.code()` plus
+  `e.detail()`, `e.receipt()`, `e.cause()` or `e.cdp_context()`; build errors
+  with `Error::element_not_found`, `invalid_url`, `value_mismatch`,
+  `too_large`, `retry_exhausted`, `action` and `chrome_not_found`.
+  `Error::code()` returns `ErrorCode`, not `Option`. New codes:
+  `element_not_found`, `element_not_visible`, `cdp_error`, `transport`,
+  `serialization`, `io`, `patching`, `retry_exhausted`; element errors now
+  carry codes outside actions too. `Display` text, `is_retryable` and action
+  codes are unchanged. `ErrorCode` implements `FromStr` and `Deserialize`.
+
 ## [0.15.0] - 2026-11-30
 
 ### Added

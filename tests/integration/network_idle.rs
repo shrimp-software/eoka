@@ -38,14 +38,13 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
         .await
         .unwrap();
     received.recv().await.unwrap();
-    assert!(matches!(
+    assert_eq!(
         page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(80))
-            .await,
-        Err(eoka::Error::Coded {
-            code: eoka::ErrorCode::Timeout,
-            ..
-        })
-    ));
+            .await
+            .unwrap_err()
+            .code(),
+        eoka::ErrorCode::Timeout
+    );
     support::set_network_domain(&page, true).await;
     support::set_network_domain(&page, false).await;
     assert!(page

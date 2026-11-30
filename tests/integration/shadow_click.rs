@@ -3,7 +3,7 @@ use crate::support;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use eoka::{Error, Page};
+use eoka::Page;
 
 fn data_url(html: &str) -> String {
     format!("data:text/html;base64,{}", STANDARD.encode(html))
@@ -104,16 +104,7 @@ async fn missing_shadow_selector_times_out() {
         .click_shadow_with_timeout(None, "#missing", Duration::from_millis(300))
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            Error::Coded {
-                code: eoka::ErrorCode::Timeout,
-                ..
-            }
-        ),
-        "got {error:?}"
-    );
+    assert_eq!(error.code(), eoka::ErrorCode::Timeout, "got {error:?}");
     browser.close().await.unwrap();
 }
 

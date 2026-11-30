@@ -36,13 +36,7 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
         } else {
             human.drag_by(120.0, 120.0, 80.0).await
         };
-        assert!(matches!(
-            result,
-            Err(eoka::Error::Coded {
-                code: eoka::ErrorCode::InputState,
-                ..
-            })
-        ));
+        assert_eq!(result.unwrap_err().code(), eoka::ErrorCode::InputState);
         human.finish_drag_cleanup().await.unwrap();
         assert_eq!(
             page.evaluate_sync::<usize>("events.length").await.unwrap(),

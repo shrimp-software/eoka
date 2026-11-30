@@ -106,7 +106,7 @@ pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
 };
 pub use element::{BoundingBox, Element};
-pub use error::{Error, ErrorCode, Result};
+pub use error::{Detail, Error, ErrorCode, Result};
 pub use fetch::{
     BoundedFetchRequest, BoundedFetchResponse, BrowserFetchOutcome, BrowserFetchRequest,
     BrowserFetchResponse, MAX_TEXT_FETCH_BYTES,

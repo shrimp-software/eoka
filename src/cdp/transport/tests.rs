@@ -352,19 +352,14 @@ mod repaired_adjacent_messages {
                     .await
                     .expect("repaired replies must complete before the command deadline");
                     if error {
-                        match result.unwrap_err() {
-                            Error::Cdp {
-                                method,
-                                code,
-                                message,
-                            } => {
-                                // Retry policy keys on the method; replies omit it.
-                                assert_eq!(method.as_deref(), Some("Fixture.repaired"));
-                                assert_eq!(code, Some(-32000));
-                                assert_eq!(message, "failed \u{fffd}");
-                            }
-                            other => panic!("expected the repaired CDP error, got {other:?}"),
-                        }
+                        let error = result.unwrap_err();
+                        // Retry policy keys on the method; replies omit it.
+                        assert_eq!(
+                            error.cdp_context(),
+                            Some((Some("Fixture.repaired"), Some(-32000))),
+                            "expected the repaired CDP error, got {error:?}"
+                        );
+                        assert_eq!(error.message(), "failed \u{fffd}");
                     } else {
                         assert_eq!(
                             result.unwrap(),
@@ -686,13 +681,7 @@ async fn completion_receipt_is_released_by_target_session_detachment() {
         .await
         .unwrap();
     assert!(
-        matches!(
-            result,
-            Err(Error::Cdp {
-                code: Some(-32001),
-                ..
-            })
-        ),
+        matches!(&result, Err(error) if matches!(error.cdp_context(), Some((_, Some(-32001))))),
         "{result:?}"
     );
     assert!(transport.pending.lock_unpoisoned().is_empty());
@@ -720,7 +709,7 @@ async fn pending_completion_owner_does_not_retain_browser_transport() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(result, Err(Error::Transport { .. })));
+    assert!(matches!(&result, Err(error) if error.code() == crate::ErrorCode::Transport));
 }
 
 #[tokio::test]

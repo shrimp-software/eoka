@@ -3,8 +3,7 @@
 //! Run with: cargo run --example smoke
 
 use eoka::{
-    Action, ActionOptions, ActionOutcome, Browser, DispatchState, Error, Expectation, LocatorSpec,
-    Result,
+    Action, ActionOptions, ActionOutcome, Browser, DispatchState, Expectation, LocatorSpec, Result,
 };
 use std::time::Duration;
 
@@ -87,10 +86,10 @@ async fn main() -> Result<()> {
         )
     };
     let missing = skip(LocatorSpec::css("#nonexistent"), None).await;
-    assert!(matches!(
-        missing,
-        Err(Error::Action { ref receipt, .. }) if receipt.dispatch == DispatchState::NotSent
-    ));
+    assert!(missing
+        .err()
+        .and_then(|error| error.receipt().map(|receipt| receipt.dispatch))
+        .is_some_and(|dispatch| dispatch == DispatchState::NotSent));
     let receipt = skip(
         LocatorSpec::text("Submit"),
         Some(Expectation::Text {

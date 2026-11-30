@@ -4,7 +4,7 @@ use crate::support;
 use std::time::Duration;
 
 use eoka::{
-    Action, ActionOptions, ActionOutcome, DispatchState, Error, ErrorCode, Expectation, LocatorSpec,
+    Action, ActionOptions, ActionOutcome, DispatchState, ErrorCode, Expectation, LocatorSpec,
 };
 use std::future::IntoFuture;
 
@@ -62,27 +62,24 @@ async fn click_now(
 /// The target was skipped for the reasons the removed `try_click` reported as
 /// `Ok(false)`, and no input was sent.
 fn assert_not_sent(result: eoka::Result<eoka::ActionReceipt>, what: &str) {
-    match result {
-        Err(Error::Action {
-            receipt, source, ..
-        }) => {
-            assert_eq!(receipt.dispatch, DispatchState::NotSent, "{what}");
-            assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{what}");
-            assert!(
-                matches!(
-                    *source,
-                    Error::ElementNotFound(_)
-                        | Error::ElementNotVisible { .. }
-                        | Error::Coded {
-                            code: ErrorCode::ActionabilityChanged | ErrorCode::TargetStale,
-                            ..
-                        }
-                ),
-                "{what}: unexpected source {source:?}"
-            );
-        }
+    let error = match result {
+        Err(error) if error.receipt().is_some() => error,
         other => panic!("{what}: expected an undispatched action error, got {other:?}"),
-    }
+    };
+    let receipt = error.receipt().unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::NotSent, "{what}");
+    assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{what}");
+    let source = error.cause().expect("action errors carry their cause");
+    assert!(
+        matches!(
+            source.code(),
+            ErrorCode::ElementNotFound
+                | ErrorCode::ElementNotVisible
+                | ErrorCode::ActionabilityChanged
+                | ErrorCode::TargetStale
+        ),
+        "{what}: unexpected source {source:?}"
+    );
 }
 
 #[tokio::test]
@@ -122,10 +119,10 @@ async fn an_unmet_expectation_fails_without_replaying_the_click() {
         .timeout(Duration::from_millis(400))
         .await
         .unwrap_err();
-    let Error::Action { code, receipt, .. } = error else {
+    let Some(receipt) = error.receipt() else {
         panic!("expected an action error");
     };
-    assert_eq!(code, "action_timeout");
+    assert_eq!(error.code(), "action_timeout");
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     assert_eq!(hits(&page).await, 1);
     browser.close().await.unwrap();
@@ -158,10 +155,10 @@ async fn unavailable_targets_are_errors_and_receive_no_input() {
             .timeout(Duration::from_millis(300))
             .await
             .unwrap_err();
-        let Error::Action { code, receipt, .. } = error else {
+        let Some(receipt) = error.receipt() else {
             panic!("expected an action error for {selector}");
         };
-        assert_eq!(code, "action_timeout", "{selector}");
+        assert_eq!(error.code(), "action_timeout", "{selector}");
         assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{selector}");
     }
     assert_eq!(hits(&page).await, 0);
@@ -184,7 +181,7 @@ async fn explicit_option_apis_stay_strict() {
             .await
             .unwrap_err(),
     ] {
-        assert!(matches!(error, Error::Action { ref code, .. } if code == "expectation_required"));
+        assert!(error.receipt().is_some() && error.code() == "expectation_required");
     }
     assert_eq!(hits(&page).await, 0);
     browser.close().await.unwrap();
@@ -258,8 +255,8 @@ async fn type_text_requires_an_editable_focus() {
         page.execute(focus).await.unwrap();
         let error = page.type_text("lost").await.unwrap_err();
         assert!(
-            matches!(&error, Error::Action { code, receipt, .. }
-                if code == "input_state" && receipt.outcome == ActionOutcome::NotDispatched),
+            matches!(error.receipt(), Some(receipt)
+                if error.code() == "input_state" && receipt.outcome == ActionOutcome::NotDispatched),
             "{focus}: {error}"
         );
     }

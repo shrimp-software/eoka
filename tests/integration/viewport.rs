@@ -1,7 +1,6 @@
 use base64::Engine;
 use eoka::{
-    Browser, Error, ErrorCode, Page, ScreenshotClip, ScreenshotFormat, ScreenshotOptions,
-    StealthConfig,
+    Browser, ErrorCode, Page, ScreenshotClip, ScreenshotFormat, ScreenshotOptions, StealthConfig,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -214,26 +213,14 @@ async fn invalid_viewports_leave_layout_unchanged_and_validate_after_disconnect(
     ];
     for (width, height, scale) in invalid {
         let error = page.set_viewport(width, height, scale).await.unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Coded {
-                code: ErrorCode::InvalidArgument,
-                ..
-            }
-        ));
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
         assert_eq!(metrics(&page).await, before);
     }
     assert_capture(&page, (1280, 720)).await;
     browser.close().await.unwrap();
     for (width, height, scale) in invalid {
         let error = page.set_viewport(width, height, scale).await.unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Coded {
-                code: ErrorCode::InvalidArgument,
-                ..
-            }
-        ));
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
     }
 }
 
@@ -756,30 +743,27 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
         },
     ];
     for options in &invalid {
-        assert!(matches!(
-            page.screenshot_with_options(options).await,
-            Err(Error::Coded {
-                code: eoka::ErrorCode::InvalidArgument,
-                ..
-            })
-        ));
+        assert_eq!(
+            page.screenshot_with_options(options)
+                .await
+                .unwrap_err()
+                .code(),
+            eoka::ErrorCode::InvalidArgument
+        );
         assert_eq!(metrics(&page).await, before);
     }
-    assert!(matches!(
-        page.screenshot_jpeg(101).await,
-        Err(Error::Coded {
-            code: eoka::ErrorCode::InvalidArgument,
-            ..
-        })
-    ));
+    assert_eq!(
+        page.screenshot_jpeg(101).await.unwrap_err().code(),
+        eoka::ErrorCode::InvalidArgument
+    );
     browser.close().await.unwrap();
     for options in &invalid {
-        assert!(matches!(
-            page.screenshot_with_options(options).await,
-            Err(Error::Coded {
-                code: eoka::ErrorCode::InvalidArgument,
-                ..
-            })
-        ));
+        assert_eq!(
+            page.screenshot_with_options(options)
+                .await
+                .unwrap_err()
+                .code(),
+            eoka::ErrorCode::InvalidArgument
+        );
     }
 }

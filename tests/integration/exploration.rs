@@ -79,7 +79,7 @@ async fn exploratory_click_still_respects_obstructions_and_deadline() {
         .unwrap_err();
     assert!(start.elapsed() < std::time::Duration::from_secs(1));
     assert!(
-        matches!(error, eoka::Error::Action { receipt, .. } if receipt.outcome == ActionOutcome::NotDispatched)
+        matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::NotDispatched)
     );
     assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 0);
     browser.close().await.unwrap();

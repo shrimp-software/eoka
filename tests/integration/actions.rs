@@ -26,7 +26,7 @@ async fn actions_reject_ambiguity_and_missing_expectations_without_input() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err,Error::Action {ref code,ref receipt,..} if code=="ambiguous_target" && receipt.outcome==ActionOutcome::NotDispatched)
+        matches!(err.receipt(), Some(receipt) if err.code() == "ambiguous_target" && receipt.outcome==ActionOutcome::NotDispatched)
     );
     let err = page
         .locator("button")
@@ -34,7 +34,7 @@ async fn actions_reject_ambiguity_and_missing_expectations_without_input() {
         .click(ActionOptions::default())
         .await
         .unwrap_err();
-    assert!(matches!(err,Error::Action {ref code,..} if code=="expectation_required"));
+    assert!(err.receipt().is_some() && err.code() == "expectation_required");
     assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
@@ -107,7 +107,7 @@ async fn action_deadline_reports_unknown_without_replaying() {
     let err = page.locator("#go").click(options).await.unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(
-        matches!(err,Error::Action {ref receipt,..} if receipt.outcome==ActionOutcome::OutcomeUnknown)
+        matches!(err.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::OutcomeUnknown)
     );
     assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
@@ -155,7 +155,7 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
     let error = page.locator("#go").click(options).await.unwrap_err();
     assert!(start.elapsed() < Duration::from_millis(300));
     assert!(
-        matches!(error,Error::Action{receipt,..} if receipt.outcome==ActionOutcome::NotDispatched)
+        matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched)
     );
     assert!(task.await.unwrap().is_err());
     assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
@@ -217,7 +217,7 @@ async fn pinned_handles_never_click_replacements_and_already_true_expectations_r
     page.click("#go").expecting(done.clone()).await.unwrap();
     let error = page.click("#go").expecting(done).await.unwrap_err();
     assert!(
-        matches!(error,Error::Action{code,receipt,..} if code=="expectation_already_satisfied" && receipt.dispatch==DispatchState::NotSent)
+        matches!(error.receipt(), Some(receipt) if error.code() == "expectation_already_satisfied" && receipt.dispatch==DispatchState::NotSent)
     );
     assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
@@ -293,7 +293,7 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     options.observer = Some(std::sync::Arc::new(RefusePrimary));
     let error = page.locator("#go").click(options).await.unwrap_err();
     assert!(
-        matches!(error,Error::Action{receipt,..} if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending)
+        matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending)
     );
     page.fill("#field", "next").await.unwrap();
     assert_eq!(page.evaluate::<u32>("window.inputEvents").await.unwrap(), 0);

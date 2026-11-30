@@ -1,6 +1,6 @@
 use crate::support;
 
-use eoka::{Action, ActionOptions, Error};
+use eoka::{Action, ActionOptions};
 use eoka::{ActionOutcome, Destination, Expectation, InputMode, LocatorSpec};
 
 #[tokio::test]
@@ -46,12 +46,16 @@ async fn function_results_reject_lossy_values_and_enforce_utf8_limits() {
         .await
         .unwrap();
     assert_eq!(text.len(), 1_048_574);
+    let error = page
+        .evaluate_function::<String>("()=> 'é'.repeat(524288)", &[])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ResultTooLarge);
     assert!(matches!(
-        page.evaluate_function::<String>("()=> 'é'.repeat(524288)", &[])
-            .await,
-        Err(Error::EvaluationTooLarge {
+        error.detail(),
+        eoka::Detail::TooLarge {
             maximum_bytes: 1_048_576
-        })
+        }
     ));
     page.execute_function("()=>{const v={};v.self=v;return v}", &[])
         .await
@@ -139,7 +143,7 @@ async fn sequential_input_stops_when_the_page_moves_focus() {
         .await.unwrap();
     let error = page.fill("#password", "fixture-secret").await.unwrap_err();
     assert!(
-        matches!(error, Error::Action { receipt, .. } if receipt.outcome == ActionOutcome::OutcomeUnknown)
+        matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::OutcomeUnknown)
     );
     assert_eq!(
         page.evaluate::<String>("password.value").await.unwrap(),
@@ -217,7 +221,7 @@ async fn failed_navigation_retains_chrome_error_text() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(&error, Error::Action { .. }));
+    assert!(error.receipt().is_some());
     assert!(
         error.to_string().contains("ERR_CONNECTION_REFUSED"),
         "{error}"
@@ -272,7 +276,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, Error::Action { receipt, .. } if receipt.outcome == ActionOutcome::OutcomeUnknown)
+        matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::OutcomeUnknown)
     );
     let partial: String = page
         .evaluate("document.querySelector('#value').value")

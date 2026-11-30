@@ -29,7 +29,7 @@ pub enum RecordingError {
 
 impl From<RecordingError> for Error {
     /// Folds a recording failure into the crate error so `?` composes.
-    /// Protocol failures pass through; the rest become [`Error::Coded`].
+    /// Protocol failures pass through; the rest become [`Error::coded`] errors.
     fn from(error: RecordingError) -> Self {
         use crate::ErrorCode;
         let code = match &error {

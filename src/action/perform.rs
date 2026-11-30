@@ -60,7 +60,7 @@ pub(super) async fn prepare(
         let Some(node) = resolve(page, target).await? else {
             dispatch.note("preparation: target not found");
             if !wait {
-                return Err(Error::ElementNotFound("Action target".into()));
+                return Err(Error::element_not_found("Action target"));
             }
             pause().await;
             continue;
@@ -98,9 +98,7 @@ pub(super) async fn prepare(
                 "preparation: target readonly or not editable"
             });
             if !wait {
-                return Err(Error::ElementNotVisible {
-                    selector: "Action target".into(),
-                });
+                return Err(Error::element_not_visible("Action target"));
             }
             pause().await;
             continue;
@@ -122,9 +120,7 @@ pub(super) async fn prepare(
                     "preparation: target moving"
                 });
                 if !wait {
-                    return Err(Error::ElementNotVisible {
-                        selector: "Action target".into(),
-                    });
+                    return Err(Error::element_not_visible("Action target"));
                 }
                 pause().await;
                 continue;
@@ -167,20 +163,14 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
     ) {
         return false;
     }
-    match error {
-        Error::Coded {
-            code: ErrorCode::ActionabilityChanged,
-            ..
-        } => true,
-        Error::Cdp {
-            method: Some(method),
-            code: Some(-32000),
-            ..
-        } if matches!(
-            method.as_str(),
-            "Runtime.evaluate" | "Runtime.callFunctionOn" | "DOM.resolveNode"
-        ) =>
-        {
+    if error.code() == ErrorCode::ActionabilityChanged && !error.is_action() {
+        return true;
+    }
+    match error.cdp_context() {
+        Some((
+            Some("Runtime.evaluate" | "Runtime.callFunctionOn" | "DOM.resolveNode"),
+            Some(-32000),
+        )) => {
             matches!(
                 cdp_failure(error),
                 Some(CdpFailure::ContextLost | CdpFailure::NodeGone)

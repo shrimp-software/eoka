@@ -1,6 +1,6 @@
 use super::{Element, Page};
 use crate::error::classify::{element_unavailable, is_navigation_race};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 use std::time::Duration;
 
 /// Pauses between wait_for_* checks: quick at first, so a condition that
@@ -17,7 +17,7 @@ const POLL_BACKOFF: [Duration; 3] = [
 fn retry_if_not_found<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(Error::ElementNotFound(_)) => Ok(None),
+        Err(error) if error.code() == ErrorCode::ElementNotFound => Ok(None),
         Err(error) if is_navigation_race(&error) => Ok(None),
         Err(error) => Err(error),
     }
@@ -88,7 +88,7 @@ impl Page {
             format!("Element '{selector}' still visible after {timeout:?}"),
             || async {
                 match self.find(selector).await {
-                    Err(Error::ElementNotFound(_)) => Ok(Some(())),
+                    Err(error) if error.code() == ErrorCode::ElementNotFound => Ok(Some(())),
                     Ok(el) => match el.is_visible().await {
                         Ok(false) => Ok(Some(())),
                         Ok(true) => Ok(None),
@@ -194,11 +194,7 @@ impl Page {
                 Ok(result) => return Ok(result),
                 Err(error) if !error.is_retryable() => return Err(error),
                 Err(error) if attempt >= attempts => {
-                    return Err(Error::RetryExhausted {
-                        attempts,
-                        last_error: error.to_string(),
-                        source: Box::new(error),
-                    })
+                    return Err(Error::retry_exhausted(attempts, error))
                 }
                 Err(_) => {
                     attempt += 1;
@@ -222,13 +218,7 @@ mod tests {
                 Ok(Some(()))
             })
             .await;
-        assert!(matches!(
-            result,
-            Err(Error::Coded {
-                code: crate::ErrorCode::Timeout,
-                ..
-            })
-        ));
+        assert_eq!(result.unwrap_err().code(), ErrorCode::Timeout);
         assert_eq!(start.elapsed(), Duration::from_millis(100));
     }
 
@@ -236,13 +226,15 @@ mod tests {
     fn test_retry_if_not_found_only_retries_absence() {
         assert!(matches!(retry_if_not_found::<()>(Ok(())), Ok(Some(()))));
         assert!(matches!(
-            retry_if_not_found::<()>(Err(Error::ElementNotFound("missing".into()))),
+            retry_if_not_found::<()>(Err(Error::element_not_found("missing"))),
             Ok(None)
         ));
-        assert!(matches!(
-            retry_if_not_found::<()>(Err(Error::transport("disconnected"))),
-            Err(Error::Transport { .. })
-        ));
+        assert_eq!(
+            retry_if_not_found::<()>(Err(Error::transport("disconnected")))
+                .unwrap_err()
+                .code(),
+            ErrorCode::Transport
+        );
     }
 
     #[test]
@@ -258,9 +250,9 @@ mod tests {
             -32000,
             "DOMException: not a valid selector",
         );
-        assert!(matches!(
-            retry_if_not_found::<()>(Err(invalid)),
-            Err(Error::Cdp { .. })
-        ));
+        assert!(retry_if_not_found::<()>(Err(invalid))
+            .unwrap_err()
+            .cdp_context()
+            .is_some());
     }
 }

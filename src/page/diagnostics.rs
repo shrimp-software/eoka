@@ -187,13 +187,7 @@ mod tests {
                 }
                 .validate()
                 .unwrap_err();
-                assert!(matches!(
-                    error,
-                    crate::Error::Coded {
-                        code: crate::ErrorCode::InvalidArgument,
-                        ..
-                    }
-                ));
+                assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
             }
         }
         for quality in [0, 80, 100] {

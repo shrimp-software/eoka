@@ -295,13 +295,11 @@ impl Transport {
     fn check_filter(&self, method: &str) -> Result<()> {
         if self.filter_cdp && is_blocked(method) {
             tracing::debug!("Blocked CDP command: {}", method);
-            return Err(Error::Cdp {
-                method: Some(method.to_owned()),
-                code: None,
-                message:
-                    "blocked by the stealth command filter (filter_cdp; Mode::Plain allows it)"
-                        .into(),
-            });
+            return Err(Error::cdp_parts(
+                Some(method.to_owned()),
+                None,
+                "blocked by the stealth command filter (filter_cdp; Mode::Plain allows it)",
+            ));
         }
         Ok(())
     }

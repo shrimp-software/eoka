@@ -48,7 +48,7 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, Error::Action { receipt, .. } if receipt.outcome == ActionOutcome::NotDispatched)
+        matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::NotDispatched)
     );
     assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
@@ -99,7 +99,7 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
             .await
             .unwrap_err();
         assert!(
-            matches!(error, Error::Action { code, receipt, .. } if code=="invalid_input_value" && receipt.dispatch==DispatchState::NotSent)
+            matches!(error.receipt(), Some(receipt) if error.code() == "invalid_input_value" && receipt.dispatch==DispatchState::NotSent)
         );
         assert_eq!(
             page.evaluate::<String>("document.querySelector('#field').value")
@@ -153,7 +153,7 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
     ] {
         let error = page.explore(action, options()).await.unwrap_err();
         assert!(
-            matches!(error, Error::Action { code, receipt, .. } if code=="unsupported_input" && receipt.dispatch==DispatchState::NotSent)
+            matches!(error.receipt(), Some(receipt) if error.code() == "unsupported_input" && receipt.dispatch==DispatchState::NotSent)
         );
     }
     browser.close().await.unwrap();
@@ -181,12 +181,8 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
             .unwrap();
         assert!(
             matches!(
-                page.wait_for_visible(selector, Duration::from_millis(100))
-                    .await,
-                Err(Error::Coded {
-                    code: eoka::ErrorCode::Timeout,
-                    ..
-                })
+                page.wait_for_visible(selector, Duration::from_millis(100)).await,
+                Err(error) if error.code() == eoka::ErrorCode::Timeout
             ),
             "{selector}"
         );
@@ -227,7 +223,7 @@ async fn history_without_an_entry_fails_before_dispatch() {
     for action in [Action::Forward, Action::History { delta: -5 }] {
         let error = page.act(action, options()).await.unwrap_err();
         assert!(
-            matches!(&error, Error::Action { code, receipt, .. } if code == "history_unavailable"
+            matches!(error.receipt(), Some(receipt) if error.code() == "history_unavailable"
                 && receipt.dispatch == DispatchState::NotSent
                 && receipt.outcome == ActionOutcome::NotDispatched),
             "{error:?}"
@@ -293,25 +289,21 @@ async fn fill_reports_a_masked_value_before_the_deadline() {
         started.elapsed() < std::time::Duration::from_secs(10),
         "waited out the deadline"
     );
-    match error {
-        Error::Action { code, source, .. } => {
-            assert_eq!(code, "value_mismatch");
-            let text = source.to_string();
-            assert!(
-                !text.contains("12ab"),
-                "value leaked into the error: {text}"
-            );
-            assert!(matches!(
-                *source,
-                Error::ValueMismatch {
-                    expected_chars: 4,
-                    actual_chars: 2,
-                    ..
-                }
-            ));
+    assert_eq!(error.code(), "value_mismatch");
+    let source = error.cause().expect("an action error");
+    let text = source.to_string();
+    assert!(
+        !text.contains("12ab"),
+        "value leaked into the error: {text}"
+    );
+    assert!(matches!(
+        source.detail(),
+        eoka::Detail::ValueMismatch {
+            expected_chars: 4,
+            actual_chars: 2,
+            ..
         }
-        other => panic!("unexpected {other:?}"),
-    }
+    ));
     browser.close().await.unwrap();
 }
 
@@ -339,7 +331,7 @@ async fn goto_to_an_attachment_fails_fast_as_aborted() {
     let error = page.goto(&fixture.url).await.unwrap_err();
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert!(
-        matches!(&error, Error::Action { code, .. } if code == "navigation_aborted"),
+        error.receipt().is_some() && error.code() == "navigation_aborted",
         "{error:?}"
     );
     browser.close().await.unwrap();
@@ -389,11 +381,11 @@ async fn with_retry_stops_on_permanent_errors() {
     let error = page
         .with_retry(5, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err::<(), _>(Error::InvalidUrl("bad".into()))
+            Err::<(), _>(Error::invalid_url("bad"))
         })
         .await
         .unwrap_err();
-    assert!(matches!(error, Error::InvalidUrl(_)));
+    assert_eq!(error.code(), eoka::ErrorCode::InvalidUrl);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     let calls = std::sync::atomic::AtomicU32::new(0);
@@ -406,7 +398,7 @@ async fn with_retry_stops_on_permanent_errors() {
         .unwrap_err();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(
-        matches!(error, Error::RetryExhausted { attempts: 3, ref source, .. } if matches!(**source, Error::Coded { code: eoka::ErrorCode::Timeout, .. }))
+        matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::Timeout)
     );
     browser.close().await.unwrap();
 }

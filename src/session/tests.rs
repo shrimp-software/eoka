@@ -233,7 +233,7 @@ fn test_ambiguous_urls_select_no_cookies() {
         "https://[::1/",
     ] {
         let error = session.cookie_header_for(url).unwrap_err();
-        assert!(matches!(error, Error::InvalidUrl(_)), "{url:?}");
+        assert_eq!(error.code(), crate::ErrorCode::InvalidUrl, "{url:?}");
         assert!(!error.to_string().contains("bank"), "{url:?}: {error}");
     }
     assert_eq!(

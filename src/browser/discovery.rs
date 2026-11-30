@@ -51,7 +51,7 @@ pub fn find_chrome() -> Result<PathBuf> {
         }
     }
 
-    Err(Error::ChromeNotFound)
+    Err(Error::chrome_not_found())
 }
 
 /// eoka's per-user cache directory: `$XDG_CACHE_HOME/eoka`, else

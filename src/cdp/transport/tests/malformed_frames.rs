@@ -82,7 +82,10 @@ async fn unreadable_frames_fail_pending_commands_and_native_completions_without_
             "ordinary command waited for its timeout"
         );
         for result in [native_result.unwrap(), ordinary_result.unwrap().unwrap()] {
-            assert!(matches!(result, Err(Error::Transport { .. })), "{result:?}");
+            assert!(
+                matches!(&result, Err(error) if error.code() == crate::ErrorCode::Transport),
+                "{result:?}"
+            );
             assert!(!result.unwrap_err().to_string().contains(SECRET));
         }
         assert!(
@@ -158,13 +161,14 @@ async fn malformed_network_metadata_cannot_report_false_idle_or_lose_request_com
     let request = r#"{"method":"Network.requestWillBeSent","sessionId":"monitor","params":{"requestId":"binary","loaderId":"loader","frameId":"main","type":"Fetch","request":{"postData":"\uD800"}}}"#;
     peer.send(Message::Text(request.into())).await.unwrap();
     reader_barrier(&mut peer, &mut events).await;
-    assert!(matches!(
-        monitor.wait(Duration::ZERO, Duration::ZERO).await,
-        Err(Error::Coded {
-            code: crate::ErrorCode::Timeout,
-            ..
-        })
-    ));
+    assert_eq!(
+        monitor
+            .wait(Duration::ZERO, Duration::ZERO)
+            .await
+            .unwrap_err()
+            .code(),
+        crate::ErrorCode::Timeout
+    );
 
     peer.send(Message::Text(r#"{"method":"Network.loadingFailed","sessionId":"monitor","params":{"requestId":"binary","errorText":"\uDC00"}}"#.into()))
         .await
@@ -183,6 +187,9 @@ async fn malformed_network_metadata_cannot_report_false_idle_or_lose_request_com
     )
     .await
     .expect("network idle must be notified of protocol failure");
-    assert!(matches!(result, Err(Error::Transport { .. })), "{result:?}");
+    assert!(
+        matches!(&result, Err(error) if error.code() == crate::ErrorCode::Transport),
+        "{result:?}"
+    );
     transport.close().await.unwrap();
 }

@@ -34,13 +34,7 @@ async fn commands_on_a_closed_tab_fail_at_detachment_not_at_the_deadline() {
         .unwrap();
     let error = never.await.unwrap().unwrap_err();
     assert!(
-        matches!(
-            error,
-            eoka::Error::Cdp {
-                code: Some(-32001),
-                ..
-            }
-        ),
+        matches!(error.cdp_context(), Some((_, Some(-32001)))),
         "{error:?}"
     );
     assert!(

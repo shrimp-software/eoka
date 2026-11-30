@@ -81,7 +81,7 @@ src/
 ├── element.rs          # Element handles, pinned to backend node ids
 ├── network.rs          # Captured request types; network/{capture,store}.rs (RequestCapture)
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
-├── error.rs            # Error enum; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
+├── error.rs            # Error struct + Detail; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
 ├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after, Redacted, without_query, write_private
 ├── action/             # Action engine: runner, perform, locator, destination
 ├── cdp/
@@ -144,8 +144,8 @@ stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scro
 and navigation verify intrinsic results; an aborted navigation fails at once with
 `navigation_aborted`, and post-dispatch checks treat a destroyed context as
 "not yet". `with_retry` retries only `Error::is_retryable` errors, so it never
-replays input that may have landed. `Error::Action { code: ErrorCode, receipt,
-source }` distinguishes not dispatched, uncertain, and verified outcomes. Low-level input, JavaScript and CDP remain primitives.
+replays input that may have landed. An action error (`Detail::Action`, with
+`Error::receipt()` and `Error::cause()`) distinguishes not dispatched, uncertain, and verified outcomes. Low-level input, JavaScript and CDP remain primitives.
 `src/action/` owns this engine; persistence and file policy remain in eoka-tools.
 
 Pointer preparation scrolls clipped targets through scroll containers. Fill
@@ -242,7 +242,7 @@ live in `tests/page_coverage.rs`.
 - `browser.watch_downloads(staging_directory)` - Owned-browser exclusive native GUID events, popup ancestry and cancellation. Subscribe before triggering, await `stop()` to restore download settings while keeping shared target discovery active; failed restoration blocks reuse. File/job policy belongs to eoka-tools. `page.navigate_for_download(url, referrer)` tolerates attachment navigation, but completion requires native events and file verification. Regression: `cargo test --lib download::`.
 - `page.capture_state()` / `page.restore_state(state)` - Like `storageState`: all sites' cookies in the page's browser context, current origin's storage; restore replaces the jar except on live sessions, which merge
 - `page.cookies()` (current URL) / `page.all_cookies()` (all sites in the page's browser context) / `page.set_cookie(name, value, domain, path)` / `page.delete_cookie(name, domain)`
-- `BrowserSession::cookies_for_url(url)` / `cookie_header_for(url)` - RFC 6265 scoped, exact values, `Error::InvalidUrl` on ambiguous URLs; `save` writes `0600` atomically
+- `BrowserSession::cookies_for_url(url)` / `cookie_header_for(url)` - RFC 6265 scoped, exact values, `invalid_url` on ambiguous URLs; `save` writes `0600` atomically
 - `page.clear_all_cookies()` / `page.set_cookies_bulk(cookies)` - Bulk operations
 - `page.set_extra_headers(headers)` / `page.clear_extra_headers()` - Custom HTTP headers
 - `page.capture_requests(RequestCaptureOptions)` - Page-scoped bounded `RequestCapture`: `requests`, `get`, `drain_completed`, `wait_for`, `stats`, `response_body`, `stop`. Never sends `Network.disable` (that drops extra headers)
@@ -280,7 +280,7 @@ Transport refuses detectable commands in `src/cdp/transport.rs` (`is_blocked`):
 `Runtime.enable/disable` (prevents consoleAPICalled detection),
 `Debugger.enable/disable`, `HeapProfiler.enable/disable`,
 `Profiler.enable/disable`, `Console.enable/disable`. A blocked command returns
-`Error::Cdp` naming `filter_cdp`. Only `StealthConfig.mode = Mode::Stealth` filters;
+a `cdp_error` naming `filter_cdp`. Only `StealthConfig.mode = Mode::Stealth` filters;
 `Mode::Plain` (`live()`, and any Chrome eoka did not spawn) does not.
 
 ### Transport
@@ -373,29 +373,40 @@ classification (session gone, context lost, node gone, not rendered) lives in
 `src/error/classify.rs`: `CdpFailure` plus the narrower checks frame discovery,
 shadow clicks, navigation races and recording start need. Add Chrome text
 there, never at a call site; eoka's own conditions match on `ErrorCode`.
-CDP "box model" errors become
-`ElementNotVisible`.
+CDP "box model" errors count as an unavailable element.
+Classification gates on `Error::cdp_context()`, never on message text alone.
 
 ## Error Types
 
+One struct: `Error { code: ErrorCode, message, detail: Detail, source }`.
+`code()` always returns an `ErrorCode`; `message()` is the raw text (Chrome's
+message, the transport context, a selector). Accessors: `detail()`,
+`receipt()`/`cause()` (action and retry), `cdp_context() -> Option<(method, code)>`
+and `std::error::Error::source` (inner error, else io/serde).
+
 ```rust
-Error::Coded { code: ErrorCode, message } // eoka's own failures: usage/policy/state, timeout,
-                                          // launch_failed, navigation_failed, input_state, decode_failed
-Error::Action { code: ErrorCode, receipt, source }
-Error::ElementNotFound(selector)      // Not in DOM
-Error::ElementNotVisible { selector } // In DOM but not rendered
-Error::InvalidUrl(message)            // Unusable URL; message omits it (code invalid_url)
-Error::ValueMismatch { selector, expected_chars, actual_chars } // never the values
-Error::RetryExhausted { attempts, last_error, source }
-Error::Cdp { method, code, message }  // Chrome protocol errors, plus remaining internal invariant failures
+Detail::None                                  // coded, transport, io, serialization, invalid_url, chrome_not_found
+Detail::Cdp { method, code }                  // cdp_error: Chrome protocol errors
+Detail::Action { receipt, cause }             // action failures; code is the action code
+Detail::Element { selector }                  // element_not_found / element_not_visible
+Detail::ValueMismatch { selector, expected_chars, actual_chars } // never the values
+Detail::TooLarge { maximum_bytes }            // result_too_large
+Detail::RetryExhausted { attempts, last }     // retry_exhausted
+Detail::Patching { operation }                // patching
 ```
 
 Raise new eoka-side failures with `Error::coded(ErrorCode::X, msg)` (or
-`Error::timeout`/`Error::launch`), never with a
-code prefix inside `Error::cdp_msg`. `ErrorCode` compares equal to its
-snake_case string. `Error::code()` also covers `ValueMismatch`, `InvalidUrl`,
-`EvaluationTooLarge` (`result_too_large`) and `ChromeNotFound`; element
-not-found/not-visible stay uncoded outside actions. `Error::is_retryable` drives `with_retry`.
+`Error::timeout`/`Error::launch`), never with a code prefix inside
+`Error::cdp_msg`. Other constructors: `cdp`, `cdp_msg`, `transport`,
+`transport_io`, `element_not_found`, `element_not_visible`, `invalid_url`,
+`value_mismatch`, `too_large`, `retry_exhausted`, `action`, `chrome_not_found`,
+`patching`. `Display` keeps each former variant's text byte for byte
+(`src/error/tests.rs` pins it). `ErrorCode` compares equal to its snake_case
+string and implements `FromStr`/`Deserialize`. Element not-found/not-visible
+carry their codes outside actions too; inside an action they map to
+`target_unavailable`, and `cdp_error`/`transport`/`io`/`serialization`/`patching`/`retry_exhausted`
+to `action_failed`. `Error::is_retryable` follows `ErrorCode::is_transient`
+(an action only when `NotSent`) and drives `with_retry`.
 
 ## Evasion Scripts
 
@@ -464,7 +475,7 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
 `Browser`, `Page`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
-`InputMode`, `Error`, `ErrorCode`, `Result`, `RequestCapture`,
+`InputMode`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
