@@ -40,7 +40,7 @@ async fn owned_live_close_flushes_netlog_and_persistent_cookies() {
         let profile = profile.clone();
         let netlog = netlog.clone();
         Browser::launch_with(move |c| {
-            c.live_session = true;
+            c.mode = eoka::Mode::Plain;
             c.headless = false;
             c.user_data_dir = Some(profile.to_string_lossy().into_owned());
             if log {
@@ -109,7 +109,7 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
         .unwrap()
         .port();
     let owner = Browser::launch_with(|c| {
-        c.live_session = true;
+        c.mode = eoka::Mode::Plain;
         c.extra_args.push(format!("--remote-debugging-port={port}"));
     })
     .await
@@ -117,7 +117,7 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
     let borrowed = Browser::connect_port_with_config(
         port,
         StealthConfig {
-            live_session: false,
+            mode: eoka::Mode::Stealth,
             ..Default::default()
         },
     )

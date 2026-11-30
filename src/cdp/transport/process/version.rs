@@ -66,13 +66,30 @@ pub(super) fn probe_version_output(
                     return Some(bytes.to_vec());
                 }
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => wait_readable(&stdout),
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(_) => return None,
         }
     }
+}
+
+/// Wait up to 20ms for output, waking as soon as it arrives.
+#[cfg(unix)]
+fn wait_readable(stdout: &std::process::ChildStdout) {
+    use std::os::fd::AsRawFd;
+    let mut descriptor = libc::pollfd {
+        fd: stdout.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd for a descriptor stdout owns; the result only
+    // decides whether to read again.
+    unsafe { libc::poll(&mut descriptor, 1, 20) };
+}
+
+#[cfg(not(unix))]
+fn wait_readable(_stdout: &std::process::ChildStdout) {
+    std::thread::sleep(Duration::from_millis(20));
 }
 
 #[cfg(windows)]

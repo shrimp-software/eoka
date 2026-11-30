@@ -284,8 +284,8 @@ Transport refuses detectable commands in `src/cdp/transport.rs` (`is_blocked`):
 `Runtime.enable/disable` (prevents consoleAPICalled detection),
 `Debugger.enable/disable`, `HeapProfiler.enable/disable`,
 `Profiler.enable/disable`, `Console.enable/disable`. A blocked command returns
-`Error::Cdp` naming `filter_cdp`. Launched and connected browsers honour
-`StealthConfig.filter_cdp`; `live()` turns it off.
+`Error::Cdp` naming `filter_cdp`. Only `StealthConfig.mode = Mode::Stealth` filters;
+`Mode::Plain` (`live()`, and any Chrome eoka did not spawn) does not.
 
 ### Transport
 A single writer task (`transport/writer.rs`) owns the socket, with a priority
@@ -303,13 +303,13 @@ Chrome sends `X-Client-Data` (variation IDs) to Google-owned domains, and eoka
 leaves it alone: a real install sends it too. Launches pass
 `--disable-field-trial-config` so Chromium's test-only variation set is never
 used. It cannot be stripped through Fetch (Chrome adds it after
-`Fetch.requestPaused`; verified with `--force-variation-ids`), so
-`StealthConfig.strip_x_client_data` is deprecated and does nothing; Fetch is
+`Fetch.requestPaused`; verified with `--force-variation-ids`); Fetch is
 enabled only for proxy credentials. DevTools silently drops commands with
 ids above int32.
 
 ### Proxy Authentication
-Configured proxy credentials answer only explicit `Proxy` challenges, on both
+`config.proxy` is a `Proxy` (server, optional username/password; `Debug`
+redacts credentials). Its credentials answer only explicit `Proxy` challenges, on both
 launched and connected browsers.
 `Server`, missing, and unknown sources receive `CancelAuth` without credentials.
 Without configured proxy credentials, auth events remain available to the caller.
@@ -328,7 +328,9 @@ Evasions patch interface prototypes through the prelude helpers
 `_eoka_patchMethod`/`_eoka_patchGetter` (native name, length, `toString`,
 non-constructible, receiver checks) and only where Chrome reports something
 wrong; `window.chrome`, plugins, permissions, `webdriver` and connection are
-native in current Chrome. Timezone comes only from
+native in supported Chrome (current stable and the two majors before it), so
+no repair script ships for them. An evasion stays only if a probe shows it
+changes something on a supported Chrome. Timezone comes only from
 `Emulation.setTimezoneOverride`. Never define properties on instances.
 Each page auto-attaches its out-of-process iframes and dedicated workers
 (`Session::set_up_children`): iframes get the page's overrides and evasion
@@ -337,6 +339,19 @@ script (`runImmediately`, after `Page.enable`), workers the CPU override and
 release paused children.
 
 ### Launch Flags
+`CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
+eoka-owned profiles add `--no-startup-window` (no initial tab; Chrome answers
+DevTools ~30ms sooner); durable and live profiles keep the window. Chrome's
+sandbox costs ~20ms of startup and stays on by default.
+`chrome --version` runs once per executable; `browser/launch/version_cache.rs`
+keys it by path, size and mtime (memory plus `~/.cache/eoka/chrome-version`).
+A fresh profile's first navigation waits on Chrome creating its databases,
+which is slow when `TMPDIR` (or `runtime_dir`) is on a disk with costly fsync.
+Background tabs keep stock timer throttling (no `--disable-background-timer-throttling`
+and friends: a hidden tab's 10ms timer runs ~1/s, as in real Chrome).
+`--disable-dev-shm-usage` is added only when `/dev/shm` is under 512 MiB
+(containers); `--use-mock-keychain` only on macOS. A flag stays only if its
+switch exists in Chrome or a check shows its effect where it acts.
 No `--disable-ipc-flooding-protection` or `--disable-popup-blocking`: detectors flag
 both, so script-opened popups need a user gesture (tests click). User `--disable-features`, `--enable-features`, `--disable-blink-features`,
 `--enable-blink-features` and `--blink-settings` in `extra_args` are merged
@@ -394,15 +409,9 @@ at compile time, so no runtime file reads are needed.
 | Script | Purpose |
 |--------|---------|
 | `NATIVE_TOSTRING_EVASION` | Prelude: patch helpers and native `toString` |
-| `WEBDRIVER_EVASION` | navigator.webdriver, only if Chrome exposes it |
-| `CHROME_RUNTIME_EVASION` | window.chrome, only if missing |
-| `PERMISSIONS_EVASION` | Notification/Permissions consistency, only if inconsistent |
-| `PLUGINS_EVASION` | The five PDF plugins, only if the list is empty |
 | `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, hardware |
-| `HEADLESS_EVASION` | PerformanceObserver entry types on old headless builds |
 | `BATTERY_EVASION` | navigator.getBattery() |
-| `NAVIGATOR_EXTRA_EVASION` | connection, only where legacy headless reports all zeros |
-| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated by `webgl_spoof`/`canvas_spoof`/`audio_spoof` |
+| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated together by `fingerprint_spoofing` |
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |
 | `MEDIA_DEVICES_EVASION` | mediaDevices.enumerateDevices() |
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |
@@ -460,7 +469,7 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `TryActionCall`, `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `NetworkWatcher`, `BrowserSession`, `SessionCookie`,
-`DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`,
+`DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
 `StealthConfig`; `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
 `RuntimeMode`.

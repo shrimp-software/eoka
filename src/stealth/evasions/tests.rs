@@ -4,7 +4,15 @@ use super::*;
 fn test_build_full_script() {
     let config = StealthConfig::default();
     let script = build_evasion_script(&config);
-    assert!(script.contains("webdriver"));
+    // Chrome 154+ already reports these natively; no repair script ships.
+    for gone in [
+        "navigator.webdriver",
+        "window.chrome",
+        "supportedEntryTypes",
+        "Notification.permission",
+    ] {
+        assert!(!script.contains(gone), "{gone}");
+    }
     assert!(script.contains("WebGLRenderingContext"));
     assert!(script.contains("HTMLCanvasElement"));
     assert!(script.contains("AudioBuffer"));
@@ -30,6 +38,21 @@ fn worker_script_placeholders_are_filled() {
         "unresolved placeholder in worker script"
     );
     assert!(script.contains("WorkerNavigator"));
+}
+
+#[test]
+fn worker_webgl_is_gated_by_fingerprint_spoofing() {
+    let fp = Fingerprint::resolve(None, None);
+    let on = build_worker_evasion_script(&StealthConfig::default(), &fp);
+    assert!(on.contains("'getParameter'"));
+    let off = build_worker_evasion_script(
+        &StealthConfig {
+            fingerprint_spoofing: false,
+            ..StealthConfig::default()
+        },
+        &fp,
+    );
+    assert!(!off.contains("'getParameter'"));
 }
 
 #[test]
@@ -105,34 +128,6 @@ fn test_config_values_are_js_escaped() {
     assert!(
         !script.contains("'Foo'Bar'"),
         "unescaped single quote must not appear"
-    );
-}
-
-// Audit regression: stock Chrome pages expose window.chrome keys as
-// ["loadTimes", "csi", "app"] only — chrome.runtime is extension-only and
-// must never be injected (verified against stock Chrome 152).
-#[test]
-fn test_chrome_object_matches_stock() {
-    let script = build_evasion_script(&StealthConfig::default());
-    assert!(
-        script.contains("if (!window.chrome) {"),
-        "native window.chrome must be kept; only a missing object is filled"
-    );
-    assert!(
-        script.contains("loadTimes,") && script.contains("csi,"),
-        "the fallback must provide chrome.loadTimes and chrome.csi"
-    );
-    assert!(
-        !script.contains("_eoka_rand"),
-        "loadTimes must derive from navigation timing, not per-call randomness"
-    );
-    assert!(
-        !script.contains("onConnect"),
-        "chrome.runtime stub must not be re-added: plain pages have no runtime"
-    );
-    assert!(
-        !script.contains("sendMessage: function"),
-        "chrome.runtime stub must not be re-added"
     );
 }
 
@@ -302,7 +297,7 @@ fn test_media_device_ids_are_seeded_per_fingerprint() {
 // Audit regression: canvas reads through getImageData must carry the same
 // noise as toDataURL/toBlob, or a page comparing both flags the hook.
 #[test]
-fn test_get_image_data_is_noised_with_canvas_spoof() {
+fn test_get_image_data_is_noised_with_fingerprint_spoofing() {
     let on = build_evasion_script(&StealthConfig::default());
     assert!(
         on.contains("CanvasRenderingContext2D.prototype.getImageData"),
@@ -310,26 +305,21 @@ fn test_get_image_data_is_noised_with_canvas_spoof() {
     );
 
     let off = build_evasion_script(&StealthConfig {
-        webgl_spoof: false,
-        canvas_spoof: false,
-        audio_spoof: false,
+        fingerprint_spoofing: false,
         ..StealthConfig::default()
     });
     assert!(
         !off.contains("getImageData"),
-        "canvas hooks must be absent when all fingerprint spoofs are off"
+        "canvas hooks must be absent when fingerprint spoofing is off"
     );
 }
 
-// Regression: each fingerprint flag gates only its own surface. They were ORed
-// into one script, so disabling WebGL spoofing alone still patched getParameter.
+// `fingerprint_spoofing` gates WebGL, canvas and audio together.
 #[test]
-fn test_fingerprint_flags_gate_independently() {
-    let build = |webgl_spoof, canvas_spoof, audio_spoof| {
+fn test_fingerprint_spoofing_gates_webgl_canvas_and_audio() {
+    let build = |fingerprint_spoofing| {
         build_evasion_script(&StealthConfig {
-            webgl_spoof,
-            canvas_spoof,
-            audio_spoof,
+            fingerprint_spoofing,
             ..StealthConfig::default()
         })
     };
@@ -340,11 +330,8 @@ fn test_fingerprint_flags_gate_independently() {
             script.contains("'getChannelData'"),
         )
     };
-    assert_eq!(has(&build(true, false, false)), (true, false, false));
-    assert_eq!(has(&build(false, true, false)), (false, true, false));
-    assert_eq!(has(&build(false, false, true)), (false, false, true));
-    assert_eq!(has(&build(true, true, true)), (true, true, true));
-    assert_eq!(has(&build(false, false, false)), (false, false, false));
+    assert_eq!(has(&build(true)), (true, true, true));
+    assert_eq!(has(&build(false)), (false, false, false));
 }
 
 // Regression: the timezone shim (month-based DST guess, Intl.DateTimeFormat

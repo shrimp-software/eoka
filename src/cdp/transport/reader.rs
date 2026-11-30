@@ -113,6 +113,7 @@ impl Transport {
                     tracing::trace!("Response for unknown id: {}", id);
                     continue;
                 };
+                tracing::trace!("CDP response (id={id})");
                 let result = if let Some(error) = msg.get("error") {
                     // CDP replies omit the method; `CommandResponse::wait` adds it.
                     Err(Error::Cdp {
@@ -136,6 +137,7 @@ impl Transport {
                     Some(Value::String(session)) => Some(session),
                     _ => None,
                 };
+                tracing::trace!("CDP event: {method}");
 
                 // Before private routing, which consumes monitor-session events.
                 session_lifecycle(

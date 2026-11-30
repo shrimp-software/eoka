@@ -4,6 +4,73 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-30
+
+### Changed (breaking)
+
+- `StealthConfig.mode: Mode` (`Mode::Stealth` by default, or `Mode::Plain`)
+  replaces `live_session` and `filter_cdp`. `StealthConfig::live()` and
+  browsers eoka did not spawn use `Mode::Plain`.
+- `fingerprint_spoofing` (default true) replaces `webgl_spoof`,
+  `canvas_spoof` and `audio_spoof`, gating WebGL vendor/renderer, canvas
+  noise and audio noise together.
+- `proxy: Option<Proxy>` (`Proxy::new(server).with_credentials(user, pass)`)
+  replaces `proxy`, `proxy_username` and `proxy_password`; its `Debug`
+  redacts credentials, including any in the server URL.
+
+### Removed
+- The deprecated `StealthConfig.strip_x_client_data`, and the ignored
+  `strip_x_client_data` parameter of `Transport::new_with_options` and
+  `Transport::connect_with_options`.
+- `RuntimeMode::Ack`; the default `RuntimeMode::Emulate` also serves Browser
+  Use's harness.
+
+- Evasion scripts that no longer change anything on supported Chrome
+  (current stable and the two majors before it): `WEBDRIVER_EVASION`,
+  `CHROME_RUNTIME_EVASION`, `PERMISSIONS_EVASION`, `PLUGINS_EVASION`,
+  `HEADLESS_EVASION` and `NAVIGATOR_EXTRA_EVASION`. Their conditions only
+  held in legacy headless. The permissions repair also turned a real
+  "denied" notification permission on a durable profile into "default".
+- Launch switches Chrome no longer has: `--safebrowsing-disable-auto-update`,
+  `--disable-client-side-phishing-detection` and the `EnableAutomation`
+  feature.
+
+### Changed
+
+- `RuntimeMode::Emulate` is the default for `Browser::serve_cdp`; use
+  `RuntimeMode::Forward` for console and exception events.
+- The `ActionOptions.timeout_ms` schema description is one line (no literal
+  newline in tool schemas).
+- A pointer action that times out waiting for an animation frame says so
+  ("preparation: waiting for an animation frame (a hidden tab renders
+  none)") instead of naming the previous preparation step.
+- Background tabs keep stock timer throttling: Chrome no longer launches
+  with `--disable-renderer-backgrounding`,
+  `--disable-background-timer-throttling` or
+  `--disable-backgrounding-occluded-windows`, so a page can no longer tell
+  from timer rates that its hidden tab is automated.
+- `--disable-dev-shm-usage` is passed only when `/dev/shm` is smaller than
+  512 MiB (containers), `--use-mock-keychain` only on macOS.
+- Faster on every common step:
+  - `goto`, `reload` and history navigation re-check document readiness
+    when Chrome reports load progress instead of every 25ms.
+  - `wait_for*` re-checks after 10ms, 20ms, then every 50ms (was 100ms).
+  - Sequential typing no longer pauses 30ms per character; each character
+    still waits for its own CDP round trip and the input check.
+  - Pointer actions check target stability over one animation frame
+    instead of two.
+  - Launch caches Chrome's version per executable (path, size, mtime) in
+    memory and in `~/.cache/eoka/chrome-version` instead of running
+    `chrome --version` each time, and picks up the DevTools URL as soon as
+    Chrome prints it.
+  - eoka-owned (temporary) profiles launch with `--no-startup-window`:
+    Chrome answers DevTools about 30ms sooner and the first page opens no
+    later. Such a browser has no initial blank tab until `new_page`;
+    durable and live profiles keep their startup window.
+  - Chrome runs with `CDPScreenshotNewSurface`: screenshots render on a
+    separate surface, faster and without a viewport resize the page can see.
+  - Closing an owned browser notices Chrome's exit sooner.
+
 ## [0.13.0] - 2026-11-29
 
 ### Added

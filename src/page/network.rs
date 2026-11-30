@@ -192,14 +192,14 @@ impl Page {
     /// `user_agent` for a fully consistent identity.
     pub async fn restore_state(&self, state: &BrowserState) -> Result<()> {
         self.restore_user_agent(&state.user_agent).await?;
-        if !self.config.live_session {
+        if !self.config.live_session() {
             self.clear_all_cookies().await?;
         }
         self.set_cookies_bulk(state.cookies.clone()).await?;
         self.goto(&state.url).await?;
 
         let has_storage = !state.local_storage.is_empty() || !state.session_storage.is_empty();
-        let replace = !self.config.live_session;
+        let replace = !self.config.live_session();
         if !has_storage && !replace {
             return Ok(());
         }

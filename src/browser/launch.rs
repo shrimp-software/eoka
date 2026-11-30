@@ -253,13 +253,19 @@ pub(super) fn prepare_browser_launch(
 
     let mut args = stealth_args(config, &fingerprint);
     args.push(format!("--user-data-dir={}", profile.path.display()));
+    // An eoka-owned profile has no tabs to restore and every page is opened
+    // through CDP, so skip the startup window: Chrome then answers DevTools
+    // about 30ms sooner, and the first page opens no later.
+    if profile.owned && !config.live_session() && !args.iter().any(|a| a == "--no-startup-window") {
+        args.push("--no-startup-window".into());
+    }
 
     tracing::info!("Launching Chrome from {:?}", chrome_path);
     let (child, ws_url) = launch_chrome_with_profile_dir(
         &chrome_path,
         &args,
         &profile.path,
-        config.live_session,
+        config.live_session(),
         runtime.path(),
         cancelled,
     )?;
@@ -345,18 +351,29 @@ fn installed_chrome_user_agent(
     runtime: &Path,
     cancelled: &AtomicBool,
 ) -> Option<String> {
-    let output = chrome_version_output(chrome_path, runtime, cancelled)?;
-    let version = String::from_utf8_lossy(&output);
-    let full_version = version.split_whitespace().find(|part| {
-        let mut pieces = part.split('.');
-        (0..4).all(|_| {
-            pieces.next().is_some_and(|piece| {
-                !piece.is_empty() && piece.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        }) && pieces.next().is_none()
+    let version = version_cache::lookup(chrome_path, || {
+        let output = chrome_version_output(chrome_path, runtime, cancelled)?;
+        parse_full_version(&String::from_utf8_lossy(&output))
     })?;
-    Fingerprint::native_chrome_user_agent(full_version)
+    Fingerprint::native_chrome_user_agent(&version)
 }
+
+/// The first `a.b.c.d` token of `chrome --version` output.
+fn parse_full_version(output: &str) -> Option<String> {
+    output
+        .split_whitespace()
+        .find(|part| {
+            let mut pieces = part.split('.');
+            (0..4).all(|_| {
+                pieces.next().is_some_and(|piece| {
+                    !piece.is_empty() && piece.bytes().all(|byte| byte.is_ascii_digit())
+                })
+            }) && pieces.next().is_none()
+        })
+        .map(str::to_owned)
+}
+
+mod version_cache;
 
 #[cfg(all(test, unix))]
 mod try_attach_existing_tests {

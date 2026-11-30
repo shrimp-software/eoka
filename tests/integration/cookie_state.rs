@@ -169,7 +169,7 @@ async fn all_cookies_reads_the_pages_own_browser_context() {
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn restoring_into_a_live_session_deletes_nothing() {
     let server = support::HttpFixture::html(PAGE).await;
-    let browser = support::launch(|c| c.live_session = true).await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let page = browser.new_page(&server.url).await.unwrap();
     page.set_cookies_bulk(vec![
         cookie("bank", "bank.test"),
@@ -334,7 +334,7 @@ async fn restore_refuses_to_write_storage_to_another_origin() {
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn restoring_into_a_live_session_keeps_other_storage() {
     let server = support::HttpFixture::html(PAGE).await;
-    let browser = support::launch(|c| c.live_session = true).await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let page = browser.new_page(&server.url).await.unwrap();
     page.execute("localStorage.setItem('theirs', '1'); sessionStorage.setItem('tab', '1')")
         .await

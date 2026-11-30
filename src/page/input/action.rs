@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
 /// Pause after each sequentially inserted character.
-const SEQUENTIAL_CHAR_PAUSE: Duration = Duration::from_millis(30);
 /// Pause between the pointer moves of a drag.
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 
@@ -188,7 +187,6 @@ impl ActionInput {
                         false,
                     )
                     .await?;
-                tokio::time::sleep(SEQUENTIAL_CHAR_PAUSE).await;
             }
         } else {
             before_insert().await?;

@@ -96,7 +96,7 @@ let browser = Browser::launch().await?;
 let browser = Browser::launch_visible().await?;
 let browser = Browser::launch_debug().await?;
 let browser = Browser::launch_with(|config| {
-    config.proxy = Some("http://127.0.0.1:8080".into());
+    config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
 }).await?;
 let browser = Browser::launch_with_config(config).await?;
 let page = browser.new_page("https://example.com").await?;
@@ -109,17 +109,16 @@ browser.close().await?;
 ### Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
 
 ```rust
-let mut options = eoka::cdp::CdpProxyOptions::default();
-options.runtime = eoka::cdp::RuntimeMode::Emulate; // keep Runtime.enable off Chrome
-let proxy = browser.serve_cdp(options).await?;
+let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
 println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
 ```
 
 Pages the client opens get eoka's fingerprint and evasions, and keep them after
-the client disconnects. The default `RuntimeMode::Forward` passes
-`Runtime.enable` through, which detectors can see.
-`RuntimeMode::Emulate` synthesizes the execution-context events those clients
-need; console and page-error events are not delivered in that mode. Run
+the client disconnects. The default `RuntimeMode::Emulate` keeps
+`Runtime.enable` off Chrome and synthesizes the execution-context events those
+clients need; console and page-error events are not delivered. Set
+`options.runtime = RuntimeMode::Forward` to get them, at the cost of a
+`Runtime.enable` detectors can see. Run
 `cargo run --example cdp_proxy` for a ready endpoint.
 
 ### Viewport and device scale
@@ -526,8 +525,8 @@ Attached browsers are only disconnected, regardless of live-mode configuration.
 ### Connect to an existing Chrome
 
 Attach to a browser you already launched with `--remote-debugging-port` instead of
-spawning one. Defaults to `StealthConfig::live()`, so the user's tabs are left
-untouched (no evasion injection).
+spawning one. Defaults to `StealthConfig::live()` (`Mode::Plain`), so the user's
+tabs are left untouched (no evasion injection, full CDP access).
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
@@ -667,9 +666,16 @@ For small tweaks, mutate the default config inline:
 ```rust
 let browser = Browser::launch_with(|config| {
     config.headless = false;
-    config.proxy = Some("http://127.0.0.1:8080".into());
+    config.proxy = Some(
+        eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
+    );
 }).await?;
 ```
+
+`mode` is `Mode::Stealth` (fingerprint, evasions, CDP command filter) or
+`Mode::Plain` (none of these; used for a Chrome eoka did not spawn).
+`fingerprint_spoofing` (default true) gates WebGL vendor/renderer, canvas and
+audio noise together. Proxy credentials answer only explicit proxy challenges.
 
 Server-side reputation signals (see `StealthConfig`):
 

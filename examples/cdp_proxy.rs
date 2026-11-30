@@ -3,8 +3,8 @@
 //! closes or `--stop-file PATH` exists.
 //!
 //! cargo run --example cdp_proxy -- [--visible] [--chrome PATH]
-//!     [--chrome-arg ARG]... [--pass-through | --ack-runtime-enable |
-//!     --emulate-runtime] [--log path.jsonl] [--stop-file PATH]
+//!     [--chrome-arg ARG]... [--pass-through | --forward-runtime]
+//!     [--log path.jsonl] [--stop-file PATH]
 
 use eoka::cdp::CdpProxyOptions;
 use eoka::{Browser, Result};
@@ -40,12 +40,10 @@ async fn main() -> Result<()> {
         .collect();
     let browser = Browser::launch_with_config(config).await?;
     let pass_through = args.iter().any(|a| a == "--pass-through");
-    let runtime = if args.iter().any(|a| a == "--ack-runtime-enable") {
-        eoka::cdp::RuntimeMode::Ack
-    } else if args.iter().any(|a| a == "--emulate-runtime") {
-        eoka::cdp::RuntimeMode::Emulate
-    } else {
+    let runtime = if args.iter().any(|a| a == "--forward-runtime") {
         eoka::cdp::RuntimeMode::Forward
+    } else {
+        eoka::cdp::RuntimeMode::Emulate
     };
     let mut options = CdpProxyOptions::default();
     options.log_path = log_path;

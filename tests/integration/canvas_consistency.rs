@@ -7,9 +7,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
     for spoof in [true, false] {
         let browser = eoka::Browser::launch_with(|c| {
             c.patch_binary = false;
-            c.webgl_spoof = spoof;
-            c.canvas_spoof = spoof;
-            c.audio_spoof = spoof;
+            c.fingerprint_spoofing = spoof;
         })
         .await
         .unwrap();
