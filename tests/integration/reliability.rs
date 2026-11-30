@@ -261,11 +261,11 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
         .act(
             Action::Fill {
                 target: LocatorSpec::css("#value"),
-                value: "x".repeat(100),
+                value: "x".repeat(5000),
                 input_mode: InputMode::Sequential,
             },
             ActionOptions {
-                timeout_ms: 180,
+                timeout_ms: 100,
                 ..Default::default()
             },
         )
@@ -278,7 +278,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
         .evaluate("document.querySelector('#value').value")
         .await
         .unwrap();
-    assert!(!partial.is_empty() && partial.len() < 100);
+    assert!(!partial.is_empty() && partial.len() < 5000);
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     assert_eq!(
         page.evaluate::<String>("document.querySelector('#value').value")

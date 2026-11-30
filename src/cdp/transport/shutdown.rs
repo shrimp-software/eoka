@@ -52,15 +52,17 @@ impl Transport {
                 },
             )
         };
-        let polled = crate::cdp::poll::poll_async(
-            Some(deadline),
-            Duration::from_millis(25),
-            || match exited() {
-                Ok(false) => None,
-                result => Some(result),
-            },
-        )
-        .await;
+        // try_wait is one cheap syscall; a short interval returns soon after exit.
+        let polled =
+            crate::cdp::poll::poll_async(
+                Some(deadline),
+                Duration::from_millis(5),
+                || match exited() {
+                    Ok(false) => None,
+                    result => Some(result),
+                },
+            )
+            .await;
         polled.unwrap_or(Ok(false))
     }
 

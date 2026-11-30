@@ -2,8 +2,13 @@ use super::{is_element_cdp_error, is_navigation_race, Element, Page};
 use crate::error::{Error, Result};
 use std::time::Duration;
 
-/// Polling interval used by wait_for_* loop iterations.
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Pauses between wait_for_* checks: quick at first, so a condition that
+/// becomes true soon is seen soon, then steady at the last value.
+const POLL_BACKOFF: [Duration; 3] = [
+    Duration::from_millis(10),
+    Duration::from_millis(20),
+    Duration::from_millis(50),
+];
 
 /// Convert a missing element, or a lookup that a navigation raced, into a
 /// polling miss while preserving operational failures such as a closed
@@ -20,7 +25,7 @@ fn retry_if_not_found<T>(result: Result<T>) -> Result<Option<T>> {
 /// Wait timeouts, `wait` and `with_retry` delays use each `Duration` as given,
 /// without rounding to whole milliseconds.
 impl Page {
-    /// Generic polling helper — calls `check` every `POLL_INTERVAL` until it
+    /// Generic polling helper — calls `check` (pausing per `POLL_BACKOFF`) until it
     /// returns `Ok(Some(value))`, then returns that value. Operational errors
     /// propagate immediately; `Ok(None)` retries until the timeout.
     async fn poll_until<T, F, Fut>(timeout: Duration, error_msg: String, check: F) -> Result<T>
@@ -29,12 +34,14 @@ impl Page {
         Fut: std::future::Future<Output = Result<Option<T>>>,
     {
         tokio::time::timeout(timeout, async {
-            loop {
+            for attempt in 0.. {
                 if let Some(val) = check().await? {
                     return Ok(val);
                 }
-                tokio::time::sleep(POLL_INTERVAL).await;
+                let pause = POLL_BACKOFF[attempt.min(POLL_BACKOFF.len() - 1)];
+                tokio::time::sleep(pause).await;
             }
+            unreachable!("the attempt counter does not end")
         })
         .await
         .map_err(|_| Error::timeout(error_msg))?

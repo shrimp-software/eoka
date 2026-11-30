@@ -45,7 +45,9 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         // Core automation hiding
         "--disable-blink-features=AutomationControlled".into(),
         "--disable-features=AutomationControlled,EnableAutomation".into(),
-        "--enable-features=NetworkService,NetworkServiceInProcess".into(),
+        // CDPScreenshotNewSurface captures on a separate surface: faster, and the
+        // page sees no viewport resize while it happens.
+        "--enable-features=NetworkService,NetworkServiceInProcess,CDPScreenshotNewSurface".into(),
         // Additional flags to hide automation
         "--disable-infobars".into(),
         "--disable-dev-shm-usage".into(),
@@ -251,7 +253,7 @@ mod tests {
         );
         assert_eq!(
             only("--enable-features"),
-            "--enable-features=NetworkService,NetworkServiceInProcess,Foo:param/1"
+            "--enable-features=NetworkService,NetworkServiceInProcess,CDPScreenshotNewSurface,Foo:param/1"
         );
         assert_eq!(
             only("--disable-blink-features"),

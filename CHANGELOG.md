@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-11-30
+
+### Changed
+
+- Faster on every common step, with no API change:
+  - `goto`, `reload` and history navigation re-check document readiness
+    when Chrome reports load progress instead of every 25ms.
+  - `wait_for*` re-checks after 10ms, 20ms, then every 50ms (was 100ms).
+  - Sequential typing no longer pauses 30ms per character; each character
+    still waits for its own CDP round trip and the input check.
+  - Pointer actions check target stability over one animation frame
+    instead of two.
+  - Launch caches Chrome's version per executable (path, size, mtime) in
+    memory and in `~/.cache/eoka/chrome-version` instead of running
+    `chrome --version` each time, and picks up the DevTools URL as soon as
+    Chrome prints it.
+  - eoka-owned (temporary) profiles launch with `--no-startup-window`:
+    Chrome answers DevTools about 30ms sooner and the first page opens no
+    later. Such a browser has no initial blank tab until `new_page`;
+    durable and live profiles keep their startup window.
+  - Chrome runs with `CDPScreenshotNewSurface`: screenshots render on a
+    separate surface, faster and without a viewport resize the page can see.
+  - Closing an owned browser notices Chrome's exit sooner.
+
 ## [0.13.0] - 2026-11-29
 
 ### Added

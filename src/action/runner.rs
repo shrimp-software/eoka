@@ -297,7 +297,7 @@ impl Page {
                     }
                     self.invalidate_document();
                     while !self.check_settling(&Expectation::DocumentReady).await? {
-                        perform::pause().await;
+                        pause_for_progress(&mut events, self.session().session_id()).await;
                     }
                     receipt.verification = Some("document_ready".into());
                 }
@@ -637,6 +637,45 @@ mod code_tests {
             assert_eq!(action_code(&error), expected, "{error}");
         }
     }
+}
+
+/// Wait until the page reports loading progress on this session (DOM
+/// content, load or a lifecycle event) or the usual pause elapses, so a
+/// readiness check runs right after the state it waits for.
+async fn pause_for_progress(
+    events: &mut broadcast::Receiver<std::sync::Arc<CdpMessage>>,
+    session: &str,
+) {
+    let progress = async {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if let CdpMessage::Event {
+                        method,
+                        session_id: Some(source),
+                        ..
+                    } = &*event
+                    {
+                        if source == session
+                            && matches!(
+                                method.as_str(),
+                                "Page.domContentEventFired"
+                                    | "Page.loadEventFired"
+                                    | "Page.lifecycleEvent"
+                                    | "Page.frameStoppedLoading"
+                            )
+                        {
+                            return;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => return,
+                // Nothing more will arrive; let the pause run out.
+                Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(perform::PAUSE, progress).await;
 }
 
 #[cfg(test)]

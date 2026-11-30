@@ -103,7 +103,9 @@ pub(super) async fn prepare(
             if props["inViewport"] != true || (pointer && props["receives"] != true) {
                 mutation(&node,dispatch,"function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}",vec![],true).await?;
             }
-            let stable = node.call("function(){return new Promise(resolve=>requestAnimationFrame(()=>{const a=this.getBoundingClientRect();requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))})}))}",vec![]).await?;
+            // One frame apart: animations advance before rAF callbacks, so a moving
+            // target reports a different box in the next frame's callback.
+            let stable = node.call("function(){const a=this.getBoundingClientRect();return new Promise(resolve=>requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))}))}",vec![]).await?;
             let current = node.properties().await?;
             if stable != true || (pointer && current["receives"] != true) {
                 dispatch.note(if stable == true {
@@ -515,8 +517,11 @@ pub(super) async fn perform(
     }
 }
 
+/// Between retries of a check that has no event to wait for.
+pub(super) const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
 pub(super) async fn pause() {
-    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    tokio::time::sleep(PAUSE).await;
 }
 
 async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Verification> {

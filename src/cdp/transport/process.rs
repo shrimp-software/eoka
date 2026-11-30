@@ -264,6 +264,9 @@ fn drain_chrome_stderr(
     }
 }
 
+/// How often the wait also checks cancellation, DevToolsActivePort and exit.
+const DEVTOOLS_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
 fn wait_for_chrome_devtools_url(
     child: &mut Child,
     rx: &std::sync::mpsc::Receiver<std::result::Result<String, String>>,
@@ -272,11 +275,13 @@ fn wait_for_chrome_devtools_url(
 ) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(30);
 
-    poll_blocking(Some(deadline), Duration::from_millis(50), || {
+    // Blocks on the stderr channel between checks, so the URL is picked up
+    // the moment Chrome prints it.
+    poll_blocking(Some(deadline), Duration::ZERO, || {
         if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
             return Some(Err(Error::launch("Browser launch was cancelled")));
         }
-        match rx.try_recv() {
+        match rx.recv_timeout(DEVTOOLS_CHECK_INTERVAL) {
             Ok(Ok(url)) => return Some(Ok(url)),
             Ok(Err(stderr)) => {
                 let status = child
@@ -288,8 +293,8 @@ fn wait_for_chrome_devtools_url(
                     "Failed waiting for Chrome DevTools URL: process {status}; {stderr}"
                 ))));
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 return Some(Err(Error::launch(
                     "Failed waiting for Chrome DevTools URL: stderr reader exited unexpectedly",
                 )));

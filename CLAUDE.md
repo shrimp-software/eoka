@@ -337,6 +337,14 @@ script (`runImmediately`, after `Page.enable`), workers the CPU override and
 release paused children.
 
 ### Launch Flags
+`CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
+eoka-owned profiles add `--no-startup-window` (no initial tab; Chrome answers
+DevTools ~30ms sooner); durable and live profiles keep the window. Chrome's
+sandbox costs ~20ms of startup and stays on by default.
+`chrome --version` runs once per executable; `browser/launch/version_cache.rs`
+keys it by path, size and mtime (memory plus `~/.cache/eoka/chrome-version`).
+A fresh profile's first navigation waits on Chrome creating its databases,
+which is slow when `TMPDIR` (or `runtime_dir`) is on a disk with costly fsync.
 No `--disable-ipc-flooding-protection` or `--disable-popup-blocking`: detectors flag
 both, so script-opened popups need a user gesture (tests click). User `--disable-features`, `--enable-features`, `--disable-blink-features`,
 `--enable-blink-features` and `--blink-settings` in `extra_args` are merged
