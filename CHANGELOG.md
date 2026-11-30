@@ -41,6 +41,9 @@ All notable changes to this project will be documented in this file.
   `RuntimeMode::Forward` for console and exception events.
 - The `ActionOptions.timeout_ms` schema description is one line (no literal
   newline in tool schemas).
+- A pointer action that times out waiting for an animation frame says so
+  ("preparation: waiting for an animation frame (a hidden tab renders
+  none)") instead of naming the previous preparation step.
 - Background tabs keep stock timer throttling: Chrome no longer launches
   with `--disable-renderer-backgrounding`,
   `--disable-background-timer-throttling` or

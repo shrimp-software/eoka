@@ -103,6 +103,8 @@ pub(super) async fn prepare(
             if props["inViewport"] != true || (pointer && props["receives"] != true) {
                 mutation(&node,dispatch,"function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}",vec![],true).await?;
             }
+            dispatch
+                .note("preparation: waiting for an animation frame (a hidden tab renders none)");
             // One frame apart: animations advance before rAF callbacks, so a moving
             // target reports a different box in the next frame's callback.
             let stable = node.call("function(){const a=this.getBoundingClientRect();return new Promise(resolve=>requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))}))}",vec![]).await?;
