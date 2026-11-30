@@ -117,14 +117,13 @@ pub async fn launch(configure: impl FnOnce(&mut eoka::StealthConfig)) -> eoka::B
 pub async fn browser_with(configure: impl FnOnce(&mut eoka::StealthConfig)) -> eoka::Browser {
     launch(|c| {
         c.patch_binary = false;
-        c.strip_x_client_data = false;
         c.cdp_timeout = Duration::from_secs(5);
         configure(c);
     })
     .await
 }
 
-/// Fixture config: no X-Client-Data interception and a short CDP timeout.
+/// Fixture config: a short CDP timeout.
 pub async fn browser() -> eoka::Browser {
     browser_with(|_| {}).await
 }

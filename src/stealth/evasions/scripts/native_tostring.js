@@ -7,21 +7,23 @@ const _eoka_mark = (fn, name) => {
     }
     return fn;
 };
-const _eoka_toStringProxy = new Proxy(_eoka_origToString, {
-    apply(target, thisArg, args) {
-        if (typeof thisArg === 'function' && _eoka_spoofed.has(thisArg)) {
-            const name = _eoka_spoofed.get(thisArg);
-            return name ? 'function ' + name + '() { [native code] }'
-                        : 'function () { [native code] }';
-        }
-        if (thisArg === _eoka_toStringProxy) {
-            return 'function toString() { [native code] }';
-        }
-        return Reflect.apply(target, thisArg, args);
+// A plain method, not a Proxy: a Proxy is exposed by the cyclic `__proto__`
+// check (setting a function's prototype to an object inheriting from itself
+// throws for a real function, but not through a Proxy). Method shorthand has
+// no `prototype`, `name` "toString" and `length` 0, like the native.
+const _eoka_toString = { toString() {
+    if (typeof this === 'function' && _eoka_spoofed.has(this)) {
+        const name = _eoka_spoofed.get(this);
+        return name ? 'function ' + name + '() { [native code] }'
+                    : 'function () { [native code] }';
     }
+    return Reflect.apply(_eoka_origToString, this, arguments);
+} }.toString;
+Object.defineProperty(Function.prototype, 'toString', {
+    ...Object.getOwnPropertyDescriptor(Function.prototype, 'toString'),
+    value: _eoka_toString,
 });
-Function.prototype.toString = _eoka_toStringProxy;
-_eoka_mark(Function.prototype.toString, 'toString');
+_eoka_mark(_eoka_toString, 'toString');
 
 // Shared patch helpers. Every override replaces the property where the browser
 // defines it (normally the interface prototype, never the instance), copies the

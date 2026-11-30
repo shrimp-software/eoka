@@ -14,6 +14,7 @@ pub(crate) mod discover;
 mod headers;
 mod network_idle;
 mod poll;
+pub(crate) mod proxy;
 pub(crate) mod transport;
 pub(crate) mod types;
 
@@ -24,5 +25,6 @@ pub(crate) mod types;
 pub(crate) use connection::ObjectGroup;
 pub use connection::{Connection, Session};
 pub use discover::{auto_connect, discover_browser_ws, discover_pages, PageTarget};
+pub use proxy::{CdpProxy, CdpProxyOptions, RuntimeMode};
 pub use transport::{CdpMessage, CommandDispatch, RequestPause, Transport, EVENT_CHANNEL_CAPACITY};
 pub(crate) use types::*;

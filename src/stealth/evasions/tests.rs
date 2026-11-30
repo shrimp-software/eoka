@@ -22,6 +22,17 @@ fn test_placeholders_are_filled() {
 }
 
 #[test]
+fn worker_script_placeholders_are_filled() {
+    let fp = Fingerprint::resolve(None, None);
+    let script = build_worker_evasion_script(&StealthConfig::default(), &fp);
+    assert!(
+        !script.contains("__EOKA_"),
+        "unresolved placeholder in worker script"
+    );
+    assert!(script.contains("WorkerNavigator"));
+}
+
+#[test]
 fn test_script_is_wrapped_in_iife() {
     let config = StealthConfig::default();
     let script = build_evasion_script(&config);
@@ -53,15 +64,12 @@ fn test_build_script_for_known_windows_fp() {
         "script must not contain the old hardcoded 'MacIntel'"
     );
 
-    // WebGL renderer and hardware values flow from the fingerprint.
+    // WebGL renderer and device memory flow from the fingerprint
+    // (hardwareConcurrency comes from a CDP override, not the script).
     assert!(
         script.contains(&fp.webgl_renderer),
         "script must contain the fingerprint webgl_renderer: {}",
         fp.webgl_renderer
-    );
-    assert!(
-        script.contains(&fp.hardware_concurrency.to_string()),
-        "script must contain hardware_concurrency"
     );
     assert!(
         script.contains(&fp.device_memory.to_string()),

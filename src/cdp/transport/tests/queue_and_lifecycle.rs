@@ -125,7 +125,7 @@ async fn destroyed_targets_reach_the_lifecycle_channel_and_close_it_on_shutdown(
 
 #[tokio::test]
 async fn blocked_commands_fail_clearly_and_honour_filter_cdp() {
-    let (transport, mut peer) = test_peer(None, Duration::from_secs(30), true, false).await;
+    let (transport, mut peer) = test_peer(None, Duration::from_secs(30), true).await;
     let dispatch = CommandDispatch::new();
     for result in [
         transport
@@ -149,7 +149,7 @@ async fn blocked_commands_fail_clearly_and_honour_filter_cdp() {
         .is_err());
     transport.close().await.unwrap();
 
-    let (transport, mut peer) = test_peer(None, Duration::from_secs(30), false, false).await;
+    let (transport, mut peer) = test_peer(None, Duration::from_secs(30), false).await;
     let params = json!({});
     let reply = async {
         let command = next_command(&mut peer).await;

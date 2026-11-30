@@ -207,10 +207,14 @@ const POST_SCRIPT: &str = r#"async ({ api, kind, size }) => {
 #[ignore = "requires Chrome; local binary POST integrity fixture"]
 async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
     let fixture = BinaryPostFixture::start().await;
-    for strip_x_client_data in [false, true] {
+    // Proxy credentials turn on Fetch interception (no proxy is needed).
+    for intercept in [false, true] {
         let browser = eoka::Browser::launch_with(|config| {
             config.patch_binary = false;
-            config.strip_x_client_data = strip_x_client_data;
+            if intercept {
+                config.proxy_username = Some("user".into());
+                config.proxy_password = Some("pass".into());
+            }
             config.cdp_timeout = Duration::from_secs(5);
         })
         .await
@@ -225,13 +229,14 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
                     for size in SIZES {
                         let case = json!({ "api": api, "kind": kind, "size": size });
                         let script = format!("({POST_SCRIPT})({case})");
-                        let result: Value = page.evaluate(&script).await.map_err(|error| {
-                            format!("strip={strip_x_client_data}, {case}: {error}")
-                        })?;
+                        let result: Value = page
+                            .evaluate(&script)
+                            .await
+                            .map_err(|error| format!("intercept={intercept}, {case}: {error}"))?;
                         let expected = json!({ "status": 200, "length": size, "matches": true });
                         if result != expected {
                             return Err(format!(
-                                "strip={strip_x_client_data}, {case}: expected {expected}, got {result}"
+                                "intercept={intercept}, {case}: expected {expected}, got {result}"
                             ));
                         }
                     }

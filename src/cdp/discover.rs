@@ -207,7 +207,7 @@ pub fn auto_connect(start: u16, end: u16) -> Option<(u16, String)> {
 /// so this reads exactly `Content-Length` bytes past the header instead.
 /// Response progress does not renew the deadline: a slow-drip peer must not
 /// keep discovery (or the blocking launch worker) alive indefinitely.
-fn http_get(host: &str, port: u16, path: &str) -> Result<String> {
+pub(crate) fn http_get(host: &str, port: u16, path: &str) -> Result<String> {
     let addr = host_port(host, port);
     let mut stream = TcpStream::connect(&addr)
         .map_err(|e| Error::transport_io(format!("Failed to connect to {addr}"), e))?;

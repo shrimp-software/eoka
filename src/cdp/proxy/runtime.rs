@@ -1,0 +1,599 @@
+//! `Runtime.enable` emulation for proxy clients.
+//!
+//! `Runtime.enable` makes Chrome serialize console arguments, which pages can
+//! detect. In emulation mode the proxy answers it locally and synthesizes the
+//! execution-context events Playwright and Puppeteer wait for:
+//!
+//! - main worlds: the context id is read from an object resolved in that world
+//!   (`Runtime.evaluate("document")` for the session's top frame,
+//!   `DOM.resolveNode` of a child frame's document), never from a binding;
+//! - isolated worlds the client names (`Page.createIsolatedWorld`,
+//!   `Page.addScriptToEvaluateOnNewDocument` with `worldName`) are re-created
+//!   after each navigation;
+//! - `Page.frameNavigated` / `Page.frameDetached` retire the old contexts.
+//!
+//! Console and exception events are not delivered in this mode, and worker
+//! sessions keep the real `Runtime.enable`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::util::LockExt;
+
+/// Ids for the proxy's own commands: above any client counter, within int32.
+const OWN_ID_START: u64 = 2_000_000_000;
+const OWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Commands the proxy sends on a client's sessions; their replies are taken
+/// out of the upstream stream before it reaches the client.
+pub(super) struct Own {
+    next: AtomicU64,
+    pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    upstream: mpsc::UnboundedSender<Message>,
+}
+
+impl Own {
+    pub(super) fn new(upstream: mpsc::UnboundedSender<Message>) -> Arc<Self> {
+        Arc::new(Self {
+            next: AtomicU64::new(OWN_ID_START),
+            pending: Mutex::default(),
+            upstream,
+        })
+    }
+
+    async fn send(&self, session: &str, method: &str, params: Value) -> Option<Value> {
+        let mut id = self.next.fetch_add(1, Ordering::Relaxed);
+        if id > i32::MAX as u64 {
+            self.next.store(OWN_ID_START + 1, Ordering::Relaxed);
+            id = OWN_ID_START;
+        }
+        let (sender, receiver) = oneshot::channel();
+        self.pending.lock_unpoisoned().insert(id, sender);
+        let command = json!({ "id": id, "method": method, "params": params, "sessionId": session });
+        if self
+            .upstream
+            .send(Message::text(command.to_string()))
+            .is_err()
+        {
+            self.pending.lock_unpoisoned().remove(&id);
+            return None;
+        }
+        let Ok(reply) = tokio::time::timeout(OWN_TIMEOUT, receiver).await else {
+            self.pending.lock_unpoisoned().remove(&id);
+            return None;
+        };
+        let reply = reply.ok()?;
+        if reply.get("error").is_some() {
+            return None;
+        }
+        Some(reply["result"].clone())
+    }
+
+    /// Route a reply to one of the proxy's own pending commands. True when
+    /// consumed; any other message, including a client's own high id, passes.
+    pub(super) fn take(&self, value: &Value) -> bool {
+        let Some(id) = value["id"].as_u64().filter(|id| *id >= OWN_ID_START) else {
+            return false;
+        };
+        let Some(sender) = self.pending.lock_unpoisoned().remove(&id) else {
+            return false;
+        };
+        let _ = sender.send(value.clone());
+        true
+    }
+}
+
+#[derive(Default)]
+struct SessionState {
+    /// Isolated world names the client relies on.
+    worlds: BTreeSet<String>,
+    /// Announced context ids per frame.
+    contexts: HashMap<String, Vec<i64>>,
+    /// Bumped on every navigation of a frame, to drop stale announcements.
+    generation: HashMap<String, u64>,
+    announced: BTreeSet<i64>,
+    /// The session's root frame. In an out-of-process iframe's session it
+    /// has a `parentId`, so that alone does not mark the top frame.
+    root: Option<String>,
+    /// Frames known to be children inside this session (`Page.frameAttached`
+    /// or the frame tree); any other navigating frame is the session's root.
+    children: BTreeSet<String>,
+}
+
+/// Per client connection.
+pub(super) struct Emulator {
+    own: Arc<Own>,
+    to_client: mpsc::Sender<Message>,
+    /// Announcement tasks, aborted when the connection ends.
+    tasks: Mutex<JoinSet<()>>,
+    sessions: Mutex<HashMap<String, SessionState>>,
+    /// Session types from `Target.attachedToTarget`, so workers keep the real domain.
+    kinds: Mutex<HashMap<String, String>>,
+    /// Client `Page.createIsolatedWorld` ids: (session, frame, world).
+    worlds_pending: Mutex<HashMap<u64, (String, String, String)>>,
+}
+
+/// What the client pump should do with a client message.
+pub(super) enum Client {
+    Forward,
+    /// Answered locally; do not forward.
+    Answered,
+}
+
+impl Emulator {
+    pub(super) fn new(own: Arc<Own>, to_client: mpsc::Sender<Message>) -> Arc<Self> {
+        Arc::new(Self {
+            own,
+            to_client,
+            tasks: Mutex::default(),
+            sessions: Mutex::default(),
+            kinds: Mutex::default(),
+            worlds_pending: Mutex::default(),
+        })
+    }
+
+    /// Stop announcement tasks; the connection is gone.
+    pub(super) fn shutdown(&self) {
+        self.tasks.lock_unpoisoned().abort_all();
+    }
+
+    fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks.lock_unpoisoned();
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(task);
+    }
+
+    async fn reply(&self, command: &Value) {
+        let _ = self
+            .to_client
+            .send(Message::text(empty_reply(command)))
+            .await;
+    }
+
+    async fn emit(&self, session: &str, method: &str, params: &Value) {
+        let event = json!({ "method": method, "params": params, "sessionId": session });
+        let _ = self.to_client.send(Message::text(event.to_string())).await;
+    }
+
+    async fn destroy(&self, session: &str, contexts: Vec<i64>) {
+        for id in contexts {
+            self.emit(
+                session,
+                "Runtime.executionContextDestroyed",
+                &json!({ "executionContextId": id }),
+            )
+            .await;
+        }
+    }
+
+    fn is_page_session(&self, session: &str) -> bool {
+        self.kinds
+            .lock_unpoisoned()
+            .get(session)
+            .is_none_or(|kind| kind == "page" || kind == "iframe")
+    }
+
+    /// Inspect a client command before it is forwarded.
+    pub(super) async fn on_client(self: &Arc<Self>, command: &Value) -> Client {
+        let Some(session) = command["sessionId"].as_str() else {
+            return Client::Forward;
+        };
+        match command["method"].as_str() {
+            Some("Runtime.enable") if self.is_page_session(session) => {
+                self.reply(command).await;
+                let fresh = {
+                    let mut sessions = self.sessions.lock_unpoisoned();
+                    let fresh = !sessions.contains_key(session);
+                    if fresh {
+                        sessions.insert(session.to_owned(), SessionState::default());
+                    }
+                    fresh
+                };
+                if fresh {
+                    let this = Arc::clone(self);
+                    let session = session.to_owned();
+                    self.spawn(async move { this.announce_session(&session).await });
+                }
+                Client::Answered
+            }
+            Some("Runtime.disable") => {
+                let known = self.sessions.lock_unpoisoned().remove(session).is_some();
+                if !known {
+                    return Client::Forward;
+                }
+                self.reply(command).await;
+                Client::Answered
+            }
+            Some("Page.addScriptToEvaluateOnNewDocument") => {
+                if let Some(world) = command["params"]["worldName"].as_str() {
+                    self.add_world(session, world);
+                }
+                Client::Forward
+            }
+            Some("Page.createIsolatedWorld") => {
+                if let (Some(id), Some(frame), Some(world)) = (
+                    command["id"].as_u64(),
+                    command["params"]["frameId"].as_str(),
+                    command["params"]["worldName"].as_str(),
+                ) {
+                    self.add_world(session, world);
+                    self.worlds_pending
+                        .lock_unpoisoned()
+                        .insert(id, (session.to_owned(), frame.to_owned(), world.to_owned()));
+                }
+                Client::Forward
+            }
+            _ => Client::Forward,
+        }
+    }
+
+    fn add_world(&self, session: &str, world: &str) {
+        if world.is_empty() {
+            return;
+        }
+        if let Some(state) = self.sessions.lock_unpoisoned().get_mut(session) {
+            state.worlds.insert(world.to_owned());
+        }
+    }
+
+    /// Observe an upstream message after it was forwarded to the client.
+    pub(super) async fn on_upstream(self: &Arc<Self>, value: &Value) {
+        if let Some(id) = value["id"].as_u64() {
+            let pending = self.worlds_pending.lock_unpoisoned().remove(&id);
+            if let (Some((session, frame, world)), Some(context)) =
+                (pending, value["result"]["executionContextId"].as_i64())
+            {
+                self.announce(&session, &frame, None, context, &world, "")
+                    .await;
+            }
+            return;
+        }
+        let params = &value["params"];
+        match value["method"].as_str() {
+            Some("Target.attachedToTarget") => {
+                if let (Some(session), Some(kind)) = (
+                    params["sessionId"].as_str(),
+                    params["targetInfo"]["type"].as_str(),
+                ) {
+                    self.kinds
+                        .lock_unpoisoned()
+                        .insert(session.to_owned(), kind.to_owned());
+                }
+            }
+            Some("Page.frameNavigated") => {
+                let Some(session) = value["sessionId"].as_str() else {
+                    return;
+                };
+                let frame = &params["frame"];
+                let Some(frame_id) = frame["id"].as_str() else {
+                    return;
+                };
+                let origin = frame["securityOrigin"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let iframe_session = self
+                    .kinds
+                    .lock_unpoisoned()
+                    .get(session)
+                    .is_some_and(|kind| kind == "iframe");
+                let top;
+                let mut destroyed = Vec::new();
+                {
+                    let mut sessions = self.sessions.lock_unpoisoned();
+                    let Some(state) = sessions.get_mut(session) else {
+                        return;
+                    };
+                    // In an out-of-process iframe's session the root frame has a
+                    // `parentId` too; any frame not known as a child is the root.
+                    top = frame.get("parentId").is_none()
+                        || state.root.as_deref() == Some(frame_id)
+                        || (iframe_session && !state.children.contains(frame_id));
+                    if top {
+                        state.root = Some(frame_id.to_owned());
+                    }
+                    *state.generation.entry(frame_id.to_owned()).or_default() += 1;
+                    if top {
+                        state.contexts.clear();
+                        state.announced.clear();
+                    } else {
+                        destroyed = state.contexts.remove(frame_id).unwrap_or_default();
+                        for id in &destroyed {
+                            state.announced.remove(id);
+                        }
+                    }
+                }
+                if top {
+                    self.emit(session, "Runtime.executionContextsCleared", &json!({}))
+                        .await;
+                } else {
+                    self.destroy(session, destroyed).await;
+                }
+                let this = Arc::clone(self);
+                let (session, frame_id) = (session.to_owned(), frame_id.to_owned());
+                self.spawn(async move {
+                    this.announce_frame(&session, &frame_id, top, &origin).await;
+                });
+            }
+            Some("Page.frameAttached") => {
+                if let (Some(session), Some(frame_id)) =
+                    (value["sessionId"].as_str(), params["frameId"].as_str())
+                {
+                    if let Some(state) = self.sessions.lock_unpoisoned().get_mut(session) {
+                        state.children.insert(frame_id.to_owned());
+                    }
+                }
+            }
+            Some("Page.frameDetached") => {
+                let (Some(session), Some(frame_id)) =
+                    (value["sessionId"].as_str(), params["frameId"].as_str())
+                else {
+                    return;
+                };
+                let destroyed = {
+                    let mut sessions = self.sessions.lock_unpoisoned();
+                    let Some(state) = sessions.get_mut(session) else {
+                        return;
+                    };
+                    // Forgetting the frame also drops announcements still
+                    // in flight for it (see `announce`).
+                    state.generation.remove(frame_id);
+                    state.children.remove(frame_id);
+                    let destroyed = state.contexts.remove(frame_id).unwrap_or_default();
+                    for id in &destroyed {
+                        state.announced.remove(id);
+                    }
+                    destroyed
+                };
+                self.destroy(session, destroyed).await;
+            }
+            Some("Target.detachedFromTarget") => {
+                if let Some(session) = params["sessionId"].as_str() {
+                    self.sessions.lock_unpoisoned().remove(session);
+                    self.kinds.lock_unpoisoned().remove(session);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn announce_session(&self, session: &str) {
+        let Some(tree) = self.own.send(session, "Page.getFrameTree", json!({})).await else {
+            return;
+        };
+        let mut frames = Vec::new();
+        collect_frames(&tree["frameTree"], true, &mut frames);
+        if let Some(state) = self.sessions.lock_unpoisoned().get_mut(session) {
+            if let Some((root, _, _)) = frames.first() {
+                state.root.get_or_insert_with(|| root.clone());
+            }
+            for (frame, top, _) in &frames {
+                if !top {
+                    state.children.insert(frame.clone());
+                }
+            }
+        }
+        for (frame, top, origin) in frames {
+            self.announce_frame(session, &frame, top, &origin).await;
+        }
+    }
+
+    fn generation(&self, session: &str, frame: &str) -> Option<u64> {
+        let sessions = self.sessions.lock_unpoisoned();
+        let state = sessions.get(session)?;
+        Some(state.generation.get(frame).copied().unwrap_or_default())
+    }
+
+    async fn announce_frame(&self, session: &str, frame: &str, top: bool, origin: &str) {
+        let Some(generation) = self.generation(session, frame) else {
+            return;
+        };
+        if let Some(context) = self.main_world(session, frame, top).await {
+            self.announce(session, frame, Some(generation), context, "", origin)
+                .await;
+        }
+        let worlds: Vec<String> = self
+            .sessions
+            .lock_unpoisoned()
+            .get(session)
+            .map(|state| state.worlds.iter().cloned().collect())
+            .unwrap_or_default();
+        for world in worlds {
+            let created = self
+                .own
+                .send(
+                    session,
+                    "Page.createIsolatedWorld",
+                    json!({ "frameId": frame, "worldName": world, "grantUniveralAccess": true }),
+                )
+                .await;
+            if let Some(context) = created.and_then(|r| r["executionContextId"].as_i64()) {
+                self.announce(session, frame, Some(generation), context, &world, origin)
+                    .await;
+            }
+        }
+    }
+
+    /// The main world's context id, read from an object resolved there.
+    async fn main_world(&self, session: &str, frame: &str, top: bool) -> Option<i64> {
+        let object = if top {
+            let result = self
+                .own
+                .send(
+                    session,
+                    "Runtime.evaluate",
+                    json!({ "expression": "document" }),
+                )
+                .await?;
+            result["result"]["objectId"].as_str()?.to_owned()
+        } else {
+            let owner = self
+                .own
+                .send(session, "DOM.getFrameOwner", json!({ "frameId": frame }))
+                .await?;
+            let described = self
+                .own
+                .send(
+                    session,
+                    "DOM.describeNode",
+                    json!({ "backendNodeId": owner["backendNodeId"], "depth": 1, "pierce": true }),
+                )
+                .await?;
+            let document = described["node"]["contentDocument"]["backendNodeId"].clone();
+            let resolved = self
+                .own
+                .send(
+                    session,
+                    "DOM.resolveNode",
+                    json!({ "backendNodeId": document }),
+                )
+                .await?;
+            resolved["object"]["objectId"].as_str()?.to_owned()
+        };
+        let context = context_of_object(&object);
+        let _ = self
+            .own
+            .send(
+                session,
+                "Runtime.releaseObject",
+                json!({ "objectId": object }),
+            )
+            .await;
+        context
+    }
+
+    async fn announce(
+        &self,
+        session: &str,
+        frame: &str,
+        generation: Option<u64>,
+        context: i64,
+        world: &str,
+        origin: &str,
+    ) {
+        {
+            let mut sessions = self.sessions.lock_unpoisoned();
+            let Some(state) = sessions.get_mut(session) else {
+                return;
+            };
+            // A detached frame is neither the root nor a known child.
+            let forgotten = state.root.as_deref().is_some_and(|root| root != frame)
+                && !state.children.contains(frame);
+            if forgotten
+                || generation
+                    .is_some_and(|g| state.generation.get(frame).copied().unwrap_or_default() != g)
+                || !state.announced.insert(context)
+            {
+                return;
+            }
+            state
+                .contexts
+                .entry(frame.to_owned())
+                .or_default()
+                .push(context);
+        }
+        let default = world.is_empty();
+        self.emit(
+            session,
+            "Runtime.executionContextCreated",
+            &json!({ "context": {
+                "id": context,
+                "origin": origin,
+                "name": world,
+                "uniqueId": format!("eoka-{context}"),
+                "auxData": {
+                    "isDefault": default,
+                    "type": if default { "default" } else { "isolated" },
+                    "frameId": frame,
+                },
+            }}),
+        )
+        .await;
+    }
+}
+
+fn collect_frames(tree: &Value, top: bool, out: &mut Vec<(String, bool, String)>) {
+    let frame = &tree["frame"];
+    if let Some(id) = frame["id"].as_str() {
+        let origin = frame["securityOrigin"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        out.push((id.to_owned(), top, origin));
+    }
+    if let Some(children) = tree["childFrames"].as_array() {
+        for child in children {
+            collect_frames(child, false, out);
+        }
+    }
+}
+
+/// An empty success reply to a client command.
+pub(super) fn empty_reply(command: &Value) -> String {
+    let mut reply = json!({ "id": command["id"], "result": {} });
+    if let Some(session) = command.get("sessionId") {
+        reply["sessionId"] = session.clone();
+    }
+    reply.to_string()
+}
+
+/// Chrome's remote object ids are `<isolate>.<context>.<object>`.
+fn context_of_object(object_id: &str) -> Option<i64> {
+    let mut parts = object_id.rsplitn(3, '.');
+    let _object = parts.next()?;
+    parts.next()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_pending_own_replies_are_taken() {
+        let (upstream, mut sent) = mpsc::unbounded_channel();
+        let own = Own::new(upstream);
+        // A client's own high id with nothing pending passes through.
+        assert!(!own.take(&json!({ "id": OWN_ID_START + 5, "result": {} })));
+        assert!(!own.take(&json!({ "id": 1, "result": {} })));
+        let reply = {
+            let own = Arc::clone(&own);
+            tokio::spawn(async move { own.send("S", "DOM.enable", json!({})).await })
+        };
+        let Some(Message::Text(command)) = sent.recv().await else {
+            panic!("no command sent");
+        };
+        let command: Value = serde_json::from_str(&command).unwrap();
+        assert_eq!(command["sessionId"], "S");
+        assert!(own.take(&json!({ "id": command["id"], "result": { "ok": true } })));
+        assert_eq!(reply.await.unwrap(), Some(json!({ "ok": true })));
+        assert!(own.pending.lock_unpoisoned().is_empty());
+    }
+
+    #[test]
+    fn reads_the_context_from_an_object_id() {
+        assert_eq!(context_of_object("-4952099289766318758.3.1"), Some(3));
+        assert_eq!(context_of_object("12.7.40"), Some(7));
+        assert_eq!(context_of_object("opaque"), None);
+    }
+
+    #[test]
+    fn collects_frames_top_first() {
+        let tree = json!({"frame":{"id":"A","securityOrigin":"https://a"},"childFrames":[{"frame":{"id":"B","parentId":"A"}}]});
+        let mut frames = Vec::new();
+        collect_frames(&tree, true, &mut frames);
+        assert_eq!(
+            frames,
+            [
+                ("A".into(), true, "https://a".into()),
+                ("B".into(), false, String::new())
+            ]
+        );
+    }
+}

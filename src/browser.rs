@@ -59,6 +59,116 @@ pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride
     }
 }
 
+/// Everything needed to give a page session eoka's identity: shared by the
+/// browser's own pages and by pages a CDP-proxy client opens.
+#[derive(Clone)]
+pub(crate) struct SessionSetup {
+    config: Arc<StealthConfig>,
+    fingerprint: Option<Fingerprint>,
+    evasion_script: Arc<str>,
+}
+
+impl SessionSetup {
+    /// The page's identity for its out-of-process iframes and workers.
+    fn child_setup(
+        &self,
+        fp: &Fingerprint,
+        proxy_auth: bool,
+    ) -> crate::cdp::connection::ChildSetup {
+        let concurrency = (
+            "Emulation.setHardwareConcurrencyOverride",
+            serde_json::json!({ "hardwareConcurrency": fp.hardware_concurrency }),
+        );
+        let mut frame = vec![
+            (
+                "Emulation.setUserAgentOverride",
+                serde_json::to_value(ua_override_for(fp))
+                    .expect("a user-agent override of plain strings serializes"),
+            ),
+            (
+                "Emulation.setTimezoneOverride",
+                serde_json::json!({ "timezoneId": fp.timezone }),
+            ),
+            concurrency.clone(),
+            // Init scripts are only injected on a session with Page enabled.
+            ("Page.enable", serde_json::json!({})),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                // The iframe's first document may already exist when it is
+                // attached; runImmediately covers it, later ones run at start.
+                serde_json::json!({ "source": &*self.evasion_script, "runImmediately": true }),
+            ),
+        ];
+        if proxy_auth {
+            frame.push((
+                "Fetch.enable",
+                serde_json::json!({ "handleAuthRequests": proxy_auth }),
+            ));
+        }
+        let worker_script = crate::stealth::evasions::build_worker_evasion_script(&self.config, fp);
+        crate::cdp::connection::ChildSetup {
+            frame,
+            worker: vec![
+                concurrency,
+                (
+                    "Runtime.evaluate",
+                    serde_json::json!({ "expression": worker_script }),
+                ),
+            ],
+        }
+    }
+
+    /// Set up a session with evasion scripts, viewport emulation and proxy
+    /// auth: new pages, attached pages and pages a CDP-proxy client opens.
+    /// Live sessions retain existing viewport metrics and skip evasion injection.
+    pub(crate) async fn apply(&self, session: &crate::cdp::Session, fresh: bool) -> Result<()> {
+        session.monitor_network(fresh).await?;
+        session.page_enable().await?;
+
+        // Intercept only to answer configured proxy auth challenges.
+        let proxy_auth = self.config.proxy_credentials().is_some();
+        if proxy_auth {
+            session
+                .fetch_enable_interception(vec![], proxy_auth)
+                .await?;
+        }
+
+        if self.config.ignore_cert_errors {
+            session.set_ignore_cert_errors(true).await?;
+        }
+
+        if !self.config.live_session {
+            session
+                .set_viewport(
+                    self.config.viewport_width,
+                    self.config.viewport_height,
+                    self.config.device_scale_factor,
+                )
+                .await?;
+            if let Some(ref fp) = self.fingerprint {
+                session.set_user_agent_full(ua_override_for(fp)).await?;
+                // Native ICU override: makes `Date.toString()`, `getHours()` and
+                // friends consistent with the claimed timezone (a JS shim alone
+                // leaves them reporting the host timezone).
+                // There is no script fallback: a page that kept the host
+                // timezone would contradict the identity, so failing is safer.
+                session.set_timezone_override(&fp.timezone).await?;
+                session
+                    .set_hardware_concurrency_override(fp.hardware_concurrency)
+                    .await?;
+                session
+                    .set_up_children(Arc::new(self.child_setup(fp, proxy_auth)))
+                    .await?;
+            }
+            session
+                .add_script_to_evaluate_on_new_document(&self.evasion_script)
+                .await?;
+        }
+
+        Ok(())
+    }
+}
+
 /// The main stealth browser
 pub struct Browser {
     connection: Connection,
@@ -70,11 +180,62 @@ pub struct Browser {
     reused: bool,
     /// Resolved fingerprint (None in live-session mode).
     fingerprint: Option<Fingerprint>,
-    /// Evasion script (cached)
-    evasion_script: String,
+    /// Evasion script (cached), shared with every page's setup.
+    evasion_script: Arc<str>,
 }
 
 impl Browser {
+    /// Serve a loopback CDP endpoint for other clients (Playwright,
+    /// Puppeteer, Browser Use) to drive this browser. Experimental.
+    pub async fn serve_cdp(
+        &self,
+        options: crate::cdp::CdpProxyOptions,
+    ) -> Result<crate::cdp::CdpProxy> {
+        let endpoint = self
+            .connection
+            .transport()
+            .browser_endpoint()
+            .ok_or_else(|| Error::invalid_argument("this browser has no DevTools endpoint"))?;
+        let adopter = (!self.config.live_session).then(|| {
+            let connection = self.connection.clone();
+            let setup = self.session_setup();
+            let adopt: crate::cdp::proxy::Adopter =
+                Arc::new(move |target_id: String, fresh: bool| {
+                    let connection = connection.clone();
+                    let setup = setup.clone();
+                    Box::pin(async move {
+                        if (connection.target_lookup())(&target_id) {
+                            return Ok(());
+                        }
+                        // Only pages: an iframe or worker a client attaches by
+                        // hand must not get a page's setup.
+                        let info: serde_json::Value = connection
+                            .transport()
+                            .send(
+                                "Target.getTargetInfo",
+                                &serde_json::json!({ "targetId": target_id }),
+                            )
+                            .await?;
+                        if info["targetInfo"]["type"] != "page" {
+                            return Ok(());
+                        }
+                        let session = connection.attach_to_target(&target_id).await?;
+                        if let Err(error) = setup.apply(&session, fresh).await {
+                            // Leave no half-set-up page behind: detaching drops
+                            // the session's overrides and scripts, and
+                            // forgetting the target lets a later attach retry.
+                            let _ = session.detach().await;
+                            connection.forget_target(&target_id).await;
+                            return Err(error);
+                        }
+                        Ok(())
+                    })
+                });
+            adopt
+        });
+        crate::cdp::proxy::serve(endpoint, options, adopter).await
+    }
+
     /// Whether this handle owns the Chrome process, rather than borrowing it.
     pub fn owns_process(&self) -> bool {
         !self.reused
@@ -140,7 +301,6 @@ impl Browser {
             let config = Arc::make_mut(&mut config);
             config.live_session = true;
             config.filter_cdp = false;
-            config.strip_x_client_data = false;
         }
         let transport = match prepared.child.take() {
             Some(child) => {
@@ -150,7 +310,6 @@ impl Browser {
                     config.proxy_credentials(),
                     config.cdp_timeout,
                     config.filter_cdp,
-                    config.strip_x_client_data,
                     prepared.runtime.take(),
                 )
                 .await?
@@ -161,7 +320,6 @@ impl Browser {
                     config.proxy_credentials(),
                     config.cdp_timeout,
                     config.filter_cdp,
-                    config.strip_x_client_data,
                 )
                 .await?
             }
@@ -183,7 +341,7 @@ impl Browser {
             config,
             reused: !spawned,
             fingerprint: Some(fingerprint),
-            evasion_script,
+            evasion_script: evasion_script.into(),
         };
         if spawned && browser.config.geo_align && browser.config.timezone.is_none() {
             browser.align_geo().await;
@@ -209,7 +367,7 @@ impl Browser {
                         fp.timezone = timezone;
                     }
                     fp.languages = geo::languages_for_country(&geo.country);
-                    self.evasion_script = build_evasion_script_for(&self.config, fp);
+                    self.evasion_script = build_evasion_script_for(&self.config, fp).into();
                 }
                 tracing::info!(
                     "Geo-aligned languages/timezone (IP country {})",
@@ -243,7 +401,6 @@ impl Browser {
             config.proxy_credentials(),
             config.cdp_timeout,
             config.filter_cdp,
-            config.strips_x_client_data(),
         )
         .await?;
         let connection = Connection::new(transport);
@@ -251,10 +408,10 @@ impl Browser {
         tracing::info!("Connected to Chrome: {}", version.product);
         // Skip the evasion script and fingerprint for live sessions.
         let (fingerprint, evasion_script) = if config.live_session {
-            (None, String::new())
+            (None, Arc::from(""))
         } else {
             let fp = Fingerprint::resolve(config.user_agent.as_deref(), config.timezone.as_deref());
-            let script = build_evasion_script_for(&config, &fp);
+            let script = build_evasion_script_for(&config, &fp).into();
             (Some(fp), script)
         };
         Ok(Self {
@@ -280,48 +437,16 @@ impl Browser {
         Self::connect_with_config(&ws_url, config).await
     }
 
-    /// Set up a session with evasion scripts, viewport emulation, and proxy auth.
-    /// Common logic shared by new_page, new_blank_page, and attach_page.
-    /// Live sessions retain existing viewport metrics and skip evasion injection.
+    fn session_setup(&self) -> SessionSetup {
+        SessionSetup {
+            config: Arc::clone(&self.config),
+            fingerprint: self.fingerprint.clone(),
+            evasion_script: Arc::clone(&self.evasion_script),
+        }
+    }
+
     async fn setup_session(&self, session: &crate::cdp::Session, fresh: bool) -> Result<()> {
-        session.monitor_network(fresh).await?;
-        session.page_enable().await?;
-
-        // Live tabs are the user's own: only intercept for configured proxy auth.
-        let proxy_auth = self.config.proxy_credentials().is_some();
-        if proxy_auth || self.config.strips_x_client_data() {
-            session
-                .fetch_enable_interception(vec![], proxy_auth)
-                .await?;
-        }
-
-        if self.config.ignore_cert_errors {
-            session.set_ignore_cert_errors(true).await?;
-        }
-
-        if !self.config.live_session {
-            session
-                .set_viewport(
-                    self.config.viewport_width,
-                    self.config.viewport_height,
-                    self.config.device_scale_factor,
-                )
-                .await?;
-            if let Some(ref fp) = self.fingerprint {
-                session.set_user_agent_full(ua_override_for(fp)).await?;
-                // Native ICU override: makes `Date.toString()`, `getHours()` and
-                // friends consistent with the claimed timezone (a JS shim alone
-                // leaves them reporting the host timezone).
-                // There is no script fallback: a page that kept the host
-                // timezone would contradict the identity, so failing is safer.
-                session.set_timezone_override(&fp.timezone).await?;
-            }
-            session
-                .add_script_to_evaluate_on_new_document(&self.evasion_script)
-                .await?;
-        }
-
-        Ok(())
+        self.session_setup().apply(session, fresh).await
     }
 
     /// Create a new page and navigate to URL. Navigation is verified the

@@ -7,6 +7,7 @@ pub(crate) use document::ObjectGroup;
 mod input;
 mod network;
 mod page;
+pub(crate) use page::ChildSetup;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -127,6 +128,7 @@ async fn target_is_gone(transport: &Weak<Transport>, target_id: &str) -> bool {
 }
 
 /// A CDP connection to Chrome
+#[derive(Clone)]
 pub struct Connection {
     transport: Arc<Transport>,
     /// Target state survives dropped Page handles, including failed header cleanup.
@@ -142,6 +144,22 @@ impl Connection {
         let targets: TargetRegistry = Arc::new(Mutex::new(HashMap::new()));
         spawn_target_lifecycle(&transport, &targets);
         Self { transport, targets }
+    }
+
+    /// A check for whether eoka has attached a target itself. Holds the
+    /// registry weakly, so it never outlives the connection's state.
+    pub(crate) fn target_lookup(&self) -> impl Fn(&str) -> bool + Send + Sync + 'static {
+        let targets = Arc::downgrade(&self.targets);
+        move |target_id| {
+            targets
+                .upgrade()
+                .is_some_and(|targets| targets.lock_unpoisoned().contains_key(target_id))
+        }
+    }
+
+    /// Drop eoka's state for a target, as if Chrome had destroyed it.
+    pub(crate) async fn forget_target(&self, target_id: &str) {
+        remove_target_state(&self.targets, target_id).await;
     }
 
     /// Get a reference to the transport

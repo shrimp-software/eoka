@@ -37,7 +37,6 @@ impl Transport {
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
         filter_cdp: bool,
-        strip_x_client_data: bool,
     ) -> Result<Self> {
         let mut child = child.map(ChildCleanupGuard::new);
         let shutdown_socket = duplicate_socket(&stream)?;
@@ -100,7 +99,6 @@ impl Transport {
                     responses: reader_responses,
                     requests: reader_requests,
                     proxy_auth,
-                    strip: strip_x_client_data,
                 },
             )
             .await;
@@ -125,32 +123,23 @@ impl Transport {
             response_routes,
             idle_routes,
             request_base_auth,
-            request_base_strip: strip_x_client_data,
             cmd_timeout: cdp_timeout,
             reader_handle,
             filter_cdp,
         })
     }
 
-    /// Create a new transport with proxy auth, X-Client-Data stripping and
-    /// configurable CDP timeout.
+    /// Create a new transport with proxy auth and a configurable CDP timeout.
+    /// `_strip_x_client_data` is ignored: Chrome adds that header after Fetch
+    /// interception, so it cannot be removed there.
     pub async fn new_with_options(
         child: Child,
         ws_url: &str,
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
-        strip_x_client_data: bool,
+        _strip_x_client_data: bool,
     ) -> Result<Self> {
-        Self::new_with_runtime_options(
-            child,
-            ws_url,
-            proxy_auth,
-            cdp_timeout,
-            true,
-            strip_x_client_data,
-            None,
-        )
-        .await
+        Self::new_with_runtime_options(child, ws_url, proxy_auth, cdp_timeout, true, None).await
     }
 
     pub(crate) async fn new_with_runtime_options(
@@ -159,7 +148,6 @@ impl Transport {
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
         filter_cdp: bool,
-        strip_x_client_data: bool,
         runtime: Option<RuntimeDirectory>,
     ) -> Result<Self> {
         let mut child = ChildCleanupGuard::new(child);
@@ -170,7 +158,6 @@ impl Transport {
             proxy_auth,
             cdp_timeout,
             filter_cdp,
-            strip_x_client_data,
         )?;
         transport.browser_endpoint = Some(ws_url.to_owned());
         *transport
@@ -191,14 +178,14 @@ impl Transport {
     /// `filter_cdp = false` to allow `Runtime.enable` and friends — needed
     /// when driving a user-owned browser where stealth filtering is unwanted.
     /// `cdp_timeout` bounds connection establishment and each CDP command.
+    /// `_strip_x_client_data` is ignored (see [`Transport::new_with_options`]).
     pub async fn connect_with_options(
         ws_url: &str,
         cdp_timeout: Duration,
         filter_cdp: bool,
-        strip_x_client_data: bool,
+        _strip_x_client_data: bool,
     ) -> Result<Self> {
-        Self::connect_with_proxy_auth(ws_url, None, cdp_timeout, filter_cdp, strip_x_client_data)
-            .await
+        Self::connect_with_proxy_auth(ws_url, None, cdp_timeout, filter_cdp).await
     }
 
     /// Connect with proxy credentials answered by the reader, as on launch.
@@ -207,17 +194,9 @@ impl Transport {
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
         filter_cdp: bool,
-        strip_x_client_data: bool,
     ) -> Result<Self> {
         let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
-        let mut transport = Self::build(
-            None,
-            stream,
-            proxy_auth,
-            cdp_timeout,
-            filter_cdp,
-            strip_x_client_data,
-        )?;
+        let mut transport = Self::build(None, stream, proxy_auth, cdp_timeout, filter_cdp)?;
         transport.browser_endpoint = Some(ws_url.to_owned());
         Ok(transport)
     }

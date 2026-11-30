@@ -47,6 +47,9 @@ pub const NAVIGATOR_EXTRA_EVASION: &str = include_str!("evasions/scripts/navigat
 /// WebGL vendor/renderer spoof, gated by `StealthConfig::webgl_spoof`.
 pub const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
 
+/// Worker navigator values matching the page's.
+pub(crate) const WORKER_PROPS_EVASION: &str = include_str!("evasions/scripts/worker_props.js");
+
 /// Canvas readback/export noise, gated by `StealthConfig::canvas_spoof`.
 pub const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js");
 
@@ -137,6 +140,20 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
         }
     }
 
+    fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
+}
+
+/// The evasions that apply inside a dedicated worker: the shared prelude,
+/// WorkerNavigator values and (when enabled) WebGL on `OffscreenCanvas`.
+pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerprint) -> String {
+    let mut scripts = vec![NATIVE_TOSTRING_EVASION, WORKER_PROPS_EVASION];
+    if config.webgl_spoof {
+        scripts.push(WEBGL_EVASION);
+    }
+    fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
+}
+
+fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
     let languages_json = format!(
         "[{}]",
         fp.languages
@@ -148,8 +165,6 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
     let language = fp.languages.first().cloned().unwrap_or_default();
     let noise_seed = fp.noise_seed;
 
-    let script = format!("(function(){{{}}})();", scripts.join("\n"));
-
     // Single fill-point: every placeholder value comes from the fingerprint
     // (or config). No placeholder may survive this fold — guarded by
     // `test_placeholders_are_filled`.
@@ -157,7 +172,6 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
         ("__EOKA_PLATFORM__", escape_js_string(fp.nav_platform())),
         ("__EOKA_LANGUAGES__", languages_json),
         ("__EOKA_LANGUAGE__", escape_js_string(&language)),
-        ("__EOKA_HW__", fp.hardware_concurrency.to_string()),
         ("__EOKA_MEM__", fp.device_memory.to_string()),
         ("__EOKA_WEBGL_VENDOR__", escape_js_string(&fp.webgl_vendor)),
         (
@@ -182,7 +196,7 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
     ];
     placeholders
         .into_iter()
-        .fold(script, |acc, (placeholder, value)| {
+        .fold(script.to_owned(), |acc, (placeholder, value)| {
             acc.replace(placeholder, &value)
         })
 }

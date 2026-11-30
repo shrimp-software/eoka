@@ -5,7 +5,6 @@ const navProps = {
     language: () => '__EOKA_LANGUAGE__',
     platform: () => '__EOKA_PLATFORM__',
     vendor: () => 'Google Inc.',
-    hardwareConcurrency: () => __EOKA_HW__,
     deviceMemory: () => __EOKA_MEM__,
     maxTouchPoints: () => 0
 };

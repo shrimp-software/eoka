@@ -190,7 +190,6 @@ pub struct Transport {
     request_routes: RequestRoutes,
     idle_routes: IdleRoutes,
     request_base_auth: bool,
-    request_base_strip: bool,
     /// Timeout for CDP commands
     cmd_timeout: std::time::Duration,
     /// Reader task handle — checked for exit before sending commands.
@@ -524,17 +523,16 @@ impl Transport {
         receiver
     }
 
-    /// Configure manual request patterns while retaining native header/auth interception.
+    /// Configure manual request patterns while retaining proxy-auth interception.
     /// Passing `None` restores the transport's base policy instead of blindly disabling Fetch.
-    /// Base header stripping or proxy authentication requires wildcard request-stage
-    /// interception; consumers must then apply their own narrower URL filters.
+    /// Proxy authentication requires wildcard request-stage interception; consumers
+    /// must then apply their own narrower URL filters.
     pub async fn set_request_interception(
         &self,
         session: &str,
         patterns: Option<Vec<Value>>,
     ) -> Result<()> {
-        let (method, params) =
-            request_interception_command(self.request_base_strip, self.request_base_auth, patterns);
+        let (method, params) = request_interception_command(self.request_base_auth, patterns);
         self.send_to_session::<_, Value>(session, method, &params)
             .await?;
         Ok(())

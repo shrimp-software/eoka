@@ -49,7 +49,6 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         // Additional flags to hide automation
         "--disable-infobars".into(),
         "--disable-dev-shm-usage".into(),
-        "--disable-ipc-flooding-protection".into(),
         "--disable-renderer-backgrounding".into(),
         "--disable-background-timer-throttling".into(),
         "--disable-backgrounding-occluded-windows".into(),
@@ -59,7 +58,6 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         "--disable-default-apps".into(),
         "--disable-component-extensions-with-background-pages".into(),
         "--disable-hang-monitor".into(),
-        "--disable-popup-blocking".into(),
         "--disable-prompt-on-repost".into(),
         "--disable-sync".into(),
         "--disable-translate".into(),
@@ -69,9 +67,8 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         "--password-store=basic".into(),
         "--use-mock-keychain".into(),
         "--lang=en-US".into(),
-        // Don't apply field-trial variations: they feed the `X-Client-Data`
-        // header Google properties use to profile installs (see
-        // `strip_x_client_data`).
+        // Don't apply Chromium's test-only field-trial config: real Chrome
+        // never uses it, and it feeds the `X-Client-Data` header.
         "--disable-field-trial-config".into(),
         // The window is the viewport plus Chrome's own toolbar area, so
         // `outerHeight` exceeds `innerHeight` as it does in a real browser.
