@@ -36,7 +36,7 @@ fn screen_for_window(width: u32, height: u32) -> (u32, u32) {
         .unwrap_or((width, height))
 }
 
-/// Stealth browser arguments (pre-built for zero allocation).
+/// Chrome flags for a stealth launch with this config and fingerprint.
 pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) -> Vec<String> {
     let (window_width, window_height) =
         window_size_for_viewport(config.viewport_width, config.viewport_height);

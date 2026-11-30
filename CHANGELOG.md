@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-11-30
+
+### Changed
+
+- Internal cleanup with no public API change. Config types live in
+  `config.rs`. Profile inspection moved out of HTTP discovery into
+  `cdp/profile.rs`. Browser fetch is one module. Network capture types moved
+  to `network`. Duplicated helpers are now shared: held input, action
+  builders, content quads, navigation results, cache identity, CDP target
+  calls and the test CDP peer. `run_action` and `perform` are split into
+  named steps.
+- `fetch_bounded` errors name `max_bytes`. `BoundedFetchRequest` and
+  `BoundedFetchResponse` gain a redacting `Debug`.
+- The Chrome version cache file is written owner-only and atomically.
+- No warning is logged for eoka's own user-agent, timezone and viewport
+  overrides.
+
+### Fixed
+
+- CDP proxy command ids no longer race when two commands wrap at once.
+- Transport shutdown continues after a poisoned lock instead of failing.
+
 ## [0.14.2] - 2026-11-30
 
 ### Fixed

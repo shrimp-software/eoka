@@ -69,10 +69,11 @@ under Xvfb. Run one Chrome suite at a time.
 
 ```
 src/
-├── lib.rs              # Public API: Browser, Page, StealthConfig, Result
+├── lib.rs              # Module list and the public `pub use` block
+├── config.rs           # StealthConfig, Mode, Proxy
 ├── browser.rs          # Browser API, tabs and session setup
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
-├── browser/discovery.rs # Chrome discovery and wrapper-to-ELF resolution
+├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
 ├── page.rs             # Page abstraction
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation
 ├── page/frames/shadow.rs # Clicking inside (closed) shadow roots
@@ -81,7 +82,7 @@ src/
 ├── network.rs          # NetworkWatcher; network/{capture,store}.rs (RequestCapture)
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
 ├── error.rs            # Error enum; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
-├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after
+├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after, Redacted, without_query, write_private
 ├── action/             # Action engine: runner, perform, locator, destination
 ├── cdp/
 │   ├── transport.rs    # WebSocket commands, cancellation and routes
@@ -91,6 +92,8 @@ src/
 │   ├── proxy.rs        # Browser::serve_cdp loopback endpoint; proxy/runtime.rs emulates Runtime.enable
 │   ├── headers.rs      # Target-scoped temporary header cleanup and recovery
 │   ├── network_idle.rs # Private CDP request tracking, independent of capture
+│   ├── discover.rs     # DevTools HTTP discovery (/json/version, /json)
+│   ├── profile.rs      # A running Chrome's SingletonLock, DevToolsActivePort and argv
 │   ├── types.rs        # Protocol type re-exports
 │   └── types/          # Hand-written CDP schemas grouped by domain
 └── stealth/
@@ -427,7 +430,7 @@ at compile time, so no runtime file reads are needed.
 ### Add new CDP command
 1. Add types to the matching domain in `src/cdp/types/`
 2. Add the `Session` method to the matching module in `src/cdp/connection/`
-3. Check whether the command should be blocked/warned in `transport.rs`; keep Fetch routing policy in `transport/interception.rs`
+3. Check whether the command should be blocked in `transport.rs`; keep Fetch routing policy in `transport/interception.rs`
 
 ### Add new evasion
 1. Add a JavaScript asset in `src/stealth/evasions/scripts/` and its `include_str!` constant in `src/stealth/evasions.rs`

@@ -1,6 +1,5 @@
-use crate::cdp::types::*;
-
-use super::*;
+use super::RecordingError;
+use crate::cdp::types::PageStartScreenRecording;
 
 /// Options for Chrome's experimental native screen recorder (without audio).
 #[derive(Debug, Clone, Default, PartialEq)]

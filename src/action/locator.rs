@@ -61,36 +61,18 @@ impl Locator {
 
     /// Click once and verify the supplied completion condition.
     pub async fn click(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::Click {
-                target: self.spec.clone(),
-                human: false,
-                double: false,
-            },
-            options,
-        )
-        .await
+        self.run(Action::click(self.spec.clone(), false), options)
+            .await
     }
     /// Click with paced input and verify the supplied condition.
     pub async fn human_click(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::Click {
-                target: self.spec.clone(),
-                human: true,
-                double: false,
-            },
-            options,
-        )
-        .await
+        self.run(Action::click(self.spec.clone(), true), options)
+            .await
     }
     /// Replace and verify the target value.
     pub async fn fill(&self, value: &str, options: ActionOptions) -> Result<ActionReceipt> {
         self.run(
-            Action::Fill {
-                target: self.spec.clone(),
-                value: value.into(),
-                input_mode: Default::default(),
-            },
+            Action::fill(self.spec.clone(), value, Default::default()),
             options,
         )
         .await
@@ -124,34 +106,18 @@ impl Locator {
     }
     /// Move the pointer over the target and verify hover.
     pub async fn hover(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::Hover {
-                target: self.spec.clone(),
-                human: false,
-            },
-            options,
-        )
-        .await
+        self.run(Action::hover(self.spec.clone(), false), options)
+            .await
     }
     /// Hover with paced pointer movement and verify hover.
     pub async fn human_hover(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::Hover {
-                target: self.spec.clone(),
-                human: true,
-            },
-            options,
-        )
-        .await
+        self.run(Action::hover(self.spec.clone(), true), options)
+            .await
     }
     /// Focus the target and type without clearing; verify the supplied condition.
     pub async fn type_text(&self, text: &str, options: ActionOptions) -> Result<ActionReceipt> {
         self.run(
-            Action::Type {
-                target: self.spec.clone(),
-                text: text.into(),
-                input_mode: Default::default(),
-            },
+            Action::type_text(self.spec.clone(), text, Default::default()),
             options,
         )
         .await
@@ -226,9 +192,7 @@ impl Page {
 
 pub(super) fn call_value(result: &Value) -> Result<Value> {
     if let Some(exception) = result.get("exceptionDetails").filter(|v| !v.is_null()) {
-        let exception: crate::cdp::types::ExceptionDetails =
-            serde_json::from_value(exception.clone())?;
-        return Err(Error::cdp_msg(exception.message()));
+        return Err(Error::javascript_exception(exception));
     }
     Ok(result["result"]["value"].clone())
 }

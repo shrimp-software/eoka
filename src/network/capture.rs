@@ -5,9 +5,10 @@ use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch};
 
 use super::RequestStore;
+use super::{CapturedRequest, ResponseBody};
 use crate::cdp::transport::CdpMessage;
 use crate::error::{Error, Result};
-use crate::page::{CapturedRequest, Page, ResponseBody};
+use crate::page::Page;
 use crate::util::LockExt;
 
 /// Options for [`Page::capture_requests`](crate::Page::capture_requests).
@@ -46,6 +47,12 @@ struct Shared {
 impl Shared {
     fn store(&self) -> std::sync::MutexGuard<'_, RequestStore> {
         self.store.lock_unpoisoned()
+    }
+
+    /// Wake `wait_for` callers.
+    fn notify(&self) {
+        self.changed
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
 }
 
@@ -92,9 +99,7 @@ impl RequestCapture {
                             session_id: Some(source),
                         }) if *source == session_id && method.starts_with("Network.") => {
                             if worker_shared.store().apply(method, params).is_some() {
-                                worker_shared
-                                    .changed
-                                    .send_modify(|version| *version = version.wrapping_add(1));
+                                worker_shared.notify();
                             }
                         }
                         Ok(_) => {}
@@ -107,9 +112,7 @@ impl RequestCapture {
             };
             let _ = futures_util::future::select(std::pin::pin!(pump), &mut stopped).await;
             worker_shared.closed.store(true, Ordering::Release);
-            worker_shared
-                .changed
-                .send_modify(|version| *version = version.wrapping_add(1));
+            worker_shared.notify();
         });
         Ok(Self {
             shared,

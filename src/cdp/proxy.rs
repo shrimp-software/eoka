@@ -23,16 +23,15 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
+use super::transport::ws_config;
 use crate::util::LockExt;
 
 mod runtime;
 use tokio::task::{JoinHandle, JoinSet};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::error::{Error, Result};
 
-const MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 const HEADER_LIMIT: usize = 16 * 1024;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -284,7 +283,7 @@ async fn read_head(stream: &TcpStream) -> Result<Request> {
         if n == 0 {
             return Err(Error::transport("CDP proxy client closed"));
         }
-        if let Some(end) = find(&buffer[..n], b"\r\n\r\n") {
+        if let Some(end) = super::discover::find_double_crlf(&buffer[..n]) {
             return parse_head(&buffer[..end], end + 4);
         }
         if n == HEADER_LIMIT {
@@ -292,10 +291,6 @@ async fn read_head(stream: &TcpStream) -> Result<Request> {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 fn parse_head(head: &[u8], head_len: usize) -> Result<Request> {
@@ -421,12 +416,6 @@ async fn rewrite_json(shared: &Arc<Shared>, path: &'static str) -> Result<String
     Ok(value.to_string())
 }
 
-fn ws_config() -> WebSocketConfig {
-    WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE_BYTES))
-        .max_frame_size(Some(MAX_MESSAGE_BYTES))
-}
-
 /// Client messages held per session while eoka adopts that session's page.
 /// A session is held while it has an entry.
 type Held = Arc<std::sync::Mutex<HashMap<String, Vec<Message>>>>;
@@ -442,14 +431,8 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
         .await
         .map_err(|e| Error::transport(format!("CDP proxy handshake: {e}")))?;
     let upstream_url = format!(
-        "ws://{}:{}{}",
-        if shared.upstream_host.contains(':') {
-            format!("[{}]", shared.upstream_host)
-        } else {
-            shared.upstream_host.clone()
-        },
-        shared.upstream_port,
-        upstream_path
+        "ws://{}{upstream_path}",
+        super::discover::host_port(&shared.upstream_host, shared.upstream_port)
     );
     let (upstream, _) =
         tokio_tungstenite::connect_async_with_config(&upstream_url, Some(ws_config()), false)

@@ -1,11 +1,5 @@
 use super::*;
 
-async fn send_json(peer: &mut WebSocketStream<TcpStream>, value: Value) {
-    peer.send(Message::Text(value.to_string().into()))
-        .await
-        .unwrap();
-}
-
 #[tokio::test]
 async fn reader_keeps_delivering_events_and_replies_while_the_writer_is_stalled() {
     let (transport, mut peer) = test_peer_with_proxy_credentials().await;
@@ -125,7 +119,7 @@ async fn destroyed_targets_reach_the_lifecycle_channel_and_close_it_on_shutdown(
 
 #[tokio::test]
 async fn blocked_commands_fail_clearly_and_honour_filter_cdp() {
-    let (transport, mut peer) = test_peer(None, Duration::from_secs(30), true).await;
+    let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(30), true).await;
     let dispatch = CommandDispatch::new();
     for result in [
         transport
@@ -149,7 +143,7 @@ async fn blocked_commands_fail_clearly_and_honour_filter_cdp() {
         .is_err());
     transport.close().await.unwrap();
 
-    let (transport, mut peer) = test_peer(None, Duration::from_secs(30), false).await;
+    let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(30), false).await;
     let params = json!({});
     let reply = async {
         let command = next_command(&mut peer).await;
@@ -196,7 +190,7 @@ async fn cdp_errors_keep_their_data_and_timeouts_name_method_and_id() {
         text.contains("Fixture.silent") && text.contains("id="),
         "{text}"
     );
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
 }
 
 #[tokio::test]
@@ -219,7 +213,7 @@ async fn command_ids_wrap_within_their_range_and_skip_pending_ids() {
     assert_eq!(last.registration.id, COMMAND_ID_MAX);
     // COMMAND_ID_MIN is now free again, but keep it pending to force a skip.
     let (sender, _receiver) = oneshot::channel();
-    lock_pending(&transport.pending).insert(
+    transport.pending.lock_unpoisoned().insert(
         COMMAND_ID_MIN,
         PendingRequest {
             sender,

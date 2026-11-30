@@ -13,13 +13,11 @@ async fn mock(
     mpsc::UnboundedReceiver<Value>,
     mpsc::UnboundedSender<Value>,
 ) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (url, peer) = crate::cdp::test_peer::listen().await;
     let (seen, commands) = mpsc::unbounded_channel();
     let (inject, mut injected) = mpsc::unbounded_channel::<Value>();
     tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut peer = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut peer = peer.await.unwrap();
         loop {
             tokio::select! {
                 message = peer.next() => {

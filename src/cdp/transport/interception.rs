@@ -87,18 +87,17 @@ fn continuation_params(params: &Value) -> Option<Value> {
     Some(json!({"requestId":request_id}))
 }
 
-pub(super) struct ResponseRoute {
-    pub(super) events: mpsc::Sender<Value>,
+/// A session's pause consumer; pauses that do not fit are counted in `dropped`.
+pub(super) struct Route<T> {
+    pub(super) events: mpsc::Sender<T>,
     pub(super) dropped: Arc<AtomicU64>,
 }
 
-pub(super) type ResponseRoutes = Arc<std::sync::Mutex<HashMap<String, ResponseRoute>>>;
-pub(super) type RequestRoutes = Arc<std::sync::Mutex<HashMap<String, RequestRoute>>>;
-
-pub(super) struct RequestRoute {
-    pub(super) events: mpsc::Sender<RequestPause>,
-    pub(super) dropped: Arc<AtomicU64>,
-}
+pub(super) type RequestRoute = Route<RequestPause>;
+pub(super) type ResponseRoute = Route<Value>;
+type Routes<T> = Arc<std::sync::Mutex<HashMap<String, Route<T>>>>;
+pub(super) type RequestRoutes = Routes<RequestPause>;
+pub(super) type ResponseRoutes = Routes<Value>;
 
 /// Drop route senders without discarding pauses already queued for consumers.
 /// The transport marks itself closed before taking these installation locks.
@@ -169,10 +168,13 @@ pub(super) fn request_interception_command(
     )
 }
 
-fn route_request_pause(routes: &RequestRoutes, session: Option<&str>, params: &mut Value) -> bool {
-    if params.get("responseStatusCode").is_some() || params.get("responseErrorReason").is_some() {
-        return false;
-    }
+fn is_response_pause(params: &Value) -> bool {
+    params.get("responseStatusCode").is_some() || params.get("responseErrorReason").is_some()
+}
+
+/// Queue a pause for the session's route, if it has one with room. A full
+/// queue counts as dropped and leaves the pause to automatic continuation.
+fn deliver<T>(routes: &Routes<T>, session: Option<&str>, pause: impl FnOnce(&str) -> T) -> bool {
     let Some(session) = session else {
         return false;
     };
@@ -180,22 +182,23 @@ fn route_request_pause(routes: &RequestRoutes, session: Option<&str>, params: &m
     let Some(route) = routes.get(session) else {
         return false;
     };
-    if params["requestId"].as_str().is_none() {
-        return false;
-    }
     let Ok(permit) = route.events.try_reserve() else {
         route.dropped.fetch_add(1, Ordering::Relaxed);
         return false;
     };
-    let Some(continue_params) = continuation_params(params) else {
-        return false;
-    };
-    permit.send(RequestPause {
-        session_id: session.into(),
-        params: params.take(),
-        continue_params,
-    });
+    permit.send(pause(session));
     true
+}
+
+fn route_request_pause(routes: &RequestRoutes, session: Option<&str>, params: &mut Value) -> bool {
+    if is_response_pause(params) || params["requestId"].as_str().is_none() {
+        return false;
+    }
+    deliver(routes, session, |session| RequestPause {
+        session_id: session.into(),
+        continue_params: json!({"requestId": params["requestId"].clone()}),
+        params: params.take(),
+    })
 }
 
 fn route_response_pause(
@@ -203,22 +206,7 @@ fn route_response_pause(
     session: Option<&str>,
     params: &mut Value,
 ) -> bool {
-    if params.get("responseStatusCode").is_none() && params.get("responseErrorReason").is_none() {
-        return false;
-    }
-    let Some(session) = session else {
-        return false;
-    };
-    let routes = routes.lock_unpoisoned();
-    let Some(route) = routes.get(session) else {
-        return false;
-    };
-    let Ok(permit) = route.events.try_reserve() else {
-        route.dropped.fetch_add(1, Ordering::Relaxed);
-        return false;
-    };
-    permit.send(params.take());
-    true
+    is_response_pause(params) && deliver(routes, session, |_| params.take())
 }
 
 #[cfg(test)]

@@ -92,24 +92,6 @@ impl Drop for ChildCleanupGuard {
     }
 }
 
-pub(crate) fn launch_chrome_with_profile_dir(
-    path: &std::path::Path,
-    args: &[String],
-    profile_dir: &Path,
-    live_session: bool,
-    runtime: &Path,
-    cancelled: &AtomicBool,
-) -> Result<(Child, String)> {
-    launch_chrome_impl(
-        path,
-        args,
-        Some(profile_dir),
-        live_session,
-        Some(runtime),
-        Some(cancelled),
-    )
-}
-
 fn debugging_port_argument(args: &[String], live_session: bool) -> Result<Option<String>> {
     if args
         .iter()
@@ -127,23 +109,19 @@ fn debugging_port_argument(args: &[String], live_session: bool) -> Result<Option
     Ok(Some(format!("--remote-debugging-port={port}")))
 }
 
-fn launch_chrome_impl(
-    path: &std::path::Path,
+pub(crate) fn launch_chrome_with_profile_dir(
+    path: &Path,
     args: &[String],
-    profile_dir: Option<&Path>,
+    profile_dir: &Path,
     live_session: bool,
-    runtime: Option<&Path>,
-    cancelled: Option<&AtomicBool>,
+    runtime: &Path,
+    cancelled: &AtomicBool,
 ) -> Result<(Child, String)> {
-    use std::process::Command;
-
     let mut cmd = Command::new(path);
-    cmd.args(args);
-    if let Some(runtime) = runtime {
-        cmd.env("TMPDIR", runtime)
-            .env("TMP", runtime)
-            .env("TEMP", runtime);
-    }
+    cmd.args(args)
+        .env("TMPDIR", runtime)
+        .env("TMP", runtime)
+        .env("TEMP", runtime);
     let debugging_argument = debugging_port_argument(args, live_session)?;
     if let Some(argument) = &debugging_argument {
         cmd.arg(argument);
@@ -157,16 +135,13 @@ fn launch_chrome_impl(
             })
             .map(String::as_str)
     });
-    let fallback_profile_dir = if effective_port == Some("--remote-debugging-port=0") {
-        profile_dir
-    } else {
-        None
-    };
+    let fallback_profile_dir =
+        (effective_port == Some("--remote-debugging-port=0")).then_some(profile_dir);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped()); // We need stderr to get the DevTools URL
 
-    if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
+    if cancelled.load(Ordering::Acquire) {
         return Err(Error::launch("Browser launch was cancelled"));
     }
     if let Some(profile) = fallback_profile_dir {
@@ -181,7 +156,7 @@ fn launch_chrome_impl(
         }
     }
     let mut guard = ChildCleanupGuard::new(
-        spawn_executable(&mut cmd, cancelled)
+        spawn_executable(&mut cmd, Some(cancelled))
             .map_err(|e| Error::launch(format!("Failed to launch Chrome: {e}")))?,
     );
     let child = guard
@@ -271,14 +246,14 @@ fn wait_for_chrome_devtools_url(
     child: &mut Child,
     rx: &std::sync::mpsc::Receiver<std::result::Result<String, String>>,
     profile_dir: Option<&Path>,
-    cancelled: Option<&AtomicBool>,
+    cancelled: &AtomicBool,
 ) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(30);
 
     // Blocks on the stderr channel between checks, so the URL is picked up
     // the moment Chrome prints it.
     poll_blocking(Some(deadline), Duration::ZERO, || {
-        if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
+        if cancelled.load(Ordering::Acquire) {
             return Some(Err(Error::launch("Browser launch was cancelled")));
         }
         match rx.recv_timeout(DEVTOOLS_CHECK_INTERVAL) {
@@ -302,7 +277,7 @@ fn wait_for_chrome_devtools_url(
         }
 
         if let Some(dir) = profile_dir {
-            if let Some(port) = crate::cdp::discover::read_devtools_active_port(dir) {
+            if let Some(port) = crate::cdp::profile::read_devtools_active_port(dir) {
                 return Some(
                     crate::cdp::discover::discover_browser_ws("127.0.0.1", port).map_err(|error| {
                         Error::launch(format!(

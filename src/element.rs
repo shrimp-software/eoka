@@ -1,6 +1,6 @@
 //! Element Abstraction
 //!
-//! DOM element wrapper and its bounding box type. Split out of `page.rs`.
+//! DOM element wrapper and its bounding box type.
 
 use crate::action::ActionCall;
 use crate::error::{Error, Result};
@@ -87,26 +87,12 @@ impl Element {
 
     /// Click this element. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn click(&self) -> ActionCall {
-        ActionCall::new(
-            &self.page,
-            Action::Click {
-                target: self.action_target(),
-                human: false,
-                double: false,
-            },
-        )
+        ActionCall::new(&self.page, Action::click(self.action_target(), false))
     }
 
     /// Human-like click
     pub fn human_click(&self) -> ActionCall {
-        ActionCall::new(
-            &self.page,
-            Action::Click {
-                target: self.action_target(),
-                human: true,
-                double: false,
-            },
-        )
+        ActionCall::new(&self.page, Action::click(self.action_target(), true))
     }
 
     /// Drag horizontally from this element's center using human-like motion.
@@ -198,25 +184,17 @@ impl Element {
     pub fn type_text(&self, text: &str) -> ActionCall {
         ActionCall::new(
             &self.page,
-            Action::Type {
-                target: self.action_target(),
-                text: text.into(),
-                input_mode: Default::default(),
-            },
+            Action::type_text(self.action_target(), text, Default::default()),
         )
     }
 
     /// Focus this element
     pub async fn focus(&self) -> Result<()> {
         self.page
-            .act(
-                Action::Focus {
-                    target: self.action_target(),
-                },
-                self.page.action_defaults.options(),
-            )
+            .act_default(Action::Focus {
+                target: self.action_target(),
+            })
             .await
-            .map(|_| ())
     }
     /// Check for a rendered, nonzero box with visible CSS visibility.
     /// Offscreen, transparent and disabled elements can still be visible.
@@ -229,18 +207,8 @@ impl Element {
     /// Returns None if the element is not visible/rendered.
     pub async fn bounding_box(&self) -> Option<BoundingBox> {
         let model = self.box_model().await.ok()?;
-        let content = &model.content;
-        if content.len() < 8 {
-            return None;
-        }
-        // content is [x1,y1, x2,y2, x3,y3, x4,y4] for a quad; take the
-        // bounds so rotated/transformed elements are covered.
-        let xs = [content[0], content[2], content[4], content[6]];
-        let ys = [content[1], content[3], content[5], content[7]];
-        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (min_x, min_y, max_x, max_y) =
+            crate::cdp::types::Quad::from_slice(&model.content)?.bounds();
         Some(BoundingBox {
             x: min_x,
             y: min_y,
@@ -296,14 +264,10 @@ impl Element {
     /// Scroll this element into view
     pub async fn scroll_into_view(&self) -> Result<()> {
         self.page
-            .act(
-                Action::ScrollIntoView {
-                    target: self.action_target(),
-                },
-                self.page.action_defaults.options(),
-            )
+            .act_default(Action::ScrollIntoView {
+                target: self.action_target(),
+            })
             .await
-            .map(|_| ())
     }
 }
 

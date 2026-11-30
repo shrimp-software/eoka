@@ -13,6 +13,7 @@ use super::sections::{apply_patches, count_patchable_in_file};
 use super::PATCHER_SCHEMA_VERSION;
 #[cfg(not(target_os = "macos"))]
 use super::{random_string, ChromePatcher};
+use crate::browser::discovery::FileIdentity;
 #[cfg(target_os = "linux")]
 use crate::browser::discovery::{is_elf, resolve_to_elf};
 use crate::error::{Error, Result};
@@ -67,29 +68,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Identity of the source executable that a cache entry was derived from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SourceIdentity {
-    pub(super) path: PathBuf,
-    pub(super) len: u64,
-    pub(super) mtime_ns: u128,
-}
-
-impl SourceIdentity {
-    pub(super) fn of(path: &Path) -> Result<Self> {
-        let path = fs::canonicalize(path)?;
-        let metadata = fs::metadata(&path)?;
-        let mtime_ns = metadata
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        Ok(Self {
-            path,
-            len: metadata.len(),
-            mtime_ns,
-        })
-    }
-
+// Identity of the source executable a cache entry is derived from.
+impl FileIdentity {
     /// Hex of the canonical source path, as stored in manifests.
     #[cfg(not(target_os = "macos"))]
     fn path_hex(&self) -> String {
@@ -121,7 +101,7 @@ pub(super) struct Manifest {
 
 #[cfg(not(target_os = "macos"))]
 impl Manifest {
-    pub(super) fn for_source(identity: &SourceIdentity, patched_hash: u64, patches: usize) -> Self {
+    pub(super) fn for_source(identity: &FileIdentity, patched_hash: u64, patches: usize) -> Self {
         Self {
             schema: PATCHER_SCHEMA_VERSION,
             source: identity.path_hex(),
@@ -176,7 +156,7 @@ impl Manifest {
         Self::parse(&fs::read_to_string(path).ok()?)
     }
 
-    pub(super) fn describes(&self, identity: &SourceIdentity) -> bool {
+    pub(super) fn describes(&self, identity: &FileIdentity) -> bool {
         self.schema == PATCHER_SCHEMA_VERSION
             && self.source == identity.path_hex()
             && self.source_len == identity.len
@@ -191,15 +171,8 @@ pub(super) fn persistent_cache_root_from(
     xdg_cache_home: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
-    let base = xdg_cache_home
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            home.map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".cache"))
-        })?;
-    Some(base.join("eoka").join("patched-chrome"))
+    crate::browser::discovery::cache_dir_from(xdg_cache_home, home)
+        .map(|dir| dir.join("patched-chrome"))
 }
 
 /// The persistent cache root, or `None` where patching is per-runtime only
@@ -335,7 +308,7 @@ impl ChromePatcher {
     pub(super) fn cached_path(&self) -> Option<PathBuf> {
         // The key was derived when the patcher was built; refuse to answer
         // for a source that has since changed.
-        if SourceIdentity::of(&self.original_path).ok()? != self.identity {
+        if FileIdentity::of(&self.original_path).ok()? != self.identity {
             return None;
         }
         #[cfg(unix)]
@@ -422,7 +395,7 @@ impl ChromePatcher {
         std::io::copy(&mut source, &mut destination)?;
         drop(source);
         if destination.metadata()?.len() != self.identity.len
-            || SourceIdentity::of(&self.original_path)? != self.identity
+            || FileIdentity::of(&self.original_path)? != self.identity
         {
             return Err(Error::patching(
                 "copy",

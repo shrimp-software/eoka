@@ -9,7 +9,6 @@ use std::ops::Range;
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
-/// Pause after each sequentially inserted character.
 /// Pause between the pointer moves of a drag.
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 
@@ -34,7 +33,9 @@ impl ActionInput {
     }
 
     pub(crate) async fn acquire(session: &Session) -> Result<Self> {
-        let state = session.held_input().lock_owned().await;
+        let state = std::sync::Arc::clone(session.held_input())
+            .lock_owned()
+            .await;
         if !state.mouse_buttons.is_empty() || !state.keys.is_empty() {
             return Err(crate::Error::input_state(
                 "Release held input before a high-level action",

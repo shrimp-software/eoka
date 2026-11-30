@@ -1,51 +1,40 @@
+use super::handle::decode_chunk;
+use super::state::Phase;
 use super::*;
-use futures_util::{SinkExt, StreamExt};
+use crate::cdp::test_peer::{next_command, send_json, Peer};
+use crate::cdp::types::IoReadResult;
+use crate::Page;
+use base64::Engine;
 use serde_json::{json, Value};
-use tokio::net::TcpStream;
-use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
+use std::future::Future;
+use std::sync::{atomic::Ordering, Arc};
 
-async fn command(peer: &mut WebSocketStream<TcpStream>, method: &str) -> Value {
-    let message = tokio::time::timeout(Duration::from_secs(2), peer.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+async fn command(peer: &mut Peer, method: &str) -> Value {
+    let command = next_command(peer).await;
     assert_eq!(command["method"], method);
     command
 }
 
-async fn reply(peer: &mut WebSocketStream<TcpStream>, command: &Value, result: Value) {
-    peer.send(Message::Text(
-        json!({"id":command["id"],"result":result})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+async fn reply(peer: &mut Peer, command: &Value, result: Value) {
+    send_json(peer, json!({"id":command["id"],"result":result})).await;
 }
 
-async fn reject(peer: &mut WebSocketStream<TcpStream>, command: &Value, code: i64, message: &str) {
-    peer.send(Message::Text(
-        json!({"id":command["id"],"error":{"code":code,"message":message}})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+async fn reject(peer: &mut Peer, command: &Value, code: i64, message: &str) {
+    send_json(
+        peer,
+        json!({"id":command["id"],"error":{"code":code,"message":message}}),
+    )
+    .await;
 }
 
-type Fixture = (
-    Arc<crate::cdp::Connection>,
-    Page,
-    WebSocketStream<TcpStream>,
-);
+type Fixture = (Arc<crate::cdp::Connection>, Page, Peer);
 
 async fn fixture() -> Fixture {
     shared_fixtures(1).await.pop().unwrap()
 }
 
 async fn shared_fixtures(count: usize) -> Vec<Fixture> {
+    // One listener: recordings are admitted per endpoint, so fixtures share its URL.
     let listener = Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let mut fixtures = Vec::new();
@@ -56,7 +45,7 @@ async fn shared_fixtures(count: usize) -> Vec<Fixture> {
             tokio_tungstenite::accept_async(socket).await.unwrap()
         });
         let connection = Arc::new(crate::cdp::Connection::new(
-            Transport::connect_with_options(&url, Duration::from_secs(1), false)
+            crate::cdp::Transport::connect_with_options(&url, Duration::from_secs(1), false)
                 .await
                 .unwrap(),
         ));
@@ -80,7 +69,7 @@ async fn shared_fixtures(count: usize) -> Vec<Fixture> {
     fixtures
 }
 
-async fn start(page: &Page, peer: &mut WebSocketStream<TcpStream>) -> NativeRecording {
+async fn start(page: &Page, peer: &mut Peer) -> NativeRecording {
     let page = page.clone();
     let task = tokio::spawn(async move {
         page.start_recording(NativeRecordingOptions {
@@ -438,15 +427,11 @@ async fn target_loss_health_signal_does_not_wait_for_native_command_completion()
     let stopping = Arc::clone(&recording);
     let task = tokio::spawn(async move { stopping.stop().await });
     let request = command(&mut peer, "Page.stopScreenRecording").await;
-    peer.send(Message::Text(
-        json!({
-            "method":"Inspector.targetCrashed", "sessionId":"recording-session", "params":{}
-        })
-        .to_string()
-        .into(),
-    ))
-    .await
-    .unwrap();
+    send_json(
+        &mut peer,
+        json!({"method":"Inspector.targetCrashed","sessionId":"recording-session","params":{}}),
+    )
+    .await;
     assert!(matches!(
         tokio::time::timeout(Duration::from_millis(500), recording.wait_for_failure())
             .await

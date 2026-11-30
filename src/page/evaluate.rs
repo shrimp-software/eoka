@@ -39,6 +39,16 @@ fn evaluated_value(remote: crate::cdp::types::RemoteObject) -> Result<serde_json
     }
 }
 
+/// Check a JS evaluation result for exceptions.
+pub(super) fn check_js_result(
+    result: crate::cdp::types::RuntimeEvaluateResult,
+) -> Result<crate::cdp::types::RemoteObject> {
+    if let Some(exception) = result.exception_details {
+        return Err(Error::cdp_msg(exception.message()));
+    }
+    Ok(result.result)
+}
+
 impl Page {
     /// Call a function once with JSON arguments in a fresh lexical scope.
     pub async fn evaluate_function<T: serde::de::DeserializeOwned>(
@@ -158,31 +168,20 @@ impl Page {
         &self,
         result: crate::cdp::types::RuntimeEvaluateResult,
     ) -> Result<T> {
-        let remote = self.check_js_result(result)?;
+        let remote = check_js_result(result)?;
         Ok(serde_json::from_value(evaluated_value(remote)?)?)
     }
 
     /// Execute JavaScript without expecting a return value
     pub async fn execute(&self, expression: &str) -> Result<()> {
-        self.check_js_result(self.session.evaluate(expression).await?)?;
+        check_js_result(self.session.evaluate(expression).await?)?;
         Ok(())
     }
 
     /// Execute JavaScript synchronously (don't await promises)
     pub async fn execute_sync(&self, expression: &str) -> Result<()> {
-        self.check_js_result(self.session.evaluate_sync(expression).await?)?;
+        check_js_result(self.session.evaluate_sync(expression).await?)?;
         Ok(())
-    }
-
-    /// Check a JS evaluation result for exceptions
-    pub(super) fn check_js_result(
-        &self,
-        result: crate::cdp::types::RuntimeEvaluateResult,
-    ) -> Result<crate::cdp::types::RemoteObject> {
-        if let Some(exception) = result.exception_details {
-            return Err(Error::cdp_msg(exception.message()));
-        }
-        Ok(result.result)
     }
 }
 

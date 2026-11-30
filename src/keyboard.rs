@@ -1,19 +1,26 @@
 //! Keyboard key parsing
 //!
-//! Combo parsing and key-to-code lookup used by `Page::press_key`. Split out of `page.rs`.
+//! Combo parsing and key-to-code lookup used by `Page::press_key`.
+
+/// The CDP modifier bit a modifier key name stands for (case-insensitive).
+pub(crate) fn modifier_bit(name: &str) -> Option<i32> {
+    use crate::cdp::types::modifiers;
+    match name.to_ascii_lowercase().as_str() {
+        "ctrl" | "control" => Some(modifiers::CTRL),
+        "alt" | "option" => Some(modifiers::ALT),
+        "shift" => Some(modifiers::SHIFT),
+        "cmd" | "meta" | "command" => Some(modifiers::META),
+        _ => None,
+    }
+}
 
 pub(crate) fn parse_key_combo(combo: &str) -> (i32, &str) {
-    use crate::cdp::types::modifiers;
-    let parts: Vec<&str> = combo.split('+').collect();
     let mut mods = 0;
     let mut key = combo;
-    for (i, part) in parts.iter().enumerate() {
-        match part.to_lowercase().as_str() {
-            "ctrl" | "control" => mods |= modifiers::CTRL,
-            "alt" | "option" => mods |= modifiers::ALT,
-            "shift" => mods |= modifiers::SHIFT,
-            "cmd" | "meta" | "command" => mods |= modifiers::META,
-            _ => key = parts[i],
+    for part in combo.split('+') {
+        match modifier_bit(part) {
+            Some(bit) => mods |= bit,
+            None => key = part,
         }
     }
     if key.is_empty() {

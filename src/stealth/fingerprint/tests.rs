@@ -542,3 +542,19 @@ fn test_persisted_identity_is_owner_only() {
     assert!(leftovers.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn media_devices_json_is_pinned_for_a_fixed_seed() {
+    // Injected into pages: the device IDs and their order must not drift.
+    let mut fp = Fingerprint::random();
+    fp.noise_seed = 0x1234_5678;
+    fp.media_devices = MediaDevicesSpec {
+        audio_inputs: 2,
+        audio_outputs: 3,
+        video_inputs: 2,
+    };
+    assert_eq!(
+        fp.media_devices_json(),
+        r#"[{"deviceId":"default","groupId":"3f169aa1d12f","kind":"audioinput","label":""},{"deviceId":"d4c85bebeda7","groupId":"3f169aa1d12f","kind":"audioinput","label":""},{"deviceId":"default","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"e855c1ece5c4","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"8736b341467c","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"default","groupId":"ab73e40a5b89","kind":"videoinput","label":""},{"deviceId":"d28ac68a10f8","groupId":"f03ea508a9d4","kind":"videoinput","label":""}]"#
+    );
+}

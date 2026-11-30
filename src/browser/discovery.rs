@@ -1,8 +1,9 @@
-//! Chrome executable discovery.
+//! Chrome executable discovery and identity.
 //!
 //! Finds an installed Chrome/Chromium and, on Linux, resolves distro shell
 //! wrappers (`/usr/bin/google-chrome`, `chromium-browser`, …) to the ELF
 //! binary they exec, so launch and patching operate on the real executable.
+//! Also holds what the version and patch caches key executables by.
 
 use std::path::{Path, PathBuf};
 
@@ -51,6 +52,47 @@ pub fn find_chrome() -> Result<PathBuf> {
     }
 
     Err(Error::ChromeNotFound)
+}
+
+/// eoka's per-user cache directory: `$XDG_CACHE_HOME/eoka`, else
+/// `$HOME/.cache/eoka`; relative values are ignored. Takes the variables so
+/// tests never read or change the real environment.
+#[cfg(not(windows))]
+pub(crate) fn cache_dir_from(
+    xdg_cache_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let absolute = |value| Some(PathBuf::from(value)).filter(|path| path.is_absolute());
+    let base = xdg_cache_home
+        .and_then(absolute)
+        .or_else(|| home.and_then(absolute).map(|home| home.join(".cache")))?;
+    Some(base.join("eoka"))
+}
+
+/// An executable's canonical path, size and modification time (0 when
+/// before 1970): cached results derived from it are reused only while all
+/// three still match.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity {
+    pub(crate) path: PathBuf,
+    pub(crate) len: u64,
+    pub(crate) mtime_ns: u128,
+}
+
+impl FileIdentity {
+    pub(crate) fn of(path: &Path) -> std::io::Result<Self> {
+        let path = std::fs::canonicalize(path)?;
+        let metadata = std::fs::metadata(&path)?;
+        let mtime_ns = metadata
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        Ok(Self {
+            path,
+            len: metadata.len(),
+            mtime_ns,
+        })
+    }
 }
 
 /// On Linux, `/usr/bin/chromium-browser` (and similar) are often shell script

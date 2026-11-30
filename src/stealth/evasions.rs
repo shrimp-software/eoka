@@ -3,7 +3,6 @@
 //! These scripts are injected before any page content loads to patch
 //! detectable browser properties.
 
-use crate::page::escape_js_string;
 use crate::stealth::fingerprint::{Fingerprint, GENERIC_FONTS};
 use crate::StealthConfig;
 
@@ -65,25 +64,6 @@ pub const FONTS_EVASION: &str = include_str!("evasions/scripts/fonts.js");
 /// US ANSI, matching the identity's en-US locale.
 pub const KEYBOARD_EVASION: &str = include_str!("evasions/scripts/keyboard.js");
 
-/// Common timezones for random selection (balanced across regions)
-pub(crate) const COMMON_TIMEZONES: &[&str] = &[
-    // Americas (4)
-    "America/New_York",
-    "America/Chicago",
-    "America/Los_Angeles",
-    "America/Sao_Paulo",
-    // Europe (4)
-    "Europe/London",
-    "Europe/Paris",
-    "Europe/Berlin",
-    "Europe/Moscow",
-    // Asia-Pacific (4)
-    "Asia/Tokyo",
-    "Asia/Shanghai",
-    "Asia/Kolkata",
-    "Australia/Sydney",
-];
-
 /// Build the complete evasion script for the given config and fingerprint.
 pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> String {
     let mut scripts = vec![
@@ -113,6 +93,31 @@ pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerpri
         scripts.extend([WEBGL_EVASION, CANVAS_EVASION]);
     }
     fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
+}
+
+/// Escape a string for safe use in JavaScript string literals (single pass).
+fn escape_js_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '"' => out.push_str("\\\""),
+            '`' => out.push_str("\\`"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\x00"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            '$' if chars.peek() == Some(&'{') => {
+                out.push_str("\\${");
+                chars.next();
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {

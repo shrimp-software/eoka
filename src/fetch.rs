@@ -1,5 +1,8 @@
 //! Browser-side fetch helpers.
 
+mod bounded;
+
+pub use bounded::{BoundedFetchRequest, BoundedFetchResponse, MAX_TEXT_FETCH_BYTES};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -67,7 +70,7 @@ pub struct BrowserFetchResponse {
 impl std::fmt::Debug for BrowserFetchRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserFetchRequest")
-            .field("url", &crate::session::without_query(&self.url))
+            .field("url", &crate::util::without_query(&self.url))
             .field("method", &self.method)
             .field("header_names", &self.headers.keys())
             .field("body_bytes", &self.body.as_ref().map(String::len))
@@ -81,7 +84,7 @@ impl std::fmt::Debug for BrowserFetchRequest {
 impl std::fmt::Debug for BrowserFetchResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserFetchResponse")
-            .field("url", &crate::session::without_query(&self.url))
+            .field("url", &crate::util::without_query(&self.url))
             .field("status", &self.status)
             .field("status_text", &self.status_text)
             .field("ok", &self.ok)

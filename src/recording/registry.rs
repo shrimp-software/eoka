@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-use super::*;
+use super::RecordingState;
 use crate::util::LockExt;
 
 pub(crate) type RecordingSlot = Arc<Mutex<Option<Arc<RecordingState>>>>;

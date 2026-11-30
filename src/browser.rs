@@ -102,7 +102,7 @@ impl SessionSetup {
         if proxy_auth {
             frame.push((
                 "Fetch.enable",
-                serde_json::json!({ "handleAuthRequests": proxy_auth }),
+                serde_json::json!({ "handleAuthRequests": true }),
             ));
         }
         let worker_script = crate::stealth::evasions::build_worker_evasion_script(&self.config, fp);
@@ -128,9 +128,7 @@ impl SessionSetup {
         // Intercept only to answer configured proxy auth challenges.
         let proxy_auth = self.config.proxy_credentials().is_some();
         if proxy_auth {
-            session
-                .fetch_enable_interception(vec![], proxy_auth)
-                .await?;
+            session.fetch_enable_interception(vec![], true).await?;
         }
 
         if self.config.ignore_cert_errors {
@@ -167,21 +165,43 @@ impl SessionSetup {
 
         Ok(())
     }
+
+    /// Give a page a CDP-proxy client opened eoka's identity; see
+    /// [`crate::cdp::proxy::Adopter`].
+    async fn adopt(self, connection: Connection, target_id: String, fresh: bool) -> Result<()> {
+        if (connection.target_lookup())(&target_id) {
+            return Ok(());
+        }
+        // Only pages: an iframe or worker a client attaches by hand must not
+        // get a page's setup.
+        let info = connection.transport().target_info(&target_id).await?;
+        if info["targetInfo"]["type"] != "page" {
+            return Ok(());
+        }
+        let session = connection.attach_to_target(&target_id).await?;
+        if let Err(error) = self.apply(&session, fresh).await {
+            // Leave no half-set-up page behind: detaching drops the session's
+            // overrides and scripts, and forgetting the target lets a later
+            // attach retry.
+            let _ = session.detach().await;
+            connection.forget_target(&target_id).await;
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 /// The main stealth browser
 pub struct Browser {
     connection: Connection,
     download_slot: Arc<tokio::sync::Semaphore>,
-    config: Arc<StealthConfig>,
     /// True when we attached to a Chrome we didn't spawn (see
     /// `try_attach_existing`). `close()` must never send `Browser.close` to
     /// a process we don't own, regardless of `config.mode`.
     reused: bool,
-    /// Resolved fingerprint (None in live-session mode).
-    fingerprint: Option<Fingerprint>,
-    /// Evasion script (cached), shared with every page's setup.
-    evasion_script: Arc<str>,
+    /// Config, fingerprint (None in live-session mode) and evasion script
+    /// every page of this browser is set up with.
+    setup: SessionSetup,
 }
 
 impl Browser {
@@ -196,40 +216,12 @@ impl Browser {
             .transport()
             .browser_endpoint()
             .ok_or_else(|| Error::invalid_argument("this browser has no DevTools endpoint"))?;
-        let adopter = (!self.config.live_session()).then(|| {
+        let adopter = (!self.setup.config.live_session()).then(|| {
             let connection = self.connection.clone();
-            let setup = self.session_setup();
+            let setup = self.setup.clone();
             let adopt: crate::cdp::proxy::Adopter =
                 Arc::new(move |target_id: String, fresh: bool| {
-                    let connection = connection.clone();
-                    let setup = setup.clone();
-                    Box::pin(async move {
-                        if (connection.target_lookup())(&target_id) {
-                            return Ok(());
-                        }
-                        // Only pages: an iframe or worker a client attaches by
-                        // hand must not get a page's setup.
-                        let info: serde_json::Value = connection
-                            .transport()
-                            .send(
-                                "Target.getTargetInfo",
-                                &serde_json::json!({ "targetId": target_id }),
-                            )
-                            .await?;
-                        if info["targetInfo"]["type"] != "page" {
-                            return Ok(());
-                        }
-                        let session = connection.attach_to_target(&target_id).await?;
-                        if let Err(error) = setup.apply(&session, fresh).await {
-                            // Leave no half-set-up page behind: detaching drops
-                            // the session's overrides and scripts, and
-                            // forgetting the target lets a later attach retry.
-                            let _ = session.detach().await;
-                            connection.forget_target(&target_id).await;
-                            return Err(error);
-                        }
-                        Ok(())
-                    })
+                    Box::pin(setup.clone().adopt(connection.clone(), target_id, fresh))
                 });
             adopt
         });
@@ -323,29 +315,40 @@ impl Browser {
                 .await?
             }
         };
-        let connection = Connection::new(transport);
-
-        let version = connection.version().await?;
-        tracing::info!("Connected to Chrome: {}", version.product);
-
-        let fingerprint = prepared
-            .fingerprint
-            .take()
-            .ok_or_else(|| Error::launch("Browser launch lost its fingerprint"))?;
-        let evasion_script = build_evasion_script_for(&config, &fingerprint);
-
-        let mut browser = Self {
-            connection,
-            download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
-            config,
-            reused: !spawned,
-            fingerprint: Some(fingerprint),
-            evasion_script: evasion_script.into(),
-        };
-        if spawned && browser.config.geo_align && browser.config.timezone.is_none() {
+        let fingerprint = prepared.fingerprint.clone();
+        let mut browser =
+            Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
+        if spawned && browser.setup.config.geo_align && browser.setup.config.timezone.is_none() {
             browser.align_geo().await;
         }
         Ok(browser)
+    }
+
+    /// Finish a launch or connect: log the Chrome version and build the
+    /// evasion script for `fingerprint` (none without one).
+    async fn from_transport(
+        transport: Transport,
+        config: Arc<StealthConfig>,
+        fingerprint: Option<Fingerprint>,
+        reused: bool,
+    ) -> Result<Self> {
+        let connection = Connection::new(transport);
+        let version = connection.version().await?;
+        tracing::info!("Connected to Chrome: {}", version.product);
+        let evasion_script = fingerprint.as_ref().map_or_else(
+            || Arc::from(""),
+            |fp| build_evasion_script_for(&config, fp).into(),
+        );
+        Ok(Self {
+            connection,
+            download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            reused,
+            setup: SessionSetup {
+                config,
+                fingerprint,
+                evasion_script,
+            },
+        })
     }
 
     /// Align timezone and languages with the browser's apparent public IP.
@@ -361,12 +364,13 @@ impl Browser {
 
         match outcome {
             Ok(geo) => {
-                if let Some(fp) = self.fingerprint.as_mut() {
+                let setup = &mut self.setup;
+                if let Some(fp) = setup.fingerprint.as_mut() {
                     if let Some(timezone) = geo.timezone {
                         fp.timezone = timezone;
                     }
                     fp.languages = geo::languages_for_country(&geo.country);
-                    self.evasion_script = build_evasion_script_for(&self.config, fp).into();
+                    setup.evasion_script = build_evasion_script_for(&setup.config, fp).into();
                 }
                 tracing::info!(
                     "Geo-aligned languages/timezone (IP country {})",
@@ -402,25 +406,11 @@ impl Browser {
             config.filter_cdp(),
         )
         .await?;
-        let connection = Connection::new(transport);
-        let version = connection.version().await?;
-        tracing::info!("Connected to Chrome: {}", version.product);
         // Skip the evasion script and fingerprint for live sessions.
-        let (fingerprint, evasion_script) = if config.live_session() {
-            (None, Arc::from(""))
-        } else {
-            let fp = Fingerprint::resolve(config.user_agent.as_deref(), config.timezone.as_deref());
-            let script = build_evasion_script_for(&config, &fp).into();
-            (Some(fp), script)
-        };
-        Ok(Self {
-            connection,
-            download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
-            config,
-            reused: true,
-            fingerprint,
-            evasion_script,
-        })
+        let fingerprint = (!config.live_session()).then(|| {
+            Fingerprint::resolve(config.user_agent.as_deref(), config.timezone.as_deref())
+        });
+        Self::from_transport(transport, config, fingerprint, true).await
     }
 
     /// Discover the DevTools URL on `127.0.0.1:<port>` and connect.
@@ -434,18 +424,6 @@ impl Browser {
     pub async fn connect_port_with_config(port: u16, config: StealthConfig) -> Result<Self> {
         let ws_url = discover_browser_ws(port).await?;
         Self::connect_with_config(&ws_url, config).await
-    }
-
-    fn session_setup(&self) -> SessionSetup {
-        SessionSetup {
-            config: Arc::clone(&self.config),
-            fingerprint: self.fingerprint.clone(),
-            evasion_script: Arc::clone(&self.evasion_script),
-        }
-    }
-
-    async fn setup_session(&self, session: &crate::cdp::Session, fresh: bool) -> Result<()> {
-        self.session_setup().apply(session, fresh).await
     }
 
     /// Create a new page and navigate to URL. Navigation is verified the
@@ -463,19 +441,16 @@ impl Browser {
     /// Create a new page without navigation (at about:blank). When setup
     /// fails, the new tab is closed before the error is returned.
     pub async fn new_blank_page(&self) -> Result<Page> {
-        let target_id = self
-            .connection
-            .create_target("about:blank", None, None)
-            .await?;
+        let target_id = self.connection.create_target("about:blank").await?;
 
         let setup = async {
             let session = self.connection.attach_to_target(&target_id).await?;
-            self.setup_session(&session, true).await?;
+            self.setup.apply(&session, true).await?;
             Ok::<_, Error>(session)
         }
         .await;
         match setup {
-            Ok(session) => Ok(Page::new(session, Arc::clone(&self.config))),
+            Ok(session) => Ok(Page::new(session, Arc::clone(&self.setup.config))),
             Err(error) => {
                 self.discard_target(&target_id).await;
                 Err(error)
@@ -515,8 +490,8 @@ impl Browser {
     /// Use `tabs()` to discover popup target IDs, then call this to get a Page handle.
     pub async fn attach_page(&self, target_id: &str) -> Result<Page> {
         let session = self.connection.attach_to_target(target_id).await?;
-        self.setup_session(&session, false).await?;
-        Ok(Page::new(session, Arc::clone(&self.config)))
+        self.setup.apply(&session, false).await?;
+        Ok(Page::new(session, Arc::clone(&self.setup.config)))
     }
 
     /// Activate (focus) a tab by target ID
@@ -558,5 +533,25 @@ impl Drop for Browser {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Audit regression: the Accept-Language header used to be hardcoded
+    // en-US while navigator.languages followed the fingerprint/geo align —
+    // a header-vs-JS mismatch any server can compare.
+    #[test]
+    fn accept_language_matches_fingerprint_languages() {
+        // Chrome appends the quality values itself (en-US,en becomes
+        // en-US,en;q=0.9), so the override carries the bare list. Sending
+        // q-values here produced a doubled `en;q=0.9;q=0.9` header.
+        let fp = Fingerprint::random();
+        let override_payload = ua_override_for(&fp);
+        let accept_language = override_payload.accept_language.unwrap();
+        assert_eq!(accept_language, fp.languages.join(","));
+        assert!(!accept_language.contains(";q="), "{accept_language}");
     }
 }

@@ -22,8 +22,7 @@ use crate::error::{Error, Result};
 ///   entries that were never rewritten.
 ///
 /// `webdriver` is deliberately absent: Chrome builds the
-/// `Navigator.prototype.webdriver` accessor name from that literal, and the
-/// JS evasion already handles it.
+/// `Navigator.prototype.webdriver` accessor name from that literal.
 static PATCH_PATTERNS: &[&[u8]] = &[b"$cdc_", b"$wdc_", b"$chromeDriver"];
 
 static PATTERN_MATCHER: OnceLock<AhoCorasick> = OnceLock::new();

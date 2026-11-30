@@ -1,12 +1,11 @@
 //! Minimal CDP (Chrome DevTools Protocol) Client
 //!
 //! A hand-crafted CDP implementation with built-in stealth filtering.
-//! Only ~20 CDP commands are implemented - just what's needed for browser automation.
+//! Only the commands eoka needs are typed; `Session::send` reaches the rest.
 //!
 //! ## Stealth Features
 //!
 //! - Blocks detectable commands like `Runtime.enable` (toggle via `Transport::connect_with_options`)
-//! - Warns on risky commands like `Emulation.setUserAgentOverride`
 //! - Uses a single WebSocket transport over TCP
 
 pub(crate) mod connection;
@@ -14,7 +13,10 @@ pub(crate) mod discover;
 mod headers;
 mod network_idle;
 mod poll;
+pub(crate) mod profile;
 pub(crate) mod proxy;
+#[cfg(test)]
+pub(crate) mod test_peer;
 pub(crate) mod transport;
 pub(crate) mod types;
 

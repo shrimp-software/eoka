@@ -3,11 +3,14 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use crate::cdp::types::*;
+use super::handle::owned;
+use super::state::{Lifecycle, Phase};
+use super::{
+    NativeRecording, NativeRecordingOptions, RecordingError, RecordingSlot, RecordingState,
+};
+use crate::cdp::types::{RuntimeEvaluate, RuntimeEvaluateResult, ScreenRecordingResult};
 use crate::util::LockExt;
 use crate::{Error, Page};
-
-use super::*;
 
 fn classify_start(error: Error) -> RecordingError {
     use crate::error::classify::{recording_start_failure, RecordingStartFailure};
@@ -19,6 +22,19 @@ fn classify_start(error: Error) -> RecordingError {
         Some(RecordingStartFailure::AlreadyActive) => RecordingError::AlreadyActive,
         Some(RecordingStartFailure::Precondition) => RecordingError::Precondition(message.clone()),
         None => RecordingError::Core(error),
+    }
+}
+
+/// Cleans up a failed start; `error` stands unless cleanup fails too.
+async fn abandon(
+    state: &RecordingState,
+    lifecycle: &mut Lifecycle,
+    slot: &RecordingSlot,
+    error: RecordingError,
+) -> RecordingError {
+    match state.cleanup_locked(lifecycle, slot).await {
+        Ok(()) => error,
+        Err(cleanup) => RecordingError::CleanupUncertain(format!("start: {error}; {cleanup}")),
     }
 }
 
@@ -100,13 +116,7 @@ impl Page {
                     lifecycle.streams[0] = Some(result.stream);
                     lifecycle.phase = Phase::Running;
                     if let Err(error) = state.check_operable() {
-                        let cleanup = state.cleanup_locked(&mut lifecycle, &slot).await;
-                        return Err(match cleanup {
-                            Ok(()) => error,
-                            Err(cleanup) => RecordingError::CleanupUncertain(format!(
-                                "start: {error}; {cleanup}"
-                            )),
-                        });
+                        return Err(abandon(&state, &mut lifecycle, &slot, error).await);
                     }
                     drop(lifecycle);
                     Ok(NativeRecording {
@@ -120,15 +130,7 @@ impl Page {
                     state.finish_locked(&mut lifecycle, &slot);
                     Err(classify_start(error))
                 }
-                Err(error) => {
-                    let cleanup = state.cleanup_locked(&mut lifecycle, &slot).await;
-                    Err(match cleanup {
-                        Ok(()) => error,
-                        Err(cleanup) => {
-                            RecordingError::CleanupUncertain(format!("start: {error}; {cleanup}"))
-                        }
-                    })
-                }
+                Err(error) => Err(abandon(&state, &mut lifecycle, &slot, error).await),
             }
         })
         .await

@@ -1,3 +1,4 @@
+use super::evaluate::check_js_result;
 use super::{Element, Page, TextMatch};
 use crate::action::{ActionCall, TryActionCall};
 use crate::error::{Error, Result};
@@ -19,40 +20,9 @@ fn text_candidates_expression(text: &str, match_type: TextMatch, all: bool) -> R
     ))
 }
 
-fn click_action(target: LocatorSpec, human: bool) -> Action {
-    Action::Click {
-        target,
-        human,
-        double: false,
-    }
-}
-
-fn hover_action(selector: &str, human: bool) -> Action {
-    Action::Hover {
-        target: LocatorSpec::css(selector),
-        human,
-    }
-}
-
-fn type_action(selector: &str, text: &str, input_mode: InputMode) -> Action {
-    Action::Type {
-        target: LocatorSpec::css(selector),
-        text: text.into(),
-        input_mode,
-    }
-}
-
-fn fill_action(selector: &str, value: &str, input_mode: InputMode) -> Action {
-    Action::Fill {
-        target: LocatorSpec::css(selector),
-        value: value.into(),
-        input_mode,
-    }
-}
-
 impl Page {
     /// Run `action` with this page's [`crate::ActionDefaults`], discarding the receipt.
-    async fn act_default(&self, action: Action) -> Result<()> {
+    pub(crate) async fn act_default(&self, action: Action) -> Result<()> {
         self.act(action, self.action_defaults.options())
             .await
             .map(|_| ())
@@ -122,7 +92,7 @@ impl Page {
             text_candidates_expression(text, match_type, false)?
         );
         let (result, _objects) = self.session.evaluate_for_remote_object(&js).await?;
-        let remote = self.check_js_result(result)?;
+        let remote = check_js_result(result)?;
 
         if remote.subtype.as_deref() == Some("null") {
             return Err(Error::ElementNotFound(format!("text: {text}")));
@@ -147,7 +117,7 @@ impl Page {
         // Evaluate without returnByValue to get remote object references
         let (result, _objects) = self.session.evaluate_for_remote_object(&js).await?;
 
-        let remote = self.check_js_result(result)?;
+        let remote = check_js_result(result)?;
 
         let array_object_id = match &remote.object_id {
             Some(id) => id.clone(),
@@ -203,27 +173,30 @@ impl Page {
     /// Click an element by selector. Awaiting proves dispatch only; add
     /// [`ActionCall::expecting`] to prove the page reacted.
     pub fn click(&self, selector: &str) -> ActionCall {
-        ActionCall::new(self, click_action(LocatorSpec::css(selector), false))
+        ActionCall::new(self, Action::click(LocatorSpec::css(selector), false))
     }
 
     /// Type text into an element by selector. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn type_into(&self, selector: &str, text: &str) -> ActionCall {
-        ActionCall::new(self, type_action(selector, text, InputMode::default()))
+        ActionCall::new(
+            self,
+            Action::type_text(LocatorSpec::css(selector), text, InputMode::default()),
+        )
     }
 
     /// Click an element by its text content. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn click_by_text(&self, text: &str) -> ActionCall {
-        ActionCall::new(self, click_action(LocatorSpec::text(text), false))
+        ActionCall::new(self, Action::click(LocatorSpec::text(text), false))
     }
 
     /// Try to click an element, returning Ok(false) if not found or not clickable
     pub fn try_click(&self, selector: &str) -> TryActionCall {
-        TryActionCall::new(self, click_action(LocatorSpec::css(selector), false))
+        TryActionCall::new(self, Action::click(LocatorSpec::css(selector), false))
     }
 
     /// Try to click an element by text, returning Ok(false) if not found or not clickable
     pub fn try_click_by_text(&self, text: &str) -> TryActionCall {
-        TryActionCall::new(self, click_action(LocatorSpec::text(text), false))
+        TryActionCall::new(self, Action::click(LocatorSpec::text(text), false))
     }
 
     /// Fill a form field: click, clear, type, and verify the resulting value.
@@ -233,41 +206,52 @@ impl Page {
     /// min/max/step constraints; accepted range values dispatch bubbling
     /// `input` and `change` events.
     pub async fn fill(&self, selector: &str, value: &str) -> Result<()> {
-        self.act_default(fill_action(selector, value, InputMode::default()))
-            .await
+        self.act_default(Action::fill(
+            LocatorSpec::css(selector),
+            value,
+            InputMode::default(),
+        ))
+        .await
     }
 
     /// Human-like click on an element
     pub fn human_click(&self, selector: &str) -> ActionCall {
-        ActionCall::new(self, click_action(LocatorSpec::css(selector), true))
+        ActionCall::new(self, Action::click(LocatorSpec::css(selector), true))
     }
 
     /// Human-like typing into an element: key events at irregular intervals
     /// ([`crate::InputMode::Human`]).
     pub fn human_type(&self, selector: &str, text: &str) -> ActionCall {
-        ActionCall::new(self, type_action(selector, text, InputMode::Human))
+        ActionCall::new(
+            self,
+            Action::type_text(LocatorSpec::css(selector), text, InputMode::Human),
+        )
     }
 
     /// Human-like click on an element found by text content
     pub fn human_click_by_text(&self, text: &str) -> ActionCall {
-        ActionCall::new(self, click_action(LocatorSpec::text(text), true))
+        ActionCall::new(self, Action::click(LocatorSpec::text(text), true))
     }
 
     /// Try to human-click an element, returning Ok(true) if clicked, Ok(false) if not found or not clickable
     pub fn try_human_click(&self, selector: &str) -> TryActionCall {
-        TryActionCall::new(self, click_action(LocatorSpec::css(selector), true))
+        TryActionCall::new(self, Action::click(LocatorSpec::css(selector), true))
     }
 
     /// Try to human-click an element by text, returning Ok(true) if clicked, Ok(false) if not found or not clickable
     pub fn try_human_click_by_text(&self, text: &str) -> TryActionCall {
-        TryActionCall::new(self, click_action(LocatorSpec::text(text), true))
+        TryActionCall::new(self, Action::click(LocatorSpec::text(text), true))
     }
 
     /// Human-like form fill: clear, then type with key events at irregular
     /// intervals ([`crate::InputMode::Human`]), and verify the value.
     pub async fn human_fill(&self, selector: &str, value: &str) -> Result<()> {
-        self.act_default(fill_action(selector, value, InputMode::Human))
-            .await
+        self.act_default(Action::fill(
+            LocatorSpec::css(selector),
+            value,
+            InputMode::Human,
+        ))
+        .await
     }
 
     /// Find the first element matching any of the given selectors
@@ -327,11 +311,13 @@ impl Page {
 
     /// Hover over element (for revealing menus)
     pub async fn hover(&self, selector: &str) -> Result<()> {
-        self.act_default(hover_action(selector, false)).await
+        self.act_default(Action::hover(LocatorSpec::css(selector), false))
+            .await
     }
 
     /// Human-like hover with Bezier curve movement
     pub async fn human_hover(&self, selector: &str) -> Result<()> {
-        self.act_default(hover_action(selector, true)).await
+        self.act_default(Action::hover(LocatorSpec::css(selector), true))
+            .await
     }
 }

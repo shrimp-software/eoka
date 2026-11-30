@@ -1,4 +1,5 @@
-use super::{is_element_cdp_error, is_navigation_race, Element, Page};
+use super::{Element, Page};
+use crate::error::classify::{element_unavailable, is_navigation_race};
 use crate::error::{Error, Result};
 use std::time::Duration;
 
@@ -70,7 +71,7 @@ impl Page {
                 match element.is_visible().await {
                     Ok(true) => Ok(Some(element)),
                     Ok(false) => Ok(None),
-                    Err(error) if is_element_cdp_error(&error) || is_navigation_race(&error) => {
+                    Err(error) if element_unavailable(&error) || is_navigation_race(&error) => {
                         Ok(None)
                     }
                     Err(error) => Err(error),
@@ -92,7 +93,7 @@ impl Page {
                         Ok(false) => Ok(Some(())),
                         Ok(true) => Ok(None),
                         Err(error) if is_navigation_race(&error) => Ok(None),
-                        Err(error) if is_element_cdp_error(&error) => Ok(Some(())),
+                        Err(error) if element_unavailable(&error) => Ok(Some(())),
                         Err(error) => Err(error),
                     },
                     Err(error) if is_navigation_race(&error) => Ok(None),

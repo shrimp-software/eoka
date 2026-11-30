@@ -6,12 +6,12 @@ use std::time::Duration;
 use base64::Engine;
 use tokio::sync::oneshot;
 
-use crate::cdp::types::*;
+use super::state::Phase;
+use super::{RecordingChunk, RecordingError, RecordingSlot, RecordingState, CHUNK_BYTES};
+use crate::cdp::types::{IoRead, IoReadResult};
 use crate::cdp::Transport;
 use crate::util::LockExt;
 use crate::Error;
-
-use super::*;
 
 /// Owned target-bound recorder. Stop, read to EOF, then close to release Chrome's
 /// temporary stream storage. Dropping schedules bounded best-effort cancellation.
@@ -169,16 +169,11 @@ impl NativeRecording {
     /// Stop if necessary, close native stream storage, and release the target.
     /// Cleanup is bounded; failed acknowledgements retain the target reservation.
     pub async fn close(&self) -> Result<(), RecordingError> {
-        let state = Arc::clone(&self.state);
-        let slot = Arc::clone(&self.slot);
-        let transport = Arc::clone(&self.transport);
-        state.cleanup_requested.store(true, Ordering::Release);
-        bounded_cleanup(async move {
-            let mut lifecycle = state.lifecycle.lock().await;
-            let result = state.cleanup_locked(&mut lifecycle, &slot).await;
-            drop(transport);
-            result
-        })
+        cancel_state(
+            Arc::clone(&self.state),
+            Arc::clone(&self.slot),
+            Some(Arc::clone(&self.transport)),
+        )
         .await
     }
 
@@ -218,7 +213,7 @@ pub(super) async fn owned<T: Send + 'static>(
 pub(crate) async fn cancel_slot(slot: &RecordingSlot) -> Result<(), RecordingError> {
     let state = slot.lock_unpoisoned().clone();
     let Some(state) = state else { return Ok(()) };
-    cancel_state(state, Arc::clone(slot)).await
+    cancel_state(state, Arc::clone(slot), None).await
 }
 
 pub(crate) async fn cancel_owned_slot(
@@ -233,17 +228,22 @@ pub(crate) async fn cancel_owned_slot(
     {
         return Ok(());
     }
-    cancel_state(state, Arc::clone(slot)).await
+    cancel_state(state, Arc::clone(slot), None).await
 }
 
+/// Requests cleanup and waits a bounded time for it. `keepalive` holds the
+/// connection open until the owned cleanup ends.
 async fn cancel_state(
     state: Arc<RecordingState>,
     slot: RecordingSlot,
+    keepalive: Option<Arc<Transport>>,
 ) -> Result<(), RecordingError> {
     state.cleanup_requested.store(true, Ordering::Release);
     bounded_cleanup(async move {
         let mut lifecycle = state.lifecycle.lock().await;
-        state.cleanup_locked(&mut lifecycle, &slot).await
+        let result = state.cleanup_locked(&mut lifecycle, &slot).await;
+        drop(keepalive);
+        result
     })
     .await
 }

@@ -20,33 +20,33 @@ pub(super) struct GeoInfo {
 fn parse_geo_api(text: &str) -> Option<GeoInfo> {
     let value: Value = serde_json::from_str(text).ok()?;
     let timezone = value.pointer("/timezone/id")?.as_str()?.to_string();
-    let country = value.get("country_code")?.as_str()?.to_string();
-    if timezone.is_empty()
-        || country.len() != 2
-        || !country.bytes().all(|byte| byte.is_ascii_alphabetic())
-    {
+    let country = country_code(value.get("country_code")?.as_str()?)?;
+    if timezone.is_empty() {
         return None;
     }
     Some(GeoInfo {
         timezone: Some(timezone),
-        country: country.to_uppercase(),
+        country,
     })
 }
 
 /// Parse a Cloudflare trace response into [`GeoInfo`] (country only — the
 /// trace response has no timezone field).
 fn parse_geo_trace(text: &str) -> Option<GeoInfo> {
-    let mut country = None;
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("loc=") {
-            country = Some(value.trim().to_string());
-        }
-    }
-    let country = country.filter(|c| c.len() == 2 && c.chars().all(|c| c.is_ascii_alphabetic()))?;
+    let country = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("loc="))
+        .next_back()?;
     Some(GeoInfo {
         timezone: None,
-        country: country.to_uppercase(),
+        country: country_code(country.trim())?,
     })
+}
+
+/// A two-letter country code, uppercased.
+fn country_code(code: &str) -> Option<String> {
+    (code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        .then(|| code.to_ascii_uppercase())
 }
 
 /// Browser `Accept-Language`-style list for an IP country code, matching how
@@ -94,7 +94,7 @@ pub(super) fn languages_for_country(country: &str) -> Vec<String> {
     languages.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// Navigate a page to `url` and return the body text (used for geo lookups).
+/// Navigate a page to `url` and return the body text.
 async fn read_remote_text(page: &Page, url: &str) -> Result<String> {
     page.goto(url).await?;
     page.text().await

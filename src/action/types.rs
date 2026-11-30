@@ -620,6 +620,37 @@ impl std::fmt::Debug for ActionOptions {
     }
 }
 
+/// Shorthand constructors for the page, element and locator wrappers.
+impl Action {
+    pub(crate) fn click(target: LocatorSpec, human: bool) -> Self {
+        Self::Click {
+            target,
+            human,
+            double: false,
+        }
+    }
+
+    pub(crate) fn hover(target: LocatorSpec, human: bool) -> Self {
+        Self::Hover { target, human }
+    }
+
+    pub(crate) fn type_text(target: LocatorSpec, text: &str, input_mode: InputMode) -> Self {
+        Self::Type {
+            target,
+            text: text.into(),
+            input_mode,
+        }
+    }
+
+    pub(crate) fn fill(target: LocatorSpec, value: &str, input_mode: InputMode) -> Self {
+        Self::Fill {
+            target,
+            value: value.into(),
+            input_mode,
+        }
+    }
+}
+
 #[cfg(test)]
 mod duration_tests {
     use super::*;

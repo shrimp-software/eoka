@@ -233,18 +233,16 @@ impl Drop for DestinationWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cdp::{Connection, Transport};
-    use futures_util::{SinkExt, StreamExt};
+    use crate::cdp::test_peer::{self, send_json};
+    use crate::cdp::Connection;
+    use futures_util::StreamExt;
     use std::{sync::Arc, time::Duration};
     use tokio_tungstenite::tungstenite::Message;
 
     #[tokio::test]
     async fn target_destruction_interrupts_an_unanswered_observation() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (transport, mut socket) = test_peer::connect(None, Duration::from_secs(30), true).await;
         let peer = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
             while let Some(Ok(Message::Text(text))) = socket.next().await {
                 let command: Value = serde_json::from_str(&text).unwrap();
                 let response = match command["method"].as_str().unwrap() {
@@ -256,17 +254,10 @@ mod tests {
                     }
                     method => panic!("unexpected command: {method}"),
                 };
-                socket
-                    .send(Message::Text(response.to_string().into()))
-                    .await
-                    .unwrap();
+                send_json(&mut socket, response).await;
             }
         });
-        let connection = Connection::new(
-            Transport::connect(&url, Duration::from_secs(30))
-                .await
-                .unwrap(),
-        );
+        let connection = Connection::new(transport);
         let page = Page::new(
             connection.attach_to_target("origin").await.unwrap(),
             Arc::default(),

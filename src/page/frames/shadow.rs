@@ -1,12 +1,12 @@
 //! Clicking elements inside (closed) shadow roots, in the top frame or any
 //! child frame.
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use super::{Page, ShadowClickReceipt, Snapshot};
+use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::Session;
 use crate::error::classify::{frame_discovery_raced, node_left_document};
@@ -63,7 +63,7 @@ impl Drop for HeldInputGuard {
 /// owner or an out-of-viewport point as [`ErrorCode::TargetUnavailable`].
 fn shadow_retryable(error: &Error) -> bool {
     frame_discovery_raced(error)
-        || crate::page::is_navigation_race(error)
+        || crate::error::classify::is_navigation_race(error)
         || node_left_document(error)
         || error.code() == Some(ErrorCode::TargetUnavailable)
 }
@@ -128,13 +128,7 @@ impl Page {
         let deadline = crate::util::deadline_after(tokio::time::Instant::now(), timeout);
         let operation = async {
             // Serialize with the action engine and other shadow clicks.
-            let state = self.session.action_state();
-            let _gate = state.gate.clone().lock_owned().await;
-            if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::input_state(
-                    "Previous action input cleanup failed; release_all_inputs is required",
-                ));
-            }
+            let _gate = self.session.action_state().admit().await?;
             // Keep the snapshot alive: its AttachedFrame guards detach OOPIF sessions.
             let snapshot = Snapshot::capture(self).await?;
             let requested = frame_id
@@ -329,33 +323,24 @@ impl Page {
         let model: Value = session
             .send("DOM.getBoxModel", &json!({"nodeId": node_id}))
             .await?;
-        let quad = model
+        let points = model
             .get("model")
             .and_then(|model| model.get("content"))
             .and_then(Value::as_array)
             .map(|quad| quad.iter().filter_map(Value::as_f64).collect::<Vec<_>>())
             .unwrap_or_default();
-        if quad.len() < 8 || quad.iter().any(|value| !value.is_finite()) {
+        let Some(quad) = Quad::from_slice(&points).filter(Quad::is_finite) else {
             return Err(Error::coded(
                 ErrorCode::PreconditionFailed,
                 "Shadow node has no finite content quad",
             ));
-        }
-        let area = (0..4)
-            .map(|index| {
-                let next = (index + 1) % 4;
-                quad[index * 2] * quad[next * 2 + 1] - quad[next * 2] * quad[index * 2 + 1]
-            })
-            .sum::<f64>();
-        if !area.is_finite() || area.abs() < 1e-8 {
+        };
+        if quad.is_degenerate() {
             return Err(Error::coded(
                 ErrorCode::PreconditionFailed,
                 "Shadow node content quad is degenerate",
             ));
         }
-        Ok((
-            (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0,
-            (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0,
-        ))
+        Ok(quad.center())
     }
 }

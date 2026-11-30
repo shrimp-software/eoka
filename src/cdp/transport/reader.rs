@@ -109,7 +109,7 @@ impl Transport {
 
             // Check if response or event
             if let Some(id) = msg.get("id").and_then(serde_json::Value::as_u64) {
-                let Some(request) = lock_pending(&pending).remove(&id) else {
+                let Some(request) = pending.lock_unpoisoned().remove(&id) else {
                     tracing::trace!("Response for unknown id: {}", id);
                     continue;
                 };

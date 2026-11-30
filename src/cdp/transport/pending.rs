@@ -36,32 +36,6 @@ pub(super) struct PendingRequest {
 
 pub(super) type CompletionRoutes = std::sync::Mutex<HashMap<Arc<str>, u64>>;
 
-/// Recover a poisoned pending-request map. Its critical sections only mutate
-/// `HashMap` entries, whose memory invariants remain intact during unwinding.
-pub(super) fn lock_pending(
-    pending: &PendingMap,
-) -> std::sync::MutexGuard<'_, HashMap<u64, PendingRequest>> {
-    match pending.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => {
-            tracing::error!("Pending CDP request map was poisoned; recovering its contents");
-            poisoned.into_inner()
-        }
-    }
-}
-
-pub(super) fn lock_completions(
-    routes: &CompletionRoutes,
-) -> std::sync::MutexGuard<'_, HashMap<Arc<str>, u64>> {
-    match routes.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => {
-            tracing::error!("Native completion routes were poisoned; recovering their contents");
-            poisoned.into_inner()
-        }
-    }
-}
-
 /// One-shot observation token for a single tracked command send.
 ///
 /// A token cannot be reused, including after failure or cancellation. Concurrent
@@ -109,9 +83,9 @@ pub(super) struct PendingRegistration {
 
 impl Drop for PendingRegistration {
     fn drop(&mut self) {
-        lock_pending(&self.pending).remove(&self.id);
+        self.pending.lock_unpoisoned().remove(&self.id);
         if let Some((routes, session)) = &self.completion {
-            let mut routes = lock_completions(routes);
+            let mut routes = routes.lock_unpoisoned();
             if routes.get(session.as_ref()) == Some(&self.id) {
                 routes.remove(session.as_ref());
             }
@@ -150,7 +124,7 @@ impl CommandResponse {
 
 /// Fail and remove every pending request, returning the number drained.
 pub(super) fn fail_pending(pending: &PendingMap, context: &str) -> usize {
-    let requests = std::mem::take(&mut *lock_pending(pending));
+    let requests = std::mem::take(&mut *pending.lock_unpoisoned());
     let count = requests.len();
     for request in requests.into_values() {
         drop(request.sender.send(Err(Error::transport(context))));
@@ -167,7 +141,7 @@ const SESSION_GONE_MESSAGE: &str = "Session with given id not found.";
 /// Fail the pending requests sent to a detached session, returning the number drained.
 pub(super) fn fail_session_pending(pending: &PendingMap, session: &str) -> usize {
     let requests: Vec<PendingRequest> = {
-        let mut pending = lock_pending(pending);
+        let mut pending = pending.lock_unpoisoned();
         let ids: Vec<u64> = pending
             .iter()
             .filter(|(_, request)| request.session.as_deref() == Some(session))

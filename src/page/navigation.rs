@@ -3,31 +3,38 @@ use std::collections::HashMap;
 use super::Page;
 use crate::error::{Error, Result};
 
-impl Page {
-    /// Check a navigation result for errors.
-    /// ERR_HTTP_RESPONSE_CODE_FAILURE (4xx/5xx) is ignored — the page still loaded.
-    fn check_nav_result(result: &crate::cdp::types::PageNavigateResult) -> Result<()> {
-        if let Some(ref error) = result.error_text {
-            if error != "net::ERR_HTTP_RESPONSE_CODE_FAILURE" {
-                return Err(Error::navigation(error.clone()));
-            }
-        }
-        Ok(())
-    }
+/// What Chrome's answer to `Page.navigate` promises.
+pub(crate) enum NavigationStart {
+    /// A document will commit. An HTTP error status still loads a page, so
+    /// `net::ERR_HTTP_RESPONSE_CODE_FAILURE` counts.
+    Commit,
+    /// No commit will follow: the navigation became a download, or another
+    /// navigation replaced it (`net::ERR_ABORTED`).
+    NoCommit { download: bool },
+}
 
+pub(crate) fn classify_navigation(
+    is_download: bool,
+    error_text: Option<&str>,
+) -> Result<NavigationStart> {
+    match error_text {
+        _ if is_download => Ok(NavigationStart::NoCommit { download: true }),
+        Some("net::ERR_ABORTED") => Ok(NavigationStart::NoCommit { download: false }),
+        None | Some("net::ERR_HTTP_RESPONSE_CODE_FAILURE") => Ok(NavigationStart::Commit),
+        Some(error) => Err(Error::navigation(error)),
+    }
+}
+
+impl Page {
     /// Navigate and verify a navigation commit and an interactive document.
     /// The full operation, including the target queue, obeys the configured deadline.
     /// Use an explicit expectation when application readiness requires more than document readiness.
     pub async fn goto(&self, url: &str) -> Result<()> {
-        self.act(
-            crate::Action::Navigate {
-                url: url.into(),
-                referrer: None,
-            },
-            self.action_defaults.options(),
-        )
+        self.act_default(crate::Action::Navigate {
+            url: url.into(),
+            referrer: None,
+        })
         .await
-        .map(|_| ())
     }
 
     /// Navigate an auxiliary tab to an attachment URL. Native events, not this
@@ -35,33 +42,26 @@ impl Page {
     pub async fn navigate_for_download(&self, url: &str, referrer: Option<&str>) -> Result<()> {
         let result = self.session.navigate(url, referrer).await?;
         self.invalidate_document();
-        if result.is_download == Some(true)
-            || result.error_text.as_deref() == Some("net::ERR_ABORTED")
-        {
-            return Ok(());
-        }
-        Self::check_nav_result(&result)
+        classify_navigation(
+            result.is_download == Some(true),
+            result.error_text.as_deref(),
+        )
+        .map(|_| ())
     }
 
     /// Reload the page
     pub async fn reload(&self) -> Result<()> {
-        self.act(crate::Action::Reload, self.action_defaults.options())
-            .await
-            .map(|_| ())
+        self.act_default(crate::Action::Reload).await
     }
 
     /// Go back in history
     pub async fn back(&self) -> Result<()> {
-        self.act(crate::Action::Back, self.action_defaults.options())
-            .await
-            .map(|_| ())
+        self.act_default(crate::Action::Back).await
     }
 
     /// Go forward in history
     pub async fn forward(&self) -> Result<()> {
-        self.act(crate::Action::Forward, self.action_defaults.options())
-            .await
-            .map(|_| ())
+        self.act_default(crate::Action::Forward).await
     }
 
     /// Get current URL
@@ -82,28 +82,20 @@ impl Page {
         url: &str,
         headers: HashMap<String, String>,
     ) -> Result<()> {
-        self.act(
-            crate::Action::NavigateWithHeaders {
-                url: url.into(),
-                headers,
-            },
-            self.action_defaults.options(),
-        )
+        self.act_default(crate::Action::NavigateWithHeaders {
+            url: url.into(),
+            headers,
+        })
         .await
-        .map(|_| ())
     }
 
     /// Navigate to `url` with a custom Referer header.
     pub async fn goto_with_referrer(&self, url: &str, referrer: &str) -> Result<()> {
-        self.act(
-            crate::Action::Navigate {
-                url: url.into(),
-                referrer: Some(referrer.into()),
-            },
-            self.action_defaults.options(),
-        )
+        self.act_default(crate::Action::Navigate {
+            url: url.into(),
+            referrer: Some(referrer.into()),
+        })
         .await
-        .map(|_| ())
     }
 
     /// Disable CSP enforcement for the current page.

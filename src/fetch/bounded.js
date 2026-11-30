@@ -46,7 +46,7 @@ try {
         result.body = decoder.decode(buffer.subarray(0, result.bytesRead), {stream: result.truncated});
     }
     if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 60 * 1024 * 1024) {
-        throw new Error('fetch_response_too_large: escaped response exceeds protocol budget; reduce max_body');
+        throw new Error('fetch_response_too_large: escaped response exceeds protocol budget; reduce max_bytes');
     }
     return result;
 } finally {

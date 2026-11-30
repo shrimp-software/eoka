@@ -1,4 +1,5 @@
 use super::*;
+use crate::cdp::test_peer::{self, next_command, send_json};
 
 mod malformed_frames;
 mod queue_and_lifecycle;
@@ -6,40 +7,12 @@ mod reader_writes;
 mod stream_shutdown;
 
 async fn pending_test_peer() -> (Transport, WebSocketStream<TcpStream>) {
-    test_peer(None, Duration::from_secs(30), false).await
+    test_peer::connect(None, Duration::from_secs(30), false).await
 }
 
 async fn test_peer_with_proxy_credentials() -> (Transport, WebSocketStream<TcpStream>) {
     let credentials = ("fixture-user".into(), "fixture-password".into());
-    test_peer(Some(credentials), Duration::from_secs(2), false).await
-}
-
-async fn test_peer(
-    proxy_auth: Option<(String, String)>,
-    timeout: Duration,
-    filter_cdp: bool,
-) -> (Transport, WebSocketStream<TcpStream>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        tokio_tungstenite::accept_async(socket).await.unwrap()
-    });
-    let stream = Transport::ws_connect(&url, Duration::from_secs(30))
-        .await
-        .unwrap();
-    let transport = Transport::build(None, stream, proxy_auth, timeout, filter_cdp).unwrap();
-    (transport, server.await.unwrap())
-}
-
-/// The next frame the transport sent, parsed as a CDP command.
-async fn next_command(peer: &mut WebSocketStream<TcpStream>) -> Value {
-    let message = tokio::time::timeout(Duration::from_secs(2), peer.next())
-        .await
-        .expect("command must reach the peer")
-        .unwrap()
-        .unwrap();
-    serde_json::from_str(message.to_text().unwrap()).unwrap()
+    test_peer::connect(Some(credentials), Duration::from_secs(2), false).await
 }
 
 #[tokio::test]
@@ -119,18 +92,13 @@ async fn assert_peer_terminated(peer: &mut WebSocketStream<TcpStream>) {
 #[tokio::test]
 async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     async fn pause(peer: &mut WebSocketStream<TcpStream>, id: &str) {
-        peer.send(Message::Text(json!({
+        send_json(peer, json!({
             "method":"Fetch.requestPaused", "sessionId":"owned",
             "params":{"requestId":id,"request":{"headers":{"X-Client-Data":"remove","Other":"keep"}}},
-        }).to_string().into())).await.unwrap();
+        })).await;
     }
     async fn continuation(peer: &mut WebSocketStream<TcpStream>, id: &str) -> Value {
-        let message = tokio::time::timeout(Duration::from_secs(2), peer.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        let command = next_command(peer).await;
         assert_eq!(command["method"], "Fetch.continueRequest");
         assert_eq!(command["sessionId"], "owned");
         assert_eq!(command["params"], json!({"requestId":id}));
@@ -155,11 +123,7 @@ async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     let dispatch = CommandDispatch::new();
     let reply = async {
         let command = continuation(&mut peer, "queued").await;
-        peer.send(Message::Text(
-            json!({"id":command["id"],"result":{}}).to_string().into(),
-        ))
-        .await
-        .unwrap();
+        send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
     };
     let (result, ()) = tokio::join!(
         delivered.continue_request_with_dispatch(&transport, &dispatch),
@@ -457,7 +421,7 @@ async fn pending_registration_cleans_cancelled_writer_and_reply_waits() {
     let (transport, mut peer) = pending_test_peer().await;
     let writer = transport.writer.lock().await;
     let (unrelated, _receiver) = oneshot::channel();
-    lock_pending(&transport.pending).insert(
+    transport.pending.lock_unpoisoned().insert(
         9999,
         PendingRequest {
             sender: unrelated,
@@ -471,8 +435,8 @@ async fn pending_registration_cleans_cancelled_writer_and_reply_waits() {
         )
         .await
         .is_err());
-        assert_eq!(lock_pending(&transport.pending).len(), 1);
-        assert!(lock_pending(&transport.pending).contains_key(&9999));
+        assert_eq!(transport.pending.lock_unpoisoned().len(), 1);
+        assert!(transport.pending.lock_unpoisoned().contains_key(&9999));
     }
     drop(writer);
     for _ in 0..8 {
@@ -482,7 +446,7 @@ async fn pending_registration_cleans_cancelled_writer_and_reply_waits() {
         )
         .await
         .is_err());
-        assert_eq!(lock_pending(&transport.pending).len(), 1);
+        assert_eq!(transport.pending.lock_unpoisoned().len(), 1);
         assert!(peer.next().await.unwrap().is_ok());
     }
     assert!(!transport.reader_handle.is_finished());
@@ -500,7 +464,7 @@ async fn pending_registration_cleans_cancelled_writer_and_reply_waits() {
     let params = json!({});
     let (response, ()) = tokio::join!(transport.send::<_, Value>("Fixture.normal", &params), reply);
     assert_eq!(response.unwrap()["ok"], true);
-    assert_eq!(lock_pending(&transport.pending).len(), 1);
+    assert_eq!(transport.pending.lock_unpoisoned().len(), 1);
 }
 
 #[tokio::test]
@@ -511,13 +475,13 @@ async fn pending_registration_cleans_internal_timeout_and_write_failure() {
         .send::<_, Value>("Fixture.wait", &json!({}))
         .await
         .is_err());
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
     transport.writer.lock().await.close().await.unwrap();
     assert!(transport
         .send::<_, Value>("Fixture.write", &json!({}))
         .await
         .is_err());
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
 }
 
 #[tokio::test]
@@ -549,7 +513,7 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
             .unwrap_err();
         assert!(error.to_string().contains("already used"));
     }
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
     assert!(!dispatch.may_have_been_sent());
     drop(writer);
     let fallback = CommandDispatch::new();
@@ -557,11 +521,7 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
         let text = peer.next().await.unwrap().unwrap();
         let command: Value = serde_json::from_str(text.to_text().unwrap()).unwrap();
         assert_eq!(command["method"], "Fetch.continueRequest");
-        peer.send(Message::Text(
-            json!({"id":command["id"],"result":{}}).to_string().into(),
-        ))
-        .await
-        .unwrap();
+        send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
     };
     let (result, ()) = tokio::join!(
         transport.send_to_session_with_dispatch::<_, Value>(
@@ -607,7 +567,7 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
         }
     }
     assert!(cancelled.may_have_been_sent());
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
     transport.cmd_timeout = Duration::from_millis(10);
     let timed_out = CommandDispatch::new();
     assert!(transport
@@ -644,7 +604,7 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     );
     assert!(result.is_err());
     assert!(failed.may_have_been_sent());
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
     transport.writer.lock().await.close().await.unwrap();
     let write_failure = CommandDispatch::new();
     assert!(transport
@@ -656,7 +616,7 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
         )
         .await
         .is_err());
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
 }
 
 #[tokio::test]
@@ -677,9 +637,12 @@ async fn completion_receipt_preserves_late_reply_after_caller_deadline() {
     assert!(tokio::time::timeout(Duration::from_millis(10), &mut owner)
         .await
         .is_err());
-    assert!(lock_pending(&transport.pending).contains_key(&id));
+    assert!(transport.pending.lock_unpoisoned().contains_key(&id));
     assert_eq!(
-        lock_completions(&transport.completion_routes).get(session.as_ref()),
+        transport
+            .completion_routes
+            .lock_unpoisoned()
+            .get(session.as_ref()),
         Some(&id)
     );
     peer.send(Message::Text(
@@ -693,8 +656,8 @@ async fn completion_receipt_preserves_late_reply_after_caller_deadline() {
         owner.await.unwrap().unwrap(),
         json!({"data":"native-completion"})
     );
-    assert!(lock_pending(&transport.pending).is_empty());
-    assert!(lock_completions(&transport.completion_routes).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
+    assert!(transport.completion_routes.lock_unpoisoned().is_empty());
     transport.close().await.unwrap();
 }
 
@@ -732,8 +695,8 @@ async fn completion_receipt_is_released_by_target_session_detachment() {
         ),
         "{result:?}"
     );
-    assert!(lock_pending(&transport.pending).is_empty());
-    assert!(lock_completions(&transport.completion_routes).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
+    assert!(transport.completion_routes.lock_unpoisoned().is_empty());
     transport.close().await.unwrap();
 }
 
@@ -806,7 +769,7 @@ async fn closing_transport_times_out_writer_and_cleans_owned_runtime() {
         .expect("close must fail pending commands")
         .unwrap_err();
     assert!(error.to_string().contains("CDP transport closed"));
-    assert!(lock_pending(&transport.pending).is_empty());
+    assert!(transport.pending.lock_unpoisoned().is_empty());
     assert!(transport.is_closed());
     assert!(!runtime_path.exists(), "close must clean the owned runtime");
     drop(writer);

@@ -16,7 +16,7 @@
 //! sessions keep the real `Runtime.enable`.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::cdp::transport::take_wrapping_id;
 use crate::util::LockExt;
 
 /// Ids for the proxy's own commands: above any client counter, within int32.
@@ -49,11 +50,7 @@ impl Own {
     }
 
     async fn send(&self, session: &str, method: &str, params: Value) -> Option<Value> {
-        let mut id = self.next.fetch_add(1, Ordering::Relaxed);
-        if id > i32::MAX as u64 {
-            self.next.store(OWN_ID_START + 1, Ordering::Relaxed);
-            id = OWN_ID_START;
-        }
+        let id = take_wrapping_id(&self.next, OWN_ID_START, i32::MAX as u64);
         let (sender, receiver) = oneshot::channel();
         self.pending.lock_unpoisoned().insert(id, sender);
         let command = json!({ "id": id, "method": method, "params": params, "sessionId": session });
@@ -105,6 +102,17 @@ struct SessionState {
     /// Frames known to be children inside this session (`Page.frameAttached`
     /// or the frame tree); any other navigating frame is the session's root.
     children: BTreeSet<String>,
+}
+
+impl SessionState {
+    /// Drop a frame's announced contexts, returning them for destruction.
+    fn forget_contexts(&mut self, frame: &str) -> Vec<i64> {
+        let contexts = self.contexts.remove(frame).unwrap_or_default();
+        for id in &contexts {
+            self.announced.remove(id);
+        }
+        contexts
+    }
 }
 
 /// Per client connection.
@@ -304,10 +312,7 @@ impl Emulator {
                         state.contexts.clear();
                         state.announced.clear();
                     } else {
-                        destroyed = state.contexts.remove(frame_id).unwrap_or_default();
-                        for id in &destroyed {
-                            state.announced.remove(id);
-                        }
+                        destroyed = state.forget_contexts(frame_id);
                     }
                 }
                 if top {
@@ -346,11 +351,7 @@ impl Emulator {
                     // in flight for it (see `announce`).
                     state.generation.remove(frame_id);
                     state.children.remove(frame_id);
-                    let destroyed = state.contexts.remove(frame_id).unwrap_or_default();
-                    for id in &destroyed {
-                        state.announced.remove(id);
-                    }
-                    destroyed
+                    state.forget_contexts(frame_id)
                 };
                 self.destroy(session, destroyed).await;
             }

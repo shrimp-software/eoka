@@ -155,11 +155,7 @@ pub(crate) async fn set_headers(
 ) -> Result<()> {
     if !headers.is_empty() {
         transport
-            .send_to_session::<_, Value>(
-                session,
-                "Network.enable",
-                &json!({"maxPostDataSize":65536}),
-            )
+            .send_to_session::<_, Value>(session, "Network.enable", &super::NETWORK_ENABLE)
             .await?;
     }
     transport
@@ -205,34 +201,15 @@ impl Drop for TemporaryHeaders {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
-    type Peer = WebSocketStream<tokio::net::TcpStream>;
+    use crate::cdp::test_peer::{self, next_command, send_json, Peer};
 
     async fn peer() -> (Arc<Transport>, Peer) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("ws://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            tokio_tungstenite::accept_async(socket).await.unwrap()
-        });
-        (
-            Arc::new(
-                Transport::connect(&address, Duration::from_secs(30))
-                    .await
-                    .unwrap(),
-            ),
-            server.await.unwrap(),
-        )
+        let (transport, peer) = test_peer::connect(None, Duration::from_secs(30), true).await;
+        (Arc::new(transport), peer)
     }
 
     async fn next(peer: &mut Peer, expected: &str) -> Value {
-        let message = tokio::time::timeout(Duration::from_secs(2), peer.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        let command = next_command(peer).await;
         assert_eq!(command["method"], expected);
         command
     }
@@ -243,9 +220,7 @@ mod tests {
         } else {
             json!({"id":command["id"],"result":{}})
         };
-        peer.send(Message::Text(response.to_string().into()))
-            .await
-            .unwrap();
+        send_json(peer, response).await;
     }
 
     async fn enable(peer: &mut Peer) {
