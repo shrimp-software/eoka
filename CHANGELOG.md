@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-11-30
+
+### Fixed
+
+- Background tabs run at full speed again (`--disable-renderer-backgrounding`,
+  `--disable-background-timer-throttling`,
+  `--disable-backgrounding-occluded-windows`, removed in 0.14.0). Stock
+  throttling fired a hidden tab's timers about once a second, which stalled
+  tabs driven side by side.
+
 ## [0.14.0] - 2026-11-30
 
 ### Changed (breaking)
