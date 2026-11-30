@@ -474,7 +474,7 @@ type Parents = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
 
 /// Set up each child that attaches to the root session or one of its
 /// iframes, until the root detaches.
-async fn child_listener(
+pub(super) async fn child_listener(
     mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpMessage>>,
     transport: std::sync::Weak<Transport>,
     root: String,

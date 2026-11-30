@@ -413,7 +413,7 @@ at compile time, so no runtime file reads are needed.
 | `NATIVE_TOSTRING_EVASION` | Prelude: patch helpers and native `toString` |
 | `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, hardware |
 | `BATTERY_EVASION` | navigator.getBattery() |
-| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated together by `fingerprint_spoofing` |
+| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated together by `fingerprint_spoofing`; WebGL and canvas (HTML and `OffscreenCanvas`) also run in workers |
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |
 | `MEDIA_DEVICES_EVASION` | mediaDevices.enumerateDevices() |
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |

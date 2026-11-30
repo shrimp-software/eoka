@@ -7,6 +7,18 @@ use std::fmt;
 /// and [`crate::Error::Action`]; [`crate::Error::code`] also reports one for
 /// `ValueMismatch`, `InvalidUrl`, `EvaluationTooLarge` and `ChromeNotFound`.
 ///
+/// | Category | Codes | What to do |
+/// |---|---|---|
+/// | Deadline | `action_timeout`, `timeout` | Retry, or allow more time |
+/// | Usage | `invalid_argument`, `invalid_url`, `invalid_timeout`, `invalid_expectation`, `expectation_required`, `expectation_already_satisfied`, `ambiguous_target`, `ambiguous_destination`, `unsupported_input`, `invalid_input_value`, `result_too_large` | Change the call; retrying it unchanged fails again |
+/// | Target | `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again |
+/// | Navigation | `navigation_failed`, `navigation_aborted` | Retry the navigation |
+/// | Outcome | `action_failed`, `value_mismatch`, `input_state`, `cleanup_uncertain` | Inspect the receipt: input may have landed |
+/// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed` | Check the environment or wait for the owner |
+///
+/// [`ErrorCode::is_transient`] is the authority on which codes are worth
+/// retrying unchanged.
+///
 /// `#[non_exhaustive]`: match with a `_ =>` arm. Codes compare equal to their
 /// snake_case string form, so `code == "history_unavailable"` works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -172,5 +184,28 @@ impl PartialEq<ErrorCode> for &str {
 impl serde::Serialize for ErrorCode {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The category table in the `ErrorCode` docs lists every code.
+    #[test]
+    fn doc_table_lists_every_code() {
+        let source = include_str!("code.rs");
+        let table: Vec<&str> = source.lines().filter(|l| l.starts_with("/// |")).collect();
+        let codes: Vec<&str> = source
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Self::")?.split_once(" => "))
+            .map(|(_, rest)| rest.trim_matches(|c| c == '"' || c == ','))
+            .collect();
+        assert!(codes.len() > 30, "{codes:?}");
+        for code in codes {
+            let quoted = format!("`{code}`");
+            assert!(
+                table.iter().any(|l| l.contains(&quoted)),
+                "{code} missing from the table"
+            );
+        }
     }
 }

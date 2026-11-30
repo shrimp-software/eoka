@@ -1,3 +1,4 @@
+use crate::support::HttpFixture;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -94,5 +95,110 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
             }
         }
         browser.close().await.unwrap();
+    }
+}
+
+const OFFSCREEN_PROBE: &str = r#"(async () => {
+  const draw = (ctx) => { ctx.fillStyle = 'rgb(100,50,25)'; ctx.fillRect(0, 0, 13, 7); };
+  const read = (ctx) => Array.from(ctx.getImageData(0, 0, 13, 7).data);
+  const asURL = (blob) => new Promise(resolve => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); });
+  const element = document.createElement('canvas');
+  element.width = 13; element.height = 7;
+  draw(element.getContext('2d'));
+  const offscreen = new OffscreenCanvas(13, 7);
+  draw(offscreen.getContext('2d'));
+  const source = `onmessage = async () => {
+    const canvas = new OffscreenCanvas(13, 7);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'rgb(100,50,25)'; ctx.fillRect(0, 0, 13, 7);
+    const pixels = Array.from(ctx.getImageData(0, 0, 13, 7).data);
+    const url = new FileReaderSync().readAsDataURL(await canvas.convertToBlob());
+    postMessage({ pixels, url });
+  };`;
+  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+  const fromWorker = await new Promise(resolve => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(0); });
+  worker.terminate();
+  return {
+    element: read(element.getContext('2d')),
+    offscreen: read(offscreen.getContext('2d')),
+    offscreenURL: await asURL(await offscreen.convertToBlob()),
+    worker: fromWorker.pixels,
+    workerURL: fromWorker.url,
+  };
+})()"#;
+
+/// Regression: canvas noise covered only `HTMLCanvasElement`, so an
+/// `OffscreenCanvas` in the page or in a worker read back unnoised pixels
+/// that contradicted the page's canvas.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn offscreen_and_worker_canvases_match_the_page_canvas() {
+    let fixture = HttpFixture::html("<!doctype html><title>offscreen</title>").await;
+    for spoof in [true, false] {
+        let browser = eoka::Browser::launch_with(|c| {
+            c.patch_binary = false;
+            c.fingerprint_spoofing = spoof;
+        })
+        .await
+        .unwrap();
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let output: Value = page.evaluate(OFFSCREEN_PROBE).await.unwrap();
+        let tree: Value = page
+            .session()
+            .send("Page.getFrameTree", &json!({}))
+            .await
+            .unwrap();
+        let world: Value = page
+            .session()
+            .send(
+                "Page.createIsolatedWorld",
+                &json!({"frameId":tree["frameTree"]["frame"]["id"],"worldName":"offscreen-fixture"}),
+            )
+            .await
+            .unwrap();
+        let expression = format!(
+            r#"(async () => {{
+            const read = async url => {{
+                const img = new Image(); img.src = url; await img.decode();
+                const c = document.createElement('canvas'); c.width = 13; c.height = 7;
+                const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
+                return Array.from(ctx.getImageData(0, 0, 13, 7).data);
+            }};
+            const c = new OffscreenCanvas(13, 7); const ctx = c.getContext('2d');
+            ctx.fillStyle = 'rgb(100,50,25)'; ctx.fillRect(0, 0, 13, 7);
+            return {{
+                original: Array.from(ctx.getImageData(0, 0, 13, 7).data),
+                offscreenURL: await read({}),
+                workerURL: await read({}),
+            }};
+        }})()"#,
+            output["offscreenURL"], output["workerURL"]
+        );
+        let native: Value = page
+            .session()
+            .send(
+                "Runtime.evaluate",
+                &json!({"contextId":world["executionContextId"],"expression":expression,"awaitPromise":true,"returnByValue":true}),
+            )
+            .await
+            .unwrap();
+        browser.close().await.unwrap();
+        let native = &native["result"]["value"];
+        let pixels = &output["element"];
+        assert_eq!(&output["offscreen"], pixels, "offscreen, spoof={spoof}");
+        assert_eq!(&output["worker"], pixels, "worker, spoof={spoof}");
+        assert_eq!(
+            &native["offscreenURL"], pixels,
+            "convertToBlob, spoof={spoof}"
+        );
+        assert_eq!(
+            &native["workerURL"], pixels,
+            "worker convertToBlob, spoof={spoof}"
+        );
+        if spoof {
+            assert_ne!(&native["original"], pixels, "spoof={spoof}");
+        } else {
+            assert_eq!(&native["original"], pixels, "spoof={spoof}");
+        }
     }
 }
