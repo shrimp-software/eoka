@@ -58,9 +58,6 @@ pub enum RuntimeMode {
     /// Forward it to Chrome unchanged: console and exception events work,
     /// but pages can detect it.
     Forward,
-    /// Answer it locally and send no context events. Enough for clients that
-    /// evaluate without context ids, such as Browser Use's harness.
-    Ack,
     /// Answer it locally and synthesize the execution-context events
     /// Playwright and Puppeteer wait for. Console and exception events are
     /// not delivered. The default.
@@ -500,7 +497,6 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
         let methods = Arc::clone(&methods);
         let attaches = Arc::clone(&attaches);
         let held = Arc::clone(&held);
-        let to_client = to_client.clone();
         let to_upstream = to_upstream.clone();
         let emulator = emulator.clone();
         readers.spawn(async move {
@@ -509,14 +505,6 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                 let mut message = message;
                 if let Message::Text(text) = &message {
                     if let Ok(value) = serde_json::from_str::<Value>(text) {
-                        if shared.runtime == RuntimeMode::Ack && value["method"] == "Runtime.enable"
-                        {
-                            let reply = Message::text(runtime::empty_reply(&value));
-                            if to_client.send(reply).await.is_err() {
-                                break;
-                            }
-                            continue;
-                        }
                         if let Some(emulator) = &emulator {
                             if let runtime::Client::Answered = emulator.on_client(&value).await {
                                 continue;
