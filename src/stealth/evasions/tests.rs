@@ -41,6 +41,21 @@ fn worker_script_placeholders_are_filled() {
 }
 
 #[test]
+fn worker_webgl_is_gated_by_fingerprint_spoofing() {
+    let fp = Fingerprint::resolve(None, None);
+    let on = build_worker_evasion_script(&StealthConfig::default(), &fp);
+    assert!(on.contains("'getParameter'"));
+    let off = build_worker_evasion_script(
+        &StealthConfig {
+            fingerprint_spoofing: false,
+            ..StealthConfig::default()
+        },
+        &fp,
+    );
+    assert!(!off.contains("'getParameter'"));
+}
+
+#[test]
 fn test_script_is_wrapped_in_iife() {
     let config = StealthConfig::default();
     let script = build_evasion_script(&config);
@@ -282,7 +297,7 @@ fn test_media_device_ids_are_seeded_per_fingerprint() {
 // Audit regression: canvas reads through getImageData must carry the same
 // noise as toDataURL/toBlob, or a page comparing both flags the hook.
 #[test]
-fn test_get_image_data_is_noised_with_canvas_spoof() {
+fn test_get_image_data_is_noised_with_fingerprint_spoofing() {
     let on = build_evasion_script(&StealthConfig::default());
     assert!(
         on.contains("CanvasRenderingContext2D.prototype.getImageData"),
@@ -290,26 +305,21 @@ fn test_get_image_data_is_noised_with_canvas_spoof() {
     );
 
     let off = build_evasion_script(&StealthConfig {
-        webgl_spoof: false,
-        canvas_spoof: false,
-        audio_spoof: false,
+        fingerprint_spoofing: false,
         ..StealthConfig::default()
     });
     assert!(
         !off.contains("getImageData"),
-        "canvas hooks must be absent when all fingerprint spoofs are off"
+        "canvas hooks must be absent when fingerprint spoofing is off"
     );
 }
 
-// Regression: each fingerprint flag gates only its own surface. They were ORed
-// into one script, so disabling WebGL spoofing alone still patched getParameter.
+// `fingerprint_spoofing` gates WebGL, canvas and audio together.
 #[test]
-fn test_fingerprint_flags_gate_independently() {
-    let build = |webgl_spoof, canvas_spoof, audio_spoof| {
+fn test_fingerprint_spoofing_gates_webgl_canvas_and_audio() {
+    let build = |fingerprint_spoofing| {
         build_evasion_script(&StealthConfig {
-            webgl_spoof,
-            canvas_spoof,
-            audio_spoof,
+            fingerprint_spoofing,
             ..StealthConfig::default()
         })
     };
@@ -320,11 +330,8 @@ fn test_fingerprint_flags_gate_independently() {
             script.contains("'getChannelData'"),
         )
     };
-    assert_eq!(has(&build(true, false, false)), (true, false, false));
-    assert_eq!(has(&build(false, true, false)), (false, true, false));
-    assert_eq!(has(&build(false, false, true)), (false, false, true));
-    assert_eq!(has(&build(true, true, true)), (true, true, true));
-    assert_eq!(has(&build(false, false, false)), (false, false, false));
+    assert_eq!(has(&build(true)), (true, true, true));
+    assert_eq!(has(&build(false)), (false, false, false));
 }
 
 // Regression: the timezone shim (month-based DST guess, Intl.DateTimeFormat

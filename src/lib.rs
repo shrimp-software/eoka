@@ -57,7 +57,7 @@
 //!
 //! // For one-off tweaks, mutate the default stealth config inline.
 //! let browser = Browser::launch_with(|config| {
-//!     config.proxy = Some("http://127.0.0.1:8080".into());
+//!     config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
 //! }).await?;
 //! browser.close().await?;
 //! # Ok(())
@@ -125,15 +125,84 @@ pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, Rec
 pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
 pub use stealth::{Fingerprint, HumanSpeed};
 
+/// How eoka drives a browser.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Fingerprint, evasion scripts and viewport on every page, and the
+    /// transport refuses detectable CDP commands such as `Runtime.enable`.
+    #[default]
+    Stealth,
+    /// A plain attached session: no fingerprint, evasions or viewport
+    /// override, full CDP access, and `restore_state` merges cookies and
+    /// storage. Used for a Chrome eoka did not spawn.
+    Plain,
+}
+
+/// A proxy server, optionally with credentials. `Debug` redacts the
+/// credentials, including any embedded in `server`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Proxy {
+    /// Proxy server URL (e.g. "http://host:port"), passed to `--proxy-server`.
+    pub server: String,
+    /// Username answered to explicit `Proxy` auth challenges.
+    pub username: Option<String>,
+    /// Password answered to explicit `Proxy` auth challenges.
+    pub password: Option<String>,
+}
+
+impl Proxy {
+    /// A proxy without credentials.
+    pub fn new(server: impl Into<String>) -> Self {
+        Self {
+            server: server.into(),
+            username: None,
+            password: None,
+        }
+    }
+
+    /// Answer `Proxy` auth challenges with these credentials.
+    #[must_use]
+    pub fn with_credentials(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.username = Some(username.into());
+        self.password = Some(password.into());
+        self
+    }
+}
+
+impl std::fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            server,
+            username,
+            password,
+        } = self;
+        let mut output = f.debug_struct("Proxy");
+        // A proxy URL can embed credentials.
+        if server.contains('@') {
+            output.field("server", &Redacted);
+        } else {
+            output.field("server", server);
+        }
+        output
+            .field("username", &username.as_ref().map(|_| Redacted))
+            .field("password", &password.as_ref().map(|_| Redacted))
+            .finish()
+    }
+}
+
 /// Configuration for stealth features. `Debug` omits proxy credentials.
 #[derive(Clone)]
 pub struct StealthConfig {
-    /// Spoof WebGL renderer/vendor
-    pub webgl_spoof: bool,
-    /// Spoof canvas fingerprint
-    pub canvas_spoof: bool,
-    /// Spoof audio fingerprint
-    pub audio_spoof: bool,
+    /// Stealth (default) or a plain session. See [`Mode`].
+    pub mode: Mode,
+    /// Spoof the WebGL vendor/renderer and add canvas and audio noise.
+    /// Defaults to true.
+    pub fingerprint_spoofing: bool,
     /// Custom user agent (None = random realistic)
     pub user_agent: Option<String>,
     /// Headless mode
@@ -159,8 +228,8 @@ pub struct StealthConfig {
     pub device_scale_factor: f64,
     /// Directory for debug screenshots (defaults to current directory)
     pub debug_dir: Option<String>,
-    /// Proxy server URL (e.g. "http://host:port")
-    pub proxy: Option<String>,
+    /// Proxy server and optional credentials.
+    pub proxy: Option<Proxy>,
     /// Durable Chrome user-data directory. When set, Eoka preserves the
     /// profile and its full fingerprint identity across browser launches.
     ///
@@ -179,10 +248,6 @@ pub struct StealthConfig {
     /// on the same `user_data_dir` attaches to that same running instance
     /// rather than opening a separate one, matching Chrome's own behavior.
     pub profile_dir: Option<String>,
-    /// Proxy username for authenticated proxies
-    pub proxy_username: Option<String>,
-    /// Proxy password for authenticated proxies
-    pub proxy_password: Option<String>,
     /// CDP command, automatic-reply write, and WebSocket connection timeout
     /// (default: 30s, increase for slow proxies). Used as given, without rounding.
     pub cdp_timeout: std::time::Duration,
@@ -192,28 +257,12 @@ pub struct StealthConfig {
     /// Extra Chrome command-line arguments appended after standard stealth args.
     /// E.g. vec!["--use-fake-ui-for-media-stream".into()] to auto-grant camera.
     pub extra_args: Vec<String>,
-    /// Treat this as a session attached to a user-owned browser. When true,
-    /// `Browser::new_page`/`new_blank_page`/`attach_page` skip injecting the
-    /// evasion script. Defaults to false (set automatically by `Browser::connect*`).
-    pub live_session: bool,
-    /// Drop "detectable" CDP commands like `Runtime.enable` silently.
-    /// Defaults to true. Set to false in connect mode to get full DevTools-like control.
-    pub filter_cdp: bool,
     /// Ignore TLS certificate errors on every page from creation, before the
     /// first navigation. `Page::ignore_cert_errors` is applied too late for
     /// `new_page`'s own initial navigate — this covers self-signed/expired
     /// certs (e.g. .onion services) hit on the very first load. Defaults to
     /// false.
     pub ignore_cert_errors: bool,
-    /// Has no effect. Chrome adds `X-Client-Data` after CDP Fetch
-    /// interception sees a request, so it could never be stripped there, and a
-    /// real Chrome sends the header anyway. Launches always pass
-    /// `--disable-field-trial-config`, so no test-only variation set is sent.
-    #[deprecated(
-        since = "0.13.0",
-        note = "has no effect; Chrome adds X-Client-Data after Fetch interception"
-    )]
-    pub strip_x_client_data: bool,
     /// Resolve timezone and interface language from the browser's apparent
     /// public IP via a one-shot navigation to Cloudflare's trace endpoint
     /// before any real page is created. Keeps `Date`/`Intl` and the injected
@@ -232,14 +281,12 @@ impl std::fmt::Debug for Redacted {
     }
 }
 
-#[allow(deprecated, reason = "prints every field, including deprecated ones")]
 impl std::fmt::Debug for StealthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Exhaustive, so that adding a field forces a decision about printing it.
         let Self {
-            webgl_spoof,
-            canvas_spoof,
-            audio_spoof,
+            mode,
+            fingerprint_spoofing,
             user_agent,
             headless,
             chrome_path,
@@ -253,22 +300,16 @@ impl std::fmt::Debug for StealthConfig {
             proxy,
             user_data_dir,
             profile_dir,
-            proxy_username,
-            proxy_password,
             cdp_timeout,
             timezone,
             extra_args,
-            live_session,
-            filter_cdp,
             ignore_cert_errors,
-            strip_x_client_data,
             geo_align,
         } = self;
         let mut output = f.debug_struct("StealthConfig");
         output
-            .field("webgl_spoof", webgl_spoof)
-            .field("canvas_spoof", canvas_spoof)
-            .field("audio_spoof", audio_spoof)
+            .field("mode", mode)
+            .field("fingerprint_spoofing", fingerprint_spoofing)
             .field("user_agent", user_agent)
             .field("headless", headless)
             .field("chrome_path", chrome_path)
@@ -278,40 +319,26 @@ impl std::fmt::Debug for StealthConfig {
             .field("viewport_width", viewport_width)
             .field("viewport_height", viewport_height)
             .field("device_scale_factor", device_scale_factor)
-            .field("debug_dir", debug_dir);
-        // A proxy URL can embed credentials.
-        match proxy {
-            Some(proxy) if proxy.contains('@') => output.field("proxy", &Some(Redacted)),
-            proxy => output.field("proxy", proxy),
-        };
-        output
+            .field("debug_dir", debug_dir)
+            // `Proxy`'s Debug redacts its credentials.
+            .field("proxy", proxy)
             .field("user_data_dir", user_data_dir)
             .field("profile_dir", profile_dir)
-            .field("proxy_username", &proxy_username.as_ref().map(|_| Redacted))
-            .field("proxy_password", &proxy_password.as_ref().map(|_| Redacted))
             .field("cdp_timeout", cdp_timeout)
             .field("timezone", timezone)
             // Arguments can embed credentials, such as --proxy-server=user:pass@host.
             .field("extra_args", &extra_args.len())
-            .field("live_session", live_session)
-            .field("filter_cdp", filter_cdp)
             .field("ignore_cert_errors", ignore_cert_errors)
-            .field("strip_x_client_data", strip_x_client_data)
             .field("geo_align", geo_align)
             .finish()
     }
 }
 
-#[allow(
-    deprecated,
-    reason = "initialises every field, including deprecated ones"
-)]
 impl Default for StealthConfig {
     fn default() -> Self {
         Self {
-            webgl_spoof: true,
-            canvas_spoof: true,
-            audio_spoof: true,
+            mode: Mode::Stealth,
+            fingerprint_spoofing: true,
             user_agent: None,
             headless: true,
             chrome_path: None,
@@ -325,15 +352,10 @@ impl Default for StealthConfig {
             proxy: None,
             user_data_dir: None,
             profile_dir: None,
-            proxy_username: None,
-            proxy_password: None,
             cdp_timeout: cdp::transport::DEFAULT_CDP_TIMEOUT,
             timezone: None, // Random from common timezones
             extra_args: Vec::new(),
-            live_session: false,
-            filter_cdp: true,
             ignore_cert_errors: false,
-            strip_x_client_data: false,
             geo_align: false,
         }
     }
@@ -342,15 +364,25 @@ impl Default for StealthConfig {
 impl StealthConfig {
     /// Proxy credentials the transport answers `Proxy` challenges with.
     pub(crate) fn proxy_credentials(&self) -> Option<(String, String)> {
-        self.proxy_username.clone().zip(self.proxy_password.clone())
+        let proxy = self.proxy.as_ref()?;
+        proxy.username.clone().zip(proxy.password.clone())
+    }
+
+    /// [`Mode::Plain`]: no fingerprint, evasions or viewport override, and
+    /// live-attach semantics.
+    pub(crate) fn live_session(&self) -> bool {
+        self.mode == Mode::Plain
+    }
+
+    /// [`Mode::Stealth`]: the transport refuses detectable CDP commands.
+    pub(crate) fn filter_cdp(&self) -> bool {
+        self.mode == Mode::Stealth
     }
 
     /// Create a minimal config (no spoofing, no patching)
     pub fn minimal() -> Self {
         Self {
-            webgl_spoof: false,
-            canvas_spoof: false,
-            audio_spoof: false,
+            fingerprint_spoofing: false,
             headless: false,
             patch_binary: false,
             ..Default::default()
@@ -373,18 +405,15 @@ impl StealthConfig {
     /// Config tuned for attaching to a user-owned browser via `Browser::connect*`.
     ///
     /// Disables anything that touches the user's Chrome state:
-    /// - `live_session` — no evasion script injection on attached tabs
-    /// - `filter_cdp = false` — full DevTools-equivalent CDP access
+    /// - [`Mode::Plain`] — no evasion script injection on attached tabs and
+    ///   full DevTools-equivalent CDP access
     /// - `patch_binary = false` — we don't manage the binary
     /// - all spoofing off — the user's browser already has its own fingerprint
     pub fn live() -> Self {
         Self {
-            live_session: true,
-            filter_cdp: false,
+            mode: Mode::Plain,
             patch_binary: false,
-            webgl_spoof: false,
-            canvas_spoof: false,
-            audio_spoof: false,
+            fingerprint_spoofing: false,
             ..Default::default()
         }
     }
@@ -392,16 +421,17 @@ impl StealthConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::StealthConfig;
+    use super::{Proxy, StealthConfig};
 
     #[test]
     fn debug_output_omits_proxy_credentials() {
         let printed = format!(
             "{:?}",
             StealthConfig {
-                proxy: Some("http://embedded-user:embedded-pass@proxy.test:8080".into()),
-                proxy_username: Some("named-user".into()),
-                proxy_password: Some("named-pass".into()),
+                proxy: Some(
+                    Proxy::new("http://embedded-user:embedded-pass@proxy.test:8080")
+                        .with_credentials("named-user", "named-pass")
+                ),
                 extra_args: vec!["--proxy-server=arg-user:arg-pass@proxy.test".into()],
                 ..Default::default()
             }
@@ -416,14 +446,16 @@ mod tests {
         ] {
             assert!(!printed.contains(secret), "{secret} leaked: {printed}");
         }
-        assert!(printed.contains("proxy_password: Some(<redacted>)"));
+        assert!(printed.contains("password: Some(<redacted>)"));
 
         let plain = StealthConfig {
-            proxy: Some("http://proxy.test:8080".into()),
+            proxy: Some(Proxy::new("http://proxy.test:8080")),
             ..Default::default()
         };
-        assert!(format!("{plain:?}").contains("http://proxy.test:8080"));
-        assert!(format!("{:?}", StealthConfig::default()).contains("proxy_password: None"));
+        let printed = format!("{plain:?}");
+        assert!(printed.contains("http://proxy.test:8080"), "{printed}");
+        assert!(printed.contains("password: None"), "{printed}");
+        assert!(format!("{:?}", StealthConfig::default()).contains("proxy: None"));
     }
 
     #[test]

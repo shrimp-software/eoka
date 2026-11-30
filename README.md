@@ -96,7 +96,7 @@ let browser = Browser::launch().await?;
 let browser = Browser::launch_visible().await?;
 let browser = Browser::launch_debug().await?;
 let browser = Browser::launch_with(|config| {
-    config.proxy = Some("http://127.0.0.1:8080".into());
+    config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
 }).await?;
 let browser = Browser::launch_with_config(config).await?;
 let page = browser.new_page("https://example.com").await?;
@@ -525,8 +525,8 @@ Attached browsers are only disconnected, regardless of live-mode configuration.
 ### Connect to an existing Chrome
 
 Attach to a browser you already launched with `--remote-debugging-port` instead of
-spawning one. Defaults to `StealthConfig::live()`, so the user's tabs are left
-untouched (no evasion injection).
+spawning one. Defaults to `StealthConfig::live()` (`Mode::Plain`), so the user's
+tabs are left untouched (no evasion injection, full CDP access).
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
@@ -666,9 +666,16 @@ For small tweaks, mutate the default config inline:
 ```rust
 let browser = Browser::launch_with(|config| {
     config.headless = false;
-    config.proxy = Some("http://127.0.0.1:8080".into());
+    config.proxy = Some(
+        eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
+    );
 }).await?;
 ```
+
+`mode` is `Mode::Stealth` (fingerprint, evasions, CDP command filter) or
+`Mode::Plain` (none of these; used for a Chrome eoka did not spawn).
+`fingerprint_spoofing` (default true) gates WebGL vendor/renderer, canvas and
+audio noise together. Proxy credentials answer only explicit proxy challenges.
 
 Server-side reputation signals (see `StealthConfig`):
 

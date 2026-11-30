@@ -30,8 +30,11 @@ async fn proxy_credentials_are_not_sent_to_origin_servers() {
     .await;
     let browser = eoka::Browser::launch_with(|c| {
         c.patch_binary = false;
-        c.proxy_username = Some("fixture-user".into());
-        c.proxy_password = Some("fixture-password".into());
+        // Loopback origins bypass the (unreachable) proxy.
+        c.proxy = Some(
+            eoka::Proxy::new("http://127.0.0.1:9")
+                .with_credentials("fixture-user", "fixture-password"),
+        );
         c.cdp_timeout = Duration::from_secs(5);
     })
     .await
@@ -75,9 +78,10 @@ async fn explicit_proxy_challenge_receives_credentials() {
     .await;
     let browser = eoka::Browser::launch_with(|c| {
         c.patch_binary = false;
-        c.proxy = Some(proxy.url.trim_end_matches('/').into());
-        c.proxy_username = Some("fixture-user".into());
-        c.proxy_password = Some("fixture-password".into());
+        c.proxy = Some(
+            eoka::Proxy::new(proxy.url.trim_end_matches('/'))
+                .with_credentials("fixture-user", "fixture-password"),
+        );
         c.cdp_timeout = Duration::from_secs(5);
     })
     .await
@@ -119,8 +123,8 @@ async fn connected_browser_answers_proxy_challenges() {
     // The owner routes through the proxy but holds no credentials.
     let owner = eoka::Browser::launch_with(|c| {
         c.patch_binary = false;
-        c.live_session = true;
-        c.proxy = Some(proxy.url.trim_end_matches('/').into());
+        c.mode = eoka::Mode::Plain;
+        c.proxy = Some(eoka::Proxy::new(proxy.url.trim_end_matches('/')));
         c.extra_args.push(format!("--remote-debugging-port={port}"));
     })
     .await
@@ -128,8 +132,10 @@ async fn connected_browser_answers_proxy_challenges() {
     let connected = eoka::Browser::connect_port_with_config(
         port,
         eoka::StealthConfig {
-            proxy_username: Some("fixture-user".into()),
-            proxy_password: Some("fixture-password".into()),
+            proxy: Some(
+                eoka::Proxy::new(proxy.url.trim_end_matches('/'))
+                    .with_credentials("fixture-user", "fixture-password"),
+            ),
             cdp_timeout: Duration::from_secs(5),
             ..eoka::StealthConfig::live()
         },

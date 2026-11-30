@@ -1,5 +1,5 @@
 
-// WebGL vendor/renderer (gated by `StealthConfig::webgl_spoof`).
+// WebGL vendor/renderer (gated by `StealthConfig::fingerprint_spoofing`).
 for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
     if (typeof globalThis[name] === 'undefined') continue;
     _eoka_patchMethod(globalThis[name].prototype, 'getParameter', (original) => function(...args) {

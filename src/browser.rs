@@ -137,7 +137,7 @@ impl SessionSetup {
             session.set_ignore_cert_errors(true).await?;
         }
 
-        if !self.config.live_session {
+        if !self.config.live_session() {
             session
                 .set_viewport(
                     self.config.viewport_width,
@@ -176,7 +176,7 @@ pub struct Browser {
     config: Arc<StealthConfig>,
     /// True when we attached to a Chrome we didn't spawn (see
     /// `try_attach_existing`). `close()` must never send `Browser.close` to
-    /// a process we don't own, regardless of `config.live_session`.
+    /// a process we don't own, regardless of `config.mode`.
     reused: bool,
     /// Resolved fingerprint (None in live-session mode).
     fingerprint: Option<Fingerprint>,
@@ -196,7 +196,7 @@ impl Browser {
             .transport()
             .browser_endpoint()
             .ok_or_else(|| Error::invalid_argument("this browser has no DevTools endpoint"))?;
-        let adopter = (!self.config.live_session).then(|| {
+        let adopter = (!self.config.live_session()).then(|| {
             let connection = self.connection.clone();
             let setup = self.session_setup();
             let adopt: crate::cdp::proxy::Adopter =
@@ -299,8 +299,7 @@ impl Browser {
         let spawned = prepared.child.is_some();
         if !spawned {
             let config = Arc::make_mut(&mut config);
-            config.live_session = true;
-            config.filter_cdp = false;
+            config.mode = crate::Mode::Plain;
         }
         let transport = match prepared.child.take() {
             Some(child) => {
@@ -309,7 +308,7 @@ impl Browser {
                     &prepared.ws_url,
                     config.proxy_credentials(),
                     config.cdp_timeout,
-                    config.filter_cdp,
+                    config.filter_cdp(),
                     prepared.runtime.take(),
                 )
                 .await?
@@ -319,7 +318,7 @@ impl Browser {
                     &prepared.ws_url,
                     config.proxy_credentials(),
                     config.cdp_timeout,
-                    config.filter_cdp,
+                    config.filter_cdp(),
                 )
                 .await?
             }
@@ -400,14 +399,14 @@ impl Browser {
             ws_url,
             config.proxy_credentials(),
             config.cdp_timeout,
-            config.filter_cdp,
+            config.filter_cdp(),
         )
         .await?;
         let connection = Connection::new(transport);
         let version = connection.version().await?;
         tracing::info!("Connected to Chrome: {}", version.product);
         // Skip the evasion script and fingerprint for live sessions.
-        let (fingerprint, evasion_script) = if config.live_session {
+        let (fingerprint, evasion_script) = if config.live_session() {
             (None, Arc::from(""))
         } else {
             let fp = Fingerprint::resolve(config.user_agent.as_deref(), config.timezone.as_deref());

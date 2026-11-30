@@ -111,7 +111,7 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
     // Proxy. WebRTC sends UDP straight from the host (STUN reveals the real
     // public IP); with a proxy, keep it to proxied transports only.
     if let Some(ref proxy) = config.proxy {
-        args.push(format!("--proxy-server={proxy}"));
+        args.push(format!("--proxy-server={}", proxy.server));
         args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
     }
 
@@ -342,7 +342,7 @@ mod tests {
             .any(|a| a.starts_with("--webrtc-ip-handling-policy")));
         let proxied = stealth_args(
             &StealthConfig {
-                proxy: Some("http://127.0.0.1:8080".into()),
+                proxy: Some(crate::Proxy::new("http://127.0.0.1:8080")),
                 ..StealthConfig::default()
             },
             &fp,

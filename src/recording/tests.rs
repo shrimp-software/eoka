@@ -56,7 +56,7 @@ async fn shared_fixtures(count: usize) -> Vec<Fixture> {
             tokio_tungstenite::accept_async(socket).await.unwrap()
         });
         let connection = Arc::new(crate::cdp::Connection::new(
-            Transport::connect_with_options(&url, Duration::from_secs(1), false, false)
+            Transport::connect_with_options(&url, Duration::from_secs(1), false)
                 .await
                 .unwrap(),
         ));

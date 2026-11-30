@@ -143,7 +143,7 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
         .port();
     let owner = Browser::launch_with(|config| {
         config.patch_binary = false;
-        config.live_session = true;
+        config.mode = eoka::Mode::Plain;
         config
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
@@ -158,7 +158,7 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
     let borrowed = Browser::connect_port_with_config(
         port,
         StealthConfig {
-            live_session: true,
+            mode: eoka::Mode::Plain,
             viewport_width: 900,
             viewport_height: 700,
             device_scale_factor: 3.0,
@@ -247,7 +247,7 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
         .port();
     let owner = Browser::launch_with(|config| {
         config.patch_binary = false;
-        config.live_session = true;
+        config.mode = eoka::Mode::Plain;
         config
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
@@ -291,9 +291,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
     for native_scale in [1.0, 1.25, 2.0] {
         let browser = Browser::launch_with(|config| {
             config.patch_binary = false;
-            config.canvas_spoof = false;
-            config.webgl_spoof = false;
-            config.audio_spoof = false;
+            config.fingerprint_spoofing = false;
             config.viewport_width = 801;
             config.viewport_height = 451;
             config.device_scale_factor = 1.5;
@@ -391,7 +389,7 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
         .port();
     let owner = Browser::launch_with(|config| {
         config.patch_binary = false;
-        config.live_session = true;
+        config.mode = eoka::Mode::Plain;
         config
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
@@ -417,9 +415,7 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
 async fn emulated_capture_preserves_scroll_position_and_visible_content() {
     let browser = Browser::launch_with(|config| {
         config.patch_binary = false;
-        config.canvas_spoof = false;
-        config.webgl_spoof = false;
-        config.audio_spoof = false;
+        config.fingerprint_spoofing = false;
         config.viewport_width = 640;
         config.viewport_height = 360;
         config.device_scale_factor = 2.0;
@@ -487,7 +483,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         .port();
     let owner = Browser::launch_with(|config| {
         config.patch_binary = false;
-        config.live_session = true;
+        config.mode = eoka::Mode::Plain;
         config.cdp_timeout = Duration::from_secs(5);
         config
             .extra_args
@@ -515,7 +511,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
     let borrowed = Browser::connect_port_with_config(
         port,
         StealthConfig {
-            live_session: true,
+            mode: eoka::Mode::Plain,
             cdp_timeout: Duration::from_secs(5),
             ..Default::default()
         },
@@ -591,7 +587,7 @@ fn assert_capture_color(actual: &Value, expected: [u8; 3]) {
 async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
     let browser = Browser::launch_with(|config| {
         config.patch_binary = false;
-        config.canvas_spoof = false;
+        config.fingerprint_spoofing = false;
         config.viewport_width = 240;
         config.viewport_height = 160;
         config.device_scale_factor = 2.0;

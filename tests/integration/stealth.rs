@@ -447,7 +447,7 @@ async fn webrtc_bypasses_no_configured_proxy() {
     // Loopback fixtures bypass the (unreachable) proxy, so the page loads.
     let proxied = launch(|c| {
         c.geo_align = false;
-        c.proxy = Some("http://127.0.0.1:9".into());
+        c.proxy = Some(eoka::Proxy::new("http://127.0.0.1:9"));
     })
     .await;
     let page = proxied.new_page(&fixture.url).await.unwrap();
