@@ -40,17 +40,10 @@ impl Transport {
     pub(crate) async fn wait_for_owned_exit(&self, timeout: Duration) -> Result<bool> {
         let deadline = tokio::time::Instant::now() + timeout;
         let exited = || -> Result<bool> {
-            Ok(
-                match self
-                    .child
-                    .lock()
-                    .map_err(|_| Error::transport("Chrome ownership mutex poisoned"))?
-                    .as_mut()
-                {
-                    None => true,
-                    Some(child) => child.try_wait()?.is_some(),
-                },
-            )
+            Ok(match self.child.lock_unpoisoned().as_mut() {
+                None => true,
+                Some(child) => child.try_wait()?.is_some(),
+            })
         };
         // try_wait is one cheap syscall; a short interval returns soon after exit.
         let polled =
@@ -110,16 +103,8 @@ impl Transport {
     /// Move owned cleanup off the async runtime; leftovers are restored on failure
     /// so a later attempt (including Drop) can retry.
     async fn cleanup_owned_blocking(&self) -> Result<()> {
-        let mut child = self
-            .child
-            .lock()
-            .map_err(|_| Error::transport("Chrome ownership mutex poisoned"))?
-            .take();
-        let mut runtime = self
-            .runtime
-            .lock()
-            .map_err(|_| Error::transport("Chrome runtime mutex poisoned"))?
-            .take();
+        let mut child = self.child.lock_unpoisoned().take();
+        let mut runtime = self.runtime.lock_unpoisoned().take();
         if child.is_none() && runtime.is_none() {
             return Ok(());
         }
@@ -130,29 +115,20 @@ impl Transport {
         .await
         .map_err(|error| Error::transport(format!("Owned Chrome cleanup task failed: {error}")))?;
         if child.is_some() {
-            if let Ok(mut slot) = self.child.lock() {
-                *slot = child;
-            }
+            *self.child.lock_unpoisoned() = child;
         }
         if runtime.is_some() {
-            if let Ok(mut slot) = self.runtime.lock() {
-                *slot = runtime;
-            }
+            *self.runtime.lock_unpoisoned() = runtime;
         }
         result
     }
 
     /// Synchronous owned cleanup, for Drop where awaiting is impossible.
     pub(crate) fn cleanup_owned(&self) -> Result<()> {
-        let mut child = self
-            .child
-            .lock()
-            .map_err(|_| Error::transport("Chrome ownership mutex poisoned"))?;
-        let mut runtime = self
-            .runtime
-            .lock()
-            .map_err(|_| Error::transport("Chrome runtime mutex poisoned"))?;
-        cleanup_parts(&mut child, &mut runtime)
+        cleanup_parts(
+            &mut self.child.lock_unpoisoned(),
+            &mut self.runtime.lock_unpoisoned(),
+        )
     }
 }
 

@@ -2,6 +2,18 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
+#[cfg(unix)]
+#[test]
+fn cache_key_is_pinned() {
+    // Published cache entries are named by this key; changing it orphans them.
+    let identity = crate::browser::discovery::FileIdentity {
+        path: std::path::PathBuf::from("/opt/google/chrome/chrome"),
+        len: 123_456_789,
+        mtime_ns: 1_700_000_000_123_456_789,
+    };
+    assert_eq!(identity.cache_key(), "chrome-87d867ce6fce1c68");
+}
+
 pub(crate) mod fixtures {
     /// Minimal little-endian ELF64 with an executable `.text` and a data
     /// `.rodata` section (section headers only, which is all the patcher reads).
@@ -100,10 +112,10 @@ pub(crate) mod fixtures {
 
 #[cfg(test)]
 mod engine {
-    use super::super::cache::SourceIdentity;
     use super::super::random_string;
     use super::super::sections::{apply_patches, pattern_matcher};
     use super::fixtures::{contains, elf, macho, pe};
+    use crate::browser::discovery::FileIdentity;
     use std::path::PathBuf;
 
     #[test]
@@ -198,7 +210,7 @@ mod engine {
     fn manifest_round_trips_and_rejects_garbage() {
         use super::super::cache::Manifest;
 
-        let identity = SourceIdentity {
+        let identity = FileIdentity {
             path: PathBuf::from("/opt/chrome/chrome"),
             len: 42,
             mtime_ns: 7,
@@ -206,7 +218,7 @@ mod engine {
         let manifest = Manifest::for_source(&identity, 0xdead_beef, 3);
         assert_eq!(Manifest::parse(&manifest.render()), Some(manifest.clone()));
         assert!(manifest.describes(&identity));
-        assert!(!manifest.describes(&SourceIdentity {
+        assert!(!manifest.describes(&FileIdentity {
             len: 43,
             ..identity.clone()
         }));
@@ -216,7 +228,7 @@ mod engine {
 
     #[test]
     fn cache_key_is_stable_and_tracks_source_identity() {
-        let identity = SourceIdentity {
+        let identity = FileIdentity {
             path: PathBuf::from("/opt/chrome/chrome"),
             len: 42,
             mtime_ns: 7,
@@ -225,15 +237,15 @@ mod engine {
         assert_eq!(key, identity.clone().cache_key());
         assert!(key.starts_with("chrome-") && key.len() == "chrome-".len() + 16);
         for changed in [
-            SourceIdentity {
+            FileIdentity {
                 len: 43,
                 ..identity.clone()
             },
-            SourceIdentity {
+            FileIdentity {
                 mtime_ns: 8,
                 ..identity.clone()
             },
-            SourceIdentity {
+            FileIdentity {
                 path: PathBuf::from("/opt/chrome2/chrome"),
                 ..identity.clone()
             },
@@ -532,7 +544,7 @@ mod runtime_tests {
                     let original = &original;
                     scope.spawn(move || {
                         let patcher =
-                            ChromePatcher::new_in_runtime(source, runtime.path()).unwrap();
+                            ChromePatcher::for_launch_in(None, source, runtime.path()).unwrap();
                         let path = patcher.get_patched_path().unwrap();
                         assert!(path.starts_with(runtime.path()));
                         assert_eq!(
@@ -566,7 +578,7 @@ mod runtime_tests {
         let runtime = RuntimeDirectory::create(None).unwrap();
         let wrapper = runtime.path().join("custom-wrapper");
         fs::write(&wrapper, b"#!/bin/sh\nexit 1\n").unwrap();
-        assert!(ChromePatcher::new_in_runtime(&wrapper, runtime.path()).is_err());
+        assert!(ChromePatcher::for_launch_in(None, &wrapper, runtime.path()).is_err());
         assert!(ChromePatcher::for_launch(&wrapper, runtime.path()).is_err());
         let binary = runtime.path().join("chrome");
         fs::write(&binary, b"\x7fELF devtoolsw").unwrap();
@@ -690,9 +702,12 @@ mod macos_bundle_tests {
         let source = fs::canonicalize(source).unwrap();
         let resource = source.join("resource");
         fs::write(&resource, b"must not be signed").unwrap();
-        let patcher =
-            ChromePatcher::new_in_runtime(&fs::canonicalize(&executable).unwrap(), runtime.path())
-                .unwrap();
+        let patcher = ChromePatcher::for_launch_in(
+            None,
+            &fs::canonicalize(&executable).unwrap(),
+            runtime.path(),
+        )
+        .unwrap();
         let destination = patcher.patched_bundle.as_ref().unwrap();
 
         // The directory link resets actual resolution to the bundle root,
@@ -746,7 +761,7 @@ mod macos_bundle_tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
             .unwrap();
-        let patcher = ChromePatcher::new_in_runtime(&executable, runtime.path()).unwrap();
+        let patcher = ChromePatcher::for_launch_in(None, &executable, runtime.path()).unwrap();
         assert!(patcher.patch().is_err());
         assert!(!patcher.is_patched());
         assert!(patcher.get_patched_path().is_err());

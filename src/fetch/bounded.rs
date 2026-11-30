@@ -8,6 +8,7 @@ use std::collections::HashMap;
 pub const MAX_TEXT_FETCH_BYTES: usize = 16 * 1024 * 1024;
 
 /// Browser-context request for bounded text inspection, not binary downloading.
+/// `Debug` omits header values, the body and URL queries.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoundedFetchRequest {
@@ -39,7 +40,8 @@ impl BoundedFetchRequest {
     }
 }
 
-/// A bounded response. No binary bodies are returned.
+/// A bounded response. No binary bodies are returned. `Debug` omits header
+/// values, the body and URL queries.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoundedFetchResponse {
@@ -65,6 +67,36 @@ pub struct BoundedFetchResponse {
     pub body_omitted: Option<String>,
 }
 
+impl std::fmt::Debug for BoundedFetchRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundedFetchRequest")
+            .field("url", &crate::util::without_query(&self.url))
+            .field("method", &self.method)
+            .field("header_names", &self.headers.keys())
+            .field("body_bytes", &self.body.as_ref().map(String::len))
+            .field("redirect", &self.redirect)
+            .field("max_bytes", &self.max_bytes)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for BoundedFetchResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundedFetchResponse")
+            .field("url", &crate::util::without_query(&self.url))
+            .field("status", &self.status)
+            .field("status_text", &self.status_text)
+            .field("type", &self.r#type)
+            .field("redirected", &self.redirected)
+            .field("header_names", &self.headers.keys())
+            .field("body_bytes", &self.body.len())
+            .field("truncated", &self.truncated)
+            .field("bytes_read", &self.bytes_read)
+            .field("body_omitted", &self.body_omitted)
+            .finish()
+    }
+}
+
 impl Page {
     /// Fetch bounded text with browser credentials. Binary bodies are skipped.
     /// Retention is bounded; native browser/network buffering is not controlled.
@@ -73,9 +105,9 @@ impl Page {
         request: &BoundedFetchRequest,
     ) -> Result<BoundedFetchResponse> {
         if request.max_bytes > MAX_TEXT_FETCH_BYTES {
-            return Err(Error::invalid_argument(
-                "max_body must not exceed 16777216 bytes",
-            ));
+            return Err(Error::invalid_argument(format!(
+                "max_bytes must not exceed {MAX_TEXT_FETCH_BYTES} bytes"
+            )));
         }
         if !matches!(request.redirect.as_str(), "follow" | "manual" | "error") {
             return Err(Error::invalid_argument(
@@ -85,8 +117,42 @@ impl Page {
         let request = serde_json::to_string(request)?;
         let script = format!(
             "(async () => {{ const request = {request}; {} }})()",
-            include_str!("bounded_fetch.js")
+            include_str!("bounded.js")
         );
         self.evaluate(&script).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_query_header_values_and_body() {
+        let mut request = BoundedFetchRequest::get("https://example.test/api?token=secret-query");
+        request
+            .headers
+            .insert("authorization".into(), "secret-header".into());
+        request.body = Some("secret-body".into());
+        let response = BoundedFetchResponse {
+            url: request.url.clone(),
+            status: 200,
+            status_text: "OK".into(),
+            r#type: "basic".into(),
+            redirected: false,
+            headers: request.headers.clone(),
+            body: "secret-body".into(),
+            truncated: false,
+            bytes_read: 11,
+            body_omitted: None,
+        };
+        for debug in [format!("{request:?}"), format!("{response:?}")] {
+            assert!(debug.contains("https://example.test/api"), "{debug}");
+            assert!(debug.contains("authorization"), "{debug}");
+            assert!(debug.contains("body_bytes"), "{debug}");
+            for secret in ["secret-query", "secret-header", "secret-body"] {
+                assert!(!debug.contains(secret), "{debug}");
+            }
+        }
     }
 }

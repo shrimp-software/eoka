@@ -85,9 +85,9 @@ impl ChromePatcher {
     /// Copy the app bundle into owned storage before patching or signing it.
     fn copy_bundle(&self) -> Result<()> {
         create_private_cache_directory(self.cache_directory()?)?;
-        let (orig_bundle, dest_bundle) = match (&self.original_bundle, &self.patched_bundle) {
-            (Some(o), Some(d)) => (o, d),
-            _ => return Ok(()),
+        let (Some(orig_bundle), Some(dest_bundle)) = (&self.original_bundle, &self.patched_bundle)
+        else {
+            return Ok(());
         };
 
         match fs::symlink_metadata(dest_bundle) {

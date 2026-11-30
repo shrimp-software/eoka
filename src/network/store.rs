@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 
+use super::CapturedRequest;
 use super::NetworkEvent;
 use crate::cdp::types::{
     NetworkLoadingFailedEvent, NetworkLoadingFinishedEvent, NetworkRequestWillBeSentEvent,
     NetworkResponseReceivedEvent,
 };
-use crate::page::CapturedRequest;
 
 /// Bounded request store, evicting the oldest entry (in-flight or complete).
 pub(super) struct RequestStore {

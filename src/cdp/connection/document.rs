@@ -94,12 +94,12 @@ impl Session {
     }
 
     /// Get the document root node
-    pub(crate) async fn get_document(&self, depth: Option<i32>) -> Result<DOMNode> {
+    pub(crate) async fn get_document(&self) -> Result<DOMNode> {
         let result: DOMGetDocumentResult = self
             .send(
                 "DOM.getDocument",
                 &DOMGetDocument {
-                    depth,
+                    depth: Some(0),
                     pierce: Some(true),
                 },
             )

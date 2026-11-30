@@ -4,13 +4,12 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use super::{RecordingError, RecordingSlot, COMMAND_LIMIT};
 use crate::cdp::transport::CdpMessage;
-use crate::cdp::types::*;
+use crate::cdp::types::{Empty, IoClose, ScreenRecordingResult};
 use crate::cdp::Transport;
 use crate::util::LockExt;
 use crate::Error;
-
-use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {

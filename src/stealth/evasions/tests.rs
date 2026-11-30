@@ -383,3 +383,69 @@ fn test_overrides_use_prototype_helpers() {
         "navigator.languages must return one cached frozen array"
     );
 }
+
+#[test]
+fn test_escape_js_string() {
+    assert_eq!(escape_js_string("hello"), "hello");
+    assert_eq!(escape_js_string("it's"), "it\\'s");
+    assert_eq!(escape_js_string("line1\nline2"), "line1\\nline2");
+    assert_eq!(escape_js_string("back\\slash"), "back\\\\slash");
+    assert_eq!(escape_js_string("${var}"), "\\${var}");
+    // Null byte escaped as \x00
+    assert_eq!(escape_js_string("a\0b"), "a\\x00b");
+    assert_eq!(escape_js_string("a\0"), "a\\x00");
+    assert_eq!(escape_js_string("a\u{0}1"), "a\\x001");
+    assert_eq!(escape_js_string("a\u{2028}b"), "a\\u2028b");
+    assert_eq!(escape_js_string("a\u{2029}b"), "a\\u2029b");
+}
+
+#[test]
+fn test_escape_js_string_null_is_hex_not_octal() {
+    // '\0' must become the hex escape \x00, never the octal \0 (which
+    // would be ambiguous when followed by a digit and could be parsed
+    // as an octal escape by a JS engine).
+    assert_eq!(escape_js_string("\0"), "\\x00");
+    assert_ne!(escape_js_string("\0"), "\\0");
+    // Followed by a digit: must stay "\x001", not "\01".
+    assert_eq!(escape_js_string("a\u{0}1"), "a\\x001");
+}
+
+#[test]
+fn test_escape_js_string_all_special_chars() {
+    assert_eq!(escape_js_string("'"), "\\'");
+    assert_eq!(escape_js_string("\""), "\\\"");
+    assert_eq!(escape_js_string("`"), "\\`");
+    assert_eq!(escape_js_string("\\"), "\\\\");
+    assert_eq!(escape_js_string("\n"), "\\n");
+    assert_eq!(escape_js_string("\r"), "\\r");
+    assert_eq!(escape_js_string("${"), "\\${");
+    assert_eq!(escape_js_string("\u{2028}"), "\\u2028");
+    assert_eq!(escape_js_string("\u{2029}"), "\\u2029");
+}
+
+// Regression: the fonts and keyboard hooks must be present and driven by
+// fingerprint data, with Linux keyboard passing through untouched.
+#[test]
+fn fonts_and_keyboard_hooks_are_fingerprint_driven() {
+    let windows_fp = Fingerprint::resolve(
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
+        None,
+    );
+    let windows_script = build_evasion_script_for(&StealthConfig::default(), &windows_fp);
+    assert!(windows_script.contains("FontFaceSet.prototype, 'check'"));
+    assert!(
+        windows_script.contains(&serde_json::to_string(&windows_fp.fonts).unwrap()),
+        "claimed font set must flow into the script"
+    );
+    assert!(windows_script.contains("getLayoutMap"));
+
+    let linux_fp = Fingerprint::resolve(
+        Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
+        None,
+    );
+    let linux_script = build_evasion_script_for(&StealthConfig::default(), &linux_fp);
+    assert!(
+        linux_script.contains("Keyboard.prototype.getLayoutMap && null)"),
+        "Linux keyboard spoof must be inert"
+    );
+}

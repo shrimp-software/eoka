@@ -14,7 +14,6 @@
 
 use std::path::{Path, PathBuf};
 
-pub use crate::browser::discovery::find_chrome;
 use crate::error::{Error, Result};
 
 mod cache;
@@ -22,9 +21,10 @@ mod cache;
 mod macos;
 mod sections;
 
+use crate::browser::discovery::FileIdentity;
 #[cfg(target_os = "linux")]
 use cache::resolve_elf_for_patching;
-use cache::{create_cache_root, persistent_cache_root, SourceIdentity};
+use cache::{create_cache_root, persistent_cache_root};
 #[cfg(unix)]
 use cache::{create_private_cache_directory, validate_cache_root};
 
@@ -39,7 +39,7 @@ pub struct ChromePatcher {
     #[cfg(not(target_os = "macos"))]
     root: PathBuf,
     #[cfg(not(target_os = "macos"))]
-    identity: SourceIdentity,
+    identity: FileIdentity,
     #[cfg(target_os = "macos")]
     original_bundle: Option<PathBuf>,
     #[cfg(target_os = "macos")]
@@ -71,9 +71,18 @@ impl ChromePatcher {
     /// Patcher used by `Browser::launch`: the persistent cache where one is
     /// available and trusted, otherwise the launch's private runtime directory.
     pub(crate) fn for_launch(chrome_path: &Path, runtime: &Path) -> Result<Self> {
+        Self::for_launch_in(persistent_cache_root(), chrome_path, runtime)
+    }
+
+    /// `for_launch` with an explicit persistent cache root (`None`: runtime only).
+    fn for_launch_in(
+        cache_root: Option<PathBuf>,
+        chrome_path: &Path,
+        runtime: &Path,
+    ) -> Result<Self> {
         #[cfg(target_os = "linux")]
         let chrome_path = &resolve_elf_for_patching(chrome_path)?;
-        if let Some(root) = persistent_cache_root() {
+        if let Some(root) = cache_root {
             match Self::with_cache_dir(chrome_path, &root) {
                 Ok(patcher) => return Ok(patcher),
                 Err(error) => tracing::warn!(
@@ -83,12 +92,6 @@ impl ChromePatcher {
                 ),
             }
         }
-        Self::new_in_runtime(chrome_path, runtime)
-    }
-
-    fn new_in_runtime(chrome_path: &Path, runtime: &Path) -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        let chrome_path = &resolve_elf_for_patching(chrome_path)?;
         let root = runtime.join("patch");
         #[cfg(unix)]
         create_private_cache_directory(&root)?;
@@ -112,7 +115,7 @@ impl ChromePatcher {
         };
         #[cfg(not(unix))]
         let root = root.to_path_buf();
-        let identity = SourceIdentity::of(chrome_path)?;
+        let identity = FileIdentity::of(chrome_path)?;
         let key = identity.cache_key();
 
         #[cfg(target_os = "macos")]

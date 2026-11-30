@@ -144,6 +144,11 @@ pub(crate) struct NetworkEnable {
     pub max_post_data_size: Option<i64>,
 }
 
+/// `Network.enable` as eoka sends it: POST bodies captured up to 64 KiB.
+pub(crate) const NETWORK_ENABLE: NetworkEnable = NetworkEnable {
+    max_post_data_size: Some(65536),
+};
+
 pub(crate) type NetworkDisable = Empty;
 
 #[derive(Debug, Clone, Serialize)]

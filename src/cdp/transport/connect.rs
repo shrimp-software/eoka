@@ -16,12 +16,9 @@ impl Transport {
                 "Invalid WebSocket URL (expected ws://...): {ws_url}"
             )));
         }
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_CDP_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_CDP_MESSAGE_BYTES));
         let (stream, _resp) = tokio::time::timeout(
             timeout,
-            connect_async_with_config(ws_url, Some(config), false),
+            connect_async_with_config(ws_url, Some(ws_config()), false),
         )
         .await
         .map_err(|_| Error::timeout("WebSocket connection exceeded its deadline"))?
@@ -147,16 +144,9 @@ impl Transport {
         filter_cdp: bool,
         runtime: Option<RuntimeDirectory>,
     ) -> Result<Self> {
-        let mut child = ChildCleanupGuard::new(child);
-        let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
-        let mut transport = Self::build(
-            Some(child.take()?),
-            stream,
-            proxy_auth,
-            cdp_timeout,
-            filter_cdp,
-        )?;
-        transport.browser_endpoint = Some(ws_url.to_owned());
+        let child = ChildCleanupGuard::new(child);
+        let mut transport =
+            Self::open(Some(child), ws_url, proxy_auth, cdp_timeout, filter_cdp).await?;
         *transport
             .runtime
             .get_mut()
@@ -190,8 +180,21 @@ impl Transport {
         cdp_timeout: Duration,
         filter_cdp: bool,
     ) -> Result<Self> {
+        Self::open(None, ws_url, proxy_auth, cdp_timeout, filter_cdp).await
+    }
+
+    /// Connect to `ws_url` and build the transport. The guard kills an owned
+    /// child if connecting fails or is cancelled.
+    async fn open(
+        mut child: Option<ChildCleanupGuard>,
+        ws_url: &str,
+        proxy_auth: Option<(String, String)>,
+        cdp_timeout: Duration,
+        filter_cdp: bool,
+    ) -> Result<Self> {
         let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
-        let mut transport = Self::build(None, stream, proxy_auth, cdp_timeout, filter_cdp)?;
+        let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
+        let mut transport = Self::build(child, stream, proxy_auth, cdp_timeout, filter_cdp)?;
         transport.browser_endpoint = Some(ws_url.to_owned());
         Ok(transport)
     }

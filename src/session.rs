@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use crate::Redacted;
+use crate::util::{without_query, write_private, Redacted};
 
 mod matching;
 
@@ -149,11 +149,6 @@ impl fmt::Debug for BrowserState {
     }
 }
 
-/// Query strings and fragments often carry tokens.
-pub(crate) fn without_query(url: &str) -> &str {
-    &url[..url.find(['?', '#']).unwrap_or(url.len())]
-}
-
 impl BrowserSession {
     /// Create a new session from cookies
     pub fn new(cookies: Vec<SessionCookie>, user_agent: String, url: String) -> Self {
@@ -249,35 +244,6 @@ impl BrowserSession {
             .collect::<Vec<_>>()
             .join("; "))
     }
-}
-
-/// Atomically writes `contents` to `path`, readable only by the owner.
-pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("Path has no file name"))?
-        .to_string_lossy();
-    let temporary = path.with_file_name(format!(".{name}.{:016x}.tmp", fastrand::u64(..)));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = options
-        .open(&temporary)
-        .and_then(|mut file| {
-            file.write_all(contents)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temporary, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
 }
 
 #[cfg(test)]

@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::evaluate::check_js_result;
 use super::{FrameInfo, Page, ShadowClickReceipt};
+use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
 use crate::error::classify::frame_discovery_raced;
@@ -291,7 +293,7 @@ impl Page {
                 .send("DOM.getBoxModel", &json!({"objectId":object_id}))
                 .await?;
             let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
-            if quad.iter().any(|v| !v.is_finite())
+            if !Quad(quad).is_finite()
                 || quad[2] <= quad[0]
                 || quad[5] <= quad[3]
                 || (quad[1] - quad[3]).abs() > 1e-6
@@ -363,7 +365,12 @@ impl Page {
 
     /// Get this page's frame tree, including nested out-of-process iframe targets.
     pub async fn frames(&self) -> Result<Vec<FrameInfo>> {
-        self.nested_frame_infos().await
+        let snapshot = Snapshot::capture(self).await?;
+        Ok(snapshot
+            .order
+            .iter()
+            .map(|id| snapshot.entries[id].info.clone())
+            .collect())
     }
 
     /// Evaluate JavaScript in an iframe selected by CSS in this page's top document.
@@ -399,8 +406,7 @@ impl Page {
                 }),
             )
             .await?;
-        let object_id = self
-            .check_js_result(remote)?
+        let object_id = check_js_result(remote)?
             .object_id
             .ok_or_else(|| Error::cdp_msg("Frame element unavailable"))?;
         let described: Value = self
@@ -475,8 +481,7 @@ impl Page {
                 }),
             )
             .await?;
-        let object_id = self
-            .check_js_result(remote)?
+        let object_id = check_js_result(remote)?
             .object_id
             .ok_or_else(|| Error::cdp_msg("Frame quad element unavailable"))?;
         let model: Value = entry
@@ -484,13 +489,7 @@ impl Page {
             .send("DOM.getBoxModel", &json!({"objectId":object_id}))
             .await?;
         let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
-        let area = (0..4)
-            .map(|i| {
-                let next = (i + 1) % 4;
-                quad[i * 2] * quad[next * 2 + 1] - quad[next * 2] * quad[i * 2 + 1]
-            })
-            .sum::<f64>();
-        if quad.iter().any(|v| !v.is_finite()) || !area.is_finite() || area.abs() < 1e-8 {
+        if !Quad(quad).is_finite() || Quad(quad).is_degenerate() {
             return Err(Error::coded(
                 ErrorCode::TargetUnavailable,
                 "Degenerate frame content quad",
@@ -498,15 +497,6 @@ impl Page {
         }
         objects.release().await?;
         Ok(quad)
-    }
-
-    pub(super) async fn nested_frame_infos(&self) -> Result<Vec<FrameInfo>> {
-        let snapshot = Snapshot::capture(self).await?;
-        Ok(snapshot
-            .order
-            .iter()
-            .map(|id| snapshot.entries[id].info.clone())
-            .collect())
     }
 
     /// Evaluate in a frame belonging to this page, including nested OOPIFs.
@@ -536,19 +526,18 @@ mod tests {
 
     #[tokio::test]
     async fn frame_objects_release_on_success_error_and_cancelled_replies() {
-        use futures_util::{SinkExt, StreamExt};
+        use crate::cdp::test_peer::{self, send_json};
+        use futures_util::StreamExt;
         use std::sync::{Arc, Mutex};
         use tokio_tungstenite::tungstenite::Message;
         for mode in ["normal", "error", "cancel-evaluate", "cancel-box"] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let (transport, mut ws) =
+                test_peer::connect(None, std::time::Duration::from_secs(30), true).await;
             let observed = Arc::new(Mutex::new((String::new(), Vec::new())));
             let released = Arc::new(tokio::sync::Notify::new());
             let stalled = Arc::new(tokio::sync::Notify::new());
             let (seen, done, paused) = (observed.clone(), released.clone(), stalled.clone());
             let peer = tokio::spawn(async move {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
                 while let Some(Ok(Message::Text(text))) = ws.next().await {
                     let command: Value = serde_json::from_str(&text).unwrap();
                     let method = command["method"].as_str().unwrap();
@@ -576,7 +565,7 @@ mod tests {
                                 continue;
                             }
                             if mode == "error" {
-                                ws.send(Message::Text(json!({"id":command["id"],"error":{"code":-32000,"message":"detached"}}).to_string().into())).await.unwrap();
+                                send_json(&mut ws, json!({"id":command["id"],"error":{"code":-32000,"message":"detached"}})).await;
                                 continue;
                             }
                             json!({"model":{"content":[0,0,20,0,20,10,0,10]}})
@@ -593,19 +582,9 @@ mod tests {
                         }
                         _ => panic!("unexpected command: {method}"),
                     };
-                    ws.send(Message::Text(
-                        json!({"id":command["id"],"result":result})
-                            .to_string()
-                            .into(),
-                    ))
-                    .await
-                    .unwrap();
+                    send_json(&mut ws, json!({"id":command["id"],"result":result})).await;
                 }
             });
-            let transport =
-                crate::cdp::Transport::connect(&url, std::time::Duration::from_secs(30))
-                    .await
-                    .unwrap();
             let connection = crate::cdp::Connection::new(transport);
             let session = connection.attach_to_target("root").await.unwrap();
             let page = Page::new(session, Arc::new(crate::StealthConfig::default()));

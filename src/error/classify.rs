@@ -60,6 +60,17 @@ pub(crate) fn is(error: &Error, failure: CdpFailure) -> bool {
     cdp_failure(error) == Some(failure)
 }
 
+/// Whether an error means the element is missing, gone or not rendered.
+pub(crate) fn element_unavailable(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::ElementNotFound(_) | Error::ElementNotVisible { .. }
+    ) || matches!(
+        cdp_failure(error),
+        Some(CdpFailure::NodeGone | CdpFailure::NotRendered | CdpFailure::NotElement)
+    )
+}
+
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
     matches!(error, Error::Cdp { message, .. } if needles.iter().any(|needle| message.contains(needle)))
 }
@@ -103,9 +114,48 @@ pub(crate) fn node_left_document(error: &Error) -> bool {
     )
 }
 
+/// Why Chrome refused `Page.startScreenRecording`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordingStartFailure {
+    /// This Chrome build has no native recorder (method missing or disabled).
+    Unsupported,
+    /// Chrome already records this target.
+    AlreadyActive,
+    /// The target is inactive, not top-level or not attached.
+    Precondition,
+}
+
+/// Classifies a failed `Page.startScreenRecording`. Kept apart from
+/// [`cdp_failure`] because its needles ("inactive", "not attached") overlap
+/// the lifecycle conditions there.
+pub(crate) fn recording_start_failure(error: &Error) -> Option<RecordingStartFailure> {
+    let Error::Cdp { code, message, .. } = error else {
+        return None;
+    };
+    let text = message.to_ascii_lowercase();
+    if *code == Some(-32601) || text.contains("not supported") || text.contains("wasn't found") {
+        return Some(RecordingStartFailure::Unsupported);
+    }
+    if text.contains("already active") {
+        return Some(RecordingStartFailure::AlreadyActive);
+    }
+    if text.contains("inactive")
+        || text.contains("top-level")
+        || text.contains("top target")
+        || text.contains("not attached")
+    {
+        return Some(RecordingStartFailure::Precondition);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn is_node_gone(error: &Error) -> bool {
+        is(error, CdpFailure::NodeGone)
+    }
 
     #[test]
     fn classifies_known_chrome_messages() {
@@ -179,46 +229,6 @@ mod tests {
             "Node with given id does not belong to the document"
         )));
     }
-}
-
-/// Why Chrome refused `Page.startScreenRecording`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecordingStartFailure {
-    /// This Chrome build has no native recorder (method missing or disabled).
-    Unsupported,
-    /// Chrome already records this target.
-    AlreadyActive,
-    /// The target is inactive, not top-level or not attached.
-    Precondition,
-}
-
-/// Classifies a failed `Page.startScreenRecording`. Kept apart from
-/// [`cdp_failure`] because its needles ("inactive", "not attached") overlap
-/// the lifecycle conditions there.
-pub(crate) fn recording_start_failure(error: &Error) -> Option<RecordingStartFailure> {
-    let Error::Cdp { code, message, .. } = error else {
-        return None;
-    };
-    let text = message.to_ascii_lowercase();
-    if *code == Some(-32601) || text.contains("not supported") || text.contains("wasn't found") {
-        return Some(RecordingStartFailure::Unsupported);
-    }
-    if text.contains("already active") {
-        return Some(RecordingStartFailure::AlreadyActive);
-    }
-    if text.contains("inactive")
-        || text.contains("top-level")
-        || text.contains("top target")
-        || text.contains("not attached")
-    {
-        return Some(RecordingStartFailure::Precondition);
-    }
-    None
-}
-
-#[cfg(test)]
-mod recording_tests {
-    use super::*;
 
     #[test]
     fn classifies_recording_start_failures() {
@@ -266,5 +276,63 @@ mod recording_tests {
             recording_start_failure(&Error::timeout("not supported")),
             None
         );
+    }
+
+    #[test]
+    fn test_stale_node_error_detection() {
+        let stale = Error::cdp(
+            "DOM.resolveNode",
+            -32000,
+            "Could not find node with given id",
+        );
+        assert!(is_node_gone(&stale));
+        assert!(element_unavailable(&stale));
+    }
+
+    #[test]
+    fn test_box_model_error_is_element_but_not_stale() {
+        let box_model = Error::cdp("DOM.getBoxModel", -32000, "box model could not be computed");
+        // "box model" substring makes it an element error...
+        assert!(element_unavailable(&box_model));
+        // ...but it is not a stale-node error.
+        assert!(!is_node_gone(&box_model));
+    }
+
+    #[test]
+    fn test_element_not_found_is_element_but_not_stale() {
+        let not_found = Error::ElementNotFound("x".into());
+        assert!(element_unavailable(&not_found));
+        assert!(!is_node_gone(&not_found));
+    }
+
+    #[test]
+    fn test_navigation_race_detection() {
+        for message in [
+            "Cannot find context with specified id",
+            "Execution context was destroyed.",
+            "Inspected target navigated or closed",
+        ] {
+            assert!(is_navigation_race(&Error::cdp(
+                "Runtime.evaluate",
+                -32000,
+                message
+            )));
+        }
+        let stale = Error::cdp(
+            "DOM.resolveNode",
+            -32000,
+            "Could not find node with given id",
+        );
+        assert!(!is_navigation_race(&stale));
+        assert!(!is_navigation_race(&Error::ElementNotFound("x".into())));
+        assert!(!is_navigation_race(&Error::transport("disconnected")));
+    }
+
+    #[test]
+    fn test_missing_node_message_variants() {
+        let stale = |message: &str| is_node_gone(&Error::cdp("DOM.x", -32000, message));
+        assert!(stale("Could not find node with given id"));
+        assert!(stale("No node with given id found"));
+        assert!(!stale("box model could not be computed"));
     }
 }

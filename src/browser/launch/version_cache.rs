@@ -9,62 +9,35 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
 
+use crate::browser::discovery::FileIdentity;
 use crate::util::LockExt;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key {
-    path: PathBuf,
-    len: u64,
-    modified_ns: u128,
+/// One line: size, mtime, then the path, which may contain spaces.
+fn header(key: &FileIdentity) -> String {
+    format!("{} {} {}", key.len, key.mtime_ns, key.path.display())
 }
 
-impl Key {
-    fn of(executable: &Path) -> Option<Self> {
-        let path = std::fs::canonicalize(executable).ok()?;
-        let metadata = std::fs::metadata(&path).ok()?;
-        let modified_ns = metadata
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
-        Some(Self {
-            path,
-            len: metadata.len(),
-            modified_ns,
-        })
-    }
-
-    /// One line: size, mtime, then the path, which may contain spaces.
-    fn header(&self) -> String {
-        format!("{} {} {}", self.len, self.modified_ns, self.path.display())
-    }
-}
-
-fn memory() -> &'static Mutex<HashMap<Key, String>> {
-    static CACHE: OnceLock<Mutex<HashMap<Key, String>>> = OnceLock::new();
+fn memory() -> &'static Mutex<HashMap<FileIdentity, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<FileIdentity, String>>> = OnceLock::new();
     CACHE.get_or_init(Mutex::default)
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    let absolute =
-        |value: std::ffi::OsString| Some(PathBuf::from(value)).filter(|p| p.is_absolute());
     #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA").and_then(absolute);
+    let eoka = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join("eoka"));
     #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .and_then(absolute)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .and_then(absolute)
-                .map(|home| home.join(".cache"))
-        });
-    Some(base?.join("eoka").join("chrome-version"))
+    let eoka = crate::browser::discovery::cache_dir_from(
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::var_os("HOME"),
+    );
+    Some(eoka?.join("chrome-version"))
 }
 
-fn file_for(dir: &Path, key: &Key) -> PathBuf {
+fn file_for(dir: &Path, key: &FileIdentity) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.path.hash(&mut hasher);
@@ -72,31 +45,21 @@ fn file_for(dir: &Path, key: &Key) -> PathBuf {
 }
 
 /// A cached `a.b.c.d` version, accepted only for exactly this key.
-fn parse_entry(contents: &str, key: &Key) -> Option<String> {
-    let (header, version) = contents.trim_end().split_once('\n')?;
-    let valid = !version.is_empty()
-        && version.split('.').count() == 4
-        && version
-            .split('.')
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    (header == key.header() && valid).then(|| version.to_owned())
+fn parse_entry(contents: &str, key: &FileIdentity) -> Option<String> {
+    let (first, version) = contents.trim_end().split_once('\n')?;
+    (first == header(key) && super::is_full_version(version)).then(|| version.to_owned())
 }
 
-fn read_disk(dir: &Path, key: &Key) -> Option<String> {
+fn read_disk(dir: &Path, key: &FileIdentity) -> Option<String> {
     let contents = std::fs::read_to_string(file_for(dir, key)).ok()?;
     parse_entry(&contents, key)
 }
 
-fn write_disk(dir: &Path, key: &Key, version: &str) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let file = file_for(dir, key);
-    let temporary = file.with_extension(format!("tmp{}", std::process::id()));
-    let written = std::fs::write(&temporary, format!("{}\n{version}\n", key.header()))
-        .and_then(|()| std::fs::rename(&temporary, &file));
+fn write_disk(dir: &Path, key: &FileIdentity, version: &str) {
+    let contents = format!("{}\n{version}\n", header(key));
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| crate::util::write_private(&file_for(dir, key), contents.as_bytes()));
     if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
         tracing::debug!("Could not cache the Chrome version: {error}");
     }
 }
@@ -111,7 +74,7 @@ fn lookup_in(
     executable: &Path,
     probe: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    let Some(key) = Key::of(executable) else {
+    let Ok(key) = FileIdentity::of(executable) else {
         return probe();
     };
     if let Some(version) = memory().lock_unpoisoned().get(&key).cloned() {
@@ -133,26 +96,26 @@ fn lookup_in(
 mod tests {
     use super::*;
 
-    fn key() -> Key {
-        Key {
+    fn key() -> FileIdentity {
+        FileIdentity {
             path: PathBuf::from("/opt/chrome dir/chrome"),
             len: 42,
-            modified_ns: 7,
+            mtime_ns: 7,
         }
     }
 
     #[test]
     fn entries_match_only_their_own_executable() {
-        let entry = format!("{}\n156.0.8078.80\n", key().header());
+        let entry = format!("{}\n156.0.8078.80\n", header(&key()));
         assert_eq!(
             parse_entry(&entry, &key()).as_deref(),
             Some("156.0.8078.80")
         );
         let mut newer = key();
-        newer.modified_ns = 8;
+        newer.mtime_ns = 8;
         assert_eq!(parse_entry(&entry, &newer), None);
         assert_eq!(
-            parse_entry(&format!("{}\nnot-a-version\n", key().header()), &key()),
+            parse_entry(&format!("{}\nnot-a-version\n", header(&key())), &key()),
             None
         );
         assert_eq!(parse_entry("", &key()), None);
@@ -165,7 +128,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&executable, b"binary").unwrap();
         let cache = dir.join("cache");
-        let key = Key::of(&executable).unwrap();
+        let key = FileIdentity::of(&executable).unwrap();
         let mut probes = 0;
         let mut probe = || {
             probes += 1;

@@ -89,8 +89,8 @@ async fn unreadable_frames_fail_pending_commands_and_native_completions_without_
             dispatch.may_have_been_sent(),
             "failure must not make replay safe"
         );
-        assert!(lock_pending(&transport.pending).is_empty());
-        assert!(lock_completions(&transport.completion_routes).is_empty());
+        assert!(transport.pending.lock_unpoisoned().is_empty());
+        assert!(transport.completion_routes.lock_unpoisoned().is_empty());
     }
     let events = diagnostics.0.lock().await;
     assert!(events

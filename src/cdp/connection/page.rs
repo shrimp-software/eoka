@@ -112,8 +112,6 @@ impl Session {
         .map_err(|_| Error::timeout("Viewport is awaiting native command completion"))
     }
 
-    /// Enable the Fetch domain, optionally handling auth challenges (proxy auth).
-    /// Must be called per-session (per-tab).
     /// Enable page events
     pub(crate) async fn page_enable(&self) -> Result<()> {
         self.send_void("Page.enable", &PageEnable {}).await
@@ -126,14 +124,6 @@ impl Session {
         referrer: Option<&str>,
     ) -> Result<PageNavigateResult> {
         let _scope = self.target.headers.lock().await?;
-        self.navigate_unlocked(url, referrer).await
-    }
-
-    pub(crate) async fn navigate_unlocked(
-        &self,
-        url: &str,
-        referrer: Option<&str>,
-    ) -> Result<PageNavigateResult> {
         self.send(
             "Page.navigate",
             &PageNavigate {

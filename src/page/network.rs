@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
-use super::{Page, ResponseBody};
+use super::Page;
 use crate::error::{Error, Result};
 use crate::fetch::{BrowserFetchOutcome, BrowserFetchRequest, BrowserFetchResponse};
+use crate::network::ResponseBody;
 use crate::session::{BrowserState, SessionCookie};
 
 fn session_cookie(c: crate::cdp::types::Cookie) -> SessionCookie {
@@ -78,7 +79,7 @@ impl Page {
     /// Get the cookies that apply to the current page URL, including HttpOnly ones.
     /// Use [`all_cookies`](Self::all_cookies) for every site in the browser context.
     pub async fn cookies(&self) -> Result<Vec<SessionCookie>> {
-        let cookies = self.session.get_cookies(None).await?;
+        let cookies = self.session.get_cookies().await?;
         Ok(cookies.into_iter().map(session_cookie).collect())
     }
 
@@ -281,7 +282,7 @@ impl Page {
     }
 
     /// Get the response body for a request, by
-    /// [`CapturedRequest::request_id`](crate::page::CapturedRequest::request_id).
+    /// [`CapturedRequest::request_id`](crate::CapturedRequest::request_id).
     /// Needs the Network domain enabled (an active capture) and a finished response.
     pub async fn get_response_body(&self, request_id: &str) -> Result<ResponseBody> {
         let (body, base64_encoded) = self.session.get_response_body(request_id).await?;

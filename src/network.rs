@@ -11,12 +11,104 @@ pub use capture::{RequestCapture, RequestCaptureOptions, RequestCaptureStats};
 use store::RequestStore;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::Mutex;
 
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
 use crate::cdp::transport::CdpMessage;
-use crate::page::CapturedRequest;
+use crate::util::LockExt;
+
+/// A captured HTTP request with its response. `Debug` omits header values, the
+/// request body and URL queries.
+#[derive(Clone)]
+pub struct CapturedRequest {
+    /// CDP request ID (use with `get_response_body`).
+    pub request_id: String,
+    /// Request URL.
+    pub url: String,
+    /// HTTP method.
+    pub method: String,
+    /// Request headers.
+    pub headers: HashMap<String, String>,
+    /// Request body, if present.
+    pub post_data: Option<String>,
+    /// Resource type (e.g. "Document", "XHR", "Script").
+    pub resource_type: Option<String>,
+    /// Response status code, once received.
+    pub status: Option<i32>,
+    /// Response status text, once received.
+    pub status_text: Option<String>,
+    /// Response headers, once received.
+    pub response_headers: Option<HashMap<String, String>>,
+    /// Response MIME type, once received.
+    pub mime_type: Option<String>,
+    /// Time the request was initiated (CDP monotonic timestamp).
+    pub timestamp: f64,
+    /// Whether the response has finished loading.
+    pub complete: bool,
+}
+
+impl std::fmt::Debug for CapturedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapturedRequest")
+            .field("request_id", &self.request_id)
+            .field("url", &crate::util::without_query(&self.url))
+            .field("method", &self.method)
+            .field("header_names", &self.headers.keys())
+            .field("post_data_bytes", &self.post_data.as_ref().map(String::len))
+            .field("resource_type", &self.resource_type)
+            .field("status", &self.status)
+            .field("status_text", &self.status_text)
+            .field(
+                "response_header_names",
+                &self.response_headers.as_ref().map(HashMap::keys),
+            )
+            .field("mime_type", &self.mime_type)
+            .field("timestamp", &self.timestamp)
+            .field("complete", &self.complete)
+            .finish()
+    }
+}
+
+/// Response body - either text or binary. `Debug` prints only the length.
+pub enum ResponseBody {
+    /// Textual response body.
+    Text(String),
+    /// Binary response body.
+    Binary(Vec<u8>),
+}
+
+impl std::fmt::Debug for ResponseBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, bytes) = match self {
+            Self::Text(text) => ("Text", text.len()),
+            Self::Binary(bytes) => ("Binary", bytes.len()),
+        };
+        f.debug_struct("ResponseBody")
+            .field("kind", &kind)
+            .field("bytes", &bytes)
+            .finish()
+    }
+}
+
+impl ResponseBody {
+    /// Get as text, or `None` for a binary response.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            ResponseBody::Text(s) => Some(s),
+            ResponseBody::Binary(_) => None,
+        }
+    }
+
+    /// Get as bytes
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            ResponseBody::Text(s) => s.as_bytes(),
+            ResponseBody::Binary(b) => b,
+        }
+    }
+}
+
 /// Network event types. `Debug` omits header values and URL queries.
 #[derive(Clone)]
 pub enum NetworkEvent {
@@ -108,32 +200,35 @@ const MAX_TRACKED_REQUESTS: usize = 10_000;
 /// which subscribes and filters for you.
 pub struct NetworkWatcher {
     session_id: Option<String>,
-    requests: Arc<Mutex<RequestStore>>,
-    /// Channel to send events to consumers
+    requests: Mutex<RequestStore>,
     event_tx: mpsc::Sender<NetworkEvent>,
-    /// Channel to receive events
-    event_rx: Mutex<mpsc::Receiver<NetworkEvent>>,
+    /// Held across `recv().await`, so an async mutex.
+    event_rx: tokio::sync::Mutex<mpsc::Receiver<NetworkEvent>>,
 }
 
+#[allow(
+    clippy::unused_async,
+    reason = "public API; removing async breaks callers that await it"
+)]
 impl NetworkWatcher {
     /// Create a watcher that accepts events from every CDP session.
     pub fn new() -> Self {
-        Self::with_filter(None, MAX_TRACKED_REQUESTS)
+        Self::with_filter(None)
     }
 
     /// Create a watcher that ignores events not tagged with `session_id`
     /// (for example from [`Session::session_id`](crate::cdp::Session::session_id)).
     pub fn for_session(session_id: impl Into<String>) -> Self {
-        Self::with_filter(Some(session_id.into()), MAX_TRACKED_REQUESTS)
+        Self::with_filter(Some(session_id.into()))
     }
 
-    fn with_filter(session_id: Option<String>, capacity: usize) -> Self {
+    fn with_filter(session_id: Option<String>) -> Self {
         let (event_tx, event_rx) = mpsc::channel(256);
         Self {
             session_id,
-            requests: Arc::new(Mutex::new(RequestStore::new(capacity))),
+            requests: Mutex::new(RequestStore::new(MAX_TRACKED_REQUESTS)),
             event_tx,
-            event_rx: Mutex::new(event_rx),
+            event_rx: tokio::sync::Mutex::new(event_rx),
         }
     }
 
@@ -155,7 +250,7 @@ impl NetworkWatcher {
         {
             return false;
         }
-        let Some(emitted) = self.requests.lock().await.apply(method, params) else {
+        let Some(emitted) = self.requests.lock_unpoisoned().apply(method, params) else {
             return false;
         };
         if let Some(event) = emitted {
@@ -178,10 +273,6 @@ impl NetworkWatcher {
     }
 
     /// Try to receive a network event without blocking
-    #[allow(
-        clippy::unused_async,
-        reason = "public API; removing async breaks callers that await it"
-    )]
     pub async fn try_recv(&self) -> Option<NetworkEvent> {
         // Use try_lock so a concurrent recv() doesn't block us.
         let Ok(mut rx) = self.event_rx.try_lock() else {
@@ -192,17 +283,17 @@ impl NetworkWatcher {
 
     /// Get a captured request by ID
     pub async fn get_request(&self, request_id: &str) -> Option<CapturedRequest> {
-        self.requests.lock().await.get(request_id)
+        self.requests.lock_unpoisoned().get(request_id)
     }
 
     /// Get all retained requests, oldest first.
     pub async fn get_all_requests(&self) -> Vec<CapturedRequest> {
-        self.requests.lock().await.all()
+        self.requests.lock_unpoisoned().all()
     }
 
     /// Clear all captured requests
     pub async fn clear(&self) {
-        self.requests.lock().await.clear();
+        self.requests.lock_unpoisoned().clear();
     }
 }
 

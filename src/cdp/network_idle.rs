@@ -6,7 +6,7 @@ use crate::{Error, Result};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 use tokio::{sync::watch, time::Instant};
@@ -53,7 +53,12 @@ impl IdleState {
     }
 
     pub(super) fn fail(&self, reason: &'static str) {
-        self.state.lock_unpoisoned().failure = Some(reason);
+        self.fail_locked(self.state.lock_unpoisoned(), reason);
+    }
+
+    fn fail_locked(&self, mut state: MutexGuard<'_, State>, reason: &'static str) {
+        state.failure = Some(reason);
+        drop(state);
         self.wake();
     }
 
@@ -69,10 +74,10 @@ impl IdleState {
                     return;
                 }
                 let Some(loader) = frame["loaderId"].as_str() else {
-                    state.failure = Some("Network idle monitor received a frame without a loader");
-                    drop(state);
-                    self.wake();
-                    return;
+                    return self.fail_locked(
+                        state,
+                        "Network idle monitor received a frame without a loader",
+                    );
                 };
                 if loader == state.loader {
                     return;
@@ -108,11 +113,10 @@ impl IdleState {
                 let (Some(id), Some(loader)) =
                     (params["requestId"].as_str(), params["loaderId"].as_str())
                 else {
-                    state.failure =
-                        Some("Network idle monitor received an incomplete request identity");
-                    drop(state);
-                    self.wake();
-                    return;
+                    return self.fail_locked(
+                        state,
+                        "Network idle monitor received an incomplete request identity",
+                    );
                 };
                 if state.active.len() >= MAX_ACTIVE && !state.active.contains_key(id) {
                     state.failure = Some("Network idle monitor exceeded 10000 active requests");
@@ -317,8 +321,7 @@ impl Drop for NetworkMonitor {
             runtime.spawn(async move {
                 let result = tokio::time::timeout(
                     Duration::from_secs(5),
-                    transport
-                        .send::<_, Value>("Target.detachFromTarget", &json!({"sessionId":session})),
+                    transport.detach_session(&session),
                 )
                 .await;
                 if !matches!(result, Ok(Ok(_))) {

@@ -2,6 +2,25 @@
 
 use super::{choose, Platform, SpeechVoice};
 
+/// Common timezones for random selection (balanced across regions)
+pub(super) const COMMON_TIMEZONES: &[&str] = &[
+    // Americas (4)
+    "America/New_York",
+    "America/Chicago",
+    "America/Los_Angeles",
+    "America/Sao_Paulo",
+    // Europe (4)
+    "Europe/London",
+    "Europe/Paris",
+    "Europe/Berlin",
+    "Europe/Moscow",
+    // Asia-Pacific (4)
+    "Asia/Tokyo",
+    "Asia/Shanghai",
+    "Asia/Kolkata",
+    "Australia/Sydney",
+];
+
 /// Recent Chrome versions as (major, full) pairs.
 pub(super) const CHROME_VERSIONS: &[(&str, &str)] = &[
     ("133", "133.0.6943.142"),

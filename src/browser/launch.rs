@@ -1,11 +1,13 @@
 //! Chrome launch preparation, profile ownership and identity selection.
 
 mod args;
+mod version_cache;
 
+use super::discovery::find_chrome;
 use crate::cdp::transport::{
     chrome_version_output, launch_chrome_with_profile_dir, stop_child, RuntimeDirectory,
 };
-use crate::stealth::{find_chrome, fingerprint::Fingerprint, ChromePatcher};
+use crate::stealth::{fingerprint::Fingerprint, ChromePatcher};
 use crate::{Error, Result, StealthConfig};
 use args::stealth_args;
 use std::{
@@ -73,7 +75,7 @@ impl BrowserProfile {
 pub(super) struct PreparedBrowserLaunch {
     pub(super) child: Option<Child>,
     pub(super) ws_url: String,
-    pub(super) fingerprint: Option<Fingerprint>,
+    pub(super) fingerprint: Fingerprint,
     pub(super) runtime: Option<RuntimeDirectory>,
 }
 
@@ -103,20 +105,20 @@ fn try_attach_existing(
     want_headless: bool,
     require_sandbox: bool,
 ) -> Result<Option<String>> {
-    use crate::cdp::discover;
+    use crate::cdp::{discover, profile};
 
-    let Some(pid) = discover::read_singleton_lock(profile_dir) else {
+    let Some(pid) = profile::read_singleton_lock(profile_dir) else {
         return Ok(None);
     };
 
-    if !discover::pid_is_alive(pid) {
+    if !profile::pid_is_alive(pid) {
         // Stale lock left behind by a crashed/killed Chrome. Clear it so a
         // normal spawn below can proceed, mirroring what Chrome itself does.
         let _ = std::fs::remove_file(profile_dir.join("SingletonLock"));
         return Ok(None);
     }
 
-    let argv = discover::read_process_argv(pid);
+    let argv = profile::read_process_argv(pid);
     // Sandboxing is the default, so reuse stays possible, but only of the
     // same pid we attach to, verifiably launched without sandbox-disabling
     // flags. Unreadable argv is unverified, never assumed sandboxed.
@@ -154,7 +156,7 @@ fn try_attach_existing(
         }
     }
 
-    let Some(port) = discover::read_devtools_active_port(profile_dir) else {
+    let Some(port) = profile::read_devtools_active_port(profile_dir) else {
         return Err(Error::launch(format!(
             "A Chrome instance (pid {}) is already running on profile {}, but it wasn't \
              launched with a debug port; close it first or relaunch it with \
@@ -203,8 +205,8 @@ pub(super) fn prepare_browser_launch(
     // it — ephemeral profiles are freshly created above and can't collide.
     if !profile.owned {
         if (config.chrome_path.is_some() || config.runtime_dir.is_some())
-            && crate::cdp::discover::read_singleton_lock(&profile.path)
-                .is_some_and(crate::cdp::discover::pid_is_alive)
+            && crate::cdp::profile::read_singleton_lock(&profile.path)
+                .is_some_and(crate::cdp::profile::pid_is_alive)
         {
             return Err(Error::launch(
                 "A Chrome instance is already running on this profile; explicit executable or runtime policy requires a new process",
@@ -220,7 +222,7 @@ pub(super) fn prepare_browser_launch(
             return Ok(PreparedBrowserLaunch {
                 child: None,
                 ws_url,
-                fingerprint: Some(fingerprint),
+                fingerprint,
                 runtime: None,
             });
         }
@@ -272,7 +274,7 @@ pub(super) fn prepare_browser_launch(
     Ok(PreparedBrowserLaunch {
         child: Some(child),
         ws_url,
-        fingerprint: Some(fingerprint),
+        fingerprint,
         runtime: Some(runtime),
     })
 }
@@ -362,214 +364,17 @@ fn installed_chrome_user_agent(
 fn parse_full_version(output: &str) -> Option<String> {
     output
         .split_whitespace()
-        .find(|part| {
-            let mut pieces = part.split('.');
-            (0..4).all(|_| {
-                pieces.next().is_some_and(|piece| {
-                    !piece.is_empty() && piece.bytes().all(|byte| byte.is_ascii_digit())
-                })
-            }) && pieces.next().is_none()
-        })
+        .find(|part| is_full_version(part))
         .map(str::to_owned)
 }
 
-mod version_cache;
+/// Whether `version` is exactly four dot-separated runs of ASCII digits.
+fn is_full_version(version: &str) -> bool {
+    version.split('.').count() == 4
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
 
 #[cfg(all(test, unix))]
-mod try_attach_existing_tests {
-    #[test]
-    fn sandbox_switches_match_every_chromium_prefix_and_case() {
-        for arg in [
-            "--no-sandbox",
-            "-no-sandbox",
-            "/no-sandbox",
-            "--No-Sandbox",
-            "--disable-gpu-sandbox=1",
-            "--single-process",
-            "--no-zygote",
-            "--in-process-gpu",
-        ] {
-            assert!(disables_sandbox(arg), "{arg}");
-        }
-        for arg in [
-            "--headless=new",
-            "--sandbox-ipc",
-            "chrome",
-            "--no-sandboxing",
-        ] {
-            assert!(!disables_sandbox(arg), "{arg}");
-        }
-    }
-
-    use super::*;
-    use crate::browser::ua_override_for;
-    use crate::stealth::build_evasion_script_for;
-    use std::os::unix::fs::symlink;
-
-    fn temp_profile_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "eoka-browser-test-{}-{}-{}",
-            std::process::id(),
-            name,
-            fastrand::u64(..)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    /// Our own cmdline never contains "--headless" (it's the `cargo test`
-    /// binary), so pointing a fake lock at `std::process::id()` gives us a
-    /// guaranteed-live pid with a known, non-headless argv — no real Chrome
-    /// needed to exercise the liveness/headless-detection branches.
-    fn lock_self(dir: &std::path::Path) {
-        symlink(
-            format!("some-host-{}", std::process::id()),
-            dir.join("SingletonLock"),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn no_lock_returns_none() {
-        let dir = temp_profile_dir("no-lock");
-        assert!(try_attach_existing(&dir, true, false).unwrap().is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn stale_lock_is_cleared_and_returns_none() {
-        let dir = temp_profile_dir("stale-lock");
-        // A pid this large is never a real live process.
-        symlink("some-host-2147483647", dir.join("SingletonLock")).unwrap();
-
-        assert!(try_attach_existing(&dir, true, false).unwrap().is_none());
-        assert!(
-            !dir.join("SingletonLock").exists(),
-            "stale lock should have been removed"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn headless_mismatch_errors_before_touching_the_network() {
-        let dir = temp_profile_dir("headless-mismatch");
-        lock_self(&dir);
-        // No DevToolsActivePort written — if the headless check didn't run
-        // first, this would produce the "no debug port" error instead.
-        let error = try_attach_existing(&dir, true, false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("non-headless") && error.contains("requesting headless mode"),
-            "expected a headless/headed mismatch error, got: {error}"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn live_lock_without_debug_port_errors() {
-        let dir = temp_profile_dir("no-port");
-        lock_self(&dir);
-
-        // Matches our own (non-headless) argv, so the headless check passes
-        // and the missing-port error is what should surface.
-        let error = try_attach_existing(&dir, false, false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("debug port"),
-            "expected a missing-debug-port error, got: {error}"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn unresponsive_port_errors() {
-        let dir = temp_profile_dir("bad-port");
-        lock_self(&dir);
-        // Port 0 is never a connectable listener.
-        std::fs::write(dir.join("DevToolsActivePort"), "0\n/devtools/browser/x\n").unwrap();
-
-        let error = try_attach_existing(&dir, false, false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("isn't responding"),
-            "expected an unresponsive-port error, got: {error}"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    // Privacy regression: profile dirs hold the cookie store and previously
-    // landed in /tmp with default umask (world-readable). They must be 0700.
-    #[cfg(unix)]
-    #[test]
-    fn profile_dirs_are_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let runtime = RuntimeDirectory::create(None).unwrap();
-        let owned = BrowserProfile::create(&StealthConfig::default(), &runtime).unwrap();
-        let mode = std::fs::metadata(&owned.path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "spawned temp profile dir must be 0700");
-        std::fs::remove_dir_all(&owned.path).unwrap();
-
-        let custom = temp_profile_dir("user-supplied");
-        std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o750)).unwrap();
-        let guard = BrowserProfile::create(
-            &StealthConfig {
-                user_data_dir: Some(custom.to_string_lossy().into_owned()),
-                ..StealthConfig::default()
-            },
-            &runtime,
-        )
-        .unwrap();
-        let mode = std::fs::metadata(&guard.path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(
-            mode, 0o750,
-            "user-supplied profile permissions must be preserved"
-        );
-        std::fs::remove_dir_all(&custom).unwrap();
-    }
-
-    // Audit regression: the Accept-Language header used to be hardcoded
-    // en-US while navigator.languages followed the fingerprint/geo align —
-    // a header-vs-JS mismatch any server can compare.
-    #[test]
-    fn accept_language_matches_fingerprint_languages() {
-        // Chrome appends the quality values itself (en-US,en becomes
-        // en-US,en;q=0.9), so the override carries the bare list. Sending
-        // q-values here produced a doubled `en;q=0.9;q=0.9` header.
-        let fp = Fingerprint::random();
-        let override_payload = ua_override_for(&fp);
-        let accept_language = override_payload.accept_language.unwrap();
-        assert_eq!(accept_language, fp.languages.join(","));
-        assert!(!accept_language.contains(";q="), "{accept_language}");
-    }
-
-    // Regression: the fonts and keyboard hooks must be present and driven by
-    // fingerprint data, with Linux keyboard passing through untouched.
-    #[test]
-    fn fonts_and_keyboard_hooks_are_fingerprint_driven() {
-        let windows_fp = Fingerprint::resolve(
-            Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
-            None,
-        );
-        let windows_script = build_evasion_script_for(&StealthConfig::default(), &windows_fp);
-        assert!(windows_script.contains("FontFaceSet.prototype, 'check'"));
-        assert!(
-            windows_script.contains(&serde_json::to_string(&windows_fp.fonts).unwrap()),
-            "claimed font set must flow into the script"
-        );
-        assert!(windows_script.contains("getLayoutMap"));
-
-        let linux_fp = Fingerprint::resolve(
-            Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
-            None,
-        );
-        let linux_script = build_evasion_script_for(&StealthConfig::default(), &linux_fp);
-        assert!(
-            linux_script.contains("Keyboard.prototype.getLayoutMap && null)"),
-            "Linux keyboard spoof must be inert"
-        );
-    }
-}
+mod tests;

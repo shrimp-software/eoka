@@ -7,8 +7,9 @@ use serde_json::Value;
 use tokio::sync::{broadcast, OwnedMutexGuard};
 
 use super::{
+    destination::DestinationWatch,
     dispatch::Dispatch,
-    locator::resolve,
+    locator::{resolve, Node},
     perform::{self, Verification},
     *,
 };
@@ -53,6 +54,14 @@ impl Drop for Cleanup {
             drop(input);
             drop(gate);
         });
+    }
+}
+
+impl Cleanup {
+    fn input(&mut self) -> Result<&mut ActionInput> {
+        self.input
+            .as_mut()
+            .ok_or_else(|| Error::cdp_msg("Action input missing"))
     }
 }
 
@@ -101,24 +110,14 @@ impl Page {
             dispatch: dispatch.clone(),
         };
         let execution = async {
-            if options.timeout_ms == 0 || options.timeout_ms > MAX_ACTION_TIMEOUT_MS {
-                return Err(Error::coded(
-                    ErrorCode::InvalidTimeout,
-                    format!("action timeout must be between 1 and {MAX_ACTION_TIMEOUT_MS}ms"),
-                ));
-            }
+            validate_timeout_ms(options.timeout_ms, "action")?;
             if action.requires_expectation() && options.expect.is_none() && !exploratory {
                 return Err(Error::coded(
                     ErrorCode::ExpectationRequired,
                     "action requires an expected result",
                 ));
             }
-            cleanup.gate = Some(state.gate.clone().lock_owned().await);
-            if state.cleanup_failed.load(Ordering::Acquire) {
-                return Err(Error::input_state(
-                    "Previous action input cleanup failed; release_all_inputs is required",
-                ));
-            }
+            cleanup.gate = Some(state.admit().await?);
             if let Some(expect) = &options.expect {
                 validate_expectation(expect, 0)?;
                 if options.destination != Destination::NewTab
@@ -136,7 +135,7 @@ impl Page {
                     .as_ref()
                     .is_some_and(|e| !matches!(e, Expectation::DownloadStarted))
             {
-                Some(super::destination::DestinationWatch::begin(self, options.destination).await?)
+                Some(DestinationWatch::begin(self, options.destination).await?)
             } else {
                 None
             };
@@ -163,17 +162,9 @@ impl Page {
                             node.arm_hover().await?;
                         }
                     }
-                    let verification = perform::perform(
-                        self,
-                        &action,
-                        node.as_ref(),
-                        cleanup
-                            .input
-                            .as_mut()
-                            .ok_or_else(|| Error::cdp_msg("Action input missing"))?,
-                        &dispatch,
-                    )
-                    .await?;
+                    let verification =
+                        perform::perform(self, &action, node.as_ref(), cleanup.input()?, &dispatch)
+                            .await?;
 
                     Ok((node, verification))
                 }
@@ -195,39 +186,7 @@ impl Page {
             dispatch.note("verification");
             match verification {
                 Verification::Properties { field, expected } => {
-                    // A control that settles on another value (input masks,
-                    // maxlength, trimming) will never match; report that
-                    // once the value has been stable for a while instead of
-                    // waiting out the deadline.
-                    let mut settled: Option<(Value, tokio::time::Instant)> = None;
-                    loop {
-                        if let Some(node) = node.as_ref() {
-                            let properties = node.properties().await?;
-                            if properties["connected"] != true {
-                                return Err(Error::coded(
-                                    ErrorCode::TargetStale,
-                                    "target detached after dispatch",
-                                ));
-                            }
-                            let actual = super::locator::Node::property(&properties, field);
-                            if actual == expected {
-                                break;
-                            }
-                            if field == "value" {
-                                match &settled {
-                                    Some((value, since)) if *value == actual => {
-                                        if since.elapsed() >= VALUE_SETTLE {
-                                            return Err(value_mismatch(
-                                                &action, &expected, &actual,
-                                            ));
-                                        }
-                                    }
-                                    _ => settled = Some((actual, tokio::time::Instant::now())),
-                                }
-                            }
-                        }
-                        perform::pause().await;
-                    }
+                    verify_properties(&action, node.as_ref(), field, expected).await?;
                     receipt.verification = Some(field.into());
                 }
                 Verification::Navigation { .. } | Verification::NavigationAborted { .. }
@@ -243,62 +202,13 @@ impl Page {
                     ));
                 }
                 Verification::Navigation { loader } => {
-                    loop {
-                        let event = match events.recv().await {
-                            Ok(event) => event,
-                            // Busy pages can outrun the shared event buffer.
-                            // The commit may be among the dropped events, so
-                            // check the main frame's loader instead of failing.
-                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                                tracing::debug!(skipped, "navigation events lagged");
-                                let current = self.session().get_frame_tree().await?.frame;
-                                match committed_after_lag(
-                                    loader.as_deref(),
-                                    previous_loader.as_deref(),
-                                    current.loader_id.as_deref(),
-                                ) {
-                                    Some(true) => break,
-                                    Some(false) => continue,
-                                    None => {
-                                        return Err(Error::transport(format!(
-                                            "Navigation events lagged by {skipped}; commit unknown"
-                                        )))
-                                    }
-                                }
-                            }
-                            Err(error @ broadcast::error::RecvError::Closed) => {
-                                return Err(Error::transport_io(
-                                    "Navigation event stream lost",
-                                    std::io::Error::other(error),
-                                ));
-                            }
-                        };
-                        if let CdpMessage::Event {
-                            method,
-                            params,
-                            session_id,
-                        } = &*event
-                        {
-                            if session_id.as_deref() != Some(self.session().session_id()) {
-                                continue;
-                            }
-                            if (method == "Page.frameNavigated"
-                                && params["frame"]["parentId"].is_null()
-                                && loader
-                                    .as_ref()
-                                    .is_none_or(|id| params["frame"]["loaderId"] == *id))
-                                || (method == "Page.navigatedWithinDocument"
-                                    && loader.is_none()
-                                    && params["frameId"] == main_frame)
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    self.invalidate_document();
-                    while !self.check_settling(&Expectation::DocumentReady).await? {
-                        pause_for_progress(&mut events, self.session().session_id()).await;
-                    }
+                    self.await_navigation(
+                        &mut events,
+                        loader.as_deref(),
+                        previous_loader.as_deref(),
+                        &main_frame,
+                    )
+                    .await?;
                     receipt.verification = Some("document_ready".into());
                 }
                 Verification::Noop => {
@@ -307,49 +217,16 @@ impl Page {
                 Verification::Explicit => {}
             }
             if let Some(Expectation::DownloadStarted) = &options.expect {
-                loop {
-                    match &*events.recv().await.map_err(|error| {
-                        Error::transport_io(
-                            "Download event stream lost",
-                            std::io::Error::other(error),
-                        )
-                    })? {
-                        CdpMessage::Event { method, params, .. }
-                            if method == "Browser.downloadWillBegin"
-                                && params["frameId"]
-                                    .as_str()
-                                    .is_some_and(|id| download_frames.iter().any(|f| f == id)) =>
-                        {
-                            receipt.download_guid = params["guid"].as_str().map(str::to_owned);
-                            receipt.verification = Some("download_started".into());
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
+                receipt.download_guid = await_download(&mut events, &download_frames).await?;
+                receipt.verification = Some("download_started".into());
             } else if let Some(expect) = &options.expect {
-                loop {
-                    let target = if let Some(watch) = destination_watch.as_mut() {
-                        watch.check(expect).await?
-                    } else if self.check_settling(expect).await? {
-                        Some(self.target_id().into())
-                    } else {
-                        None
-                    };
-                    if let Some(target) = target {
-                        receipt.destination_target_id = Some(target);
-                        break;
-                    }
-                    perform::pause().await;
-                }
+                let target = self
+                    .await_expectation(expect, destination_watch.as_mut())
+                    .await?;
+                receipt.destination_target_id = Some(target);
                 receipt.verification = Some(expect.kind().into());
             }
-            cleanup
-                .input
-                .as_mut()
-                .ok_or_else(|| Error::cdp_msg("Action input missing"))?
-                .cleanup()
-                .await?;
+            cleanup.input()?.cleanup().await?;
             cleanup.input.take();
             receipt.outcome = if receipt.verification.is_some() {
                 ActionOutcome::VerifiedComplete
@@ -396,6 +273,92 @@ impl Page {
         }
     }
 
+    /// Waits for the main frame to commit the navigation that `loader` (or,
+    /// without one, the next commit) identifies, then for the new document
+    /// to be ready.
+    async fn await_navigation(
+        &self,
+        events: &mut Events,
+        loader: Option<&str>,
+        previous_loader: Option<&str>,
+        main_frame: &str,
+    ) -> Result<()> {
+        loop {
+            let event = match events.recv().await {
+                Ok(event) => event,
+                // Busy pages can outrun the shared event buffer.
+                // The commit may be among the dropped events, so
+                // check the main frame's loader instead of failing.
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::debug!(skipped, "navigation events lagged");
+                    let current = self.session().get_frame_tree().await?.frame;
+                    match committed_after_lag(loader, previous_loader, current.loader_id.as_deref())
+                    {
+                        Some(true) => break,
+                        Some(false) => continue,
+                        None => {
+                            return Err(Error::transport(format!(
+                                "Navigation events lagged by {skipped}; commit unknown"
+                            )))
+                        }
+                    }
+                }
+                Err(error @ broadcast::error::RecvError::Closed) => {
+                    return Err(Error::transport_io(
+                        "Navigation event stream lost",
+                        std::io::Error::other(error),
+                    ));
+                }
+            };
+            if let CdpMessage::Event {
+                method,
+                params,
+                session_id,
+            } = &*event
+            {
+                if session_id.as_deref() != Some(self.session().session_id()) {
+                    continue;
+                }
+                if (method == "Page.frameNavigated"
+                    && params["frame"]["parentId"].is_null()
+                    && loader.is_none_or(|id| params["frame"]["loaderId"] == id))
+                    || (method == "Page.navigatedWithinDocument"
+                        && loader.is_none()
+                        && params["frameId"] == main_frame)
+                {
+                    break;
+                }
+            }
+        }
+        self.invalidate_document();
+        while !self.check_settling(&Expectation::DocumentReady).await? {
+            pause_for_progress(events, self.session().session_id()).await;
+        }
+        Ok(())
+    }
+
+    /// Polls `expect` (through `watch` when the result may open a new tab) and
+    /// returns the target that satisfied it.
+    async fn await_expectation(
+        &self,
+        expect: &Expectation,
+        mut watch: Option<&mut DestinationWatch>,
+    ) -> Result<String> {
+        loop {
+            let target = if let Some(watch) = watch.as_deref_mut() {
+                watch.check(expect).await?
+            } else if self.check_settling(expect).await? {
+                Some(self.target_id().into())
+            } else {
+                None
+            };
+            if let Some(target) = target {
+                return Ok(target);
+            }
+            perform::pause().await;
+        }
+    }
+
     pub(super) async fn check_expectation(&self, expect: &Expectation) -> Result<bool> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => return self
@@ -403,13 +366,8 @@ impl Page {
                     "document.readyState === 'interactive' || document.readyState === 'complete'",
                 )
                 .await,
+            // Callers validate first, so `conditions` is never empty.
             Expectation::All { conditions } => {
-                if conditions.is_empty() {
-                    return Err(Error::coded(
-                        ErrorCode::InvalidExpectation,
-                        "all requires at least one condition",
-                    ));
-                }
                 for condition in conditions {
                     if !Box::pin(self.check_expectation(condition)).await? {
                         return Ok(false);
@@ -496,12 +454,7 @@ impl Page {
     ) -> Result<()> {
         let timeout_ms = super::types::duration_to_ms(timeout);
         validate_expectation(expectation, 0)?;
-        if timeout_ms == 0 || timeout_ms > MAX_ACTION_TIMEOUT_MS {
-            return Err(Error::coded(
-                ErrorCode::InvalidTimeout,
-                format!("observation timeout must be between 1 and {MAX_ACTION_TIMEOUT_MS}ms"),
-            ));
-        }
+        validate_timeout_ms(timeout_ms, "observation")?;
         if matches!(expectation, Expectation::DownloadStarted) {
             return Err(Error::coded(
                 ErrorCode::InvalidExpectation,
@@ -517,6 +470,77 @@ impl Page {
         .await
         .map_err(|_| Error::timeout("Page expectation was not satisfied"))?
     }
+}
+
+type Events = broadcast::Receiver<Arc<CdpMessage>>;
+
+/// Waits until the target's `field` reads `expected`. A control that settles
+/// on another value (input masks, maxlength, trimming) will never match;
+/// report that once the value has been stable for a while instead of waiting
+/// out the deadline.
+async fn verify_properties(
+    action: &Action,
+    node: Option<&Node>,
+    field: &str,
+    expected: Value,
+) -> Result<()> {
+    let mut settled: Option<(Value, tokio::time::Instant)> = None;
+    loop {
+        if let Some(node) = node {
+            let properties = node.properties().await?;
+            if properties["connected"] != true {
+                return Err(Error::coded(
+                    ErrorCode::TargetStale,
+                    "target detached after dispatch",
+                ));
+            }
+            let actual = Node::property(&properties, field);
+            if actual == expected {
+                return Ok(());
+            }
+            if field == "value" {
+                match &settled {
+                    Some((value, since)) if *value == actual => {
+                        if since.elapsed() >= VALUE_SETTLE {
+                            return Err(value_mismatch(action, &expected, &actual));
+                        }
+                    }
+                    _ => settled = Some((actual, tokio::time::Instant::now())),
+                }
+            }
+        }
+        perform::pause().await;
+    }
+}
+
+/// Waits for a download to begin in one of `frames` and returns its GUID.
+async fn await_download(events: &mut Events, frames: &[String]) -> Result<Option<String>> {
+    loop {
+        match &*events.recv().await.map_err(|error| {
+            Error::transport_io("Download event stream lost", std::io::Error::other(error))
+        })? {
+            CdpMessage::Event { method, params, .. }
+                if method == "Browser.downloadWillBegin"
+                    && params["frameId"]
+                        .as_str()
+                        .is_some_and(|id| frames.iter().any(|f| f == id)) =>
+            {
+                return Ok(params["guid"].as_str().map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Rejects a timeout outside 1ms..=24h; `what` names it in the message.
+fn validate_timeout_ms(timeout_ms: u64, what: &str) -> Result<()> {
+    if timeout_ms == 0 || timeout_ms > MAX_ACTION_TIMEOUT_MS {
+        return Err(Error::coded(
+            ErrorCode::InvalidTimeout,
+            format!("{what} timeout must be between 1 and {MAX_ACTION_TIMEOUT_MS}ms"),
+        ));
+    }
+    Ok(())
 }
 
 fn value_mismatch(action: &Action, expected: &Value, actual: &Value) -> Error {

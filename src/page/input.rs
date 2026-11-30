@@ -13,11 +13,14 @@ pub(crate) use drag::DragInput;
 use held::held_key_from_combo;
 pub(crate) use held::HeldInputState;
 
-use super::{MouseButton, Page, INTERACTION_DELAY};
+use super::{MouseButton, Page};
 use crate::action::ActionCall;
 use crate::cdp::{MouseButton as CdpMouseButton, MouseEventType, Session};
 use crate::error::Result;
 use crate::stealth::Human;
+
+/// Brief pause between micro-interactions (e.g. focus→type, select_all→delete).
+const INTERACTION_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl MouseButton {
     fn cdp(self) -> CdpMouseButton {
@@ -55,12 +58,12 @@ impl Page {
     /// in flight, its reservation is retained for `release_all_inputs`.
     /// Calling this twice for the same button returns an [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
     pub async fn mouse_down(&self, x: f64, y: f64, button: MouseButton) -> Result<()> {
-        coordinated_mouse_down(&self.session, &self.held_input, x, y, button).await
+        coordinated_mouse_down(&self.session, x, y, button).await
     }
 
     /// Move the mouse to viewport coordinates, preserving any held buttons.
     pub async fn mouse_move(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_move(&self.session, &self.held_input, x, y).await
+        coordinated_mouse_move(&self.session, x, y).await
     }
 
     /// Release a held mouse button at viewport coordinates.
@@ -68,7 +71,7 @@ impl Page {
     /// Local held state is cleared even if CDP rejects the release, so it
     /// cannot remain permanently tracked after a transport error.
     pub async fn mouse_up(&self, x: f64, y: f64, button: MouseButton) -> Result<()> {
-        coordinated_mouse_up(&self.session, &self.held_input, x, y, button).await
+        coordinated_mouse_up(&self.session, x, y, button).await
     }
 
     /// Release every held key and mouse button.
@@ -78,7 +81,7 @@ impl Page {
     /// send asynchronous CDP releases. If this future is cancelled, unhandled
     /// inputs remain recorded so a later call can retry their releases.
     pub async fn release_all_inputs(&self) -> Result<()> {
-        let mut state = self.held_input.lock().await;
+        let mut state = self.session.held_input().lock().await;
         let mut first_error = None;
 
         // Inputs are removed only after their release command completes. A
@@ -181,14 +184,14 @@ impl Page {
     /// means lowercase unless Shift is held. Duplicate key-down calls return
     /// an [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
     pub async fn key_down(&self, key: &str) -> Result<()> {
-        coordinated_key_down(&self.session, &self.held_input, key).await
+        coordinated_key_down(&self.session, key).await
     }
 
     /// Release a key previously held with [`Page::key_down`].
     ///
     /// Local held state is cleared even if CDP rejects the release.
     pub async fn key_up(&self, key: &str) -> Result<()> {
-        coordinated_key_up(&self.session, &self.held_input, key).await
+        coordinated_key_up(&self.session, key).await
     }
 
     /// Platform-aware select all (Cmd+A on Mac, Ctrl+A elsewhere)

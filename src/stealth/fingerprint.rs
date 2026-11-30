@@ -198,7 +198,7 @@ impl Fingerprint {
             // Chrome reports deviceMemory capped at 8 (spec: one of
             // 0.25..8); 16/32 are impossible values and an instant tell.
             device_memory: *choose(&[4, 8, 8]),
-            timezone: choose(super::evasions::COMMON_TIMEZONES).to_string(),
+            timezone: choose(catalog::COMMON_TIMEZONES).to_string(),
             languages: vec!["en-US".to_string(), "en".to_string()],
             webgl_vendor,
             webgl_renderer,
@@ -347,7 +347,7 @@ impl Fingerprint {
     /// the owner.
     fn persist(&self, profile_dir: &Path) -> io::Result<()> {
         let encoded = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        crate::session::write_private(&profile_dir.join(PERSISTED_FINGERPRINT_FILE), &encoded)
+        crate::util::write_private(&profile_dir.join(PERSISTED_FINGERPRINT_FILE), &encoded)
     }
 
     /// Moves this identity to another Chrome full version, keeping the rest.
@@ -431,31 +431,29 @@ impl Fingerprint {
             id
         };
 
-        let mut devices: Vec<serde_json::Value> = Vec::new();
+        // Audio devices share one group; each camera is its own group.
         let audio_group = device_id();
-        for index in 0..self.media_devices.audio_inputs {
-            devices.push(json!({
-                "deviceId": if index == 0 { "default".into() } else { device_id() },
-                "groupId": audio_group,
-                "kind": "audioinput",
-                "label": "",
-            }));
-        }
-        for index in 0..self.media_devices.audio_outputs {
-            devices.push(json!({
-                "deviceId": if index == 0 { "default".into() } else { device_id() },
-                "groupId": audio_group,
-                "kind": "audiooutput",
-                "label": "",
-            }));
-        }
-        for index in 0..self.media_devices.video_inputs {
-            devices.push(json!({
-                "deviceId": if index == 0 { "default".into() } else { device_id() },
-                "groupId": device_id(),
-                "kind": "videoinput",
-                "label": "",
-            }));
+        let spec = &self.media_devices;
+        let mut devices = Vec::new();
+        for (kind, count, shared_group) in [
+            ("audioinput", spec.audio_inputs, true),
+            ("audiooutput", spec.audio_outputs, true),
+            ("videoinput", spec.video_inputs, false),
+        ] {
+            for index in 0..count {
+                let id = if index == 0 {
+                    "default".into()
+                } else {
+                    device_id()
+                };
+                let group = if shared_group {
+                    audio_group.clone()
+                } else {
+                    device_id()
+                };
+                devices
+                    .push(json!({ "deviceId": id, "groupId": group, "kind": kind, "label": "" }));
+            }
         }
         serde_json::to_string(&devices).unwrap_or_else(|_| "[]".to_string())
     }

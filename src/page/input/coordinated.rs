@@ -1,7 +1,5 @@
 //! CDP mouse and key dispatch through the held-input coordinator.
 
-use std::sync::Arc;
-
 use super::held::{held_key_from_combo, HeldInputState, HeldKey};
 use super::MouseButton;
 use crate::cdp::{MouseEventType, Session};
@@ -85,44 +83,50 @@ pub(crate) async fn held_mouse_up(
     result
 }
 
-pub(crate) async fn coordinated_mouse_move(
-    session: &Session,
-    held_input: &Arc<tokio::sync::Mutex<HeldInputState>>,
-    x: f64,
-    y: f64,
-) -> Result<()> {
-    held_mouse_move(session, &mut *held_input.lock().await, x, y).await
+pub(crate) async fn coordinated_mouse_move(session: &Session, x: f64, y: f64) -> Result<()> {
+    held_mouse_move(session, &mut *session.held_input().lock().await, x, y).await
 }
 
 pub(crate) async fn coordinated_mouse_down(
     session: &Session,
-    held_input: &Arc<tokio::sync::Mutex<HeldInputState>>,
     x: f64,
     y: f64,
     button: MouseButton,
 ) -> Result<()> {
-    held_mouse_down(session, &mut *held_input.lock().await, x, y, button).await
+    held_mouse_down(
+        session,
+        &mut *session.held_input().lock().await,
+        x,
+        y,
+        button,
+    )
+    .await
 }
 
 pub(crate) async fn coordinated_mouse_up(
     session: &Session,
-    held_input: &Arc<tokio::sync::Mutex<HeldInputState>>,
     x: f64,
     y: f64,
     button: MouseButton,
 ) -> Result<()> {
-    held_mouse_up(session, &mut *held_input.lock().await, x, y, button).await
+    held_mouse_up(
+        session,
+        &mut *session.held_input().lock().await,
+        x,
+        y,
+        button,
+    )
+    .await
 }
 
 pub(crate) async fn coordinated_mouse_wheel(
     session: &Session,
-    held_input: &Arc<tokio::sync::Mutex<HeldInputState>>,
     x: f64,
     y: f64,
     delta_x: f64,
     delta_y: f64,
 ) -> Result<()> {
-    let mut state = held_input.lock().await;
+    let mut state = session.held_input().lock().await;
     let buttons = state.mouse_button_mask();
     session
         .dispatch_mouse_event_full(crate::cdp::InputDispatchMouseEvent {
@@ -141,13 +145,9 @@ pub(crate) async fn coordinated_mouse_wheel(
     Ok(())
 }
 
-pub(crate) async fn coordinated_key_down(
-    session: &Session,
-    held_input: &Arc<tokio::sync::Mutex<HeldInputState>>,
-    key: &str,
-) -> Result<()> {
+pub(crate) async fn coordinated_key_down(session: &Session, key: &str) -> Result<()> {
     let (id, held_key) = held_key_from_combo(key);
-    let mut state = held_input.lock().await;
+    let mut state = session.held_input().lock().await;
     let modifiers = state
         .reserve_key_down(id.clone(), held_key.clone())
         .map_err(crate::Error::input_state)?
@@ -165,13 +165,9 @@ pub(crate) async fn coordinated_key_down(
     result
 }
 
-pub(crate) async fn coordinated_key_up(
-    session: &Session,
-    held_input: &Arc<tokio::sync::Mutex<HeldInputState>>,
-    key: &str,
-) -> Result<()> {
+pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<()> {
     let (id, _) = held_key_from_combo(key);
-    let mut state = held_input.lock().await;
+    let mut state = session.held_input().lock().await;
     let (held_key, modifiers) = state.key_up_event(&id).map_err(crate::Error::input_state)?;
     let result = dispatch_coordinated_key_event(
         session,
@@ -184,12 +180,8 @@ pub(crate) async fn coordinated_key_up(
     result
 }
 
-pub(crate) async fn coordinated_key_char(
-    session: &Session,
-    held_input: &Arc<tokio::sync::Mutex<HeldInputState>>,
-    text: &str,
-) -> Result<()> {
-    let state = held_input.lock().await;
+pub(crate) async fn coordinated_key_char(session: &Session, text: &str) -> Result<()> {
+    let state = session.held_input().lock().await;
     let modifiers = state.active_key_modifiers();
     session
         .dispatch_key_event_full(crate::cdp::InputDispatchKeyEventFull {

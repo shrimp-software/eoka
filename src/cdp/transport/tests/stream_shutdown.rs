@@ -121,12 +121,7 @@ async fn explicit_close_drains_and_closes_event_and_route_streams() {
 
 #[tokio::test]
 async fn reader_abort_shuts_down_socket_before_first_poll_with_writer_retained() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        tokio_tungstenite::accept_async(socket).await.unwrap()
-    });
+    let (url, server) = test_peer::listen().await;
     let stream = Transport::ws_connect(&url, Duration::from_secs(2))
         .await
         .unwrap();

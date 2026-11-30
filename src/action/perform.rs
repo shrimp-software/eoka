@@ -5,10 +5,16 @@ use super::{
 };
 use crate::{
     error::classify::{cdp_failure, CdpFailure},
-    page::ActionInput,
+    page::{classify_navigation, ActionInput, NavigationStart},
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
+
+const FOCUS: &str = "function(){this.focus()}";
+const SCROLL_CENTER: &str =
+    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
+/// Assign `value` and dispatch bubbling `input` and `change` events.
+const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
 
 pub(super) enum Verification {
     Properties {
@@ -101,7 +107,7 @@ pub(super) async fn prepare(
         }
         if pointer || matches!(action, Action::ScrollIntoView { .. }) {
             if props["inViewport"] != true || (pointer && props["receives"] != true) {
-                mutation(&node,dispatch,"function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}",vec![],true).await?;
+                mutation(&node, dispatch, SCROLL_CENTER, vec![], true).await?;
             }
             dispatch
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
@@ -267,31 +273,17 @@ pub(super) async fn perform(
             Ok(Verification::Explicit)
         }
         Action::SelectText { text, .. } | Action::SelectOption { value: text, .. } => {
-            let node = required()?;
-            let values = node.call("function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}", vec![json!(text),json!(matches!(action,Action::SelectOption { .. }))]).await?;
-            let values = values.as_array().filter(|v| v.len() == 1).ok_or_else(|| {
-                Error::coded(
-                    ErrorCode::TargetUnavailable,
-                    "select label must match exactly one enabled option",
-                )
-            })?;
-            let expected = json!([values[0]]);
-            if node.properties().await?["selected"] == expected {
-                return Ok(Verification::Noop);
-            }
-            mutation(node,dispatch,"function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}",vec![values[0].clone()],false).await?;
-            Ok(property("selected", expected))
+            let by_value = matches!(action, Action::SelectOption { .. });
+            select_option(required()?, dispatch, text, by_value).await
         }
         Action::Click { human, double, .. } => {
             let node = required()?;
             let (x, y) = point(page, node, true).await?;
             if *human {
                 input.human_move(dispatch, x, y).await?;
+                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
             } else {
                 input.move_to(dispatch, x, y).await?;
-            }
-            if *human {
-                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
             }
             let (checked_x, checked_y) = point(page, node, true).await?;
             if (x - checked_x).abs() > 0.5 || (y - checked_y).abs() > 0.5 {
@@ -305,133 +297,25 @@ pub(super) async fn perform(
         }
         Action::Fill {
             value, input_mode, ..
-        } => {
-            let node = required()?;
-            let props = node.properties().await?;
-            let expected = if props["fillMode"] == "native" {
-                let normalized = node
-                    .call(include_str!("normalize_fill.js"), vec![json!(value)])
-                    .await?;
-                if normalized.is_null() {
-                    return Err(Error::coded(
-                        ErrorCode::InvalidInputValue,
-                        "value cannot be represented by this native input",
-                    ));
-                }
-                normalized
-            } else {
-                json!(value)
-            };
-            if props["value"] == expected {
-                return Ok(Verification::Noop);
-            }
-            if props["fillMode"] == "native" {
-                mutation(node,dispatch,"function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}",vec![expected.clone()],false).await?;
-            } else {
-                mutation(node,dispatch,"function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}",vec![],true).await?;
-                type_into(node, input, dispatch, value, *input_mode).await?;
-            }
-            Ok(property("value", expected))
-        }
+        } => fill(required()?, input, dispatch, value, *input_mode).await,
         Action::Type {
             text, input_mode, ..
         } => {
-            mutation(
-                required()?,
-                dispatch,
-                "function(){this.focus()}",
-                vec![],
-                true,
-            )
-            .await?;
-            type_into(required()?, input, dispatch, text, *input_mode).await?;
+            let node = required()?;
+            mutation(node, dispatch, FOCUS, vec![], true).await?;
+            type_into(node, input, dispatch, text, *input_mode).await?;
             Ok(Verification::Explicit)
         }
-        Action::Select { values, .. } => {
-            let node = required()?;
-            let valid = node.call("function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}",vec![json!(values)]).await?;
-            if valid != true {
-                return Err(Error::coded(
-                    ErrorCode::TargetUnavailable,
-                    "requested select options are unavailable",
-                ));
-            }
-            let mut expected = values.clone();
-            expected.sort();
-            expected.dedup();
-            let mut existing: Vec<String> =
-                serde_json::from_value(node.properties().await?["selected"].clone())?;
-            existing.sort();
-            if existing == expected {
-                return Ok(Verification::Noop);
-            }
-            mutation(node,dispatch,"function(v){for(const o of this.options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}",vec![json!(values)],false).await?;
-            Ok(property("selected", json!(expected)))
-        }
-        Action::Upload { files, .. } => {
-            let node = required()?;
-            let valid = node.call("function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}",vec![json!(files.len())]).await?;
-            if valid != true {
-                return Err(Error::coded(
-                    ErrorCode::UnsupportedInput,
-                    "target does not accept these files",
-                ));
-            }
-            let paths = files.clone();
-            let (files, expected) =
-                tokio::task::spawn_blocking(move || -> Result<(Vec<String>, Value)> {
-                    let mut paths_out = Vec::new();
-                    let mut evidence = Vec::new();
-                    for path in paths {
-                        let path = std::fs::canonicalize(path)?;
-                        let metadata = path.metadata()?;
-                        if !metadata.is_file() {
-                            return Err(Error::invalid_argument("upload requires regular files"));
-                        }
-                        let name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?;
-                        evidence.push(json!({"name":name,"size":metadata.len()}));
-                        paths_out.push(
-                            path.to_str()
-                                .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?
-                                .into(),
-                        );
-                    }
-                    Ok((paths_out, json!(evidence)))
-                })
-                .await
-                .map_err(|error| {
-                    Error::transport_io(
-                        "Upload inspection task failed",
-                        std::io::Error::other(error),
-                    )
-                })??;
-            dispatch
-                .send(
-                    &node.session,
-                    "DOM.setFileInputFiles",
-                    json!({"objectId":node.object,"files":files}),
-                    false,
-                )
-                .await?;
-            Ok(property("files", expected))
-        }
+        Action::Select { values, .. } => select_values(required()?, dispatch, values).await,
+        Action::Upload { files, .. } => upload(required()?, dispatch, files).await,
         Action::PressKey { key } => {
             input.key(dispatch, key).await?;
             Ok(Verification::Explicit)
         }
         Action::Submit { .. } => {
-            mutation(
-                required()?,
-                dispatch,
-                "function(){this.focus()}",
-                vec![],
-                true,
-            )
-            .await?;
-            let properties = required()?.properties().await?;
+            let node = required()?;
+            mutation(node, dispatch, FOCUS, vec![], true).await?;
+            let properties = node.properties().await?;
             if properties["connected"] != true
                 || properties["focused"] != true
                 || properties["disabled"] == true
@@ -442,14 +326,7 @@ pub(super) async fn perform(
             Ok(Verification::Explicit)
         }
         Action::Focus { .. } => {
-            mutation(
-                required()?,
-                dispatch,
-                "function(){this.focus()}",
-                vec![],
-                false,
-            )
-            .await?;
+            mutation(required()?, dispatch, FOCUS, vec![], false).await?;
             Ok(property("focused", json!(true)))
         }
         Action::Hover { human, .. } => {
@@ -469,7 +346,7 @@ pub(super) async fn perform(
             Ok(property("hovered", json!(true)))
         }
         Action::ScrollIntoView { .. } => {
-            mutation(required()?,dispatch,"function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}",vec![],false).await?;
+            mutation(required()?, dispatch, SCROLL_CENTER, vec![], false).await?;
             Ok(property("inViewport", json!(true)))
         }
         Action::NavigateWithHeaders { url, headers } => {
@@ -479,7 +356,7 @@ pub(super) async fn perform(
                     .send(
                         page.session(),
                         "Network.enable",
-                        json!({"maxPostDataSize":65536}),
+                        serde_json::to_value(crate::cdp::NETWORK_ENABLE)?,
                         true,
                     )
                     .await?;
@@ -519,6 +396,151 @@ pub(super) async fn perform(
     }
 }
 
+async fn select_option(
+    node: &Node,
+    dispatch: &Dispatch,
+    text: &str,
+    by_value: bool,
+) -> Result<Verification> {
+    let values = node.call("function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}", vec![json!(text),json!(by_value)]).await?;
+    let values = values.as_array().filter(|v| v.len() == 1).ok_or_else(|| {
+        Error::coded(
+            ErrorCode::TargetUnavailable,
+            "select label must match exactly one enabled option",
+        )
+    })?;
+    let expected = json!([values[0]]);
+    if node.properties().await?["selected"] == expected {
+        return Ok(Verification::Noop);
+    }
+    mutation(node, dispatch, SET_VALUE, vec![values[0].clone()], false).await?;
+    Ok(Verification::Properties {
+        field: "selected",
+        expected,
+    })
+}
+
+async fn select_values(
+    node: &Node,
+    dispatch: &Dispatch,
+    values: &[String],
+) -> Result<Verification> {
+    let valid = node.call("function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}",vec![json!(values)]).await?;
+    if valid != true {
+        return Err(Error::coded(
+            ErrorCode::TargetUnavailable,
+            "requested select options are unavailable",
+        ));
+    }
+    let mut expected = values.to_vec();
+    expected.sort();
+    expected.dedup();
+    let mut existing: Vec<String> =
+        serde_json::from_value(node.properties().await?["selected"].clone())?;
+    existing.sort();
+    if existing == expected {
+        return Ok(Verification::Noop);
+    }
+    mutation(node,dispatch,"function(v){for(const o of this.options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}",vec![json!(values)],false).await?;
+    Ok(Verification::Properties {
+        field: "selected",
+        expected: json!(expected),
+    })
+}
+
+async fn fill(
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    value: &str,
+    mode: crate::InputMode,
+) -> Result<Verification> {
+    let props = node.properties().await?;
+    let expected = if props["fillMode"] == "native" {
+        let normalized = node
+            .call(include_str!("normalize_fill.js"), vec![json!(value)])
+            .await?;
+        if normalized.is_null() {
+            return Err(Error::coded(
+                ErrorCode::InvalidInputValue,
+                "value cannot be represented by this native input",
+            ));
+        }
+        normalized
+    } else {
+        json!(value)
+    };
+    if props["value"] == expected {
+        return Ok(Verification::Noop);
+    }
+    if props["fillMode"] == "native" {
+        mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
+    } else {
+        mutation(node,dispatch,"function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}",vec![],true).await?;
+        type_into(node, input, dispatch, value, mode).await?;
+    }
+    Ok(Verification::Properties {
+        field: "value",
+        expected,
+    })
+}
+
+async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {
+    let valid = node.call("function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}",vec![json!(files.len())]).await?;
+    if valid != true {
+        return Err(Error::coded(
+            ErrorCode::UnsupportedInput,
+            "target does not accept these files",
+        ));
+    }
+    let paths = files.to_vec();
+    let (files, expected) = tokio::task::spawn_blocking(move || inspect_upload_files(paths))
+        .await
+        .map_err(|error| {
+            Error::transport_io(
+                "Upload inspection task failed",
+                std::io::Error::other(error),
+            )
+        })??;
+    dispatch
+        .send(
+            &node.session,
+            "DOM.setFileInputFiles",
+            json!({"objectId":node.object,"files":files}),
+            false,
+        )
+        .await?;
+    Ok(Verification::Properties {
+        field: "files",
+        expected,
+    })
+}
+
+/// Canonicalizes upload paths (regular UTF-8 files only) and returns them with
+/// the `{name, size}` list the input's `files` must report afterwards.
+fn inspect_upload_files(paths: Vec<String>) -> Result<(Vec<String>, Value)> {
+    let mut paths_out = Vec::new();
+    let mut evidence = Vec::new();
+    for path in paths {
+        let path = std::fs::canonicalize(path)?;
+        let metadata = path.metadata()?;
+        if !metadata.is_file() {
+            return Err(Error::invalid_argument("upload requires regular files"));
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?;
+        evidence.push(json!({"name":name,"size":metadata.len()}));
+        paths_out.push(
+            path.to_str()
+                .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?
+                .into(),
+        );
+    }
+    Ok((paths_out, json!(evidence)))
+}
+
 /// Between retries of a check that has no event to wait for.
 pub(super) const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -530,17 +552,11 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
     let result = dispatch
         .send(page.session(), "Page.navigate", params, false)
         .await?;
-    let download = result["isDownload"] == true;
-    if download || result["errorText"] == "net::ERR_ABORTED" {
-        return Ok(Verification::NavigationAborted { download });
-    }
-    if result["errorText"]
-        .as_str()
-        .is_some_and(|e| e != "net::ERR_HTTP_RESPONSE_CODE_FAILURE")
+    let is_download = result["isDownload"] == true;
+    if let NavigationStart::NoCommit { download } =
+        classify_navigation(is_download, result["errorText"].as_str())?
     {
-        return Err(Error::navigation(
-            result["errorText"].as_str().unwrap_or("Navigation failed"),
-        ));
+        return Ok(Verification::NavigationAborted { download });
     }
     Ok(Verification::Navigation {
         loader: result["loaderId"].as_str().map(str::to_owned),
@@ -576,4 +592,32 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
         )
         .await?;
     Ok(Verification::Navigation { loader: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inspect_upload_files;
+    use serde_json::json;
+
+    #[test]
+    fn upload_inspection_canonicalizes_regular_files_only() {
+        let directory =
+            std::env::temp_dir().join(format!("eoka-upload-{:016x}", fastrand::u64(..)));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("a.txt");
+        std::fs::write(&path, b"abc").unwrap();
+        let canonical = std::fs::canonicalize(&path).unwrap();
+
+        let (paths, evidence) = inspect_upload_files(vec![path.to_str().unwrap().into()]).unwrap();
+        assert_eq!(paths, [canonical.to_str().unwrap()]);
+        assert_eq!(evidence, json!([{"name": "a.txt", "size": 3}]));
+
+        let error = inspect_upload_files(vec![directory.to_str().unwrap().into()]).unwrap_err();
+        assert!(error.to_string().contains("upload requires regular files"));
+        assert!(
+            inspect_upload_files(vec![directory.join("missing").to_str().unwrap().into()]).is_err()
+        );
+
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 }

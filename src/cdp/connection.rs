@@ -115,8 +115,7 @@ async fn target_is_gone(transport: &Weak<Transport>, target_id: &str) -> bool {
     let Some(transport) = transport.upgrade() else {
         return false;
     };
-    let params = serde_json::json!({"targetId": target_id});
-    let probe = transport.send::<_, serde_json::Value>("Target.getTargetInfo", &params);
+    let probe = transport.target_info(target_id);
     // -32602 is Chrome's "No target with given id found".
     matches!(
         tokio::time::timeout(TARGET_PROBE_TIMEOUT, probe).await,
@@ -175,20 +174,15 @@ impl Connection {
     }
 
     /// Create a new target (tab)
-    pub(crate) async fn create_target(
-        &self,
-        url: &str,
-        width: Option<u32>,
-        height: Option<u32>,
-    ) -> Result<String> {
+    pub(crate) async fn create_target(&self, url: &str) -> Result<String> {
         let result: TargetCreateTargetResult = self
             .transport
             .send(
                 "Target.createTarget",
                 &TargetCreateTarget {
                     url: url.to_string(),
-                    width,
-                    height,
+                    width: None,
+                    height: None,
                 },
             )
             .await?;
@@ -202,7 +196,7 @@ impl Connection {
 
     /// Close a target
     pub(crate) async fn close_target(&self, target_id: &str) -> Result<bool> {
-        let connection = self.teardown_owner();
+        let connection = self.clone();
         let target_id = target_id.to_owned();
         owned_teardown(async move { connection.close_target_owned(&target_id).await }).await
     }
@@ -255,7 +249,7 @@ impl Connection {
         .await
     }
 
-    /// Send a fire-and-forget command (discard the response)
+    /// Send a command and discard its result.
     async fn send_void<C: serde::Serialize>(&self, method: &str, params: &C) -> Result<()> {
         self.transport
             .send::<_, serde_json::Value>(method, params)
@@ -265,7 +259,7 @@ impl Connection {
 
     /// Close the browser
     pub(crate) async fn close(&self) -> Result<()> {
-        let connection = self.teardown_owner();
+        let connection = self.clone();
         owned_teardown(async move { connection.close_owned().await }).await
     }
 
@@ -293,13 +287,6 @@ impl Connection {
 }
 
 impl Connection {
-    fn teardown_owner(&self) -> Self {
-        Self {
-            transport: Arc::clone(&self.transport),
-            targets: Arc::clone(&self.targets),
-        }
-    }
-
     async fn cancel_target_recording(&self, target_id: &str) -> Result<()> {
         let slot = self
             .targets
@@ -349,7 +336,7 @@ impl Connection {
     }
 
     pub(crate) async fn disconnect(&self) -> Result<()> {
-        let connection = self.teardown_owner();
+        let connection = self.clone();
         owned_teardown(async move {
             let cleanup = connection.cancel_recordings().await;
             let closed = connection.transport.close().await;
@@ -410,8 +397,8 @@ impl Session {
     }
 
     /// Return the per-target held-input coordinator state.
-    pub(crate) fn held_input(&self) -> Arc<tokio::sync::Mutex<HeldInputState>> {
-        Arc::clone(&self.target.held_input)
+    pub(crate) fn held_input(&self) -> &Arc<tokio::sync::Mutex<HeldInputState>> {
+        &self.target.held_input
     }
 
     pub(crate) async fn monitor_network(&self, fresh: bool) -> Result<()> {
@@ -457,13 +444,7 @@ impl Session {
                 .map_err(|error| {
                     crate::Error::cdp_msg(format!("Recording cleanup before detach: {error}"))
                 });
-            let detached = transport
-                .send::<_, serde_json::Value>(
-                    "Target.detachFromTarget",
-                    &serde_json::json!({"sessionId":session_id}),
-                )
-                .await
-                .map(|_| ());
+            let detached = transport.detach_session(&session_id).await;
             combine_teardown("Session detach", detached, cleanup)
         })
         .await
@@ -481,7 +462,7 @@ impl Session {
             .await
     }
 
-    /// Send a fire-and-forget command (discard the response)
+    /// Send a command and discard its result.
     async fn send_void<C: serde::Serialize>(&self, method: &str, params: &C) -> Result<()> {
         self.send::<_, serde_json::Value>(method, params).await?;
         Ok(())

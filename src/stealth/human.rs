@@ -6,7 +6,7 @@
 mod drag;
 
 use drag::{validate_drag, PendingRelease};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -14,8 +14,7 @@ use crate::cdp::Session;
 use crate::error::Result;
 use crate::page::{
     coordinated_key_char, coordinated_key_down, coordinated_key_up, coordinated_mouse_down,
-    coordinated_mouse_move, coordinated_mouse_up, coordinated_mouse_wheel, HeldInputState,
-    MouseButton,
+    coordinated_mouse_move, coordinated_mouse_up, coordinated_mouse_wheel, MouseButton,
 };
 
 /// Speed mode for human simulation
@@ -149,8 +148,6 @@ fn scroll_origin(pointer: Option<Point>, viewport: Point) -> Point {
 /// Human-like interaction helpers
 pub struct Human<'a> {
     session: &'a Session,
-    /// Per-target state obtained from Session, shared with every Page clone.
-    held_input: Arc<tokio::sync::Mutex<HeldInputState>>,
     speed: HumanSpeed,
     pending_releases: Mutex<Vec<PendingRelease>>,
     cleanup_wait: tokio::sync::Mutex<()>,
@@ -161,7 +158,6 @@ impl<'a> Human<'a> {
     pub fn new(session: &'a Session) -> Self {
         Self {
             session,
-            held_input: session.held_input(),
             speed: HumanSpeed::Normal,
             pending_releases: Mutex::new(Vec::new()),
             cleanup_wait: tokio::sync::Mutex::new(()),
@@ -178,7 +174,7 @@ impl<'a> Human<'a> {
     /// target (shared with Page input) and the viewport, which is only
     /// measured when no pointer position is known.
     async fn pointer_point(&self, choose: fn(Option<Point>, Point) -> Point) -> Point {
-        let pointer = self.held_input.lock().await.pointer();
+        let pointer = self.session.held_input().lock().await.pointer();
         let viewport = match pointer {
             Some(_) => (0.0, 0.0),
             None => self.viewport().await,
@@ -216,7 +212,6 @@ impl<'a> Human<'a> {
 
         let path = bezier_curve((start_x, start_y), (target_x, target_y), num_points);
 
-        // Move through path using Page's coordinator when available.
         for (x, y) in path {
             self.mouse_move(x, y).await?;
             pause(min_delay, max_delay).await;
@@ -249,19 +244,19 @@ impl<'a> Human<'a> {
     }
 
     async fn mouse_move(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_move(self.session, &self.held_input, x, y).await
+        coordinated_mouse_move(self.session, x, y).await
     }
 
     async fn mouse_down(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_down(self.session, &self.held_input, x, y, MouseButton::Left).await
+        coordinated_mouse_down(self.session, x, y, MouseButton::Left).await
     }
 
     async fn mouse_up(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_up(self.session, &self.held_input, x, y, MouseButton::Left).await
+        coordinated_mouse_up(self.session, x, y, MouseButton::Left).await
     }
 
     async fn mouse_wheel(&self, x: f64, y: f64, delta_x: f64, delta_y: f64) -> Result<()> {
-        coordinated_mouse_wheel(self.session, &self.held_input, x, y, delta_x, delta_y).await
+        coordinated_mouse_wheel(self.session, x, y, delta_x, delta_y).await
     }
 
     /// Drag by signed `dx` pixels with easing, Y jitter and optional overshoot.
@@ -368,7 +363,7 @@ impl<'a> Human<'a> {
         for ch in text.chars() {
             // Type through the shared key coordinator so held modifiers are
             // reflected in the native CDP event.
-            coordinated_key_char(self.session, &self.held_input, &ch.to_string()).await?;
+            coordinated_key_char(self.session, &ch.to_string()).await?;
 
             // Variable delay based on character
             let base_delay = if ch == ' ' {
@@ -397,13 +392,12 @@ impl<'a> Human<'a> {
                     reason = "random_range(0, 26) is below 26"
                 )]
                 let wrong_char = (b'a' + random_range(0, 26) as u8) as char;
-                coordinated_key_char(self.session, &self.held_input, &wrong_char.to_string())
-                    .await?;
+                coordinated_key_char(self.session, &wrong_char.to_string()).await?;
                 pause(100, 300).await;
 
                 // Backspace through the shared held-key coordinator.
-                coordinated_key_down(self.session, &self.held_input, "Backspace").await?;
-                coordinated_key_up(self.session, &self.held_input, "Backspace").await?;
+                coordinated_key_down(self.session, "Backspace").await?;
+                coordinated_key_up(self.session, "Backspace").await?;
                 pause(50, 150).await;
             }
         }
@@ -413,9 +407,9 @@ impl<'a> Human<'a> {
 
     /// Press a key through the session's held-key coordinator.
     pub async fn press_key(&self, key: &str) -> Result<()> {
-        coordinated_key_down(self.session, &self.held_input, key).await?;
+        coordinated_key_down(self.session, key).await?;
         pause(50, 100).await;
-        coordinated_key_up(self.session, &self.held_input, key).await
+        coordinated_key_up(self.session, key).await
     }
 
     /// Scroll the page by delta_y pixels (positive = down, negative = up).

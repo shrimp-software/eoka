@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::MouseButton;
-use crate::keyboard::{key_to_codes, parse_key_combo};
+use crate::keyboard::{key_to_codes, modifier_bit, parse_key_combo};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct HeldKeyId {
@@ -36,18 +36,6 @@ impl HeldInputState {
     }
 }
 
-fn modifier_bit_for_key(key: &str) -> i32 {
-    use crate::cdp::modifiers;
-
-    match key.to_ascii_lowercase().as_str() {
-        "ctrl" | "control" => modifiers::CTRL,
-        "alt" | "option" => modifiers::ALT,
-        "shift" => modifiers::SHIFT,
-        "cmd" | "meta" | "command" => modifiers::META,
-        _ => 0,
-    }
-}
-
 pub(super) fn held_key_from_combo(combo: &str) -> (HeldKeyId, HeldKey) {
     let (modifiers, key_name) = parse_key_combo(combo);
     let (key, code, virtual_key_code) = key_to_codes(key_name);
@@ -60,7 +48,7 @@ pub(super) fn held_key_from_combo(combo: &str) -> (HeldKeyId, HeldKey) {
         key: key.to_string(),
         code: code.to_string(),
         virtual_key_code,
-        modifier_bit: modifier_bit_for_key(key_name),
+        modifier_bit: modifier_bit(key_name).unwrap_or(0),
     };
     (id, held_key)
 }

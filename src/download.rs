@@ -2,7 +2,7 @@
 
 use crate::{
     cdp::{transport::CdpMessage, Transport},
-    Error, Result,
+    Error, ErrorCode, Result,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -63,7 +63,7 @@ pub enum DownloadEvent {
 /// Dropping schedules bounded restoration; a failed restore blocks future watchers.
 pub struct DownloadWatch {
     transport: Arc<Transport>,
-    events: broadcast::Receiver<std::sync::Arc<CdpMessage>>,
+    events: broadcast::Receiver<Arc<CdpMessage>>,
     permit: Option<OwnedSemaphorePermit>,
     openers: HashMap<String, String>,
 }
@@ -76,7 +76,7 @@ impl DownloadWatch {
     ) -> Result<Self> {
         let permit = slot.try_acquire_owned().map_err(|_| {
             Error::coded(
-                crate::ErrorCode::DownloadBusy,
+                ErrorCode::DownloadBusy,
                 "download configuration unavailable",
             )
         })?;
@@ -135,12 +135,12 @@ impl DownloadWatch {
                         }
                     }
                     "Browser.downloadWillBegin" => {
-                        return Ok(DownloadEvent::Beginning(serde::Deserialize::deserialize(
+                        return Ok(DownloadEvent::Beginning(DownloadBeginning::deserialize(
                             params,
                         )?))
                     }
                     "Browser.downloadProgress" => {
-                        return Ok(DownloadEvent::Progress(serde::Deserialize::deserialize(
+                        return Ok(DownloadEvent::Progress(DownloadProgress::deserialize(
                             params,
                         )?))
                     }
@@ -168,14 +168,13 @@ impl DownloadWatch {
 
     /// Cancel a GUID observed through this watcher. Does not delete published files.
     pub async fn cancel(&self, guid: &str) -> Result<()> {
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            self.transport
-                .send::<_, Value>("Browser.cancelDownload", &json!({"guid": guid})),
+        send_bounded(
+            &self.transport,
+            "Browser.cancelDownload",
+            &json!({"guid": guid}),
+            "Download cancellation timed out",
         )
         .await
-        .map_err(|_| Error::timeout("Download cancellation timed out"))??;
-        Ok(())
     }
 
     /// Restore default browser download behavior and release exclusive ownership.
@@ -191,18 +190,29 @@ impl DownloadWatch {
 }
 
 async fn restore(transport: &Transport) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let behavior = transport
-            .send::<_, Value>(
-                "Browser.setDownloadBehavior",
-                &json!({"behavior": "default", "eventsEnabled": false}),
-            )
-            .await;
-        behavior?;
-        Ok(())
-    })
+    send_bounded(
+        transport,
+        "Browser.setDownloadBehavior",
+        &json!({"behavior": "default", "eventsEnabled": false}),
+        "Download configuration restoration timed out",
+    )
     .await
-    .map_err(|_| Error::timeout("Download configuration restoration timed out"))?
+}
+
+/// Sends a browser command, giving up after five seconds.
+async fn send_bounded(
+    transport: &Transport,
+    method: &str,
+    params: &Value,
+    timeout_message: &'static str,
+) -> Result<()> {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        transport.send::<_, Value>(method, params),
+    )
+    .await
+    .map_err(|_| Error::timeout(timeout_message))?
+    .map(drop)
 }
 
 impl Drop for DownloadWatch {
@@ -227,23 +237,21 @@ impl Drop for DownloadWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::{SinkExt, StreamExt};
+    use crate::cdp::test_peer::{self, send_json};
+    use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
 
     async fn peer(reject_restore: bool) -> (Arc<Transport>, tokio::task::JoinHandle<()>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("ws://{}", listener.local_addr().unwrap());
+        let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(2), true).await;
         let task = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut stream = tokio_tungstenite::accept_async(socket).await.unwrap();
-            while let Some(Ok(Message::Text(text))) = stream.next().await {
+            while let Some(Ok(Message::Text(text))) = peer.next().await {
                 let command: Value = serde_json::from_str(&text).unwrap();
                 if command["params"]["behavior"] == "allowAndName" {
-                    stream.send(Message::Text(json!({"method":"Browser.downloadWillBegin","params":{"frameId":"frame","guid":"guid","url":"https://example.test/file","suggestedFilename":"../../unsafe"}}).to_string().into())).await.unwrap();
+                    send_json(&mut peer, json!({"method":"Browser.downloadWillBegin","params":{"frameId":"frame","guid":"guid","url":"https://example.test/file","suggestedFilename":"../../unsafe"}})).await;
                 }
                 if command["params"]["guid"] == "flood" {
                     for _ in 0..crate::cdp::transport::EVENT_CHANNEL_CAPACITY * 2 {
-                        stream.send(Message::Text(json!({"method":"Browser.downloadProgress","params":{"guid":"guid","receivedBytes":1,"totalBytes":2,"state":"inProgress"}}).to_string().into())).await.unwrap();
+                        send_json(&mut peer, json!({"method":"Browser.downloadProgress","params":{"guid":"guid","receivedBytes":1,"totalBytes":2,"state":"inProgress"}})).await;
                     }
                 }
                 let response = if reject_restore && command["params"]["behavior"] == "default" {
@@ -251,20 +259,10 @@ mod tests {
                 } else {
                     json!({"id":command["id"],"result":{}})
                 };
-                stream
-                    .send(Message::Text(response.to_string().into()))
-                    .await
-                    .unwrap();
+                send_json(&mut peer, response).await;
             }
         });
-        (
-            Arc::new(
-                Transport::connect(&address, Duration::from_secs(2))
-                    .await
-                    .unwrap(),
-            ),
-            task,
-        )
+        (Arc::new(transport), task)
     }
 
     #[tokio::test]

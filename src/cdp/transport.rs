@@ -38,9 +38,8 @@ use interception::{
 };
 pub use pending::CommandDispatch;
 use pending::{
-    fail_pending, fail_session_pending, lock_completions, lock_pending, CommandResponse,
-    CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, WithdrawOnDrop,
-    DISPATCH_CLAIMED, DISPATCH_SENT,
+    fail_pending, fail_session_pending, CommandResponse, CompletionRoutes, PendingMap,
+    PendingRegistration, PendingRequest, WithdrawOnDrop, DISPATCH_CLAIMED, DISPATCH_SENT,
 };
 use process::ChildCleanupGuard;
 pub(crate) use process::{chrome_version_output, launch_chrome_with_profile_dir, stop_child};
@@ -91,6 +90,18 @@ fn wrapping_next(current: u64, min: u64, max: u64) -> u64 {
     }
 }
 
+/// Take the id `counter` holds and advance it within `min..=max`.
+pub(super) fn take_wrapping_id(counter: &AtomicU64, min: u64, max: u64) -> u64 {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = wrapping_next(current, min, max);
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return current,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct CdpCommand<'a> {
     id: u64,
@@ -128,6 +139,13 @@ type LifecycleSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<TargetLif
 /// cannot skip an oversized message, so exceeding this closes the connection.
 const MAX_CDP_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 
+/// WebSocket limits for every CDP socket, including the proxy's.
+pub(super) fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_CDP_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_CDP_MESSAGE_BYTES))
+}
+
 /// Broadcast capacity for CDP events; see [`Transport::subscribe`] for lag.
 pub const EVENT_CHANNEL_CAPACITY: usize = 4096;
 
@@ -148,17 +166,6 @@ fn is_blocked(method: &str) -> bool {
             | "Debugger.disable"
             | "Console.enable"
             | "Console.disable"
-    )
-}
-
-/// Check if a command is risky (potentially detectable)
-fn is_risky(method: &str) -> bool {
-    matches!(
-        method,
-        "Emulation.setUserAgentOverride"
-            | "Emulation.setTimezoneOverride"
-            | "Emulation.setDeviceMetricsOverride"
-            | "Page.setBypassCSP"
     )
 }
 
@@ -264,6 +271,19 @@ impl Transport {
         Ok(attached.session_id)
     }
 
+    /// Detach a flattened session.
+    pub(crate) async fn detach_session(&self, session_id: &str) -> Result<()> {
+        self.send::<_, Value>("Target.detachFromTarget", &json!({"sessionId": session_id}))
+            .await
+            .map(drop)
+    }
+
+    /// `Target.getTargetInfo` for one target, unparsed.
+    pub(crate) async fn target_info(&self, target_id: &str) -> Result<Value> {
+        self.send("Target.getTargetInfo", &json!({"targetId": target_id}))
+            .await
+    }
+
     /// Receive target lifecycle notifications. Replaces any earlier receiver.
     pub(crate) fn watch_target_lifecycle(&self) -> mpsc::UnboundedReceiver<TargetLifecycle> {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -282,9 +302,6 @@ impl Transport {
                     "blocked by the stealth command filter (filter_cdp; Mode::Plain allows it)"
                         .into(),
             });
-        }
-        if is_risky(method) {
-            tracing::warn!("Risky CDP command (may be detectable): {}", method);
         }
         Ok(())
     }
@@ -341,7 +358,7 @@ impl Transport {
             return Err(Error::transport("CDP transport is closed"));
         }
         let params = serde_json::to_value(params)?;
-        let mut pending = lock_pending(&self.pending);
+        let mut pending = self.pending.lock_unpoisoned();
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
         }
@@ -351,7 +368,7 @@ impl Transport {
         }
         let completion = match (session, completion) {
             (Some(session), true) => {
-                let mut routes = lock_completions(&self.completion_routes);
+                let mut routes = self.completion_routes.lock_unpoisoned();
                 if routes.contains_key(session.as_ref()) {
                     return Err(Error::coded(
                         crate::ErrorCode::Busy,
@@ -392,19 +409,7 @@ impl Transport {
 
     /// `next_id` starts at `COMMAND_ID_MIN` and only ever holds in-range ids.
     fn next_command_id(&self) -> u64 {
-        let mut current = self.next_id.load(Ordering::Relaxed);
-        loop {
-            let next = wrapping_next(current, COMMAND_ID_MIN, COMMAND_ID_MAX);
-            match self.next_id.compare_exchange_weak(
-                current,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return current,
-                Err(actual) => current = actual,
-            }
-        }
+        take_wrapping_id(&self.next_id, COMMAND_ID_MIN, COMMAND_ID_MAX)
     }
 
     /// Queue one command for the writer task and wait until it is written.
