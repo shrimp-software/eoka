@@ -10,15 +10,6 @@ async fn test_browser_launch() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn test_browser_launch_visible() {
-    let browser = Browser::launch_visible()
-        .await
-        .expect("Failed to launch browser");
-    browser.close().await.expect("Failed to close browser");
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
 async fn test_cookies() {
     let browser = Browser::launch().await.expect("Failed to launch browser");
     let page = browser

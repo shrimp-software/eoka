@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-11-30
+
+### Removed
+
+Breaking: duplicate shorthands and unused types are gone.
+
+- `Page`: `click_by_text`, `try_click`, `try_click_by_text`, `human_click`,
+  `human_type`, `human_click_by_text`, `try_human_click`,
+  `try_human_click_by_text`, `human_fill`, `human_hover`,
+  `enable_request_capture`, `disable_request_capture`.
+- `Element::human_click`; `Locator::human_click`, `Locator::human_hover`.
+- `Browser::launch_visible`, `launch_debug`; `StealthConfig::debug` (same
+  as `visible`).
+- `TryActionCall`, `NetworkWatcher` and `NetworkEvent`. `RequestCapture`
+  is the one capture API.
+
+Migration:
+
+- Human or by-text clicks: `page.act(Action::Click { target: LocatorSpec::text(..)`
+  (or `::css(..)`) `, human: true, double: false }, options)`, or
+  `page.locator(..)` / `locator_text(..)` then `.click(options)`.
+- Human fill/type: `Action::Fill` / `Action::Type` with `input_mode: InputMode::Human`.
+  Human hover: `Action::Hover { human: true, .. }`.
+- `try_click`: `page.explore(..)` or `page.act(..)` and inspect the error's
+  receipt (`DispatchState::NotSent` means no input was sent).
+- `launch_visible`/`launch_debug`: `Browser::launch_with(|c| c.headless = false)`
+  or `launch_with_config(StealthConfig::visible())`.
+- `enable_request_capture`: `page.capture_requests(..)` enables the Network domain.
+
 ## [0.14.3] - 2026-11-30
 
 ### Changed

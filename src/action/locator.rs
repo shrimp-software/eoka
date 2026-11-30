@@ -64,11 +64,6 @@ impl Locator {
         self.run(Action::click(self.spec.clone(), false), options)
             .await
     }
-    /// Click with paced input and verify the supplied condition.
-    pub async fn human_click(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(Action::click(self.spec.clone(), true), options)
-            .await
-    }
     /// Replace and verify the target value.
     pub async fn fill(&self, value: &str, options: ActionOptions) -> Result<ActionReceipt> {
         self.run(
@@ -107,11 +102,6 @@ impl Locator {
     /// Move the pointer over the target and verify hover.
     pub async fn hover(&self, options: ActionOptions) -> Result<ActionReceipt> {
         self.run(Action::hover(self.spec.clone(), false), options)
-            .await
-    }
-    /// Hover with paced pointer movement and verify hover.
-    pub async fn human_hover(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(Action::hover(self.spec.clone(), true), options)
             .await
     }
     /// Focus the target and type without clearing; verify the supplied condition.

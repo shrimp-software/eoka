@@ -2,7 +2,7 @@
 //!
 //! Run with: cargo run --example smoke
 
-use eoka::{ActionOptions, Browser, Expectation, LocatorSpec, Result};
+use eoka::{Action, ActionOptions, ActionOutcome, Browser, Expectation, LocatorSpec, Result};
 use std::time::Duration;
 
 #[tokio::main]
@@ -69,17 +69,31 @@ async fn main() -> Result<()> {
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button onclick="this.textContent='Submitted'">Submit</button>"#)
         .await?;
     page.wait(Duration::from_millis(500)).await;
-    let found = page.try_click("#nonexistent").await?;
-    assert!(!found);
-    let found = page
-        .try_click_by_text("Submit")
-        .expecting(Expectation::Text {
+    let skip = |target, expect| {
+        page.explore(
+            Action::Click {
+                target,
+                human: false,
+                double: false,
+            },
+            ActionOptions {
+                wait_for_target: false,
+                expect,
+                ..ActionOptions::default()
+            },
+        )
+    };
+    assert!(skip(LocatorSpec::css("#nonexistent"), None).await.is_err());
+    let receipt = skip(
+        LocatorSpec::text("Submit"),
+        Some(Expectation::Text {
             target: LocatorSpec::css("button"),
             value: "Submitted".into(),
             contains: false,
-        })
-        .await?;
-    assert!(found);
+        }),
+    )
+    .await?;
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     println!("5. Try-click: ok");
 
     // === Fill ===
@@ -246,14 +260,12 @@ async fn main() -> Result<()> {
     println!("22. screenshot_jpeg: ok ({} bytes)", jpeg.len());
 
     // === Network: real page (last because cross-origin nav disrupts CDP) ===
-    page.enable_request_capture().await?;
     page.goto("https://example.com").await?;
     page.wait(Duration::from_millis(2000)).await;
     let url = page.url().await?;
     assert!(url.contains("example.com"));
     let title = page.title().await?;
     assert!(!title.is_empty());
-    page.disable_request_capture().await?;
     println!("23. Network + real page: ok (url={url}, title={title})");
 
     // === Cookies ===

@@ -36,6 +36,37 @@ async fn hits(page: &eoka::Page) -> u32 {
     page.evaluate("window.hits").await.unwrap()
 }
 
+/// Click without waiting for the target to become actionable.
+async fn click_now(
+    page: &eoka::Page,
+    selector: &str,
+    expect: Option<Expectation>,
+) -> eoka::Result<eoka::ActionReceipt> {
+    page.explore(
+        Action::Click {
+            target: LocatorSpec::css(selector),
+            human: false,
+            double: false,
+        },
+        ActionOptions {
+            wait_for_target: false,
+            expect,
+            ..ActionOptions::default()
+        },
+    )
+    .await
+}
+
+fn assert_not_sent(result: eoka::Result<eoka::ActionReceipt>, what: &str) {
+    match result {
+        Err(Error::Action { receipt, .. }) => {
+            assert_eq!(receipt.dispatch, DispatchState::NotSent, "{what}");
+            assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{what}");
+        }
+        other => panic!("{what}: expected an undispatched action error, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
 async fn plain_click_dispatches_and_reports_an_unknown_outcome() {
@@ -84,15 +115,17 @@ async fn an_unmet_expectation_fails_without_replaying_the_click() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
-async fn try_click_reports_whether_anything_was_dispatched() {
+async fn skipping_the_wait_reports_whether_anything_was_dispatched() {
     let (_server, browser, page) = open().await;
-    assert!(!page.try_click("#missing").await.unwrap());
-    assert!(!page.try_click("#hidden").await.unwrap());
-    assert!(!page.try_click("#covered").await.unwrap());
+    for selector in ["#missing", "#hidden", "#covered"] {
+        assert_not_sent(click_now(&page, selector, None).await, selector);
+    }
     assert_eq!(hits(&page).await, 0);
-    assert!(page.try_click("#noop").await.unwrap());
+    let receipt = click_now(&page, "#noop", None).await.unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     assert_eq!(hits(&page).await, 1);
-    assert!(page.try_click("#go").expecting(done()).await.unwrap());
+    let receipt = click_now(&page, "#go", Some(done())).await.unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(hits(&page).await, 2);
     browser.close().await.unwrap();
 }
@@ -162,10 +195,10 @@ async fn calls_can_move_to_another_task_and_do_nothing_until_awaited() {
 
     let call = page.click("#noop");
     tokio::spawn(call.into_future()).await.unwrap().unwrap();
-    assert!(tokio::spawn(page.try_click("#noop").into_future())
+    tokio::spawn(page.click("#noop").into_future())
         .await
         .unwrap()
-        .unwrap());
+        .unwrap();
     assert_eq!(hits(&page).await, 2);
     browser.close().await.unwrap();
 }
@@ -232,7 +265,7 @@ async fn type_text_requires_an_editable_focus() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
-async fn try_click_on_a_covered_target_sends_no_input_but_may_scroll() {
+async fn skipping_the_wait_on_a_covered_target_sends_no_input_but_may_scroll() {
     let server = support::HttpFixture::start(|_| async {
         support::Response::html(
             "<!doctype html><body style=\"height:6000px\">\
@@ -246,7 +279,7 @@ async fn try_click_on_a_covered_target_sends_no_input_but_may_scroll() {
     page.wait_for("#go", Duration::from_millis(2000))
         .await
         .unwrap();
-    assert!(!page.try_click("#go").await.unwrap());
+    assert_not_sent(click_now(&page, "#go", None).await, "#go");
     assert_eq!(
         page.evaluate::<Option<u8>>("window.hits ?? null")
             .await

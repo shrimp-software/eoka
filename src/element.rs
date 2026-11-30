@@ -90,11 +90,6 @@ impl Element {
         ActionCall::new(&self.page, Action::click(self.action_target(), false))
     }
 
-    /// Human-like click
-    pub fn human_click(&self) -> ActionCall {
-        ActionCall::new(&self.page, Action::click(self.action_target(), true))
-    }
-
     /// Drag horizontally from this element's center using human-like motion.
     /// See [`crate::stealth::Human::drag_by`] for ownership and cleanup semantics.
     pub fn human_drag_by(&self, dx: f64) -> ActionCall {

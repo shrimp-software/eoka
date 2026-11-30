@@ -127,3 +127,16 @@ pub async fn browser_with(configure: impl FnOnce(&mut eoka::StealthConfig)) -> e
 pub async fn browser() -> eoka::Browser {
     browser_with(|_| {}).await
 }
+
+/// Send `Network.enable` (`true`) or `Network.disable` straight to the page's session.
+pub async fn set_network_domain(page: &eoka::Page, enabled: bool) {
+    let (method, params) = if enabled {
+        (
+            "Network.enable",
+            serde_json::json!({"maxPostDataSize": 65536}),
+        )
+    } else {
+        ("Network.disable", serde_json::json!({}))
+    };
+    let _: serde_json::Value = page.session().send(method, &params).await.unwrap();
+}

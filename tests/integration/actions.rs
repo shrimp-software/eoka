@@ -171,8 +171,14 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     let first = page.clone();
     let task = tokio::spawn(async move {
         first
-            .locator("#go")
-            .human_click(expected_text("#result", "done"))
+            .act(
+                Action::Click {
+                    target: LocatorSpec::css("#go"),
+                    human: true,
+                    double: false,
+                },
+                expected_text("#result", "done"),
+            )
             .await
     });
     tokio::time::timeout(Duration::from_secs(3), async {

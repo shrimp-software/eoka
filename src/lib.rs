@@ -79,7 +79,7 @@ mod element;
 pub use action::{
     Action, ActionCall, ActionDefaults, ActionOptions, ActionOutcome, ActionReceipt, ControlState,
     Destination, DispatchObserver, DispatchState, Expectation, InputMode, Locator, LocatorQuery,
-    LocatorSpec, TryActionCall, MAX_ACTION_TIMEOUT_MS,
+    LocatorSpec, MAX_ACTION_TIMEOUT_MS,
 };
 mod error;
 mod fetch;
@@ -97,7 +97,6 @@ const _: fn() = || {
     assert_send_sync::<browser::Browser>();
     assert_send_sync::<page::Page>();
     assert_send_sync::<ActionCall>();
-    assert_send_sync::<TryActionCall>();
 };
 
 // Re-exports
@@ -113,8 +112,7 @@ pub use fetch::{
     BrowserFetchResponse, MAX_TEXT_FETCH_BYTES,
 };
 pub use network::{
-    CapturedRequest, NetworkEvent, NetworkWatcher, RequestCapture, RequestCaptureOptions,
-    RequestCaptureStats, ResponseBody,
+    CapturedRequest, RequestCapture, RequestCaptureOptions, RequestCaptureStats, ResponseBody,
 };
 pub use page::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,

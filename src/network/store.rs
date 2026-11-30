@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::CapturedRequest;
-use super::NetworkEvent;
 use crate::cdp::types::{
     NetworkLoadingFailedEvent, NetworkLoadingFinishedEvent, NetworkRequestWillBeSentEvent,
     NetworkResponseReceivedEvent,
@@ -31,13 +30,8 @@ impl RequestStore {
         }
     }
 
-    /// Apply one CDP event: `None` if it is not a recognised Network event,
-    /// otherwise the consumer-facing event, if any.
-    pub(super) fn apply(
-        &mut self,
-        method: &str,
-        params: &serde_json::Value,
-    ) -> Option<Option<NetworkEvent>> {
+    /// Apply one CDP event; `None` if it is not a recognised Network event.
+    pub(super) fn apply(&mut self, method: &str, params: &serde_json::Value) -> Option<()> {
         use serde::Deserialize;
         match method {
             "Network.requestWillBeSent" => {
@@ -48,7 +42,7 @@ impl RequestStore {
                         "Ignoring redirect requestWillBeSent for {} (keeping original)",
                         e.request_id
                     );
-                    return Some(None);
+                    return Some(());
                 }
                 while self.requests.len() >= self.capacity {
                     let Some((_, oldest)) = self.order.pop_first() else {
@@ -76,7 +70,7 @@ impl RequestStore {
                 self.order.insert(sequence, e.request_id.clone());
                 self.requests
                     .insert(e.request_id, (sequence, request.clone()));
-                Some(Some(NetworkEvent::RequestStarted(request)))
+                Some(())
             }
             "Network.responseReceived" => {
                 let e = NetworkResponseReceivedEvent::deserialize(params).ok()?;
@@ -86,13 +80,7 @@ impl RequestStore {
                     req.response_headers = Some(e.response.headers.clone());
                     req.mime_type = e.response.mime_type.clone();
                 }
-                Some(Some(NetworkEvent::ResponseReceived {
-                    request_id: e.request_id,
-                    status: e.response.status,
-                    status_text: e.response.status_text,
-                    headers: e.response.headers,
-                    mime_type: e.response.mime_type,
-                }))
+                Some(())
             }
             "Network.loadingFinished" => {
                 let e = NetworkLoadingFinishedEvent::deserialize(params).ok()?;
@@ -100,10 +88,7 @@ impl RequestStore {
                 if let Some((_, req)) = self.requests.get_mut(&e.request_id) {
                     req.complete = true;
                 }
-                Some(Some(NetworkEvent::RequestCompleted {
-                    request_id: e.request_id,
-                    encoded_data_length: e.encoded_data_length,
-                }))
+                Some(())
             }
             "Network.loadingFailed" => {
                 let e = NetworkLoadingFailedEvent::deserialize(params).ok()?;
@@ -111,11 +96,7 @@ impl RequestStore {
                     self.order.remove(&sequence);
                     self.failed += 1;
                 }
-                Some(Some(NetworkEvent::RequestFailed {
-                    request_id: e.request_id,
-                    error_text: e.error_text,
-                    canceled: e.canceled.unwrap_or(false),
-                }))
+                Some(())
             }
             _ => None,
         }
@@ -153,10 +134,5 @@ impl RequestStore {
             .map(|(_, r)| r)
             .find(|r| predicate(r))
             .cloned()
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.order.clear();
-        self.requests.clear();
     }
 }

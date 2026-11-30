@@ -255,16 +255,6 @@ impl Browser {
         Self::launch_with_config(StealthConfig::default()).await
     }
 
-    /// Launch a new stealth browser with a visible window.
-    pub async fn launch_visible() -> Result<Self> {
-        Self::launch_with_config(StealthConfig::visible()).await
-    }
-
-    /// Launch a new visible stealth browser with debug logging behavior enabled.
-    pub async fn launch_debug() -> Result<Self> {
-        Self::launch_with_config(StealthConfig::debug()).await
-    }
-
     /// Launch with the default stealth config after applying inline changes.
     ///
     /// This avoids constructing a full [`StealthConfig`] when only one or two

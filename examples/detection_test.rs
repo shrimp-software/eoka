@@ -24,11 +24,7 @@ async fn main() -> Result<()> {
     println!();
 
     println!("Launching browser...");
-    let browser = if visible {
-        Browser::launch_visible().await?
-    } else {
-        Browser::launch().await?
-    };
+    let browser = Browser::launch_with(|c| c.headless = !visible).await?;
 
     // Test 1: bot.sannysoft.com
     println!("\n--- Test 1: bot.sannysoft.com ---\n");

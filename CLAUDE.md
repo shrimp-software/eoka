@@ -79,7 +79,7 @@ src/
 ├── page/frames/shadow.rs # Clicking inside (closed) shadow roots
 ├── page/text_candidates.js # The one text matcher (find_by_text, text locators)
 ├── element.rs          # Element handles, pinned to backend node ids
-├── network.rs          # NetworkWatcher; network/{capture,store}.rs (RequestCapture)
+├── network.rs          # Captured request types; network/{capture,store}.rs (RequestCapture)
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
 ├── error.rs            # Error enum; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
 ├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after, Redacted, without_query, write_private
@@ -114,7 +114,7 @@ cleanup. Without intrinsic or explicit completion evidence, `Ok(receipt)` has
 
 Text fill/type use `InputMode::Sequential` by default and check the original
 input before each character; `InputMode::Bulk` opts into one native insertion
-and `InputMode::Human` (used by `human_type`/`human_fill`) sends trusted
+and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
 Locators always resolve in one cached isolated world per frame
@@ -129,16 +129,15 @@ Function results reject non-JSON values before CDP serialization and are limited
 to 1 MiB of UTF-8 JSON. `evaluate_json` and `evaluate_json_in_frame_id` reuse this
 validator for raw expressions with an explicit result byte limit.
 
-`Locator` offers click, double_click, human_click, hover, human_hover, fill, type_text, focus, submit, select, upload and scroll_into_view. `Page::act(Action, ActionOptions)` and
+`Locator` offers click, double_click, hover, fill, type_text, focus, submit, select, upload and scroll_into_view. `Page::act(Action, ActionOptions)` and
 `Page::locator`/`locator_text` provide receipts, strict execution-time resolution,
 actionability checks, one deadline, per-target serialization and bounded held-input
 cleanup. Through `act` and `Locator`, click/type/key/submit/drag require an explicit
 expectation. Page and Element shorthand for those actions returns `ActionCall`
 (`src/action/call.rs`), which runs through `explore`: a plain `.await` proves dispatch
 only (`OutcomeUnknown`), `.expecting(..)` proves one call and `.timeout(Duration)`
-sets its deadline (1ms..=24h; sub-millisecond rounds up). `try_*` returns
-`TryActionCall`, where `Ok(false)` means no input was sent (preparation may have
-scrolled). `type_text` requires an editable focus. Page handles carry
+sets its deadline (1ms..=24h; sub-millisecond rounds up). Human clicks/hovers use
+`Action::{Click,Hover} { human: true }`. `type_text` requires an editable focus. Page handles carry
 `ActionDefaults` (`with_action_defaults`) and never an expectation. Element handles
 stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scroll
 and navigation verify intrinsic results; an aborted navigation fails at once with
@@ -159,7 +158,6 @@ live in `tests/page_coverage.rs`.
 
 ### Browser
 - `Browser::launch()` / `Browser::launch_with_config(config)`
-- `Browser::launch_visible()` / `Browser::launch_debug()` - Common presets without manual config
 - `Browser::launch_with(|config| { ... })` - Inline tweaks to default stealth config
 - `browser.new_page(url)` - Create page and navigate
 - `browser.tabs()` - List all open tabs (returns `Vec<TabInfo>`)
@@ -184,19 +182,15 @@ live in `tests/page_coverage.rs`.
 - `page.back()` / `page.forward()` - History navigation; no entry fails before dispatch with `history_unavailable`
 
 ### Page - Clicking
-- `page.click(selector)` / `page.human_click(selector)` - Returns `ActionCall`: `.await` proves dispatch only, `.expecting(..)` proves the result
+- `page.click(selector)` - Returns `ActionCall`: `.await` proves dispatch only, `.expecting(..)` proves the result
 - `page.click_at(x, y)` - Click at coordinates
-- `page.click_by_text(text)` / `page.human_click_by_text(text)` - By text
+- Human or by-text clicks, fills and hovers: `page.act(Action::Click { human: true, .. })`, `page.locator_text(text)`, `InputMode::Human`
 - `page.click_shadow(selector)` / `page.click_shadow_in_frame(frame_id, selector)` - Click through closed shadow roots (top frame or any child frame); maps frame-local coordinates and uses human-like movement
-- `page.try_click(selector)` - Returns `TryActionCall`: `Ok(false)` if not found/actionable and no input was sent
-- `page.try_click_by_text(text)` / `page.try_human_click(selector)` / `page.try_human_click_by_text(text)`
 
 ### Page - Form Filling
 - `page.fill(selector, value)` - Clear and type
-- `page.human_fill(selector, value)` - Clear, then type with `InputMode::Human`
 - `page.type_text(text)` - Type into focused element (`ActionCall`)
 - `page.type_into(selector, text)` - Type without clearing (`ActionCall`)
-- `page.human_type(selector, text)` - Type with `InputMode::Human` (`ActionCall`)
 
 ### Page - Waiting
 - `page.wait_for(selector, timeout)` - Wait for element in DOM; every wait/retry timing is a `std::time::Duration`
@@ -237,7 +231,6 @@ live in `tests/page_coverage.rs`.
 
 ### Page - Hover
 - `page.hover(selector)` - Move mouse to element (reveal menus)
-- `page.human_hover(selector)` - Human-like hover
 
 ### Page - Keyboard
 - `page.press_key(key)` - Press key with modifiers (`Enter`, `Ctrl+A`, `Cmd+C`); returns `ActionCall`
@@ -252,7 +245,6 @@ live in `tests/page_coverage.rs`.
 - `page.clear_all_cookies()` / `page.set_cookies_bulk(cookies)` - Bulk operations
 - `page.set_extra_headers(headers)` / `page.clear_extra_headers()` - Custom HTTP headers
 - `page.capture_requests(RequestCaptureOptions)` - Page-scoped bounded `RequestCapture`: `requests`, `get`, `drain_completed`, `wait_for`, `stats`, `response_body`, `stop`. Never sends `Network.disable` (that drops extra headers)
-- `page.enable_request_capture()` / `page.disable_request_capture()` - Enable/disable the Network domain
 - `page.get_response_body(request_id)` - Get captured response body
 
 ### Page - Configuration
@@ -269,7 +261,7 @@ live in `tests/page_coverage.rs`.
 - `page.with_retry(attempts, delay, operation)` - Retry flaky operations
 
 ### Element
-- `elem.click()` / `elem.human_click()` - Click (`ActionCall`)
+- `elem.click()` - Click (`ActionCall`)
 - `elem.center()` - Get center coordinates
 - `elem.type_text(text)` (`ActionCall`) / `elem.focus()` - Input
 - `elem.is_visible()` - Check if rendered (returns `Result<bool>`)
@@ -381,8 +373,7 @@ classification (session gone, context lost, node gone, not rendered) lives in
 shadow clicks, navigation races and recording start need. Add Chrome text
 there, never at a call site; eoka's own conditions match on `ErrorCode`.
 CDP "box model" errors become
-`ElementNotVisible`. `try_*` returns `Ok(false)` for missing, invisible,
-moved, covered and stale targets when no input was sent.
+`ElementNotVisible`.
 
 ## Error Types
 
@@ -471,9 +462,9 @@ Modules are private (`#![deny(unnameable_types)]` keeps every public type
 nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
 `Browser`, `Page`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
-`TryActionCall`, `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
+`ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `ErrorCode`, `Result`, `RequestCapture`,
-`RequestCaptureOptions`, `NetworkWatcher`, `BrowserSession`, `SessionCookie`,
+`RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
 `StealthConfig`; `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and

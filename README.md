@@ -15,7 +15,7 @@ the browser via CDP.
 
 ```toml
 [dependencies]
-eoka = "0.10"
+eoka = "0.15"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -45,7 +45,7 @@ async fn main() -> Result<()> {
 ## Login Flow Example
 
 ```rust
-use eoka::{ActionOptions, Browser, Expectation, LocatorSpec, Result};
+use eoka::{Action, ActionOptions, Browser, Expectation, InputMode, LocatorSpec, Result};
 use std::time::Duration;
 
 #[tokio::main]
@@ -53,13 +53,21 @@ async fn main() -> Result<()> {
     let browser = Browser::launch().await?;
     let page = browser.new_page("https://example.com/login").await?;
 
-    page.locator_text("Sign In").human_click(ActionOptions::expecting(
+    // human: true and InputMode::Human pace pointer and key input like a person.
+    let human_click = |text: &str| Action::Click { target: LocatorSpec::text(text), human: true, double: false };
+    let human_fill = |selector: &str, value: &str| Action::Fill {
+        target: LocatorSpec::css(selector),
+        value: value.into(),
+        input_mode: InputMode::Human,
+    };
+
+    page.act(human_click("Sign In"), ActionOptions::expecting(
         Expectation::Visible { target: LocatorSpec::css("#email") },
     )).await?;
     page.wait_for_visible("#email", Duration::from_secs(10)).await?;
-    page.human_fill("#email", "user@example.com").await?;
-    page.human_fill("#password", "secret123").await?;
-    page.locator_text("Log In").human_click(ActionOptions::expecting(
+    page.act(human_fill("#email", "user@example.com"), ActionOptions::default()).await?;
+    page.act(human_fill("#password", "secret123"), ActionOptions::default()).await?;
+    page.act(human_click("Log In"), ActionOptions::expecting(
         Expectation::Text { target: LocatorSpec::css("#welcome"), value: "Welcome back".into(), contains: true },
     )).await?;
 
@@ -93,9 +101,8 @@ retains its strict verification contract. Shorthand input methods such as
 
 ```rust
 let browser = Browser::launch().await?;
-let browser = Browser::launch_visible().await?;
-let browser = Browser::launch_debug().await?;
 let browser = Browser::launch_with(|config| {
+    config.headless = false; // visible window
     config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
 }).await?;
 let browser = Browser::launch_with_config(config).await?;
@@ -269,9 +276,10 @@ disabled targets are errors, and an action is never replayed after dispatch.
 
 ```rust
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
-page.human_click("#button").await?;             // with mouse movement
-page.click_by_text("Submit").await?;
-page.human_click_by_text("Submit").await?;
+// By visible text and with human-like mouse movement (human: true; Action::Hover
+// takes it too). explore proves dispatch only; act requires an expectation.
+let submit = LocatorSpec::text("Submit");
+page.explore(Action::Click { target: submit, human: true, double: false }, ActionOptions::default()).await?;
 
 // Proven: VerifiedComplete, or Err with a receipt. Applies to this call only.
 page.click("#button")
@@ -282,12 +290,6 @@ page.click("#button")
     })
     .timeout(Duration::from_secs(5))
     .await?;
-
-// Skip instead of waiting. Ok(false) means no click was sent, though an off-screen
-// target may have been scrolled to. Ok(true) means dispatched, and proves the
-// result only with `.expecting(...)`.
-page.try_click("#optional").await?;
-page.try_click_by_text("Accept").await?;
 
 // Closed shadow roots (including widgets inside cross-origin frames): the
 // selector is searched through the frame's light DOM and every shadow root.
@@ -314,9 +316,13 @@ rules. Visible does not mean enabled or clickable.
 ```rust
 page.fill("#email", "user@example.com").await?;     // clear + type + verify
 page.fill("#volume", "50").await?;                    // range: validates, sets, input/change
-page.human_fill("#email", "user@example.com").await?; // key events, irregular pacing
 page.type_into("#search", "query").await?;           // append; proves dispatch only
-page.human_type("#search", "query").await?;          // InputMode::Human
+// Key events at irregular pacing: InputMode::Human on Action::Fill or Action::Type.
+page.act(Action::Fill {
+    target: LocatorSpec::css("#email"),
+    value: "user@example.com".into(),
+    input_mode: InputMode::Human,
+}, ActionOptions::default()).await?;
 ```
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
@@ -387,7 +393,7 @@ page.copy().await?;
 page.paste().await?;
 
 page.hover("#menu").await?;
-page.human_hover("#menu").await?;
+page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, ActionOptions::default()).await?;
 
 page.select("#country", "US").await?;
 page.select_by_text("#country", "United States").await?;
@@ -531,7 +537,7 @@ tabs are left untouched (no evasion injection, full CDP access).
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
 let browser = Browser::connect_port(9222).await?;           // HTTP discovery
-// or, with the ws:// URL from http://localhost:9222/json/version:
+// or the ws:// URL from http://localhost:9222/json/version:
 let browser = Browser::connect("ws://127.0.0.1:9222/devtools/browser/...").await?;
 
 for tab in browser.tabs().await? {
@@ -592,7 +598,7 @@ let retained = capture.stop().await;
 ```
 
 The Network domain stays enabled after a capture stops (disabling it would also
-drop extra headers). `disable_request_capture()` turns it off.
+drop extra headers).
 
 For bounded text inspection with the page's credentials:
 
@@ -657,9 +663,8 @@ let receipt = page.locator("#save").click(ActionOptions {
 ## Config
 
 Most code does not need to construct a config. `Browser::launch()` starts with
-stealth defaults in headless mode. `Browser::launch_visible()` and
-`Browser::launch_debug()` are explicit opt-ins for local workflows that need a
-window.
+stealth defaults in headless mode. For a window, set `config.headless = false`
+or use `StealthConfig::visible()`.
 
 For small tweaks, mutate the default config inline:
 
@@ -764,7 +769,6 @@ let browser = Browser::launch_with_config(config).await?;
 
 // Presets for advanced config composition
 StealthConfig::visible()   // headless: false
-StealthConfig::debug()     // headless: false
 ```
 
 ## Development checks

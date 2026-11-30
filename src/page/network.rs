@@ -264,23 +264,6 @@ impl Page {
         crate::network::RequestCapture::start(self, options).await
     }
 
-    /// Enable the CDP Network domain on this page, so
-    /// [`get_response_body`](Self::get_response_body) works for request IDs you
-    /// obtain yourself. This records nothing; use
-    /// [`capture_requests`](Self::capture_requests) to list requests.
-    /// NOTE: Network.enable may be slightly detectable by advanced anti-bot scripts.
-    pub async fn enable_request_capture(&self) -> Result<()> {
-        self.session.network_enable().await
-    }
-
-    /// Disable the CDP Network domain on this page. Chrome then discards
-    /// buffered response bodies and headers set with
-    /// [`set_extra_headers`](Self::set_extra_headers), and active
-    /// [`RequestCapture`](crate::network::RequestCapture)s receive no more events.
-    pub async fn disable_request_capture(&self) -> Result<()> {
-        self.session.network_disable().await
-    }
-
     /// Get the response body for a request, by
     /// [`CapturedRequest::request_id`](crate::CapturedRequest::request_id).
     /// Needs the Network domain enabled (an active capture) and a finished response.

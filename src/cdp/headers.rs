@@ -147,7 +147,7 @@ impl HeaderState {
 
 /// Chrome applies extra headers only while the Network domain is enabled, so
 /// setting headers enables it. Clearing does not: the cleared value is stored
-/// either way, and re-enabling would undo a user's `disable_request_capture`.
+/// either way, and re-enabling would undo a caller's `Network.disable`.
 pub(crate) async fn set_headers(
     transport: &Transport,
     session: &str,

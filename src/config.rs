@@ -264,11 +264,6 @@ impl StealthConfig {
         }
     }
 
-    /// Create a debug config: visible. Logs come from `tracing`.
-    pub fn debug() -> Self {
-        Self::visible()
-    }
-
     /// Config tuned for attaching to a user-owned browser via `Browser::connect*`.
     ///
     /// Disables anything that touches the user's Chrome state:
@@ -329,7 +324,7 @@ mod tests {
         use crate::{Action, BrowserFetchRequest, CapturedRequest, Expectation, LocatorSpec};
         let headers = std::collections::HashMap::from([("Cookie".into(), "header-secret".into())]);
         let printed = format!(
-            "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+            "{:?} {:?} {:?} {:?} {:?} {:?}",
             Action::Fill {
                 target: LocatorSpec::css("#pw"),
                 value: "value-secret".into(),
@@ -357,13 +352,6 @@ mod tests {
                 timestamp: 0.0,
                 complete: false,
             },
-            crate::NetworkEvent::ResponseReceived {
-                request_id: "1".into(),
-                status: 200,
-                status_text: "OK".into(),
-                headers: headers.clone(),
-                mime_type: None,
-            },
             BrowserFetchRequest {
                 headers,
                 body: Some("body-secret".into()),
@@ -386,12 +374,10 @@ mod tests {
     fn binary_patching_is_opt_in() {
         assert!(!StealthConfig::default().patch_binary);
         assert!(!StealthConfig::visible().patch_binary);
-        assert!(!StealthConfig::debug().patch_binary);
     }
 
     #[test]
     fn visible_configs_are_explicitly_not_headless() {
         assert!(!StealthConfig::visible().headless);
-        assert!(!StealthConfig::debug().headless);
     }
 }
