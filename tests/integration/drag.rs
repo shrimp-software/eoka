@@ -104,7 +104,7 @@ async fn drag_by_produces_human_shaped_trajectory() {
 async fn native_pointer_event_semantics() {
     let browser = Browser::launch_with(|config| {
         config.headless = false;
-        config.live_session = true;
+        config.mode = eoka::Mode::Plain;
     })
     .await
     .unwrap();

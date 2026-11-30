@@ -53,7 +53,7 @@ async fn commands_on_a_closed_tab_fail_at_detachment_not_at_the_deadline() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn launched_browsers_honour_filter_cdp() {
+async fn launched_browsers_filter_cdp_only_in_stealth_mode() {
     let filtered = support::browser().await;
     let page = filtered.new_page("about:blank").await.unwrap();
     let error = page
@@ -64,7 +64,7 @@ async fn launched_browsers_honour_filter_cdp() {
     assert!(error.to_string().contains("filter_cdp"), "{error}");
     filtered.close().await.unwrap();
 
-    let open = support::browser_with(|c| c.filter_cdp = false).await;
+    let open = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
     let page = open.new_page("about:blank").await.unwrap();
     let mut events = page.session().transport().subscribe();
     page.session()
@@ -82,7 +82,7 @@ async fn launched_browsers_honour_filter_cdp() {
         }
     })
     .await
-    .expect("Runtime.enable must be sent when filter_cdp is false");
+    .expect("Runtime.enable must be sent in Mode::Plain");
     open.close().await.unwrap();
 }
 

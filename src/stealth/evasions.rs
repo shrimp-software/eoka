@@ -18,16 +18,16 @@ pub const NAVIGATOR_PROPS_EVASION: &str = include_str!("evasions/scripts/navigat
 /// Battery API fix - Proxy over the real BatteryManager with spoofed values.
 pub const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
 
-/// WebGL vendor/renderer spoof, gated by `StealthConfig::webgl_spoof`.
+/// WebGL vendor/renderer spoof, gated by `StealthConfig::fingerprint_spoofing`.
 pub const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
 
 /// Worker navigator values matching the page's.
 pub(crate) const WORKER_PROPS_EVASION: &str = include_str!("evasions/scripts/worker_props.js");
 
-/// Canvas readback/export noise, gated by `StealthConfig::canvas_spoof`.
+/// Canvas readback/export noise, gated by `StealthConfig::fingerprint_spoofing`.
 pub const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js");
 
-/// Audio buffer noise, gated by `StealthConfig::audio_spoof`.
+/// Audio buffer noise, gated by `StealthConfig::fingerprint_spoofing`.
 pub const AUDIO_EVASION: &str = include_str!("evasions/scripts/audio.js");
 
 /// Combined fingerprint evasion (WebGL + Canvas + Audio).
@@ -97,15 +97,8 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
         BLUETOOTH_EVASION,
     ];
 
-    // Each fingerprint flag gates only its own surface.
-    for (enabled, script) in [
-        (config.webgl_spoof, WEBGL_EVASION),
-        (config.canvas_spoof, CANVAS_EVASION),
-        (config.audio_spoof, AUDIO_EVASION),
-    ] {
-        if enabled {
-            scripts.push(script);
-        }
+    if config.fingerprint_spoofing {
+        scripts.extend([WEBGL_EVASION, CANVAS_EVASION, AUDIO_EVASION]);
     }
 
     fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
@@ -115,7 +108,7 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
 /// WorkerNavigator values and (when enabled) WebGL on `OffscreenCanvas`.
 pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerprint) -> String {
     let mut scripts = vec![NATIVE_TOSTRING_EVASION, WORKER_PROPS_EVASION];
-    if config.webgl_spoof {
+    if config.fingerprint_spoofing {
         scripts.push(WEBGL_EVASION);
     }
     fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)

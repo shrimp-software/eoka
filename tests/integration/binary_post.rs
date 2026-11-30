@@ -207,13 +207,14 @@ const POST_SCRIPT: &str = r#"async ({ api, kind, size }) => {
 #[ignore = "requires Chrome; local binary POST integrity fixture"]
 async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
     let fixture = BinaryPostFixture::start().await;
-    // Proxy credentials turn on Fetch interception (no proxy is needed).
+    // Proxy credentials turn on Fetch interception; the loopback fixture
+    // bypasses the (unreachable) proxy.
     for intercept in [false, true] {
         let browser = eoka::Browser::launch_with(|config| {
             config.patch_binary = false;
             if intercept {
-                config.proxy_username = Some("user".into());
-                config.proxy_password = Some("pass".into());
+                config.proxy =
+                    Some(eoka::Proxy::new("http://127.0.0.1:9").with_credentials("user", "pass"));
             }
             config.cdp_timeout = Duration::from_secs(5);
         })

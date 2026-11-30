@@ -256,7 +256,7 @@ pub(super) fn prepare_browser_launch(
     // An eoka-owned profile has no tabs to restore and every page is opened
     // through CDP, so skip the startup window: Chrome then answers DevTools
     // about 30ms sooner, and the first page opens no later.
-    if profile.owned && !config.live_session && !args.iter().any(|a| a == "--no-startup-window") {
+    if profile.owned && !config.live_session() && !args.iter().any(|a| a == "--no-startup-window") {
         args.push("--no-startup-window".into());
     }
 
@@ -265,7 +265,7 @@ pub(super) fn prepare_browser_launch(
         &chrome_path,
         &args,
         &profile.path,
-        config.live_session,
+        config.live_session(),
         runtime.path(),
         cancelled,
     )?;

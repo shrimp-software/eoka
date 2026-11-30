@@ -278,7 +278,9 @@ impl Transport {
             return Err(Error::Cdp {
                 method: Some(method.to_owned()),
                 code: None,
-                message: "blocked by the stealth command filter (StealthConfig::filter_cdp)".into(),
+                message:
+                    "blocked by the stealth command filter (filter_cdp; Mode::Plain allows it)"
+                        .into(),
             });
         }
         if is_risky(method) {

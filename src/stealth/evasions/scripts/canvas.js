@@ -1,5 +1,5 @@
 
-// Canvas noise (gated by `StealthConfig::canvas_spoof`). Readback and export
+// Canvas noise (gated by `StealthConfig::fingerprint_spoofing`). Readback and export
 // use the native getter and apply the same noise once.
 const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
 const _eoka_noisePixels = (img) => {

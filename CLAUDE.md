@@ -284,8 +284,8 @@ Transport refuses detectable commands in `src/cdp/transport.rs` (`is_blocked`):
 `Runtime.enable/disable` (prevents consoleAPICalled detection),
 `Debugger.enable/disable`, `HeapProfiler.enable/disable`,
 `Profiler.enable/disable`, `Console.enable/disable`. A blocked command returns
-`Error::Cdp` naming `filter_cdp`. Launched and connected browsers honour
-`StealthConfig.filter_cdp`; `live()` turns it off.
+`Error::Cdp` naming `filter_cdp`. Only `StealthConfig.mode = Mode::Stealth` filters;
+`Mode::Plain` (`live()`, and any Chrome eoka did not spawn) does not.
 
 ### Transport
 A single writer task (`transport/writer.rs`) owns the socket, with a priority
@@ -303,13 +303,13 @@ Chrome sends `X-Client-Data` (variation IDs) to Google-owned domains, and eoka
 leaves it alone: a real install sends it too. Launches pass
 `--disable-field-trial-config` so Chromium's test-only variation set is never
 used. It cannot be stripped through Fetch (Chrome adds it after
-`Fetch.requestPaused`; verified with `--force-variation-ids`), so
-`StealthConfig.strip_x_client_data` is deprecated and does nothing; Fetch is
+`Fetch.requestPaused`; verified with `--force-variation-ids`); Fetch is
 enabled only for proxy credentials. DevTools silently drops commands with
 ids above int32.
 
 ### Proxy Authentication
-Configured proxy credentials answer only explicit `Proxy` challenges, on both
+`config.proxy` is a `Proxy` (server, optional username/password; `Debug`
+redacts credentials). Its credentials answer only explicit `Proxy` challenges, on both
 launched and connected browsers.
 `Server`, missing, and unknown sources receive `CancelAuth` without credentials.
 Without configured proxy credentials, auth events remain available to the caller.
@@ -411,7 +411,7 @@ at compile time, so no runtime file reads are needed.
 | `NATIVE_TOSTRING_EVASION` | Prelude: patch helpers and native `toString` |
 | `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, hardware |
 | `BATTERY_EVASION` | navigator.getBattery() |
-| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated by `webgl_spoof`/`canvas_spoof`/`audio_spoof` |
+| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated together by `fingerprint_spoofing` |
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |
 | `MEDIA_DEVICES_EVASION` | mediaDevices.enumerateDevices() |
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |
@@ -469,7 +469,7 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `TryActionCall`, `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `NetworkWatcher`, `BrowserSession`, `SessionCookie`,
-`DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`,
+`DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
 `StealthConfig`; `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
 `RuntimeMode`.

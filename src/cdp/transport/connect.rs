@@ -6,7 +6,7 @@ impl Transport {
     /// Create a new transport connecting to Chrome via WebSocket, with a
     /// 30-second command timeout.
     pub async fn new(child: Child, ws_url: &str) -> Result<Self> {
-        Self::new_with_options(child, ws_url, None, DEFAULT_CDP_TIMEOUT, false).await
+        Self::new_with_options(child, ws_url, None, DEFAULT_CDP_TIMEOUT).await
     }
 
     /// Connect the WebSocket and return the stream.
@@ -130,14 +130,11 @@ impl Transport {
     }
 
     /// Create a new transport with proxy auth and a configurable CDP timeout.
-    /// `_strip_x_client_data` is ignored: Chrome adds that header after Fetch
-    /// interception, so it cannot be removed there.
     pub async fn new_with_options(
         child: Child,
         ws_url: &str,
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
-        _strip_x_client_data: bool,
     ) -> Result<Self> {
         Self::new_with_runtime_options(child, ws_url, proxy_auth, cdp_timeout, true, None).await
     }
@@ -171,19 +168,17 @@ impl Transport {
     /// Does not manage a Chrome process — caller owns the browser lifecycle.
     /// `cdp_timeout` bounds connection establishment and each CDP command.
     pub async fn connect(ws_url: &str, cdp_timeout: Duration) -> Result<Self> {
-        Self::connect_with_options(ws_url, cdp_timeout, true, false).await
+        Self::connect_with_options(ws_url, cdp_timeout, true).await
     }
 
     /// Connect to an existing Chrome with full options control. Use
     /// `filter_cdp = false` to allow `Runtime.enable` and friends — needed
     /// when driving a user-owned browser where stealth filtering is unwanted.
     /// `cdp_timeout` bounds connection establishment and each CDP command.
-    /// `_strip_x_client_data` is ignored (see [`Transport::new_with_options`]).
     pub async fn connect_with_options(
         ws_url: &str,
         cdp_timeout: Duration,
         filter_cdp: bool,
-        _strip_x_client_data: bool,
     ) -> Result<Self> {
         Self::connect_with_proxy_auth(ws_url, None, cdp_timeout, filter_cdp).await
     }
