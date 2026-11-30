@@ -50,6 +50,12 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         "--enable-features=NetworkService,NetworkServiceInProcess,CDPScreenshotNewSurface".into(),
         // Additional flags to hide automation
         "--disable-infobars".into(),
+        // Background tabs keep full-speed timers and rendering. Stock Chrome
+        // throttles them (a hidden tab's timers fire about once a second),
+        // which stalls pages an automation drives side by side.
+        "--disable-renderer-backgrounding".into(),
+        "--disable-background-timer-throttling".into(),
+        "--disable-backgrounding-occluded-windows".into(),
         // Make browser look natural
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
