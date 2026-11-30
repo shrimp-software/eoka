@@ -55,15 +55,16 @@ pub struct CdpProxyOptions {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuntimeMode {
-    /// Forward it to Chrome unchanged.
-    #[default]
+    /// Forward it to Chrome unchanged: console and exception events work,
+    /// but pages can detect it.
     Forward,
     /// Answer it locally and send no context events. Enough for clients that
     /// evaluate without context ids, such as Browser Use's harness.
     Ack,
     /// Answer it locally and synthesize the execution-context events
     /// Playwright and Puppeteer wait for. Console and exception events are
-    /// not delivered. Experimental.
+    /// not delivered. The default.
+    #[default]
     Emulate,
 }
 

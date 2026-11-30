@@ -4,11 +4,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [0.13.1] - 2026-11-30
+## [0.14.0] - 2026-11-30
+
+### Removed
+
+- Evasion scripts that no longer change anything on supported Chrome
+  (current stable and the two majors before it): `WEBDRIVER_EVASION`,
+  `CHROME_RUNTIME_EVASION`, `PERMISSIONS_EVASION`, `PLUGINS_EVASION`,
+  `HEADLESS_EVASION` and `NAVIGATOR_EXTRA_EVASION`. Their conditions only
+  held in legacy headless. The permissions repair also turned a real
+  "denied" notification permission on a durable profile into "default".
+- Launch switches Chrome no longer has: `--safebrowsing-disable-auto-update`,
+  `--disable-client-side-phishing-detection` and the `EnableAutomation`
+  feature.
 
 ### Changed
 
-- Faster on every common step, with no API change:
+- `RuntimeMode::Emulate` is the default for `Browser::serve_cdp`; use
+  `RuntimeMode::Forward` for console and exception events.
+- Background tabs keep stock timer throttling: Chrome no longer launches
+  with `--disable-renderer-backgrounding`,
+  `--disable-background-timer-throttling` or
+  `--disable-backgrounding-occluded-windows`, so a page can no longer tell
+  from timer rates that its hidden tab is automated.
+- `--disable-dev-shm-usage` is passed only when `/dev/shm` is smaller than
+  512 MiB (containers), `--use-mock-keychain` only on macOS.
+- Faster on every common step:
   - `goto`, `reload` and history navigation re-check document readiness
     when Chrome reports load progress instead of every 25ms.
   - `wait_for*` re-checks after 10ms, 20ms, then every 50ms (was 100ms).

@@ -328,7 +328,9 @@ Evasions patch interface prototypes through the prelude helpers
 `_eoka_patchMethod`/`_eoka_patchGetter` (native name, length, `toString`,
 non-constructible, receiver checks) and only where Chrome reports something
 wrong; `window.chrome`, plugins, permissions, `webdriver` and connection are
-native in current Chrome. Timezone comes only from
+native in supported Chrome (current stable and the two majors before it), so
+no repair script ships for them. An evasion stays only if a probe shows it
+changes something on a supported Chrome. Timezone comes only from
 `Emulation.setTimezoneOverride`. Never define properties on instances.
 Each page auto-attaches its out-of-process iframes and dedicated workers
 (`Session::set_up_children`): iframes get the page's overrides and evasion
@@ -345,6 +347,11 @@ sandbox costs ~20ms of startup and stays on by default.
 keys it by path, size and mtime (memory plus `~/.cache/eoka/chrome-version`).
 A fresh profile's first navigation waits on Chrome creating its databases,
 which is slow when `TMPDIR` (or `runtime_dir`) is on a disk with costly fsync.
+Background tabs keep stock timer throttling (no `--disable-background-timer-throttling`
+and friends: a hidden tab's 10ms timer runs ~1/s, as in real Chrome).
+`--disable-dev-shm-usage` is added only when `/dev/shm` is under 512 MiB
+(containers); `--use-mock-keychain` only on macOS. A flag stays only if its
+switch exists in Chrome or a check shows its effect where it acts.
 No `--disable-ipc-flooding-protection` or `--disable-popup-blocking`: detectors flag
 both, so script-opened popups need a user gesture (tests click). User `--disable-features`, `--enable-features`, `--disable-blink-features`,
 `--enable-blink-features` and `--blink-settings` in `extra_args` are merged
@@ -402,14 +409,8 @@ at compile time, so no runtime file reads are needed.
 | Script | Purpose |
 |--------|---------|
 | `NATIVE_TOSTRING_EVASION` | Prelude: patch helpers and native `toString` |
-| `WEBDRIVER_EVASION` | navigator.webdriver, only if Chrome exposes it |
-| `CHROME_RUNTIME_EVASION` | window.chrome, only if missing |
-| `PERMISSIONS_EVASION` | Notification/Permissions consistency, only if inconsistent |
-| `PLUGINS_EVASION` | The five PDF plugins, only if the list is empty |
 | `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, hardware |
-| `HEADLESS_EVASION` | PerformanceObserver entry types on old headless builds |
 | `BATTERY_EVASION` | navigator.getBattery() |
-| `NAVIGATOR_EXTRA_EVASION` | connection, only where legacy headless reports all zeros |
 | `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated by `webgl_spoof`/`canvas_spoof`/`audio_spoof` |
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |
 | `MEDIA_DEVICES_EVASION` | mediaDevices.enumerateDevices() |

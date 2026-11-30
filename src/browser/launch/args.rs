@@ -44,16 +44,12 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
     let mut args = vec![
         // Core automation hiding
         "--disable-blink-features=AutomationControlled".into(),
-        "--disable-features=AutomationControlled,EnableAutomation".into(),
+        "--disable-features=AutomationControlled".into(),
         // CDPScreenshotNewSurface captures on a separate surface: faster, and the
         // page sees no viewport resize while it happens.
         "--enable-features=NetworkService,NetworkServiceInProcess,CDPScreenshotNewSurface".into(),
         // Additional flags to hide automation
         "--disable-infobars".into(),
-        "--disable-dev-shm-usage".into(),
-        "--disable-renderer-backgrounding".into(),
-        "--disable-background-timer-throttling".into(),
-        "--disable-backgrounding-occluded-windows".into(),
         // Make browser look natural
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
@@ -64,10 +60,7 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         "--disable-sync".into(),
         "--disable-translate".into(),
         "--metrics-recording-only".into(),
-        "--safebrowsing-disable-auto-update".into(),
-        "--disable-client-side-phishing-detection".into(),
         "--password-store=basic".into(),
-        "--use-mock-keychain".into(),
         "--lang=en-US".into(),
         // Don't apply Chromium's test-only field-trial config: real Chrome
         // never uses it, and it feeds the `X-Client-Data` header.
@@ -88,6 +81,15 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
     ];
     if !config.sandbox {
         args.push("--no-sandbox".into());
+    }
+    // No Keychain prompt for the profile's encryption key (macOS only).
+    if cfg!(target_os = "macos") {
+        args.push("--use-mock-keychain".into());
+    }
+    // Docker's 64 MiB /dev/shm is too small for Chrome's shared memory; a
+    // normal /dev/shm is faster than the temporary-file fallback.
+    if small_dev_shm() {
+        args.push("--disable-dev-shm-usage".into());
     }
 
     // User agent
@@ -117,6 +119,31 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
     merge_extra_args(&mut args, &config.extra_args);
 
     args
+}
+
+/// Whether `/dev/shm` exists but is smaller than Chrome needs (containers).
+fn small_dev_shm() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        const MIN_BYTES: u64 = 512 * 1024 * 1024;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: the path is a NUL-terminated literal and `stats` is written
+        // by statvfs before it is read.
+        if unsafe { libc::statvfs(c"/dev/shm".as_ptr(), stats.as_mut_ptr()) } == 0 {
+            let stats = unsafe { stats.assume_init() };
+            #[allow(
+                clippy::useless_conversion,
+                reason = "fsblkcnt_t and c_ulong are narrower on some targets"
+            )]
+            let bytes = u64::from(stats.f_blocks).saturating_mul(u64::from(stats.f_frsize));
+            return bytes < MIN_BYTES;
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// Switches whose value is a list. Chromium keeps only the last occurrence of a
@@ -249,7 +276,7 @@ mod tests {
         };
         assert_eq!(
             only("--disable-features"),
-            "--disable-features=AutomationControlled,EnableAutomation,Translate"
+            "--disable-features=AutomationControlled,Translate"
         );
         assert_eq!(
             only("--enable-features"),
@@ -289,7 +316,7 @@ mod tests {
         );
         assert_eq!(
             matching("--disable-features="),
-            ["--disable-features=AutomationControlled,EnableAutomation,Translate,Other"]
+            ["--disable-features=AutomationControlled,Translate,Other"]
         );
     }
 

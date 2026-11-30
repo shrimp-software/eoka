@@ -12,37 +12,11 @@ use crate::StealthConfig;
 /// noise PRNG step (`_eoka_lcg`).
 pub const NATIVE_TOSTRING_EVASION: &str = include_str!("evasions/scripts/native_tostring.js");
 
-/// WebDriver evasion: `navigator.webdriver` is false on `Navigator.prototype`
-/// (only replaced where the native getter still reports true).
-pub const WEBDRIVER_EVASION: &str = include_str!("evasions/scripts/webdriver.js");
-
-/// Chrome runtime object. Stock Chrome (headless/new included) provides
-/// `window.chrome` natively; this only fills it where missing, matching a
-/// real, extension-less page: `Object.keys(window.chrome)` is
-/// `["loadTimes", "csi", "app"]` and `chrome.runtime` is undefined.
-pub const CHROME_RUNTIME_EVASION: &str = include_str!("evasions/scripts/chrome_runtime.js");
-
-/// Permissions API consistency: repairs `Notification.permission` "denied"
-/// versus `permissions.query` "prompt" only where a browser reports that pair.
-pub const PERMISSIONS_EVASION: &str = include_str!("evasions/scripts/permissions.js");
-
-/// Plugins: fills an empty `navigator.plugins` on `Navigator.prototype` with a
-/// stable cached reference. Stock Chrome ships the PDF plugins natively.
-pub const PLUGINS_EVASION: &str = include_str!("evasions/scripts/plugins.js");
-
 /// Navigator properties (languages, platform, hardware) filled from the fingerprint.
 pub const NAVIGATOR_PROPS_EVASION: &str = include_str!("evasions/scripts/navigator_props.js");
 
-/// Headless detection bypass. Screen/window metrics plus native-consistency
-/// repairs (PerformanceObserver entry types, isSecureContext, sandbox) that
-/// only apply when headless Chrome reports a state stock Chrome cannot.
-pub const HEADLESS_EVASION: &str = include_str!("evasions/scripts/headless.js");
-
 /// Battery API fix - Proxy over the real BatteryManager with spoofed values.
 pub const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
-
-/// Navigator connection + userAgentData hygiene
-pub const NAVIGATOR_EXTRA_EVASION: &str = include_str!("evasions/scripts/navigator_extra.js");
 
 /// WebGL vendor/renderer spoof, gated by `StealthConfig::webgl_spoof`.
 pub const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
@@ -114,14 +88,8 @@ pub(crate) const COMMON_TIMEZONES: &[&str] = &[
 pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> String {
     let mut scripts = vec![
         NATIVE_TOSTRING_EVASION, // must be first: defines the _eoka_* helpers
-        WEBDRIVER_EVASION,
-        CHROME_RUNTIME_EVASION,
-        PERMISSIONS_EVASION,
-        PLUGINS_EVASION,
         NAVIGATOR_PROPS_EVASION,
-        HEADLESS_EVASION,
         BATTERY_EVASION,
-        NAVIGATOR_EXTRA_EVASION,
         SPEECH_EVASION,
         MEDIA_DEVICES_EVASION,
         FONTS_EVASION,

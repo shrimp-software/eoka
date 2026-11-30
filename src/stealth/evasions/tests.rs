@@ -4,7 +4,15 @@ use super::*;
 fn test_build_full_script() {
     let config = StealthConfig::default();
     let script = build_evasion_script(&config);
-    assert!(script.contains("webdriver"));
+    // Chrome 154+ already reports these natively; no repair script ships.
+    for gone in [
+        "navigator.webdriver",
+        "window.chrome",
+        "supportedEntryTypes",
+        "Notification.permission",
+    ] {
+        assert!(!script.contains(gone), "{gone}");
+    }
     assert!(script.contains("WebGLRenderingContext"));
     assert!(script.contains("HTMLCanvasElement"));
     assert!(script.contains("AudioBuffer"));
@@ -105,34 +113,6 @@ fn test_config_values_are_js_escaped() {
     assert!(
         !script.contains("'Foo'Bar'"),
         "unescaped single quote must not appear"
-    );
-}
-
-// Audit regression: stock Chrome pages expose window.chrome keys as
-// ["loadTimes", "csi", "app"] only — chrome.runtime is extension-only and
-// must never be injected (verified against stock Chrome 152).
-#[test]
-fn test_chrome_object_matches_stock() {
-    let script = build_evasion_script(&StealthConfig::default());
-    assert!(
-        script.contains("if (!window.chrome) {"),
-        "native window.chrome must be kept; only a missing object is filled"
-    );
-    assert!(
-        script.contains("loadTimes,") && script.contains("csi,"),
-        "the fallback must provide chrome.loadTimes and chrome.csi"
-    );
-    assert!(
-        !script.contains("_eoka_rand"),
-        "loadTimes must derive from navigation timing, not per-call randomness"
-    );
-    assert!(
-        !script.contains("onConnect"),
-        "chrome.runtime stub must not be re-added: plain pages have no runtime"
-    );
-    assert!(
-        !script.contains("sendMessage: function"),
-        "chrome.runtime stub must not be re-added"
     );
 }
 

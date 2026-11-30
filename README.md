@@ -109,17 +109,16 @@ browser.close().await?;
 ### Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
 
 ```rust
-let mut options = eoka::cdp::CdpProxyOptions::default();
-options.runtime = eoka::cdp::RuntimeMode::Emulate; // keep Runtime.enable off Chrome
-let proxy = browser.serve_cdp(options).await?;
+let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
 println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
 ```
 
 Pages the client opens get eoka's fingerprint and evasions, and keep them after
-the client disconnects. The default `RuntimeMode::Forward` passes
-`Runtime.enable` through, which detectors can see.
-`RuntimeMode::Emulate` synthesizes the execution-context events those clients
-need; console and page-error events are not delivered in that mode. Run
+the client disconnects. The default `RuntimeMode::Emulate` keeps
+`Runtime.enable` off Chrome and synthesizes the execution-context events those
+clients need; console and page-error events are not delivered. Set
+`options.runtime = RuntimeMode::Forward` to get them, at the cost of a
+`Runtime.enable` detectors can see. Run
 `cargo run --example cdp_proxy` for a ready endpoint.
 
 ### Viewport and device scale
