@@ -431,31 +431,36 @@ enum Attempt<T> {
     Stale(Option<Error>),
 }
 
-/// Runs `attempt` in the frame's cached isolated world, replacing the world
-/// up to twice when it turns out stale. When it stays stale the last real CDP
-/// error is returned, so navigation-race checks still recognise it.
+/// Runs `attempt` in the frame's cached isolated world. A cached world that
+/// turns out stale is replaced once; a world created for this attempt is
+/// never retried, so a failing read creates at most one world. When the
+/// world stays stale the last real CDP error is returned, so navigation-race
+/// checks still recognise it.
 async fn in_world<T, F, Fut>(node: &Node, frame_id: &str, attempt: F) -> Result<T>
 where
     F: Fn(World) -> Fut,
     Fut: std::future::Future<Output = Result<Attempt<T>>>,
 {
     let mut last = None;
-    for _ in 0..3 {
+    loop {
         let world = isolated_world(&node.session, frame_id).await?;
         match attempt(world).await? {
             Attempt::Done(value) => return Ok(value),
             Attempt::Stale(error) => {
                 forget_isolated_world(&node.session, frame_id);
                 last = error.or(last);
+                if world.fresh {
+                    return Err(last.unwrap_or_else(classify::world_replaced));
+                }
             }
         }
     }
-    Err(last.unwrap_or_else(classify::world_replaced))
 }
 
-/// The lost-context errors a cached world can produce.
+/// Whether an error says the world's context itself is gone. Lost objects
+/// and nodes from another document are not: the world may be fine.
 fn stale_context(error: &Error) -> bool {
-    classify::is(error, classify::CdpFailure::ContextLost)
+    classify::is_stale_world(error)
 }
 
 /// The `DOM.resolveNode` parameters for a pinned query, or `None`.
@@ -500,6 +505,17 @@ async fn resolve_pinned(
         async move {
             let resolved = match session.send::<_, Value>("DOM.resolveNode", &params).await {
                 Err(error) if stale_context(&error) => return Ok(Attempt::Stale(Some(error))),
+                // Chrome gives this both for a node from another document
+                // and for a context that no longer exists. A world created
+                // for this attempt, or one whose token still answers, is
+                // live: the node is what is gone.
+                Err(error) if classify::node_left_document(&error) => {
+                    return if world.fresh || world_answers(&session, world).await {
+                        Err(stale())
+                    } else {
+                        Ok(Attempt::Stale(Some(error)))
+                    };
+                }
                 result => result?,
             };
             let object = resolved["object"]["objectId"]
@@ -519,7 +535,11 @@ async fn resolve_pinned(
                 )
                 .await;
             match checked {
-                Err(error) if stale_context(&error) => Ok(Attempt::Stale(Some(error))),
+                // The object was just created in this world, so losing it
+                // means the world went too.
+                Err(error) if classify::is(&error, classify::CdpFailure::ContextLost) => {
+                    Ok(Attempt::Stale(Some(error)))
+                }
                 Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
                 Ok(reply) => {
                     if connected && call_value(&reply)?.as_bool() != Some(true) {
@@ -612,6 +632,19 @@ const WORLD_MISMATCH: &str = "eoka: stale isolated world";
 struct World {
     context: i64,
     token: u64,
+    /// Created by this lookup rather than taken from the cache.
+    fresh: bool,
+}
+
+/// Whether `world` still exists and is eoka's: its token answers.
+async fn world_answers(session: &Session, world: World) -> bool {
+    session
+        .send::<_, Value>(
+            "Runtime.evaluate",
+            &json!({"expression":"globalThis.__eoka_world","contextId":world.context,"returnByValue":true}),
+        )
+        .await
+        .is_ok_and(|reply| reply["result"]["value"].as_u64() == Some(world.token))
 }
 
 /// Cached worlds keyed by (session id, frame id).
@@ -639,13 +672,20 @@ async fn isolated_world(session: &Session, frame_id: &str) -> Result<World> {
             &json!({"expression":format!("globalThis.__eoka_world={token}"),"contextId":context}),
         )
         .await?;
-    let world = World { context, token };
+    let world = World {
+        context,
+        token,
+        fresh: false,
+    };
     let mut cache = worlds();
     if cache.len() >= 512 {
         cache.clear();
     }
     cache.insert(key, world);
-    Ok(world)
+    Ok(World {
+        fresh: true,
+        ..world
+    })
 }
 
 fn forget_isolated_world(session: &Session, frame_id: &str) {
@@ -656,6 +696,88 @@ fn forget_isolated_world(session: &Session, frame_id: &str) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A local HTTP server answering every GET with `page(path)` as HTML.
+    async fn serve(page: fn(&str) -> String) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = vec![0u8; 4096];
+                    let read = stream.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]);
+                    let path = request.split_whitespace().nth(1).unwrap_or("/");
+                    let body = page(path);
+                    let _ = stream
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        base
+    }
+
+    async fn launch() -> crate::Browser {
+        crate::Browser::launch_with(|config| {
+            config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
+            config.cdp_timeout = Duration::from_secs(5);
+        })
+        .await
+        .unwrap()
+    }
+
+    /// The context id of the page's cached top-frame world, if any.
+    fn cached_world(page: &Page) -> Option<i64> {
+        let key = (
+            page.session().session_id().to_owned(),
+            page.target_id().to_owned(),
+        );
+        worlds().get(&key).map(|world| world.context)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Chrome"]
+    async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
+        let base = serve(|path| format!("<p>{}</p>", &path[1..])).await;
+        let browser = launch().await;
+        let page = browser.new_page(&format!("{base}/old")).await.unwrap();
+        let old = page.find("p").await.unwrap();
+        assert_eq!(old.text().await.unwrap(), "old");
+        page.goto(&format!("{base}/new")).await.unwrap();
+
+        // The cached world died with the old document, so the first read
+        // replaces it once and then reports the node stale.
+        let start = std::time::Instant::now();
+        let error = old.text().await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+        let world = cached_world(&page).expect("the replacement world is cached");
+        // Later reads keep that world: no new world per read, no waiting.
+        for _ in 0..3 {
+            assert_eq!(old.text().await.unwrap_err().code(), ErrorCode::TargetStale);
+            assert_eq!(
+                old.is_visible().await.unwrap_err().code(),
+                ErrorCode::TargetStale
+            );
+        }
+        assert_eq!(cached_world(&page), Some(world));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        // The new document resolves in the same world.
+        assert_eq!(page.find("p").await.unwrap().text().await.unwrap(), "new");
+        assert_eq!(cached_world(&page), Some(world));
+        browser.close().await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires Chrome"]

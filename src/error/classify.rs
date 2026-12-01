@@ -106,6 +106,20 @@ pub(crate) fn is_navigation_race(error: &Error) -> bool {
     )
 }
 
+/// Whether a JavaScript context itself is gone, so an isolated world in it
+/// must be recreated. Narrower than [`CdpFailure::ContextLost`]: a lost
+/// remote object and "Node with given id does not belong to the document"
+/// (a node from another document) say nothing about the world.
+pub(crate) fn is_stale_world(error: &Error) -> bool {
+    cdp_message_contains(
+        error,
+        &[
+            "Cannot find context with specified id",
+            "Execution context was destroyed",
+        ],
+    )
+}
+
 /// The error for an isolated world that stayed replaced through every retry
 /// while Chrome itself reported no error. It carries Chrome's lost-context
 /// text, so [`is_navigation_race`] and [`CdpFailure::ContextLost`] match it.
@@ -237,6 +251,36 @@ mod tests {
         )));
         assert!(!node_left_document(&Error::decode(
             "Node with given id does not belong to the document"
+        )));
+    }
+
+    #[test]
+    fn only_a_lost_context_is_a_stale_world() {
+        for message in [
+            "Cannot find context with specified id",
+            "Execution context was destroyed.",
+        ] {
+            assert!(
+                is_stale_world(&Error::cdp("Runtime.evaluate", -32000, message)),
+                "{message}"
+            );
+        }
+        assert!(is_stale_world(&world_replaced()));
+        // A node from another document, a lost object or a closed target
+        // leaves the world alone; so does a non-CDP error with the same text.
+        for message in [
+            "Node with given id does not belong to the document",
+            "Could not find object with given id",
+            "Cannot find object with given id",
+            "Inspected target navigated or closed",
+        ] {
+            assert!(
+                !is_stale_world(&Error::cdp("DOM.resolveNode", -32000, message)),
+                "{message}"
+            );
+        }
+        assert!(!is_stale_world(&Error::timeout(
+            "Execution context was destroyed"
         )));
     }
 
