@@ -16,7 +16,10 @@ one mouse and keyboard.
   and `input` with an empty `code` and no `keydown` or `keyup`, which no
   keyboard produces. It now sends a trusted keydown/keyup pair per character,
   like `InputMode::Human`. A held Control, Alt or Meta now turns a typed
-  character into a shortcut instead of inserting it.
+  character into a shortcut instead of inserting it. Each typed key is
+  recorded as held until its keyup is sent, so a cancelled `type_text` or
+  human `Fill`/`Type` leaves no key down after `release_all_inputs` (or
+  the action's own cleanup).
 
 ### Changed
 
@@ -25,9 +28,11 @@ one mouse and keyboard.
   points by distance (it was always 24) with 5–25ms between them, a click
   waits 50–150ms before pressing and holds 50–120ms, and typing gaps are
   50–150ms with longer gaps after spaces and punctuation and an occasional
-  pause. A human click about 750px from the pointer now takes about 1.1s end
-  to end, so give human actions a timeout above a couple of seconds. Shadow
-  clicks use the same click timing.
+  pause. A human click about 750px from the pointer took about 1.1s end to
+  end in local runs (the profile's worst case is about 1.6s; the old fixed
+  path was roughly 0.3s), so give human actions a timeout of a few seconds.
+  Human typing averages about 10% slower per character. Shadow clicks use
+  the same click timing.
 - On a page with no pointer position yet, engine human moves start at a random
   point in the viewport, as `Human::move_to` does, instead of near the
   target.

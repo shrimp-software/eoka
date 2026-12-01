@@ -1,6 +1,6 @@
 //! CDP mouse and key dispatch through the held-input coordinator.
 
-use super::held::{held_key_from_combo, HeldInputState, HeldKey};
+use super::held::{held_key_from_combo, typed_key, HeldInputState, HeldKey};
 use super::MouseButton;
 use crate::cdp::{MouseEventType, Session};
 use crate::error::Result;
@@ -183,11 +183,22 @@ pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<(
 /// Type one character as a trusted keydown/keyup pair with the held
 /// modifiers, holding the input lock so other input cannot interleave.
 pub(crate) async fn coordinated_type_char(session: &Session, ch: char) -> Result<()> {
-    let state = session.held_input().lock().await;
+    let mut state = session.held_input().lock().await;
     let (down, up) = char_key_events(ch, state.active_key_modifiers());
-    session.dispatch_key_event_full(down).await?;
+    // Reserved before dispatch: if this future is cancelled between down and
+    // up, release_all_inputs still sends the up.
+    let (id, held) = typed_key(&down);
+    state
+        .reserve_key_down(id.clone(), held)
+        .map_err(crate::Error::input_state)?;
+    if let Err(error) = session.dispatch_key_event_full(down).await {
+        state.cancel_key_down(&id);
+        return Err(error);
+    }
     crate::stealth::human::profile::key_hold().await;
-    session.dispatch_key_event_full(up).await
+    let result = session.dispatch_key_event_full(up).await;
+    state.finish_key_up(&id);
+    result
 }
 
 /// The keydown/keyup pair a keyboard sends for `ch`. A newline is Enter

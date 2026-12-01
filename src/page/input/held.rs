@@ -53,6 +53,24 @@ pub(super) fn held_key_from_combo(combo: &str) -> (HeldKeyId, HeldKey) {
     (id, held_key)
 }
 
+/// The held-key record of a typed character, so a cancelled keystroke is
+/// released by cleanup like any held key.
+pub(super) fn typed_key(down: &crate::cdp::InputDispatchKeyEventFull) -> (HeldKeyId, HeldKey) {
+    let key = down.key.clone().unwrap_or_default();
+    let id = HeldKeyId {
+        modifiers: 0,
+        key: format!("typed:{key}"),
+    };
+    let held_key = HeldKey {
+        combo_modifiers: 0,
+        key,
+        code: down.code.clone().unwrap_or_default(),
+        virtual_key_code: down.windows_virtual_key_code,
+        modifier_bit: 0,
+    };
+    (id, held_key)
+}
+
 impl HeldInputState {
     pub(super) fn mouse_button_mask(&self) -> i32 {
         self.mouse_buttons
@@ -253,6 +271,19 @@ mod tests {
         );
         state.finish_key_up(&ctrl_id);
         assert_eq!(state.key_up_event(&a_id).unwrap().1, 0);
+    }
+
+    #[test]
+    fn a_typed_character_is_held_apart_from_the_same_named_key() {
+        let (down, _) = super::super::coordinated::char_key_events('a', 0);
+        let (typed_id, typed) = typed_key(&down);
+        let (named_id, named) = held_key_from_combo("a");
+        assert_ne!(typed_id, named_id);
+        let mut state = HeldInputState::default();
+        state.reserve_key_down(typed_id.clone(), typed).unwrap();
+        state.reserve_key_down(named_id, named).unwrap();
+        let (released, modifiers) = state.key_up_event(&typed_id).unwrap();
+        assert_eq!((released.code.as_str(), modifiers), ("KeyA", 0));
     }
 
     #[test]

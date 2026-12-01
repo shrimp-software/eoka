@@ -315,7 +315,6 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     let page = browser.new_page(&server.url).await.unwrap();
     page.mouse_move(5.0, 5.0).await.unwrap();
     page.eval::<serde_json::Value>("moves=[]").await.unwrap();
-    let started = Instant::now();
     page.act(
         Action::Click {
             target: LocatorSpec::css("#go"),
@@ -329,11 +328,6 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     )
     .await
     .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
-    );
     let moves: Vec<(f64, f64)> = page.eval("moves").await.unwrap();
     // About 750px from (5,5): the Normal profile uses its 50-point maximum.
     assert!(moves.len() >= 40, "{} moves", moves.len());

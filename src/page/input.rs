@@ -10,8 +10,8 @@ pub(crate) use coordinated::{
     held_mouse_move, held_mouse_up, Sink,
 };
 pub(crate) use drag::DragInput;
-use held::held_key_from_combo;
 pub(crate) use held::HeldInputState;
+use held::{held_key_from_combo, typed_key};
 
 use super::{MouseButton, Page};
 use crate::action::ActionCall;

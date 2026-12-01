@@ -1,6 +1,6 @@
 use super::{
-    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, HeldInputState,
-    MouseButton, MouseEventType, Session, Sink,
+    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, typed_key,
+    HeldInputState, MouseButton, MouseEventType, Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
@@ -206,9 +206,15 @@ impl ActionInput {
             for ch in text.chars() {
                 before_insert().await?;
                 let (down, up) = char_key_events(ch, self.state.active_key_modifiers());
+                // Reserved so cleanup releases a key whose up was never sent.
+                let (id, held) = typed_key(&down);
+                self.state
+                    .reserve_key_down(id.clone(), held)
+                    .map_err(crate::Error::input_state)?;
                 self.send_key(dispatch, down).await?;
                 profile::key_hold().await;
                 self.send_key(dispatch, up).await?;
+                self.state.finish_key_up(&id);
                 tokio::time::sleep(HUMAN_SPEED.key_gap(ch)).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
