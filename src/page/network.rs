@@ -59,7 +59,7 @@ impl Page {
     /// Fetch a URL from inside the page context.
     pub async fn fetch(&self, request: BrowserFetchRequest) -> Result<BrowserFetchResponse> {
         let script = crate::fetch::fetch_script(&request)?;
-        self.evaluate(&script).await
+        self.eval(&script).await
     }
 
     /// Fetch multiple URLs from inside the page context.
@@ -73,7 +73,7 @@ impl Page {
             ));
         }
         let script = crate::fetch::fetch_many_script(&requests)?;
-        self.evaluate(&script).await
+        self.eval(&script).await
     }
 
     /// Get the cookies that apply to the current page URL, including HttpOnly ones.
@@ -158,12 +158,12 @@ impl Page {
     pub async fn capture_state(&self) -> Result<BrowserState> {
         let cookies = self.all_cookies().await?;
         let local_storage = self
-            .evaluate("Object.fromEntries(Object.entries(localStorage))")
+            .eval("Object.fromEntries(Object.entries(localStorage))")
             .await?;
         let session_storage = self
-            .evaluate("Object.fromEntries(Object.entries(sessionStorage))")
+            .eval("Object.fromEntries(Object.entries(sessionStorage))")
             .await?;
-        let user_agent = self.evaluate("navigator.userAgent").await?;
+        let user_agent = self.eval("navigator.userAgent").await?;
         let url = self.url().await?;
 
         Ok(BrowserState {
@@ -213,7 +213,7 @@ impl Page {
             replace,
         ]))?;
         let landed: StorageRestore = self
-            .evaluate(&format!("({RESTORE_STORAGE})(...{arguments})"))
+            .eval(&format!("({RESTORE_STORAGE})(...{arguments})"))
             .await?;
         match landed {
             StorageRestore { written: true, .. } => self.goto(&state.url).await,
@@ -226,11 +226,11 @@ impl Page {
 
     /// Apply a saved user agent without discarding client-hint metadata.
     async fn restore_user_agent(&self, user_agent: &str) -> Result<()> {
-        let current: String = self.evaluate("navigator.userAgent").await?;
+        let current: String = self.eval("navigator.userAgent").await?;
         if current == user_agent || user_agent.is_empty() {
             return Ok(());
         }
-        let languages: Vec<String> = self.evaluate("Array.from(navigator.languages)").await?;
+        let languages: Vec<String> = self.eval("Array.from(navigator.languages)").await?;
         let mut fingerprint = crate::stealth::Fingerprint::resolve(Some(user_agent), None);
         if !languages.is_empty() {
             fingerprint.languages = languages;

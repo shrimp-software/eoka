@@ -290,7 +290,8 @@ async fn chrome_removed_out_of_process_frame_releases_its_target_state() {
     .expect("the cross-site frame must be out of process");
     session.attach_frame_target(&frame).await.unwrap();
     assert!(session.targets.lock().unwrap().contains_key(&frame));
-    page.execute("document.getElementById('f').remove()")
+    page.eval("document.getElementById('f').remove()")
+        .discard()
         .await
         .unwrap();
     until(|| !session.targets.lock().unwrap().contains_key(&frame)).await;

@@ -1,6 +1,8 @@
 use crate::support;
 
-use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, LocatorSpec};
+use eoka::{
+    Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, Frame, LocatorSpec,
+};
 use std::time::{Duration, Instant};
 
 fn expected_text(selector: &str, value: &str) -> ActionOptions {
@@ -35,7 +37,7 @@ async fn actions_reject_ambiguity_and_missing_expectations_without_input() {
         .await
         .unwrap_err();
     assert!(err.receipt().is_some() && err.code() == "expectation_required");
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 0);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
 
@@ -52,7 +54,7 @@ async fn actions_wait_for_replacement_and_verify_one_click() {
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
 
@@ -87,7 +89,7 @@ async fn fill_select_and_navigation_verify_intrinsic_results() {
         .await
         .unwrap();
     assert_eq!(
-        page.evaluate::<String>("document.querySelector('#choice').value")
+        page.eval::<String>("document.querySelector('#choice').value")
             .await
             .unwrap(),
         "b"
@@ -109,7 +111,7 @@ async fn action_deadline_reports_unknown_without_replaying() {
     assert!(
         matches!(err.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::OutcomeUnknown)
     );
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
 
@@ -118,12 +120,12 @@ async fn action_deadline_reports_unknown_without_replaying() {
 async fn overlays_and_motion_are_waited_out_before_a_single_click() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<button id=go style='position:absolute;left:50px;top:50px' onclick=\"window.hits++;document.getElementById('result').textContent='done'\">Go</button><p id=result>pending</p><div id=cover style='position:fixed;inset:0;background:white'></div>`;window.hits=0;let n=0;const timer=setInterval(()=>{document.getElementById('go').style.left=(50+(n++%2)*50)+'px'},15);setTimeout(()=>{clearInterval(timer);document.getElementById('cover').remove()},200)").await.unwrap();
+    page.eval("document.body.innerHTML=`<button id=go style='position:absolute;left:50px;top:50px' onclick=\"window.hits++;document.getElementById('result').textContent='done'\">Go</button><p id=result>pending</p><div id=cover style='position:fixed;inset:0;background:white'></div>`;window.hits=0;let n=0;const timer=setInterval(()=>{document.getElementById('go').style.left=(50+(n++%2)*50)+'px'},15);setTimeout(()=>{clearInterval(timer);document.getElementById('cover').remove()},200)").discard().await.unwrap();
     page.locator("#go")
         .click(expected_text("#result", "done"))
         .await
         .unwrap();
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
 
@@ -132,7 +134,7 @@ async fn overlays_and_motion_are_waited_out_before_a_single_click() {
 async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<button id=go onclick='window.hits++'>Go</button><p id=result>pending</p>`;window.hits=0").await.unwrap();
+    page.eval("document.body.innerHTML=`<button id=go onclick='window.hits++'>Go</button><p id=result>pending</p>`;window.hits=0").discard().await.unwrap();
     let first = page.clone();
     let task = tokio::spawn(async move {
         let mut options = expected_text("#result", "done");
@@ -143,7 +145,7 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while page.evaluate::<u32>("window.hits").await.unwrap() == 0 {
+        while page.eval::<u32>("window.hits").await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -158,7 +160,7 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched)
     );
     assert!(task.await.unwrap().is_err());
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
 
@@ -167,7 +169,7 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
 async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML='<button id=go>Go</button><input id=field><p id=result>pending</p>';window.down=0;window.up=0;document.addEventListener('mousedown',()=>window.down++);document.addEventListener('mouseup',()=>window.up++)").await.unwrap();
+    page.eval("document.body.innerHTML='<button id=go>Go</button><input id=field><p id=result>pending</p>';window.down=0;window.up=0;document.addEventListener('mousedown',()=>window.down++);document.addEventListener('mouseup',()=>window.up++)").discard().await.unwrap();
     let first = page.clone();
     let task = tokio::spawn(async move {
         first
@@ -182,7 +184,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
             .await
     });
     tokio::time::timeout(Duration::from_secs(3), async {
-        while page.evaluate::<u32>("window.down").await.unwrap() == 0 {
+        while page.eval::<u32>("window.down").await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
@@ -191,7 +193,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     task.abort();
     let _ = task.await;
     page.fill("#field", "next").await.unwrap();
-    assert_eq!(page.evaluate::<u32>("window.up").await.unwrap(), 1);
+    assert_eq!(page.eval::<u32>("window.up").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
 
@@ -200,9 +202,10 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
 async fn pinned_handles_never_click_replacements_and_already_true_expectations_reject() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute(
+    page.eval(
         "document.body.innerHTML='<button id=go>Go</button><p id=result>pending</p>';window.hits=0",
     )
+    .discard()
     .await
     .unwrap();
     let done = Expectation::Text {
@@ -211,15 +214,15 @@ async fn pinned_handles_never_click_replacements_and_already_true_expectations_r
         contains: false,
     };
     let original = page.find("#go").await.unwrap();
-    page.execute("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++;document.getElementById('result').textContent='done'\">Replacement</button>`").await.unwrap();
+    page.eval("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++;document.getElementById('result').textContent='done'\">Replacement</button>`").discard().await.unwrap();
     assert!(original.click().await.is_err());
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 0);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 0);
     page.click("#go").expecting(done.clone()).await.unwrap();
     let error = page.click("#go").expecting(done).await.unwrap_err();
     assert!(
         matches!(error.receipt(), Some(receipt) if error.code() == "expectation_already_satisfied" && receipt.dispatch==DispatchState::NotSent)
     );
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
 
@@ -228,7 +231,7 @@ async fn pinned_handles_never_click_replacements_and_already_true_expectations_r
 async fn framed_actions_wait_for_parent_interception() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<iframe name=child srcdoc=\"<button onclick='this.textContent=String(Number(this.textContent)+1)'>0</button>\"></iframe><div id=cover style='position:fixed;inset:0;background:white'></div>`").await.unwrap();
+    page.eval("document.body.innerHTML=`<iframe name=child srcdoc=\"<button onclick='this.textContent=String(Number(this.textContent)+1)'>0</button>\"></iframe><div id=cover style='position:fixed;inset:0;background:white'></div>`").discard().await.unwrap();
     let frame = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Some(frame) = page
@@ -254,12 +257,14 @@ async fn framed_actions_wait_for_parent_interception() {
             contains: false,
         })
     };
-    page.execute("setTimeout(()=>document.getElementById('cover').remove(),150)")
+    page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
+        .discard()
         .await
         .unwrap();
     locator.click(options).await.unwrap();
     assert_eq!(
-        page.evaluate_in_frame_id::<String>(&frame, "document.querySelector('button').textContent")
+        page.eval::<String>("document.querySelector('button').textContent")
+            .frame(Frame::Id(frame.to_string()))
             .await
             .unwrap(),
         "1"
@@ -288,7 +293,7 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     }
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML='<button id=go>Go</button><input id=field><p id=result>pending</p>';window.inputEvents=0;for(const type of ['mousedown','mouseup','click'])document.addEventListener(type,()=>window.inputEvents++)").await.unwrap();
+    page.eval("document.body.innerHTML='<button id=go>Go</button><input id=field><p id=result>pending</p>';window.inputEvents=0;for(const type of ['mousedown','mouseup','click'])document.addEventListener(type,()=>window.inputEvents++)").discard().await.unwrap();
     let mut options = expected_text("#result", "done");
     options.observer = Some(std::sync::Arc::new(RefusePrimary));
     let error = page.locator("#go").click(options).await.unwrap_err();
@@ -296,6 +301,6 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending)
     );
     page.fill("#field", "next").await.unwrap();
-    assert_eq!(page.evaluate::<u32>("window.inputEvents").await.unwrap(), 0);
+    assert_eq!(page.eval::<u32>("window.inputEvents").await.unwrap(), 0);
     browser.close().await.unwrap();
 }

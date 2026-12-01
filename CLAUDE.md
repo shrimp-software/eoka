@@ -75,6 +75,7 @@ src/
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
 ├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
 ├── page.rs             # Page abstraction
+├── page/evaluate.rs    # Eval builder behind Page::eval/eval_fn (frames, no_await, json, discard)
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation
 ├── page/frames/shadow.rs # Clicking inside (closed) shadow roots
 ├── page/text_candidates.js # The one text matcher (find_by_text, text locators)
@@ -123,11 +124,15 @@ Locators always resolve in one cached isolated world per frame
 deadline. `Destination` controls current/new-tab verification, with correlated
 child targets recorded in `ActionReceipt::destination_target_id`.
 `Locator::state` returns a `ControlState` without input values.
-`Page::evaluate_function` and `execute_function` accept a function and bounded
-JSON arguments, execute once in fresh scope and propagate actual exceptions.
-Function results reject non-JSON values before CDP serialization and are limited
-to 1 MiB of UTF-8 JSON. `evaluate_json` and `evaluate_json_in_frame_id` reuse this
-validator for raw expressions with an explicit result byte limit.
+JavaScript has two entry points returning an `Eval` builder (`src/page/evaluate.rs`):
+`Page::eval(js)` (lenient `returnByValue`, top frame main world) and
+`Page::eval_fn(f, &args)`, which accepts a function and bounded JSON arguments,
+executes once in fresh scope and propagates actual exceptions. Function results
+reject non-JSON values before CDP serialization and are limited to 1 MiB of UTF-8
+JSON; `.json(max_bytes)` applies this validator to any evaluation with an explicit
+limit. `.frame(Frame::Id|Selector)` runs in that frame's isolated world,
+`.no_await()` skips promise awaiting and `.discard()` keeps only exceptions
+(overriding `.json`); strict JSON with `.no_await()` and no discard is rejected.
 
 `Locator` offers click, double_click, hover, fill, type_text, focus, submit, select, upload and scroll_into_view. `Page::act(Action, ActionOptions)` and
 `Page::locator`/`locator_text` provide receipts, strict execution-time resolution,
@@ -216,10 +221,10 @@ live in `tests/page_coverage.rs`.
 - `page.debug_screenshot(prefix)` - Timestamped screenshot
 
 ### Page - JavaScript & Frames
-- `page.evaluate(js)` / `page.evaluate_sync(js)` - Run JavaScript (sync variant skips promise await)
-- `page.execute(js)` / `page.execute_sync(js)` - Run JS, discard result
+- `page.eval::<T>(js)` / `page.eval_fn::<T>(f, &args)` - Run JavaScript; returns an `Eval` builder, awaited
+- `.no_await()` - Don't await promises; `.discard()` - discard the result (`Eval<()>`); `.json(max_bytes)` - strict JSON with an in-browser byte limit
+- `.frame(Frame::Selector(css))` / `.frame(Frame::Id(id))` - JS in an iframe (runs in an isolated world, CSP-safe)
 - `page.frames()` - List all frames
-- `page.evaluate_in_frame(frame_selector, js)` - JS in iframe (runs in an isolated world, CSP-safe)
 
 ### Page - File Uploads
 - `page.upload_file(selector, path)` - Upload single file
@@ -473,7 +478,7 @@ Minimal by design:
 Modules are private (`#![deny(unnameable_types)]` keeps every public type
 nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
-`Browser`, `Page`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
+`Browser`, `Page`, `Eval`, `Frame`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,

@@ -82,12 +82,13 @@ impl Session {
         &self,
         expression: &str,
         context_id: i64,
+        await_promise: bool,
     ) -> Result<RuntimeEvaluateResult> {
         self.send(
             "Runtime.evaluate",
             &serde_json::json!({
                 "expression":expression, "contextId":context_id,
-                "returnByValue":true, "awaitPromise":true,
+                "returnByValue":true, "awaitPromise":await_promise,
             }),
         )
         .await

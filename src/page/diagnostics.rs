@@ -73,19 +73,20 @@ impl ScreenshotOptions {
 impl Page {
     /// Get page title
     pub async fn title(&self) -> Result<String> {
-        // Use evaluate_sync (awaitPromise=false) so heavy SPAs don't block
-        self.evaluate_sync("document.title || ''").await
+        // Don't await promises (awaitPromise=false) so heavy SPAs don't block
+        self.eval("document.title || ''").no_await().await
     }
 
     /// Get page HTML content
     pub async fn content(&self) -> Result<String> {
-        self.evaluate_sync("document.documentElement.outerHTML")
+        self.eval("document.documentElement.outerHTML")
+            .no_await()
             .await
     }
 
     /// Get page text content (body innerText)
     pub async fn text(&self) -> Result<String> {
-        self.evaluate_sync("document.body?.innerText || ''").await
+        self.eval("document.body?.innerText || ''").no_await().await
     }
 
     /// Capture the visible viewport as PNG bytes at its current device pixel ratio.
@@ -140,7 +141,7 @@ impl Page {
     /// Log the current page state for debugging
     pub async fn debug_state(&self) -> Result<PageState> {
         let state: PageState = self
-            .evaluate(
+            .eval(
                 r#"({
                 url: location.href,
                 title: document.title,

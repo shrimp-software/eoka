@@ -46,7 +46,8 @@ async fn explicit_and_live_debug_ports_ignore_stale_profile_discovery() {
         .unwrap();
         let page = browser.new_page("about:blank").await.unwrap();
         assert!(!page
-            .evaluate_sync::<bool>("navigator.webdriver")
+            .eval::<bool>("navigator.webdriver")
+            .no_await()
             .await
             .unwrap());
         if explicit {

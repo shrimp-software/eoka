@@ -27,14 +27,14 @@ fn value(target: &str, value: &str) -> Expectation {
 async fn fixture() -> (Browser, Page) {
     let browser = Browser::launch().await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
-    page.execute_sync(r#"
+    page.eval(r#"
         document.body.innerHTML='<input id="field" type="search"><textarea id="area"></textarea><div id="editor" contenteditable="true"></div>';
         window.events=[];
         for(const type of ['keydown','keypress','beforeinput','input','keyup']) {
             document.addEventListener(type,event=>events.push({type,key:event.key ?? null,code:event.code ?? null,trusted:event.isTrusted}));
         }
         document.querySelector('#field').focus();
-    "#).await.unwrap();
+    "#).no_await().discard().await.unwrap();
     (browser, page)
 }
 
@@ -56,7 +56,9 @@ async fn printable_keys_emit_native_text_once() {
         ("Shift+1", "!", "Digit1"),
         ("Shift+=", "+", "Equal"),
     ] {
-        page.execute_sync("document.querySelector('#field').value='';events=[]")
+        page.eval("document.querySelector('#field').value='';events=[]")
+            .no_await()
+            .discard()
             .await
             .unwrap();
         page.press_key(key)
@@ -64,11 +66,12 @@ async fn printable_keys_emit_native_text_once() {
             .await
             .unwrap();
         let value: String = page
-            .evaluate_sync("document.querySelector('#field').value")
+            .eval("document.querySelector('#field').value")
+            .no_await()
             .await
             .unwrap();
         assert_eq!(value, expected, "key={key}");
-        let events: Vec<Value> = page.evaluate_sync("events").await.unwrap();
+        let events: Vec<Value> = page.eval("events").no_await().await.unwrap();
         assert_eq!(
             events
                 .iter()
@@ -81,7 +84,9 @@ async fn printable_keys_emit_native_text_once() {
         assert_eq!(events[0]["key"], expected);
         assert_eq!(events[0]["code"], code);
     }
-    page.execute_sync("document.querySelector('#area').focus();events=[]")
+    page.eval("document.querySelector('#area').focus();events=[]")
+        .no_await()
+        .discard()
         .await
         .unwrap();
     page.press_key("Enter")
@@ -89,12 +94,15 @@ async fn printable_keys_emit_native_text_once() {
         .await
         .unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#area').value")
+        page.eval::<String>("document.querySelector('#area').value")
+            .no_await()
             .await
             .unwrap(),
         "\n"
     );
-    page.execute_sync("document.querySelector('#editor').focus();events=[]")
+    page.eval("document.querySelector('#editor').focus();events=[]")
+        .no_await()
+        .discard()
         .await
         .unwrap();
     page.press_key("o")
@@ -102,7 +110,8 @@ async fn printable_keys_emit_native_text_once() {
         .await
         .unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#editor').textContent")
+        page.eval::<String>("document.querySelector('#editor').textContent")
+            .no_await()
             .await
             .unwrap(),
         "o"
@@ -120,7 +129,8 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
     attached.key_up("Shift").await.unwrap();
     page.dispatch_key("o").await.unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#field').value")
+        page.eval::<String>("document.querySelector('#field').value")
+            .no_await()
             .await
             .unwrap(),
         "Oo"
@@ -133,14 +143,16 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
     .await
     .unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#field').value")
+        page.eval::<String>("document.querySelector('#field').value")
+            .no_await()
             .await
             .unwrap(),
         "Oo"
     );
     page.dispatch_key("Backspace").await.unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#field').value")
+        page.eval::<String>("document.querySelector('#field').value")
+            .no_await()
             .await
             .unwrap(),
         ""
@@ -149,20 +161,22 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
     assert!(attached.key_down("o").await.is_err());
     attached.release_all_inputs().await.unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#field').value")
+        page.eval::<String>("document.querySelector('#field').value")
+            .no_await()
             .await
             .unwrap(),
         "o"
     );
-    page.execute_sync("document.querySelector('#field').value='';events=[];document.addEventListener('keydown',event=>{if(event.key==='q')event.preventDefault()})").await.unwrap();
+    page.eval("document.querySelector('#field').value='';events=[];document.addEventListener('keydown',event=>{if(event.key==='q')event.preventDefault()})").no_await().discard().await.unwrap();
     page.dispatch_key("q").await.unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#field').value")
+        page.eval::<String>("document.querySelector('#field').value")
+            .no_await()
             .await
             .unwrap(),
         ""
     );
-    let events: Vec<Value> = page.evaluate_sync("events").await.unwrap();
+    let events: Vec<Value> = page.eval("events").no_await().await.unwrap();
     assert_eq!(
         events
             .iter()
@@ -173,7 +187,8 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
     page.human().press_key("z").await.unwrap();
     page.human().type_text("ok").await.unwrap();
     assert_eq!(
-        page.evaluate_sync::<String>("document.querySelector('#field').value")
+        page.eval::<String>("document.querySelector('#field').value")
+            .no_await()
             .await
             .unwrap(),
         "zok"
@@ -186,15 +201,15 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
 async fn human_typing_sends_key_events_and_verifies_the_value() {
     let browser = support::launch(|c| c.patch_binary = false).await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML='<input id=f>';window.keys=[];const f=document.querySelector('#f');for(const t of ['keydown','keyup'])f.addEventListener(t,e=>keys.push([t,e.key,e.code,e.shiftKey,e.isTrusted]))").await.unwrap();
+    page.eval("document.body.innerHTML='<input id=f>';window.keys=[];const f=document.querySelector('#f');for(const t of ['keydown','keyup'])f.addEventListener(t,e=>keys.push([t,e.key,e.code,e.shiftKey,e.isTrusted]))").discard().await.unwrap();
     human_fill(&page, "#f", "Hi 2!").await;
     assert_eq!(
-        page.evaluate::<String>("document.querySelector('#f').value")
+        page.eval::<String>("document.querySelector('#f').value")
             .await
             .unwrap(),
         "Hi 2!"
     );
-    let keys: Vec<(String, String, String, bool, bool)> = page.evaluate("keys").await.unwrap();
+    let keys: Vec<(String, String, String, bool, bool)> = page.eval("keys").await.unwrap();
     assert_eq!(keys.iter().filter(|k| k.0 == "keydown").count(), 5);
     assert_eq!(keys.iter().filter(|k| k.0 == "keyup").count(), 5);
     assert!(keys.iter().all(|k| k.4), "events must be trusted");
@@ -208,12 +223,13 @@ async fn human_typing_sends_key_events_and_verifies_the_value() {
 async fn human_typing_handles_newlines_and_non_ascii() {
     let browser = support::launch(|_| {}).await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML='<textarea id=t></textarea>'")
+    page.eval("document.body.innerHTML='<textarea id=t></textarea>'")
+        .discard()
         .await
         .unwrap();
     human_fill(&page, "#t", "café\nnaïve").await;
     assert_eq!(
-        page.evaluate::<String>("document.querySelector('#t').value")
+        page.eval::<String>("document.querySelector('#t').value")
             .await
             .unwrap(),
         "café\nnaïve"

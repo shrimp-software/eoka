@@ -13,6 +13,7 @@ mod response_capture;
 mod wait;
 
 pub use diagnostics::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+pub use evaluate::{Eval, Frame};
 
 pub use response_capture::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,

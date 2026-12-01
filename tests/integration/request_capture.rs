@@ -36,7 +36,8 @@ async fn captures_requests_with_readable_bodies() {
         .await
         .unwrap();
 
-    page.execute("fetch('/api/data', {method: 'POST', body: 'payload'})")
+    page.eval("fetch('/api/data', {method: 'POST', body: 'payload'})")
+        .discard()
         .await
         .unwrap();
     let api = capture
@@ -90,12 +91,12 @@ async fn capture_ignores_other_pages() {
         .await
         .unwrap();
 
-    other.execute("fetch('/api/other')").await.unwrap();
+    other.eval("fetch('/api/other')").discard().await.unwrap();
     other_capture
         .wait_for(|r| r.url.ends_with("/api/other") && r.complete, WAIT)
         .await
         .unwrap();
-    page.execute("fetch('/api/mine')").await.unwrap();
+    page.eval("fetch('/api/mine')").discard().await.unwrap();
     capture
         .wait_for(|r| r.url.ends_with("/api/mine") && r.complete, WAIT)
         .await
@@ -119,7 +120,10 @@ async fn capture_evicts_oldest_requests_first() {
         .await
         .unwrap();
     for i in 0..4 {
-        page.execute(&format!("fetch('/api/{i}')")).await.unwrap();
+        page.eval(&format!("fetch('/api/{i}')"))
+            .discard()
+            .await
+            .unwrap();
         capture
             .wait_for(
                 |r| r.url.ends_with(&format!("/api/{i}")) && r.complete,
@@ -154,7 +158,7 @@ async fn stopping_a_capture_keeps_the_network_domain() {
         .capture_requests(RequestCaptureOptions::default())
         .await
         .unwrap();
-    page.execute("fetch('/api/once')").await.unwrap();
+    page.eval("fetch('/api/once')").discard().await.unwrap();
     let request = first
         .wait_for(|r| r.url.ends_with("/api/once") && r.complete, WAIT)
         .await
@@ -163,7 +167,7 @@ async fn stopping_a_capture_keeps_the_network_domain() {
     assert!(retained.iter().any(|r| r.request_id == request.request_id));
     assert!(page.get_response_body(&request.request_id).await.is_ok());
 
-    page.execute("fetch('/api/after')").await.unwrap();
+    page.eval("fetch('/api/after')").discard().await.unwrap();
     second
         .wait_for(|r| r.url.ends_with("/api/after") && r.complete, WAIT)
         .await

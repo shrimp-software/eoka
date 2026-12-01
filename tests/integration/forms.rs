@@ -29,7 +29,7 @@ async fn test_type_into_input() {
 
     // Check the value
     let value: String = page
-        .evaluate("document.getElementById('input').value")
+        .eval("document.getElementById('input').value")
         .await
         .expect("Failed to evaluate");
     assert_eq!(value, "Hello World");
@@ -64,7 +64,7 @@ async fn test_select_dropdown() {
         .expect("Failed to select");
 
     let value: String = page
-        .evaluate("document.getElementById('country').value")
+        .eval("document.getElementById('country').value")
         .await
         .expect("Failed to evaluate");
     assert_eq!(value, "uk");
@@ -75,7 +75,7 @@ async fn test_select_dropdown() {
         .expect("Failed to select by text");
 
     let value: String = page
-        .evaluate("document.getElementById('country').value")
+        .eval("document.getElementById('country').value")
         .await
         .expect("Failed to evaluate");
     assert_eq!(value, "de");
@@ -125,20 +125,20 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         .await
         .expect("Failed to fill range");
     assert_eq!(
-        page.evaluate::<String>("document.getElementById('range').value")
+        page.eval::<String>("document.getElementById('range').value")
             .await
             .expect("Failed to read range"),
         "6"
     );
     assert_eq!(
-        page.evaluate::<Vec<String>>("window.rangeEvents")
+        page.eval::<Vec<String>>("window.rangeEvents")
             .await
             .expect("Failed to read range events"),
         vec!["input", "change"]
     );
     assert!(page.fill("#range", "7").await.is_err());
     assert_eq!(
-        page.evaluate::<String>("document.getElementById('range').value")
+        page.eval::<String>("document.getElementById('range').value")
             .await
             .expect("Failed to read rejected range"),
         "6"
@@ -146,7 +146,7 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
 
     // fill must verify the value assigned before input/change handlers run,
     // not accept the handler's replacement value as its expected result.
-    page.execute("document.getElementById('range').addEventListener('input', event => { event.target.value = '2'; }, { once: true })")
+    page.eval("document.getElementById('range').addEventListener('input', event => { event.target.value = '2'; }, { once: true })").discard()
         .await
         .expect("Failed to install range listener");
     assert!(page
@@ -158,7 +158,7 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         .await
         .is_err());
     assert_eq!(
-        page.evaluate::<String>("document.getElementById('range').value")
+        page.eval::<String>("document.getElementById('range').value")
             .await
             .expect("Failed to read listener-mutated range"),
         "2"
@@ -168,7 +168,7 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         .await
         .expect("Failed to fill text input");
     assert_eq!(
-        page.evaluate::<String>("document.getElementById('text').value")
+        page.eval::<String>("document.getElementById('text').value")
             .await
             .expect("Failed to read text input"),
         "new text"
@@ -212,7 +212,7 @@ async fn test_upload_file() {
 
     // Check that the file was uploaded
     let filename: String = page
-        .evaluate("window.filename")
+        .eval("window.filename")
         .await
         .expect("Failed to evaluate");
     assert_eq!(filename, "eoka_test_upload.txt");
@@ -251,7 +251,7 @@ async fn test_select_multiple() {
 
     // Check selected values
     let selected: Vec<String> = page
-        .evaluate("Array.from(document.getElementById('tags').selectedOptions).map(o => o.value)")
+        .eval("Array.from(document.getElementById('tags').selectedOptions).map(o => o.value)")
         .await
         .expect("Failed to evaluate");
     assert_eq!(selected, vec!["rust", "web"]);

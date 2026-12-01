@@ -358,9 +358,8 @@ impl Page {
     pub(super) async fn check_expectation(&self, expect: &Expectation) -> Result<bool> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => return self
-                .evaluate_sync(
-                    "document.readyState === 'interactive' || document.readyState === 'complete'",
-                )
+                .eval("document.readyState === 'interactive' || document.readyState === 'complete'")
+                .no_await()
                 .await,
             // Callers validate first, so `conditions` is never empty.
             Expectation::All { conditions } => {

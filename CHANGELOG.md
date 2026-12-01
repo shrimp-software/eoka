@@ -16,6 +16,28 @@ All notable changes to this project will be documented in this file.
   `serialization`, `io`, `patching`, `retry_exhausted`; element errors now
   carry codes outside actions too. `Display` text, `is_retryable` and action
   codes are unchanged. `ErrorCode` implements `FromStr` and `Deserialize`.
+- **Breaking:** JavaScript evaluation has two entry points, `Page::eval` and
+  `Page::eval_fn`, returning an `Eval` builder that runs when awaited. Its
+  options combine: `.frame(Frame::Id | Frame::Selector)`, `.no_await()`,
+  `.json(max_bytes)` and `.discard()`. Frame + `no_await` and frame +
+  `discard` are new. `discard` overrides `json`, and strict JSON with
+  `no_await` (without `discard`) fails with `invalid_argument`.
+  `Page::function_expression` is no longer public. `Eval` and `Frame` are
+  exported.
+
+  | Old | New |
+  |---|---|
+  | `evaluate(js)` | `eval(js)` |
+  | `evaluate_sync(js)` | `eval(js).no_await()` |
+  | `execute(js)` | `eval(js).discard()` |
+  | `execute_sync(js)` | `eval(js).no_await().discard()` |
+  | `evaluate_in_frame(sel, js)` | `eval(js).frame(Frame::Selector(sel.into()))` |
+  | `evaluate_in_frame_id(id, js)` | `eval(js).frame(Frame::Id(id.into()))` |
+  | `evaluate_json(js, n)` | `eval(js).json(n)` |
+  | `evaluate_json_in_frame_id(id, js, n)` | `eval(js).frame(Frame::Id(id.into())).json(n)` |
+  | `evaluate_function(f, &args)` | `eval_fn(f, &args)` |
+  | `execute_function(f, &args)` | `eval_fn(f, &args).discard()` |
+  | `evaluate_json(&Page::function_expression(f, &args)?, n)` | `eval_fn(f, &args).json(n)` |
 
 ## [0.15.0] - 2026-11-30
 

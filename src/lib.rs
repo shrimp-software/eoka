@@ -118,7 +118,9 @@ pub use page::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,
     FrameResponseCaptureReport,
 };
-pub use page::{FrameInfo, MouseButton, Page, PageState, ShadowClickReceipt, TextMatch};
+pub use page::{
+    Eval, Frame, FrameInfo, MouseButton, Page, PageState, ShadowClickReceipt, TextMatch,
+};
 pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, RecordingError};
 pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};

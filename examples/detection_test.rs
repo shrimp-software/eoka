@@ -36,7 +36,7 @@ async fn main() -> Result<()> {
     println!("Screenshot saved to sannysoft.png");
 
     // Check for WebDriver detection
-    let webdriver_check: String = page.evaluate(
+    let webdriver_check: String = page.eval(
         r#"
         (() => {
             const results = [];
@@ -99,7 +99,7 @@ async fn main() -> Result<()> {
     println!("Screenshot saved to incolumitas.png");
 
     // Try to get the detection results
-    let incolumitas_result: String = page.evaluate(
+    let incolumitas_result: String = page.eval(
         r#"
         (() => {
             // Look for the results
@@ -128,7 +128,7 @@ async fn main() -> Result<()> {
     std::fs::write("creepjs.png", screenshot)?;
     println!("Screenshot saved to creepjs.png");
 
-    let creepjs_result: String = page.evaluate(
+    let creepjs_result: String = page.eval(
         r#"
         (() => {
             // Get the trust score
@@ -154,7 +154,7 @@ async fn main() -> Result<()> {
     std::fs::write("pixelscan.png", screenshot)?;
     println!("Screenshot saved to pixelscan.png");
 
-    let pixelscan_result: String = page.evaluate(
+    let pixelscan_result: String = page.eval(
         r#"
         (() => {
             // Look for the verdict
@@ -183,7 +183,7 @@ async fn main() -> Result<()> {
     println!("Screenshot saved to browserleaks.png");
 
     let browserleaks_result: String = page
-        .evaluate(
+        .eval(
             r#"
         (() => {
             // Check for webdriver detection

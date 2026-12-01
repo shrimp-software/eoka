@@ -119,7 +119,7 @@ impl Page {
             "(async () => {{ const request = {request}; {} }})()",
             include_str!("bounded.js")
         );
-        self.evaluate(&script).await
+        self.eval(&script).await
     }
 }
 

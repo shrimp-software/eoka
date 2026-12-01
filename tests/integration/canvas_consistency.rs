@@ -57,7 +57,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
                 return {{before, after, url, blobURL, error}};
             }})()"#
             );
-            let output: Value = page.evaluate(&expression).await.unwrap();
+            let output: Value = page.eval(&expression).await.unwrap();
             assert_eq!(output["before"], output["after"]);
             assert_eq!(output["error"], "IndexSizeError");
             let expression = format!(
@@ -142,7 +142,7 @@ async fn offscreen_and_worker_canvases_match_the_page_canvas() {
         .await
         .unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
-        let output: Value = page.evaluate(OFFSCREEN_PROBE).await.unwrap();
+        let output: Value = page.eval(OFFSCREEN_PROBE).await.unwrap();
         let tree: Value = page
             .session()
             .send("Page.getFrameTree", &json!({}))

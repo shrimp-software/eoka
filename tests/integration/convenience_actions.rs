@@ -35,7 +35,7 @@ async fn open() -> (support::HttpFixture, eoka::Browser, eoka::Page) {
 }
 
 async fn hits(page: &eoka::Page) -> u32 {
-    page.evaluate("window.hits").await.unwrap()
+    page.eval("window.hits").await.unwrap()
 }
 
 /// Click without waiting for the target to become actionable.
@@ -192,7 +192,7 @@ async fn explicit_option_apis_stay_strict() {
 async fn replaced_elements_are_not_retargeted() {
     let (_server, browser, page) = open().await;
     let original = page.find("#go").await.unwrap();
-    page.execute("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++\">Go</button>`")
+    page.eval("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++\">Go</button>`").discard()
         .await
         .unwrap();
     assert!(original.click().await.is_err());
@@ -252,7 +252,7 @@ async fn type_text_requires_an_editable_focus() {
         "document.getElementById('locked').focus()",
         "document.getElementById('go').focus()",
     ] {
-        page.execute(focus).await.unwrap();
+        page.eval(focus).discard().await.unwrap();
         let error = page.type_text("lost").await.unwrap_err();
         assert!(
             matches!(error.receipt(), Some(receipt)
@@ -261,13 +261,14 @@ async fn type_text_requires_an_editable_focus() {
         );
     }
 
-    page.execute("document.getElementById('field').focus()")
+    page.eval("document.getElementById('field').focus()")
+        .discard()
         .await
         .unwrap();
     let receipt = page.type_text("kept").await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     let value: String = page
-        .evaluate("document.getElementById('field').value")
+        .eval("document.getElementById('field').value")
         .await
         .unwrap();
     assert_eq!(value, "kept");
@@ -292,11 +293,11 @@ async fn skipping_the_wait_on_a_covered_target_sends_no_input_but_may_scroll() {
         .unwrap();
     assert_not_sent(click_now(&page, "#go", None).await, "#go");
     assert_eq!(
-        page.evaluate::<Option<u8>>("window.hits ?? null")
+        page.eval::<Option<u8>>("window.hits ?? null")
             .await
             .unwrap(),
         None
     );
-    assert!(page.evaluate::<f64>("scrollY").await.unwrap() > 0.0);
+    assert!(page.eval::<f64>("scrollY").await.unwrap() > 0.0);
     browser.close().await.unwrap();
 }

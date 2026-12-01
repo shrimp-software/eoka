@@ -59,7 +59,7 @@ async fn main() -> Result<()> {
 
     // Scroll down a bit to get the Add to Cart button area in view
     println!("\nScrolling to Add to Cart section...");
-    page.execute("window.scrollBy(0, 300)").await?;
+    page.eval("window.scrollBy(0, 300)").discard().await?;
     page.wait(Duration::from_millis(500)).await;
 
     // Look for the Add to Cart button - Best Buy uses various selectors

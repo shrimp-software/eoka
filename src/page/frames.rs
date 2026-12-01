@@ -259,7 +259,7 @@ impl Page {
             let size: [f64; 2] = self.eval_impl(
                 entry
                     .session
-                    .evaluate_in_context("[innerWidth, innerHeight]", context)
+                    .evaluate_in_context("[innerWidth, innerHeight]", context, true)
                     .await?,
             )?;
             if x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1] {
@@ -373,24 +373,9 @@ impl Page {
             .collect())
     }
 
-    /// Evaluate JavaScript in an iframe selected by CSS in this page's top document.
-    ///
-    /// The selector must match exactly one `iframe` or `frame` element. Frame URLs
-    /// and numeric indices are not selectors; use [`Page::evaluate_in_frame_id`]
-    /// with IDs from [`Page::frames`] for nested frames or explicit selection.
-    /// Cross-origin/OOPIF frames are routed through CDP, in an isolated world:
-    /// DOM access works, but page-owned JavaScript globals are not available.
-    /// No parent-to-child `contentWindow` access or `Function` constructor is used.
-    ///
-    /// `expression` is executed as code. Do not supply untrusted code.
-    pub async fn evaluate_in_frame<T: serde::de::DeserializeOwned>(
-        &self,
-        frame_selector: &str,
-        expression: &str,
-    ) -> Result<T> {
-        if frame_selector.len() > 4096 {
-            return Err(Error::invalid_argument("Frame selector exceeds 4096 bytes"));
-        }
+    /// Resolve a top-document CSS selector to the frame ID of the one `iframe`
+    /// or `frame` element it must match, in the root's isolated world.
+    pub(super) async fn frame_id_for_selector(&self, frame_selector: &str) -> Result<String> {
         let root = self.session.get_frame_tree().await?.frame.id;
         let context = self.session.create_isolated_world(&root).await?;
         let objects = ObjectGroup::new(&self.session);
@@ -419,8 +404,9 @@ impl Page {
                 "Selected frame has no attached document",
             )
         })?;
+        let frame_id = frame_id.to_string();
         objects.release().await?;
-        self.evaluate_in_frame_id(frame_id, expression).await
+        Ok(frame_id)
     }
 
     /// Return snapshot-time ancestor IDs, from the immediate parent to this page's root.
@@ -499,24 +485,21 @@ impl Page {
         Ok(quad)
     }
 
-    /// Evaluate in a frame belonging to this page, including nested OOPIFs.
-    /// Frame IDs come from `frames()`. Detached/unrelated IDs are rejected.
-    /// Uses an isolated world, not the page's main-world JavaScript globals.
-    /// No Runtime.enable or cross-origin DOM access is required.
-    pub async fn evaluate_in_frame_id<T: serde::de::DeserializeOwned>(
+    /// Evaluate in an isolated world of a frame belonging to this page,
+    /// including nested OOPIFs. Detached or unrelated IDs are rejected.
+    pub(super) async fn evaluate_in_frame_world(
         &self,
         frame_id: &str,
         expression: &str,
-    ) -> Result<T> {
+        await_promise: bool,
+    ) -> Result<RuntimeEvaluateResult> {
         let snapshot = Snapshot::capture(self).await?;
         let entry = snapshot.get(frame_id)?;
         let context = entry.session.create_isolated_world(frame_id).await?;
-        self.eval_impl(
-            entry
-                .session
-                .evaluate_in_context(expression, context)
-                .await?,
-        )
+        entry
+            .session
+            .evaluate_in_context(expression, context, await_promise)
+            .await
     }
 }
 

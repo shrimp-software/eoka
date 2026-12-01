@@ -407,21 +407,35 @@ page.upload_files("input[type='file']", &["/a.pdf", "/b.pdf"]).await?;
 ### JavaScript & Frames
 
 ```rust
-let count: i32 = page.evaluate("document.querySelectorAll('li').length").await?;
-page.execute("window.scrollTo(0, 1000)").await?;
-let title: String = page.evaluate_in_frame("iframe#widget", "document.title").await?;
+use eoka::Frame;
+
+let count: i32 = page.eval("document.querySelectorAll('li').length").await?;
+page.eval("window.scrollTo(0, 1000)").discard().await?;
+let title: String = page.eval("document.title").no_await().await?;
+let sum: i64 = page.eval_fn("(a, b) => a + b", &[1.into(), 2.into()]).await?;
+let title: String = page
+    .eval("document.title")
+    .frame(Frame::Selector("iframe#widget".into()))
+    .await?;
 
 for frame in page.frames().await? {
-    let title: String = page.evaluate_in_frame_id(&frame.id, "document.title").await?;
+    let title: String = page
+        .eval("document.title")
+        .frame(Frame::Id(frame.id.clone()))
+        .await?;
     let ancestors = page.frame_ancestor_ids(&frame.id).await?;
 }
 ```
 
+`eval` runs an expression and `eval_fn` calls a function with JSON arguments;
+both return an `Eval` builder that runs when awaited. `.frame(..)`,
+`.no_await()`, `.json(max_bytes)` and `.discard()` combine, except that strict
+JSON (the `eval_fn` default) cannot skip awaiting unless discarded.
 `frames()` includes nested out-of-process iframes belonging to this page.
-Both evaluation methods use CDP isolated worlds without enabling `Runtime`; they
+Framed evaluation uses CDP isolated worlds without enabling `Runtime`; it
 can access cross-origin frame DOM, but not page-owned JavaScript globals.
-`evaluate_in_frame` requires a CSS selector matching exactly one frame element in
-the top document; use IDs for nested frames. Bare URLs and numeric indices are
+`Frame::Selector` requires a CSS selector matching exactly one frame element in
+the top document; use `Frame::Id` for nested frames. Bare URLs and numeric indices are
 not selectors. Ancestors are ordered from
 the immediate parent to the root, excluding the queried frame. These are
 snapshot APIs, not stable navigation identities; reacquire IDs after navigation.
@@ -835,4 +849,4 @@ Text fill/type deliver sequential native Unicode character input by default; `In
 
 `ActionOptions::destination` selects the current page, a correlated new child tab, or either. Receipts retain origin and destination target IDs. Only a uniquely matching observed destination is accepted. `Locator::state` reads connected/visible/enabled state without converting backend references to CSS. Target discovery is shared for the transport lifetime, so stopping downloads does not disable popup observation.
 
-`Page::evaluate_function` and `execute_function` call a function once with JSON arguments in a fresh lexical scope and await promises. Arguments preserve JSON object keys, reject unsafe integers and nesting beyond 64, and have a 1 MiB limit; evaluation results have a 1 MiB limit. Non-JSON results (including nested undefined, non-finite numbers and class instances) fail before CDP can silently coerce them. `evaluate_json` and `evaluate_json_in_frame_id` provide the same checks for raw expressions with a caller-supplied UTF-8 JSON byte limit. Existing `evaluate`/`execute` remain explicit raw JavaScript primitives. Actual exception descriptions and navigation error text are retained.
+`Page::eval_fn` calls a function once with JSON arguments in a fresh lexical scope and awaits promises. Arguments preserve JSON object keys, reject unsafe integers and nesting beyond 64, and have a 1 MiB limit; evaluation results have a 1 MiB limit by default. Non-JSON results (including nested undefined, non-finite numbers and class instances) fail before CDP can silently coerce them. `.json(max_bytes)` applies the same checks to `Page::eval` expressions, in any frame, with a caller-supplied UTF-8 JSON byte limit. Plain `eval` stays the raw JavaScript primitive. Actual exception descriptions and navigation error text are retained.

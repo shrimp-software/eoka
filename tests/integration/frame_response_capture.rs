@@ -1,4 +1,4 @@
-use eoka::{Browser, FrameResponseCaptureOptions, Page};
+use eoka::{Browser, Frame, FrameResponseCaptureOptions, Page};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -118,7 +118,8 @@ async fn received_bytes(page: &Page, expected: &[u8]) {
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let value: String = page
-                .evaluate_sync("document.body.dataset.bytes || ''")
+                .eval("document.body.dataset.bytes || ''")
+                .no_await()
                 .await
                 .unwrap();
             if !value.is_empty() {
@@ -152,14 +153,15 @@ async fn response_survives_immediate_nested_frame_removal() {
         let (browser, page, id) = open(&fixture).await;
         let capture = page.capture_frame_responses(&id, options()).await.unwrap();
         if binary {
-            page.evaluate_in_frame_id::<bool>(
-                &id,
+            page.eval::<bool>(
                 "(document.querySelector('button').dataset.path='/data-binary',true)",
             )
+            .frame(Frame::Id(id.to_string()))
             .await
             .unwrap();
         }
-        page.evaluate_in_frame_id::<bool>(&id, "(document.querySelector('button').click(),true)")
+        page.eval::<bool>("(document.querySelector('button').click(),true)")
+            .frame(Frame::Id(id.to_string()))
             .await
             .unwrap();
         let expected = if binary { BINARY } else { PAYLOAD };
@@ -204,18 +206,20 @@ async fn limits_scope_and_metadata_only_are_explicit() {
             .into_iter()
             .find(|f| f.url.ends_with("/sibling"))
             .unwrap();
-        page.evaluate_in_frame_id::<bool>(
-            &sibling.id,
+        page.eval::<bool>(
             "(document.body.setAttribute('keep',''),document.querySelector('button').click(),true)",
         )
+        .frame(Frame::Id(sibling.id.clone()))
         .await
         .unwrap();
         received(&page).await;
         for _ in 0..3 {
-            page.execute_sync("delete document.body.dataset.bytes")
+            page.eval("delete document.body.dataset.bytes")
+                .no_await()
+                .discard()
                 .await
                 .unwrap();
-            page.evaluate_in_frame_id::<bool>(&id, "(document.body.setAttribute('keep',''),document.querySelector('button').click(),true)").await.unwrap();
+            page.eval::<bool>("(document.body.setAttribute('keep',''),document.querySelector('button').click(),true)").frame(Frame::Id(id.to_string())).await.unwrap();
             received(&page).await;
         }
         let report = capture.stop().await;
@@ -229,7 +233,9 @@ async fn limits_scope_and_metadata_only_are_explicit() {
         } else {
             assert!(report.responses.iter().all(|r| r.body.is_none()));
         }
-        page.execute_sync("delete document.body.dataset.bytes")
+        page.eval("delete document.body.dataset.bytes")
+            .no_await()
+            .discard()
             .await
             .unwrap();
     }
@@ -242,7 +248,7 @@ async fn cancellation_releases_paused_responses_and_sessions() {
     let fixture = Fixture::start(true).await;
     let (browser, page, id) = open(&fixture).await;
     let capture = page.capture_frame_responses(&id, options()).await.unwrap();
-    page.evaluate_in_frame_id::<bool>(&id, "(document.querySelector('button').dataset.path='/slow',document.querySelector('button').click(),true)").await.unwrap();
+    page.eval::<bool>("(document.querySelector('button').dataset.path='/slow',document.querySelector('button').click(),true)").frame(Frame::Id(id.to_string())).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), fixture.slow_started.notified())
         .await
         .unwrap();
@@ -266,7 +272,7 @@ async fn cancellation_releases_paused_responses_and_sessions() {
         }
     }
     assert!(detached, "capture teardown must detach its session");
-    let _: Value = page.evaluate_sync("1").await.unwrap();
+    let _: Value = page.eval("1").no_await().await.unwrap();
     browser.close().await.unwrap();
 }
 
@@ -275,14 +281,17 @@ async fn cancellation_releases_paused_responses_and_sessions() {
 async fn allowlisted_headers_are_captured_without_debug_leakage() {
     let fixture = Fixture::start(false).await;
     let (browser, page, id) = open(&fixture).await;
-    page.execute_sync("document.cookie='datadome=request-secret; path=/'")
+    page.eval("document.cookie='datadome=request-secret; path=/'")
+        .no_await()
+        .discard()
         .await
         .unwrap();
     let mut opts = options();
     opts.request_headers = vec!["Cookie".into(), "User-Agent".into()];
     opts.response_headers = vec!["Set-Cookie".into(), "Content-Type".into()];
     let capture = page.capture_frame_responses(&id, opts).await.unwrap();
-    page.evaluate_in_frame_id::<bool>(&id, "(document.querySelector('button').click(),true)")
+    page.eval::<bool>("(document.querySelector('button').click(),true)")
+        .frame(Frame::Id(id.to_string()))
         .await
         .unwrap();
     received(&page).await;
