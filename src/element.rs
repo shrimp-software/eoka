@@ -35,8 +35,8 @@ impl BoundingBox {
 /// `value`, `get_attribute`, ...) run in eoka's isolated world, so page
 /// scripts that patch DOM prototypes cannot change their results; a custom
 /// element's JavaScript-defined accessors are not visible there. Removing the
-/// node or navigating makes the handle stale: it then fails with
-/// `target_stale` and is never retargeted to a replacement.
+/// node or navigating makes the handle stale for actions (a removed node can
+/// still be read); it is never retargeted to a replacement.
 pub struct Element {
     pub(crate) page: Page,
     pub(crate) backend_node_id: i64,

@@ -33,8 +33,9 @@ One element finder and one wait loop.
   `click`, `is_visible`, `focus` and `scroll_into_view` run in the isolated
   world too. Results for standard DOM are unchanged; a custom element's
   JavaScript-defined `value`/`disabled`/`checked` accessors are not visible
-  there. Reading an element that was removed from the document now fails with
-  `target_stale` instead of reading the detached node.
+  there. A pinned `LocatorQuery::BackendNode`/`Node` now resolves in the
+  isolated world of the frame `frame_id` names (the top frame by default), so
+  a node inside a child frame needs that frame's `frame_id`.
 - An invalid CSS selector passed to `find`, `find_all`, `exists` or a wait
   fails with `invalid_argument` instead of a raw CDP error.
 - All waits, including `wait_for_expectation`, share one poll loop: 10/20/50ms
@@ -43,9 +44,10 @@ One element finder and one wait loop.
   and fail on a navigation race. Signatures, return values and timeout
   messages are unchanged. `wait_for_visible`, `wait_for_hidden`,
   `Element::is_visible` and `Expectation::Visible` use one visibility rule.
-- A locator whose isolated world stays lost through its retries returns
-  Chrome's lost-context CDP error (so navigation-race checks recognise it)
-  instead of `Invalid locator query`.
+- A locator whose isolated world stays stale through its retries returns a
+  lost-context CDP error (Chrome's own, or "Execution context was destroyed."
+  when only eoka's world token showed it) instead of `Invalid locator query`,
+  so navigation-race checks and waits treat it as "not yet".
 
 ## [0.16.0] - 2026-11-30
 

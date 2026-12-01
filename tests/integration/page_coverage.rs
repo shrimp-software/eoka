@@ -520,6 +520,16 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     assert_eq!(late.text().await.unwrap(), "late");
     assert_eq!(main_world("window.calls").await, json!(0));
 
+    // A removed element can still be read; actions on it are stale.
+    main_world("document.getElementById('second').remove()").await;
+    let removed = &all[1];
+    assert_eq!(removed.text().await.unwrap(), "two");
+    assert_eq!(
+        removed.get_attribute("id").await.unwrap().as_deref(),
+        Some("second")
+    );
+    assert!(!removed.is_visible().await.unwrap_or(false));
+
     // An invalid selector is an argument error, not a raw CDP failure.
     let Err(invalid) = page.find("p[").await else {
         panic!("an invalid selector must fail");

@@ -272,20 +272,19 @@ pub(crate) async fn is_visible(page: &Page, spec: &LocatorSpec) -> Result<bool> 
 }
 
 /// Calls `body` on the element `spec` pins, in the isolated world, and
-/// returns its result by value. The node's object group is released on drop.
+/// returns its result by value. A node removed from the document can still be
+/// read. The node's object group is released on drop.
 pub(crate) async fn call_on(
     page: &Page,
     spec: &LocatorSpec,
     body: &str,
     args: Vec<Value>,
 ) -> Result<Value> {
-    let node = resolve(page, spec).await?.ok_or_else(|| {
-        Error::coded(
-            ErrorCode::TargetStale,
-            "pinned element no longer refers to a live node",
-        )
-    })?;
-    node.call(body, args).await
+    let params = pinned(spec).ok_or_else(|| Error::cdp_msg("element reads need a pinned node"))?;
+    resolve_pinned(page, spec, params, false)
+        .await?
+        .call(body, args)
+        .await
 }
 
 /// `spec` with an explicit first index, so several matches are not ambiguous.
@@ -357,13 +356,16 @@ pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<
         })
         .collect();
     indexed.sort_unstable_by_key(|(index, _)| *index);
-    let mut elements = Vec::with_capacity(indexed.len());
-    for (_, object) in indexed {
-        elements.push(Element {
-            page: page.clone(),
-            backend_node_id: describe(&node.session, object).await?,
-        });
-    }
+    // `node` stays alive, keeping the objects, until every id is described.
+    let elements =
+        futures_util::future::try_join_all(indexed.into_iter().map(|(_, object)| async {
+            Ok::<_, Error>(Element {
+                page: page.clone(),
+                backend_node_id: describe(&node.session, object).await?,
+            })
+        }))
+        .await?;
+    drop(node);
     Ok(elements)
 }
 
@@ -457,17 +459,21 @@ fn stale_context(error: &Error) -> bool {
     classify::is(error, classify::CdpFailure::ContextLost)
 }
 
-pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<Node>> {
-    let pinned = match spec.query {
+/// The `DOM.resolveNode` parameters for a pinned query, or `None`.
+fn pinned(spec: &LocatorSpec) -> Option<Value> {
+    match spec.query {
         LocatorQuery::BackendNode { id } => Some(json!({"backendNodeId": id})),
         LocatorQuery::Node { id } => Some(json!({"nodeId": id})),
         LocatorQuery::Css { .. }
         | LocatorQuery::Text { .. }
         | LocatorQuery::Placeholder { .. }
         | LocatorQuery::Role { .. } => None,
-    };
-    if let Some(params) = pinned {
-        return resolve_pinned(page, spec, params).await.map(Some);
+    }
+}
+
+pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<Node>> {
+    if let Some(params) = pinned(spec) {
+        return resolve_pinned(page, spec, params, true).await.map(Some);
     }
     let (mut node, count) = resolve_all(page, spec).await?;
     let index = spec.index.unwrap_or(0);
@@ -497,9 +503,14 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
     Ok(Some(node))
 }
 
-/// Resolves a pinned node into the frame's isolated world. A node that is no
-/// longer connected is stale, never retargeted.
-async fn resolve_pinned(page: &Page, spec: &LocatorSpec, params: Value) -> Result<Node> {
+/// Resolves a pinned node into the frame's isolated world. With `connected`,
+/// a node that is no longer in the document is stale, never retargeted.
+async fn resolve_pinned(
+    page: &Page,
+    spec: &LocatorSpec,
+    params: Value,
+    connected: bool,
+) -> Result<Node> {
     let stale = || {
         Error::coded(
             ErrorCode::TargetStale,
@@ -536,10 +547,12 @@ async fn resolve_pinned(page: &Page, spec: &LocatorSpec, params: Value) -> Resul
             match checked {
                 Err(error) if stale_context(&error) => Ok(Attempt::Stale(Some(error))),
                 Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
-                Ok(reply) => match call_value(&reply)?.as_bool() {
-                    Some(true) => Ok(Attempt::Done(object)),
-                    _ => Err(stale()),
-                },
+                Ok(reply) => {
+                    if connected && call_value(&reply)?.as_bool() != Some(true) {
+                        return Err(stale());
+                    }
+                    Ok(Attempt::Done(object))
+                }
                 Err(error) => Err(error),
             }
         }
@@ -642,4 +655,73 @@ async fn isolated_world(session: &Session, frame_id: &str) -> Result<World> {
 
 fn forget_isolated_world(session: &Session, frame_id: &str) {
     worlds().remove(&(session.session_id().to_owned(), frame_id.to_owned()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[ignore = "requires Chrome"]
+    async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
+        let browser = crate::Browser::launch_with(|config| {
+            config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
+            config.cdp_timeout = Duration::from_secs(5);
+        })
+        .await
+        .unwrap();
+        let page = browser
+            .new_page("data:text/html,<p>a</p><p>b</p>")
+            .await
+            .unwrap();
+        let (node, count) = resolve_all(&page, &LocatorSpec::css("p")).await.unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(
+            all_elements(&page, &LocatorSpec::css("p"))
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        let session = node.session.clone();
+        let array = node.object.clone();
+        // An element object derived from the array, as all_elements gets them.
+        let properties: Value = session
+            .send(
+                "Runtime.getProperties",
+                &json!({"objectId":array,"ownProperties":true}),
+            )
+            .await
+            .unwrap();
+        let element = properties["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|property| property["name"] == "0")
+            .and_then(|property| property["value"]["objectId"].as_str())
+            .unwrap()
+            .to_owned();
+        let call = |object: String| {
+            let session = session.clone();
+            async move {
+                session
+                    .send::<_, Value>(
+                        "Runtime.callFunctionOn",
+                        &json!({"objectId":object,"functionDeclaration":"function(){return 1}","returnByValue":true}),
+                    )
+                    .await
+            }
+        };
+        call(element.clone()).await.unwrap();
+        drop(node);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while call(element.clone()).await.is_ok() || call(array.clone()).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("dropping the node must release the array and its element objects");
+        browser.close().await.unwrap();
+    }
 }

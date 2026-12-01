@@ -267,7 +267,7 @@ live in `tests/page_coverage.rs`.
 - `elem.type_text(text)` (`ActionCall`) / `elem.focus()` - Input
 - `elem.is_visible()` - Check if rendered (returns `Result<bool>`)
 - `elem.bounding_box()` - Get position/size (handles rotated elements)
-- `elem.get_attribute(name)` - Get attribute (reads run in eoka's isolated world; a detached node fails with `target_stale`)
+- `elem.get_attribute(name)` - Get attribute (reads run in eoka's isolated world)
 - `elem.tag_name()` / `elem.value()` / `elem.text()` / `elem.outer_html()`
 - `elem.is_enabled()` / `elem.is_checked()` - State
 - `elem.css(property)` - Computed style
