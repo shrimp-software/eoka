@@ -516,6 +516,11 @@ async fn resolve_pinned(
                         Ok(Attempt::Stale(Some(error)))
                     };
                 }
+                // A pinned node is never retargeted, so one that is gone is
+                // stale now, not "not yet" for a wait.
+                Err(error) if classify::is(&error, classify::CdpFailure::NodeGone) => {
+                    return Err(stale());
+                }
                 result => result?,
             };
             let object = resolved["object"]["objectId"]
@@ -770,6 +775,28 @@ mod tests {
         assert_eq!(cached_world(&page), Some(world));
         assert!(
             start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        // A wait on the pinned node fails at once instead of polling.
+        let pinned = LocatorSpec {
+            query: LocatorQuery::BackendNode {
+                id: old.backend_node_id,
+            },
+            frame_id: None,
+            index: None,
+        };
+        let start = std::time::Instant::now();
+        let error = page
+            .wait_for_expectation(
+                &crate::Expectation::Visible { target: pinned },
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
             "{:?}",
             start.elapsed()
         );

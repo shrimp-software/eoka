@@ -215,6 +215,11 @@ mod tests {
         assert!(!not_yet(&Error::transport("disconnected")));
         // An invalid CSS selector fails the locator query, not the wait.
         assert!(!not_yet(&Error::invalid_argument("invalid locator query")));
+        // A pinned node that is gone never comes back.
+        assert!(!not_yet(&Error::coded(
+            ErrorCode::TargetStale,
+            "pinned element no longer refers to a live node"
+        )));
         assert!(!not_yet(&Error::coded(
             ErrorCode::AmbiguousTarget,
             "locator matched multiple elements"
