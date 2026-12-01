@@ -3,7 +3,7 @@ use crate::support;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use eoka::{Error, Page};
+use eoka::Page;
 
 fn data_url(html: &str) -> String {
     format!("data:text/html;base64,{}", STANDARD.encode(html))
@@ -104,16 +104,7 @@ async fn missing_shadow_selector_times_out() {
         .click_shadow_with_timeout(None, "#missing", Duration::from_millis(300))
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            Error::Coded {
-                code: eoka::ErrorCode::Timeout,
-                ..
-            }
-        ),
-        "got {error:?}"
-    );
+    assert_eq!(error.code(), eoka::ErrorCode::Timeout, "got {error:?}");
     browser.close().await.unwrap();
 }
 
@@ -122,7 +113,7 @@ async fn missing_shadow_selector_times_out() {
 async fn element_handles_survive_a_shadow_click() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML='<p id=a data-q=\"it&#39;s\">alpha</p><div id=host></div>';const r=document.querySelector('#host').attachShadow({mode:'closed'});r.innerHTML='<button id=b>B</button>'").await.unwrap();
+    page.eval("document.body.innerHTML='<p id=a data-q=\"it&#39;s\">alpha</p><div id=host></div>';const r=document.querySelector('#host').attachShadow({mode:'closed'});r.innerHTML='<button id=b>B</button>'").discard().await.unwrap();
     let element = page.find("#a").await.unwrap();
     page.click_shadow("#b").await.unwrap();
     // click_shadow re-requests the document, which invalidates frontend node ids.

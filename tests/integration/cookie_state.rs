@@ -85,18 +85,19 @@ async fn exported_header_matches_what_the_browser_sends() {
     let url = format!("http://127.0.0.1:{port}/app/page");
     let browser = support::browser().await;
     let page = browser.new_page(&url).await.unwrap();
-    page.execute(
+    page.eval(
         "document.cookie='enc=tok%3Dabc; path=/';\
          document.cookie='spaced=a b,c; path=/';\
          document.cookie='scoped=1; path=/app'",
     )
+    .discard()
     .await
     .unwrap();
     page.goto(&url).await.unwrap();
     page.wait_for("body", Duration::from_millis(2000))
         .await
         .unwrap();
-    let sent: String = page.evaluate("document.body.textContent").await.unwrap();
+    let sent: String = page.eval("document.body.textContent").await.unwrap();
 
     let session = BrowserSession::new(
         page.all_cookies().await.unwrap(),
@@ -239,10 +240,10 @@ async fn restore_keeps_the_fingerprints_client_hints() {
     let server = support::HttpFixture::html(PAGE).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    let before: String = page.evaluate(CLIENT_HINTS).await.unwrap();
+    let before: String = page.eval(CLIENT_HINTS).await.unwrap();
     let state = page.capture_state().await.unwrap();
     page.restore_state(&state).await.unwrap();
-    let after: String = page.evaluate(CLIENT_HINTS).await.unwrap();
+    let after: String = page.eval(CLIENT_HINTS).await.unwrap();
     assert_eq!(after, before);
     browser.close().await.unwrap();
 }
@@ -269,7 +270,7 @@ async fn restore_of_another_user_agent_sets_matching_client_hints() {
     state.user_agent = original.replace(version, &other_version);
     page.restore_state(&state).await.unwrap();
     let hints: Value =
-        serde_json::from_str(&page.evaluate::<String>(CLIENT_HINTS).await.unwrap()).unwrap();
+        serde_json::from_str(&page.eval::<String>(CLIENT_HINTS).await.unwrap()).unwrap();
     assert_eq!(hints[0], state.user_agent.as_str());
     assert!(hints[1].as_str().is_some_and(|p| !p.is_empty()), "{hints}");
     assert!(
@@ -317,10 +318,7 @@ async fn restore_refuses_to_write_storage_to_another_origin() {
     let error = page.restore_state(&state).await.unwrap_err();
     assert!(error.to_string().contains("storage"), "{error}");
     assert!(page.url().await.unwrap().starts_with("http://localhost:"));
-    let leaked: Option<String> = page
-        .evaluate("localStorage.getItem('token')")
-        .await
-        .unwrap();
+    let leaked: Option<String> = page.eval("localStorage.getItem('token')").await.unwrap();
     assert_eq!(leaked, None);
 
     // Nothing to write: a redirect is not an error.
@@ -336,7 +334,8 @@ async fn restoring_into_a_live_session_keeps_other_storage() {
     let server = support::HttpFixture::html(PAGE).await;
     let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.execute("localStorage.setItem('theirs', '1'); sessionStorage.setItem('tab', '1')")
+    page.eval("localStorage.setItem('theirs', '1'); sessionStorage.setItem('tab', '1')")
+        .discard()
         .await
         .unwrap();
     let mut state = page.capture_state().await.unwrap();
@@ -345,7 +344,7 @@ async fn restoring_into_a_live_session_keeps_other_storage() {
     state.local_storage.insert("ours".into(), "2".into());
     page.restore_state(&state).await.unwrap();
     let kept: Vec<Option<String>> = page
-        .evaluate("[localStorage.getItem('theirs'), localStorage.getItem('ours'), sessionStorage.getItem('tab')]")
+        .eval("[localStorage.getItem('theirs'), localStorage.getItem('ours'), sessionStorage.getItem('tab')]")
         .await
         .unwrap();
     assert_eq!(kept, [Some("1".into()), Some("2".into()), Some("1".into())]);
@@ -359,7 +358,8 @@ async fn restore_replaces_storage_of_the_saved_origin() {
     let server = support::HttpFixture::html(PAGE).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.execute("localStorage.setItem('token', 'old'); localStorage.setItem('stale', '1')")
+    page.eval("localStorage.setItem('token', 'old'); localStorage.setItem('stale', '1')")
+        .discard()
         .await
         .unwrap();
     let mut state = page.capture_state().await.unwrap();
@@ -371,7 +371,7 @@ async fn restore_replaces_storage_of_the_saved_origin() {
         .insert("big".into(), "x".repeat(3 * 1024 * 1024));
     page.restore_state(&state).await.unwrap();
     let stored: Vec<Option<String>> = page
-        .evaluate("[localStorage.getItem('token'), localStorage.getItem('stale'), String(localStorage.getItem('big')?.length)]")
+        .eval("[localStorage.getItem('token'), localStorage.getItem('stale'), String(localStorage.getItem('big')?.length)]")
         .await
         .unwrap();
     assert_eq!(
@@ -406,9 +406,10 @@ async fn bulk_import_keeps_host_only_cookies_host_only() {
         .new_page(&format!("http://app.site.test:{port}/"))
         .await
         .unwrap();
-    page.execute(
+    page.eval(
         "document.cookie='host=1; path=/'; document.cookie='wide=1; domain=site.test; path=/'",
     )
+    .discard()
     .await
     .unwrap();
     let mut host_prefixed = cookie("__Host-id", "app.site.test");
@@ -440,7 +441,7 @@ async fn bulk_import_keeps_host_only_cookies_host_only() {
     page.goto(&format!("http://sub.app.site.test:{port}/"))
         .await
         .unwrap();
-    let seen: String = page.evaluate("document.cookie").await.unwrap();
+    let seen: String = page.eval("document.cookie").await.unwrap();
     assert_eq!(seen, "wide=1");
     browser.close().await.unwrap();
 }

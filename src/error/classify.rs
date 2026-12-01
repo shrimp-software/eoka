@@ -24,10 +24,8 @@ pub(crate) enum CdpFailure {
 /// Classifies a CDP error. `None` means it is not one of the known lifecycle
 /// conditions and should be treated as a real failure.
 pub(crate) fn cdp_failure(error: &Error) -> Option<CdpFailure> {
-    let Error::Cdp { message, .. } = error else {
-        return None;
-    };
-    let message = message.as_str();
+    error.cdp_context()?;
+    let message = error.message();
     let any = |needles: &[&str]| needles.iter().any(|needle| message.contains(needle));
     if any(&[
         "Session with given id not found",
@@ -63,8 +61,8 @@ pub(crate) fn is(error: &Error, failure: CdpFailure) -> bool {
 /// Whether an error means the element is missing, gone or not rendered.
 pub(crate) fn element_unavailable(error: &Error) -> bool {
     matches!(
-        error,
-        Error::ElementNotFound(_) | Error::ElementNotVisible { .. }
+        error.code(),
+        super::ErrorCode::ElementNotFound | super::ErrorCode::ElementNotVisible
     ) || matches!(
         cdp_failure(error),
         Some(CdpFailure::NodeGone | CdpFailure::NotRendered | CdpFailure::NotElement)
@@ -72,7 +70,10 @@ pub(crate) fn element_unavailable(error: &Error) -> bool {
 }
 
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
-    matches!(error, Error::Cdp { message, .. } if needles.iter().any(|needle| message.contains(needle)))
+    error.cdp_context().is_some()
+        && needles
+            .iter()
+            .any(|needle| error.message().contains(needle))
 }
 
 /// Whether a frame snapshot raced a frame target or session going away
@@ -129,11 +130,9 @@ pub(crate) enum RecordingStartFailure {
 /// [`cdp_failure`] because its needles ("inactive", "not attached") overlap
 /// the lifecycle conditions there.
 pub(crate) fn recording_start_failure(error: &Error) -> Option<RecordingStartFailure> {
-    let Error::Cdp { code, message, .. } = error else {
-        return None;
-    };
-    let text = message.to_ascii_lowercase();
-    if *code == Some(-32601) || text.contains("not supported") || text.contains("wasn't found") {
+    let (_, code) = error.cdp_context()?;
+    let text = error.message().to_ascii_lowercase();
+    if code == Some(-32601) || text.contains("not supported") || text.contains("wasn't found") {
         return Some(RecordingStartFailure::Unsupported);
     }
     if text.contains("already active") {
@@ -300,7 +299,7 @@ mod tests {
 
     #[test]
     fn test_element_not_found_is_element_but_not_stale() {
-        let not_found = Error::ElementNotFound("x".into());
+        let not_found = Error::element_not_found("x");
         assert!(element_unavailable(&not_found));
         assert!(!is_node_gone(&not_found));
     }
@@ -324,7 +323,7 @@ mod tests {
             "Could not find node with given id",
         );
         assert!(!is_navigation_race(&stale));
-        assert!(!is_navigation_race(&Error::ElementNotFound("x".into())));
+        assert!(!is_navigation_race(&Error::element_not_found("x")));
         assert!(!is_navigation_race(&Error::transport("disconnected")));
     }
 

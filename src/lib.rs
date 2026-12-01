@@ -106,7 +106,7 @@ pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
 };
 pub use element::{BoundingBox, Element};
-pub use error::{Error, ErrorCode, Result};
+pub use error::{Detail, Error, ErrorCode, Result};
 pub use fetch::{
     BoundedFetchRequest, BoundedFetchResponse, BrowserFetchOutcome, BrowserFetchRequest,
     BrowserFetchResponse, MAX_TEXT_FETCH_BYTES,
@@ -118,7 +118,9 @@ pub use page::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,
     FrameResponseCaptureReport,
 };
-pub use page::{FrameInfo, MouseButton, Page, PageState, ShadowClickReceipt, TextMatch};
+pub use page::{
+    Eval, Frame, FrameInfo, MouseButton, Page, PageState, ShadowClickReceipt, TextMatch,
+};
 pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, RecordingError};
 pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};

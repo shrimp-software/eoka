@@ -24,7 +24,7 @@ async fn blocked_reader_write_fails_native_completion(trigger: Message) {
     let error = result
         .expect("a stalled writer must fail pending commands")
         .unwrap_err();
-    assert!(matches!(error, Error::Transport { .. }), "{error:?}");
+    assert_eq!(error.code(), crate::ErrorCode::Transport, "{error:?}");
     // The writer's own reason, not the EOF its shutdown causes.
     assert!(error.to_string().contains("stalled"), "{error}");
     assert!(closed, "stalled reader must invalidate the connection");
@@ -71,13 +71,7 @@ async fn silent_websocket_upgrade_obeys_connection_deadline() {
     let result = tokio::time::timeout(Duration::from_secs(2), &mut connection).await;
     connection.abort();
     assert!(
-        matches!(
-            result,
-            Ok(Ok(Err(Error::Coded {
-                code: crate::ErrorCode::Timeout,
-                ..
-            })))
-        ),
+        matches!(&result, Ok(Ok(Err(error))) if error.code() == crate::ErrorCode::Timeout),
         "connection waited beyond its deadline for the WebSocket upgrade"
     );
 }
@@ -145,7 +139,7 @@ async fn automatic_reply_socket_backpressure_cannot_strand_native_completion() {
     // Check the write deadline before resuming reads, which would relieve
     // backpressure. This must be a terminal transport error, not our outer timeout.
     assert!(
-        matches!(result, Ok(Err(Error::Transport { .. }))),
+        matches!(&result, Ok(Err(error)) if error.code() == crate::ErrorCode::Transport),
         "{result:?}"
     );
     assert!(closed);

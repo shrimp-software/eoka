@@ -38,7 +38,7 @@ async fn main() -> Result<()> {
 
     // Try to extract test results
     let results: String = page
-        .evaluate(
+        .eval(
             r#"
         (() => {
             // Look for the JSON section

@@ -1,7 +1,6 @@
 use base64::Engine;
 use eoka::{
-    Browser, Error, ErrorCode, Page, ScreenshotClip, ScreenshotFormat, ScreenshotOptions,
-    StealthConfig,
+    Browser, ErrorCode, Page, ScreenshotClip, ScreenshotFormat, ScreenshotOptions, StealthConfig,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -20,7 +19,7 @@ const METRICS: &str = r#"(() => {
 })()"#;
 
 async fn metrics(page: &Page) -> Value {
-    page.evaluate(METRICS).await.unwrap()
+    page.eval(METRICS).await.unwrap()
 }
 
 async fn assert_native_metrics(page: &Page, exposed: &Value) {
@@ -214,26 +213,14 @@ async fn invalid_viewports_leave_layout_unchanged_and_validate_after_disconnect(
     ];
     for (width, height, scale) in invalid {
         let error = page.set_viewport(width, height, scale).await.unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Coded {
-                code: ErrorCode::InvalidArgument,
-                ..
-            }
-        ));
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
         assert_eq!(metrics(&page).await, before);
     }
     assert_capture(&page, (1280, 720)).await;
     browser.close().await.unwrap();
     for (width, height, scale) in invalid {
         let error = page.set_viewport(width, height, scale).await.unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Coded {
-                code: ErrorCode::InvalidArgument,
-                ..
-            }
-        ));
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
     }
 }
 
@@ -302,7 +289,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
         .await
         .unwrap();
         let page = browser.new_page(FIXTURE).await.unwrap();
-        page.execute(
+        page.eval(
             r#"(() => {
                 const canvas = document.createElement('canvas');
                 canvas.width = 1000; canvas.height = 1000;
@@ -317,6 +304,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
                 context.fillRect(0,440,1000,560);
             })()"#,
         )
+        .discard()
         .await
         .unwrap();
         let observed = metrics(&page).await;
@@ -332,7 +320,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
         let png = page.screenshot().await.unwrap();
         let encoded = base64::engine::general_purpose::STANDARD.encode(png);
         let pixels: Value = page
-            .evaluate(&format!(
+            .eval(&format!(
                 r#"(async () => {{
                     const image = new Image();
                     image.src = 'data:image/png;base64,{encoded}';
@@ -423,7 +411,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
     .await
     .unwrap();
     let page = browser.new_page(FIXTURE).await.unwrap();
-    page.execute(
+    page.eval(
         r#"(() => {
             document.querySelector('style').textContent =
                 'html,body{margin:0}::-webkit-scrollbar{display:none}div{width:100vw;height:100vh}';
@@ -438,15 +426,16 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
             scrollTo(0,500);
         })()"#,
     )
+    .discard()
     .await
     .unwrap();
-    let position: Value = page.evaluate("[scrollX,scrollY]").await.unwrap();
+    let position: Value = page.eval("[scrollX,scrollY]").await.unwrap();
     assert_eq!(position, json!([0, 500]));
     assert_viewport(&page, 640, 360, 2.0).await;
     let encoded =
         base64::engine::general_purpose::STANDARD.encode(page.screenshot().await.unwrap());
     let pixel: Value = page
-        .evaluate(&format!(
+        .eval(&format!(
             r#"(async () => {{
                 const image = new Image();
                 image.src = 'data:image/png;base64,{encoded}';
@@ -462,12 +451,12 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
         .unwrap();
     assert_eq!(pixel, json!([20, 240, 20, 255]));
     assert_eq!(
-        page.evaluate::<Value>("[scrollX,scrollY]").await.unwrap(),
+        page.eval::<Value>("[scrollX,scrollY]").await.unwrap(),
         position
     );
     page.reset_viewport().await.unwrap();
     assert_eq!(
-        page.evaluate::<Value>("[scrollX,scrollY]").await.unwrap(),
+        page.eval::<Value>("[scrollX,scrollY]").await.unwrap(),
         position
     );
     browser.close().await.unwrap();
@@ -497,7 +486,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         .await
         .unwrap();
     owner.activate_tab(active.target_id()).await.unwrap();
-    assert!(original.evaluate::<bool>("document.hidden").await.unwrap());
+    assert!(original.eval::<bool>("document.hidden").await.unwrap());
     let native = metrics(&original).await;
     let window: Value = original
         .session()
@@ -542,15 +531,15 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         .await
         .unwrap();
     assert_eq!(after, window);
-    assert!(original.evaluate::<bool>("document.hidden").await.unwrap());
-    assert!(!active.evaluate::<bool>("document.hidden").await.unwrap());
+    assert!(original.eval::<bool>("document.hidden").await.unwrap());
+    assert!(!active.eval::<bool>("document.hidden").await.unwrap());
     borrowed.close().await.unwrap();
     owner.close().await.unwrap();
 }
 
 async fn screenshot_pixels(page: &Page, bytes: &[u8], mime_type: &str) -> Value {
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    page.evaluate(&format!(
+    page.eval(&format!(
         r#"(async () => {{
             const image = new Image();
             image.src = 'data:{mime_type};base64,{encoded}';
@@ -595,13 +584,13 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
     .await
     .unwrap();
     let page = browser.new_page("about:blank").await.unwrap();
-    page.execute(
+    page.eval(
         r#"document.documentElement.innerHTML = '<head><style>html,body{margin:0}::-webkit-scrollbar{display:none}div{width:300px;height:600px;background:linear-gradient(to bottom,rgb(20,20,240) 0px,rgb(20,20,240) 300px,rgb(20,240,20) 300px,rgb(20,240,20) 600px)}</style></head><body><div></div></body>'; scrollTo(0,350);"#,
-    )
+    ).discard()
     .await
     .unwrap();
     let state = "[innerWidth,innerHeight,devicePixelRatio,scrollX,scrollY]";
-    let before: Value = page.evaluate(state).await.unwrap();
+    let before: Value = page.eval(state).await.unwrap();
     assert_eq!(before, json!([240, 160, 2, 0, 350]));
     for (format, mime_type) in [
         (ScreenshotFormat::Png, "image/png"),
@@ -618,7 +607,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
             ..Default::default()
         };
         let viewport = page.screenshot_with_options(&base).await.unwrap();
-        assert_eq!(page.evaluate::<Value>(state).await.unwrap(), before);
+        assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
         let pixels = screenshot_pixels(&page, &viewport, mime_type).await;
         assert_eq!(
             (pixels["width"].as_u64(), pixels["height"].as_u64()),
@@ -639,7 +628,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
             })
             .await
             .unwrap();
-        assert_eq!(page.evaluate::<Value>(state).await.unwrap(), before);
+        assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
         let pixels = screenshot_pixels(&page, &crop, mime_type).await;
         assert_eq!(
             (pixels["width"].as_u64(), pixels["height"].as_u64()),
@@ -662,10 +651,10 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         );
         assert_capture_color(&pixels["top"], [20, 20, 240]);
         assert_capture_color(&pixels["bottom"], [20, 240, 20]);
-        assert_eq!(page.evaluate::<Value>(state).await.unwrap(), before);
+        assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
     }
     page.set_viewport(240, 160, 1.5).await.unwrap();
-    let before: Value = page.evaluate(state).await.unwrap();
+    let before: Value = page.eval(state).await.unwrap();
     let crop = page
         .screenshot_with_options(&ScreenshotOptions {
             clip: Some(ScreenshotClip {
@@ -678,7 +667,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         })
         .await
         .unwrap();
-    assert_eq!(page.evaluate::<Value>(state).await.unwrap(), before);
+    assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
     let pixels = screenshot_pixels(&page, &crop, "image/png").await;
     assert_eq!(
         (pixels["width"].as_u64(), pixels["height"].as_u64()),
@@ -756,30 +745,27 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
         },
     ];
     for options in &invalid {
-        assert!(matches!(
-            page.screenshot_with_options(options).await,
-            Err(Error::Coded {
-                code: eoka::ErrorCode::InvalidArgument,
-                ..
-            })
-        ));
+        assert_eq!(
+            page.screenshot_with_options(options)
+                .await
+                .unwrap_err()
+                .code(),
+            eoka::ErrorCode::InvalidArgument
+        );
         assert_eq!(metrics(&page).await, before);
     }
-    assert!(matches!(
-        page.screenshot_jpeg(101).await,
-        Err(Error::Coded {
-            code: eoka::ErrorCode::InvalidArgument,
-            ..
-        })
-    ));
+    assert_eq!(
+        page.screenshot_jpeg(101).await.unwrap_err().code(),
+        eoka::ErrorCode::InvalidArgument
+    );
     browser.close().await.unwrap();
     for options in &invalid {
-        assert!(matches!(
-            page.screenshot_with_options(options).await,
-            Err(Error::Coded {
-                code: eoka::ErrorCode::InvalidArgument,
-                ..
-            })
-        ));
+        assert_eq!(
+            page.screenshot_with_options(options)
+                .await
+                .unwrap_err()
+                .code(),
+            eoka::ErrorCode::InvalidArgument
+        );
     }
 }

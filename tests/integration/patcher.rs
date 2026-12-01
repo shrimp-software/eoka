@@ -79,9 +79,7 @@ async fn opt_in_patching_launches_a_working_browser() {
     let browser = eoka::Browser::launch_with_config(config).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
     assert_eq!(
-        page.evaluate::<String>("'patched-launch-ok'")
-            .await
-            .unwrap(),
+        page.eval::<String>("'patched-launch-ok'").await.unwrap(),
         "patched-launch-ok"
     );
     browser.close().await.unwrap();
@@ -137,10 +135,7 @@ async fn patched_copy_from_the_cache_launches() {
     };
     let browser = eoka::Browser::launch_with_config(config).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
-    let user_agent = page
-        .evaluate::<String>("navigator.userAgent")
-        .await
-        .unwrap();
+    let user_agent = page.eval::<String>("navigator.userAgent").await.unwrap();
     assert!(user_agent.contains("Chrome/"), "{user_agent}");
     browser.close().await.unwrap();
 }

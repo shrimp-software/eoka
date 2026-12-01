@@ -193,7 +193,7 @@ impl BrowserSession {
     /// A partitioned cookie is included only when its partition is the top-level
     /// site of `url` itself, as for a first-party request.
     ///
-    /// Fails with [`Error::InvalidUrl`] for a URL that cannot be parsed safely,
+    /// Fails with [`ErrorCode::InvalidUrl`](crate::ErrorCode::InvalidUrl) for a URL that cannot be parsed safely,
     /// including other schemes and non-ASCII hosts, because a mistaken host would
     /// send credentials to the wrong site. SameSite is not applied, since a direct
     /// HTTP client has no initiating site. Paths are not normalized, so resolve `..`
@@ -201,9 +201,8 @@ impl BrowserSession {
     /// so only load session files you trust.
     pub fn cookies_for_url(&self, url: &str) -> Result<Vec<&SessionCookie>> {
         let target = RequestTarget::parse(url).ok_or_else(|| {
-            Error::InvalidUrl(
-                "cookie selection needs an absolute http, https, ws or wss URL with an ASCII host"
-                    .into(),
+            Error::invalid_url(
+                "cookie selection needs an absolute http, https, ws or wss URL with an ASCII host",
             )
         })?;
         let now = std::time::SystemTime::now()
@@ -228,7 +227,7 @@ impl BrowserSession {
     }
 
     /// `Cookie` header value for a request to `url`, empty if no cookie applies, or
-    /// [`Error::InvalidUrl`] if the URL cannot be parsed safely.
+    /// [`ErrorCode::InvalidUrl`](crate::ErrorCode::InvalidUrl) if the URL cannot be parsed safely.
     ///
     /// Only cookies from [`cookies_for_url`](Self::cookies_for_url) are included, so
     /// credentials are not sent to other sites. Values are byte-for-byte what the

@@ -40,7 +40,7 @@ async fn drag_by_produces_human_shaped_trajectory() {
         .await
         .expect("drag");
 
-    let log: Vec<Value> = page.evaluate_sync("window.__log").await.unwrap();
+    let log: Vec<Value> = page.eval("window.__log").no_await().await.unwrap();
     browser.close().await.unwrap();
 
     let down = log
@@ -113,7 +113,7 @@ async fn native_pointer_event_semantics() {
         .drag_horizontal_by(120.0, 120.0, 150.0)
         .await
         .unwrap();
-    let events: Vec<Value> = page.evaluate_sync("window.__pointerLog").await.unwrap();
+    let events: Vec<Value> = page.eval("window.__pointerLog").no_await().await.unwrap();
     browser.close().await.unwrap();
     assert!(events
         .iter()
@@ -139,12 +139,16 @@ async fn horizontal_drag_stays_on_track_without_reversal() {
     let browser = Browser::launch().await.unwrap();
     let page = fixture(&browser).await;
     for (start, dx) in [(120.0, 150.0), (300.0, -150.0)] {
-        page.execute_sync("window.__log=[]").await.unwrap();
+        page.eval("window.__log=[]")
+            .no_await()
+            .discard()
+            .await
+            .unwrap();
         page.human()
             .drag_horizontal_by(start, 120.0, dx)
             .await
             .unwrap();
-        let log: Vec<Value> = page.evaluate_sync("window.__log").await.unwrap();
+        let log: Vec<Value> = page.eval("window.__log").no_await().await.unwrap();
         let down = log.iter().position(|e| e["t"] == "mousedown").unwrap();
         let up = log.iter().position(|e| e["t"] == "mouseup").unwrap();
         let mut last_x = start;

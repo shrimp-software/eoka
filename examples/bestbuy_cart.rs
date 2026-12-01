@@ -4,7 +4,8 @@
 //! Or visible: cargo run --example bestbuy_cart -- --visible
 
 use eoka::{
-    Action, ActionOptions, Browser, DispatchState, Error, Expectation, LocatorSpec, Page, Result,
+    Action, ActionOptions, Browser, DispatchState, ErrorCode, Expectation, LocatorSpec, Page,
+    Result,
 };
 use std::time::Duration;
 
@@ -58,7 +59,7 @@ async fn main() -> Result<()> {
 
     // Scroll down a bit to get the Add to Cart button area in view
     println!("\nScrolling to Add to Cart section...");
-    page.execute("window.scrollBy(0, 300)").await?;
+    page.eval("window.scrollBy(0, 300)").discard().await?;
     page.wait(Duration::from_millis(500)).await;
 
     // Look for the Add to Cart button - Best Buy uses various selectors
@@ -247,10 +248,14 @@ async fn click_text_if_present(page: &Page, text: &str) -> Result<bool> {
     };
     match page.explore(action, options).await {
         Ok(_) => Ok(true),
-        Err(Error::Action { receipt, .. }) if receipt.dispatch == DispatchState::NotSent => {
+        Err(error)
+            if error
+                .receipt()
+                .is_some_and(|receipt| receipt.dispatch == DispatchState::NotSent) =>
+        {
             Ok(false)
         }
-        Err(Error::ElementNotFound(_)) => Ok(false),
+        Err(error) if error.code() == ErrorCode::ElementNotFound => Ok(false),
         Err(error) => Err(error),
     }
 }

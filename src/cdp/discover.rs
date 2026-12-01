@@ -375,13 +375,7 @@ mod http_get_regression_tests {
         server.join().unwrap();
         client.join().unwrap();
         assert!(
-            matches!(
-                result,
-                Ok(Err(Error::Coded {
-                    code: crate::ErrorCode::Timeout,
-                    ..
-                }))
-            ),
+            matches!(&result, Ok(Err(error)) if error.code() == crate::ErrorCode::Timeout),
             "continuous progress must not reset the HTTP discovery deadline: {result:?}"
         );
     }

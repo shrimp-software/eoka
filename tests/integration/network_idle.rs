@@ -33,19 +33,19 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     page.wait_for_network_idle(Duration::from_millis(20), Duration::from_millis(3000))
         .await
         .unwrap();
-    let before: String = page.evaluate("fetch.toString()").await.unwrap();
-    page.execute("void fetch('/slow-body').then(r=>r.text())")
+    let before: String = page.eval("fetch.toString()").await.unwrap();
+    page.eval("void fetch('/slow-body').then(r=>r.text())")
+        .discard()
         .await
         .unwrap();
     received.recv().await.unwrap();
-    assert!(matches!(
+    assert_eq!(
         page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(80))
-            .await,
-        Err(eoka::Error::Coded {
-            code: eoka::ErrorCode::Timeout,
-            ..
-        })
-    ));
+            .await
+            .unwrap_err()
+            .code(),
+        eoka::ErrorCode::Timeout
+    );
     support::set_network_domain(&page, true).await;
     support::set_network_domain(&page, false).await;
     assert!(page
@@ -70,21 +70,23 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     a.await.unwrap().unwrap();
     b.await.unwrap().unwrap();
     assert_eq!(
-        page.evaluate::<String>("fetch.toString()").await.unwrap(),
+        page.eval::<String>("fetch.toString()").await.unwrap(),
         before
     );
 
     // Reusing an XHR must not accumulate completion listeners or negative counts.
-    page.execute("window.xhr = new XMLHttpRequest()")
+    page.eval("window.xhr = new XMLHttpRequest()")
+        .discard()
         .await
         .unwrap();
     for _ in 0..3 {
-        page.execute("new Promise((resolve,reject)=>{xhr.onload=resolve;xhr.onerror=reject;xhr.open('GET','/fast');xhr.send();})").await.unwrap();
+        page.eval("new Promise((resolve,reject)=>{xhr.onload=resolve;xhr.onerror=reject;xhr.open('GET','/fast');xhr.send();})").discard().await.unwrap();
         page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(1000))
             .await
             .unwrap();
     }
-    page.execute("void fetch('/redirect').then(r=>r.text())")
+    page.eval("void fetch('/redirect').then(r=>r.text())")
+        .discard()
         .await
         .unwrap();
     assert_eq!(received.recv().await.unwrap(), "/slow-redirect");
@@ -97,9 +99,9 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
         .await
         .unwrap();
 
-    page.execute("window.abort = new AbortController(); void fetch('/slow-abort', {signal:abort.signal}).then(r=>r.text()).catch(()=>{});").await.unwrap();
+    page.eval("window.abort = new AbortController(); void fetch('/slow-abort', {signal:abort.signal}).then(r=>r.text()).catch(()=>{});").discard().await.unwrap();
     received.recv().await.unwrap();
-    page.execute("abort.abort()").await.unwrap();
+    page.eval("abort.abort()").discard().await.unwrap();
     page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(2000))
         .await
         .unwrap();
@@ -183,7 +185,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .contains("full navigation"));
     attached.reload().await.unwrap();
     // Wait for the actual new document; reload itself only acknowledges dispatch.
-    attached.execute("new Promise(resolve=>{if(document.readyState==='complete')resolve();else addEventListener('load',resolve,{once:true});})").await.unwrap();
+    attached.eval("new Promise(resolve=>{if(document.readyState==='complete')resolve();else addEventListener('load',resolve,{once:true});})").discard().await.unwrap();
     attached
         .wait_for_network_idle(Duration::from_millis(20), Duration::from_millis(2000))
         .await
@@ -223,7 +225,8 @@ async fn a_new_request_restarts_the_quiet_period_and_cancelled_waits_do_not_stop
                 .await
         }
     });
-    page.execute("void fetch('/slow-first').then(r=>r.text())")
+    page.eval("void fetch('/slow-first').then(r=>r.text())")
+        .discard()
         .await
         .unwrap();
     received.recv().await.unwrap();
@@ -245,7 +248,8 @@ async fn a_new_request_restarts_the_quiet_period_and_cancelled_waits_do_not_stop
         }
     });
     tokio::time::sleep(Duration::from_millis(80)).await; // Deliberately enter the measured quiet period.
-    page.execute("void fetch('/slow-second').then(r=>r.text())")
+    page.eval("void fetch('/slow-second').then(r=>r.text())")
+        .discard()
         .await
         .unwrap();
     received.recv().await.unwrap();

@@ -172,21 +172,18 @@ async fn test_evaluate_javascript() {
         .expect("Failed to create page");
 
     // Evaluate simple expression
-    let result: i32 = page.evaluate("1 + 2").await.expect("Failed to evaluate");
+    let result: i32 = page.eval("1 + 2").await.expect("Failed to evaluate");
     assert_eq!(result, 3);
 
     // Evaluate string
     let result: String = page
-        .evaluate("'hello' + ' world'")
+        .eval("'hello' + ' world'")
         .await
         .expect("Failed to evaluate");
     assert_eq!(result, "hello world");
 
     // Evaluate array
-    let result: Vec<i32> = page
-        .evaluate("[1, 2, 3]")
-        .await
-        .expect("Failed to evaluate");
+    let result: Vec<i32> = page.eval("[1, 2, 3]").await.expect("Failed to evaluate");
     assert_eq!(result, vec![1, 2, 3]);
 
     browser.close().await.expect("Failed to close browser");
@@ -267,7 +264,7 @@ async fn self_navigating_fixture() -> support::HttpFixture {
 async fn load_origin(page: &eoka::Page, fixture: &support::HttpFixture) {
     page.goto(&fixture.url).await.expect("Failed to navigate");
     page.find_by_text("Origin").await.expect("origin text");
-    page.execute("go()").await.expect("start navigation");
+    page.eval("go()").discard().await.expect("start navigation");
 }
 
 /// Wait until the page has navigated itself to the loaded destination, without
@@ -275,7 +272,7 @@ async fn load_origin(page: &eoka::Page, fixture: &support::HttpFixture) {
 async fn wait_for_destination(page: &eoka::Page) {
     for _ in 0..100 {
         let loaded = page
-            .evaluate::<bool>("location.pathname === '/dest' && document.readyState === 'complete'")
+            .eval::<bool>("location.pathname === '/dest' && document.readyState === 'complete'")
             .await
             .unwrap_or(false);
         if loaded {

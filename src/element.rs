@@ -80,8 +80,8 @@ impl Element {
     /// Get the element's center coordinates
     pub async fn center(&self) -> Result<(f64, f64)> {
         let model = self.box_model().await?;
-        model.try_center().ok_or_else(|| Error::ElementNotVisible {
-            selector: format!("backend node {}", self.backend_node_id),
+        model.try_center().ok_or_else(|| {
+            Error::element_not_visible(format!("backend node {}", self.backend_node_id))
         })
     }
 

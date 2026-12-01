@@ -1,20 +1,21 @@
 //! Stable machine-readable error codes.
 
 use std::fmt;
+use std::str::FromStr;
 
-/// Stable machine-readable code for failures eoka raises itself (as opposed
-/// to errors Chrome reports through CDP). Carried by [`crate::Error::Coded`]
-/// and [`crate::Error::Action`]; [`crate::Error::code`] also reports one for
-/// `ValueMismatch`, `InvalidUrl`, `EvaluationTooLarge` and `ChromeNotFound`.
+/// Stable machine-readable code of every [`crate::Error`], returned by
+/// [`crate::Error::code`]. Chrome's protocol errors, page JavaScript
+/// exceptions and eoka-internal invariant failures carry `cdp_error`.
 ///
 /// | Category | Codes | What to do |
 /// |---|---|---|
-/// | Deadline | `action_timeout`, `timeout` | Retry, or allow more time |
+/// | Deadline | `action_timeout`, `timeout`, `retry_exhausted` | Retry, or allow more time (`retry_exhausted` already retried: not transient) |
 /// | Usage | `invalid_argument`, `invalid_url`, `invalid_timeout`, `invalid_expectation`, `expectation_required`, `expectation_already_satisfied`, `ambiguous_target`, `ambiguous_destination`, `unsupported_input`, `invalid_input_value`, `result_too_large` | Change the call; retrying it unchanged fails again |
-/// | Target | `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again |
+/// | Target | `element_not_found`, `element_not_visible`, `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again |
 /// | Navigation | `navigation_failed`, `navigation_aborted` | Retry the navigation |
 /// | Outcome | `action_failed`, `value_mismatch`, `input_state`, `cleanup_uncertain` | Inspect the receipt: input may have landed |
-/// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed` | Check the environment or wait for the owner |
+/// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed`, `patching` | Check the environment or wait for the owner; `chrome_not_found`, `unsupported` and `download_unsupported` are permanent, the rest transient |
+/// | Protocol | `cdp_error`, `transport`, `io`, `serialization` | Chrome, page JavaScript, an eoka invariant or the connection failed; `serialization` is permanent |
 ///
 /// [`ErrorCode::is_transient`] is the authority on which codes are worth
 /// retrying unchanged.
@@ -89,9 +90,70 @@ pub enum ErrorCode {
     InvalidState,
     /// Cleanup was not acknowledged; the resource may still be held.
     CleanupUncertain,
+    /// No element matched the selector or text.
+    ElementNotFound,
+    /// The element exists in the DOM but is not rendered.
+    ElementNotVisible,
+    /// Chrome answered a protocol command with an error, page JavaScript
+    /// threw, or an eoka-internal invariant failed.
+    CdpError,
+    /// The connection to Chrome failed.
+    Transport,
+    /// A value could not be serialized or deserialized as JSON.
+    Serialization,
+    /// A file or process operation failed.
+    Io,
+    /// Binary patching failed.
+    Patching,
+    /// Every attempt of a retried operation failed.
+    RetryExhausted,
 }
 
 impl ErrorCode {
+    /// Every code, for parsing.
+    pub(crate) const ALL: &[Self] = &[
+        Self::ActionTimeout,
+        Self::Timeout,
+        Self::LaunchFailed,
+        Self::ChromeNotFound,
+        Self::InvalidUrl,
+        Self::ResultTooLarge,
+        Self::DecodeFailed,
+        Self::ActionFailed,
+        Self::InputState,
+        Self::UnsupportedInput,
+        Self::InvalidInputValue,
+        Self::TargetUnavailable,
+        Self::TargetStale,
+        Self::AmbiguousTarget,
+        Self::ActionabilityChanged,
+        Self::HistoryUnavailable,
+        Self::ExpectationRequired,
+        Self::ExpectationAlreadySatisfied,
+        Self::InvalidExpectation,
+        Self::InvalidTimeout,
+        Self::InvalidArgument,
+        Self::AmbiguousDestination,
+        Self::NavigationFailed,
+        Self::NavigationAborted,
+        Self::ValueMismatch,
+        Self::DownloadBusy,
+        Self::DownloadUnsupported,
+        Self::Unsupported,
+        Self::PreconditionFailed,
+        Self::Busy,
+        Self::InvalidState,
+        Self::CleanupUncertain,
+        Self::ElementNotFound,
+        Self::ElementNotVisible,
+        Self::CdpError,
+        Self::Transport,
+        Self::Serialization,
+        Self::Io,
+        Self::Patching,
+        Self::RetryExhausted,
+    ];
+
     /// The stable snake_case form, e.g. `"history_unavailable"`.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -127,6 +189,14 @@ impl ErrorCode {
             Self::Busy => "busy",
             Self::InvalidState => "invalid_state",
             Self::CleanupUncertain => "cleanup_uncertain",
+            Self::ElementNotFound => "element_not_found",
+            Self::ElementNotVisible => "element_not_visible",
+            Self::CdpError => "cdp_error",
+            Self::Transport => "transport",
+            Self::Serialization => "serialization",
+            Self::Io => "io",
+            Self::Patching => "patching",
+            Self::RetryExhausted => "retry_exhausted",
         }
     }
 
@@ -147,6 +217,12 @@ impl ErrorCode {
                 | Self::Busy
                 | Self::PreconditionFailed
                 | Self::ActionFailed
+                | Self::ElementNotFound
+                | Self::ElementNotVisible
+                | Self::CdpError
+                | Self::Transport
+                | Self::Io
+                | Self::Patching
         )
     }
 }
@@ -187,18 +263,73 @@ impl serde::Serialize for ErrorCode {
     }
 }
 
+impl FromStr for ErrorCode {
+    type Err = crate::Error;
+
+    /// Parses the snake_case form; an unknown code is
+    /// [`ErrorCode::InvalidArgument`].
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|code| code.as_str() == text)
+            .ok_or_else(|| crate::Error::invalid_argument(format!("unknown error code {text:?}")))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ErrorCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    /// The category table in the `ErrorCode` docs lists every code.
-    #[test]
-    fn doc_table_lists_every_code() {
-        let source = include_str!("code.rs");
-        let table: Vec<&str> = source.lines().filter(|l| l.starts_with("/// |")).collect();
-        let codes: Vec<&str> = source
+    use super::ErrorCode;
+
+    fn source_codes() -> Vec<&'static str> {
+        include_str!("code.rs")
             .lines()
             .filter_map(|l| l.trim().strip_prefix("Self::")?.split_once(" => "))
             .map(|(_, rest)| rest.trim_matches(|c| c == '"' || c == ','))
+            .collect()
+    }
+
+    /// Every code parses from its string form and through serde, and
+    /// `ALL` lists each `as_str` arm once.
+    #[test]
+    fn every_code_round_trips() {
+        let codes = source_codes();
+        assert_eq!(codes.len(), ErrorCode::ALL.len());
+        for text in codes {
+            let code: ErrorCode = text.parse().unwrap();
+            assert_eq!(code.as_str(), text);
+            assert!(code == text && text == code);
+            let json = serde_json::to_value(code).unwrap();
+            assert_eq!(json, serde_json::json!(text));
+            assert_eq!(serde_json::from_value::<ErrorCode>(json).unwrap(), code);
+        }
+        let unique: std::collections::HashSet<_> = ErrorCode::ALL.iter().collect();
+        assert_eq!(unique.len(), ErrorCode::ALL.len());
+        let error = "nope".parse::<ErrorCode>().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        let error = serde_json::from_value::<ErrorCode>(serde_json::json!("nope")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid_argument: unknown error code \"nope\""
+        );
+    }
+
+    /// The category table in the `ErrorCode` docs lists every code.
+    #[test]
+    fn doc_table_lists_every_code() {
+        let table: Vec<&str> = include_str!("code.rs")
+            .lines()
+            .filter(|l| l.starts_with("/// |"))
             .collect();
+        let codes = source_codes();
         assert!(codes.len() > 30, "{codes:?}");
         for code in codes {
             let quoted = format!("`{code}`");

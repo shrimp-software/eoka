@@ -1,6 +1,8 @@
 //! Error types for eoka
 
-use thiserror::Error;
+use std::error::Error as StdError;
+use std::fmt;
+use std::sync::Arc;
 
 pub(crate) mod classify;
 mod code;
@@ -9,75 +11,53 @@ pub use code::ErrorCode;
 /// Result type for eoka operations
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Error type for eoka.
+/// Error type for eoka: a stable [`ErrorCode`], a message and a
+/// [`Detail`] with structured context.
 ///
-/// `#[non_exhaustive]`: match with a `_ =>` arm so new variants are additive.
-#[derive(Debug, Error)]
+/// Branch on [`Error::code`]. [`Error::receipt`] and [`Error::cause`]
+/// expose an action failure's evidence and underlying error, and
+/// [`Error::cdp_context`] the method and code of a Chrome protocol error.
+#[derive(Debug, Clone)]
+pub struct Error {
+    code: ErrorCode,
+    message: String,
+    detail: Detail,
+    source: Option<Arc<dyn StdError + Send + Sync>>,
+}
+
+/// Structured context of an [`Error`], beyond its code and message.
+///
+/// `#[non_exhaustive]`: match with a `_ =>` arm.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum Error {
-    /// A failed high-level action, including whether its effect is uncertain.
-    #[error("Action {code}: {source}")]
-    Action {
-        /// Stable machine-readable action error code.
-        code: ErrorCode,
-        /// Dispatch and verification evidence retained on failure.
-        receipt: Box<crate::ActionReceipt>,
-        #[source]
-        /// Underlying cause of the failure.
-        source: Box<Error>,
-    },
-    /// A failure eoka raised itself (usage, policy, state, timeouts, launch,
-    /// navigation and decode failures), with a stable code. Branch on
-    /// [`Error::code`]. Chrome's own protocol errors stay [`Error::Cdp`].
-    #[error("{code}: {message}")]
-    Coded {
-        /// Stable machine-readable code.
-        code: ErrorCode,
-        /// Human-readable detail. Never contains caller-supplied secrets.
-        message: String,
-    },
-
-    /// Transport error
-    #[error(fmt = transport_fmt)]
-    Transport {
-        /// Description of what failed.
-        context: String,
-        /// Underlying IO error, if any.
-        #[source]
-        source: Option<std::io::Error>,
-    },
-
-    /// CDP protocol error. `method`/`code` carry command context when the error
-    /// came from a command response, and are `None` for context-free failures.
-    #[error(fmt = cdp_fmt)]
+pub enum Detail {
+    /// No further context.
+    None,
+    /// A `cdp_error`: a Chrome protocol error, a page JavaScript exception
+    /// or an eoka-internal invariant. `method`/`code` carry command context
+    /// when the error came from a command response, and are `None` otherwise.
     Cdp {
         /// CDP command method that failed, if known.
         method: Option<String>,
         /// CDP error code, if known.
         code: Option<i64>,
-        /// Error message.
-        message: String,
     },
-
-    /// Element not found in DOM
-    #[error("Element not found: {0}")]
-    ElementNotFound(String),
-
-    /// Element exists in DOM but is not visible/rendered
-    #[error("Element not visible: '{selector}' exists in DOM but is not rendered (hidden, display:none, or off-screen)")]
-    ElementNotVisible {
-        /// Selector that matched the hidden element.
+    /// A failed high-level action, including whether its effect is uncertain.
+    Action {
+        /// Dispatch and verification evidence retained on failure.
+        receipt: Box<crate::ActionReceipt>,
+        /// Underlying cause of the failure.
+        cause: Box<Error>,
+    },
+    /// An element was not found, or exists in the DOM but is not rendered.
+    /// [`Error::message`] is the full text; the selector lives here.
+    Element {
+        /// Selector or description of the element.
         selector: String,
     },
-
-    /// A URL could not be used. The message omits the URL, which may hold secrets.
-    #[error("Invalid URL: {0}")]
-    InvalidUrl(String),
-
     /// A form control settled on a different value than requested, for
     /// example because of a mask, `maxlength` or trimming. Values are not
     /// included: they may be passwords. Only their lengths are.
-    #[error("Value mismatch for {selector}: the control holds {actual_chars} characters after filling {expected_chars}")]
     ValueMismatch {
         /// Description of the filled control.
         selector: String,
@@ -86,155 +66,110 @@ pub enum Error {
         /// Character count of the value read back from the DOM.
         actual_chars: usize,
     },
-
-    /// Serialization error
-    #[error("Serialization error: {0}")]
-    Serialization(#[from] serde_json::Error),
-
     /// A checked JavaScript result exceeded its UTF-8 JSON byte limit.
-    #[error("Evaluation result exceeds its JSON byte limit of {maximum_bytes}")]
-    EvaluationTooLarge {
+    TooLarge {
         /// Maximum encoded result size accepted by the caller.
         maximum_bytes: usize,
     },
-
-    /// IO error
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-
-    /// Chrome not found
-    #[error("Chrome not found")]
-    ChromeNotFound,
-
-    /// Binary patching error
-    #[error("Patching error in {operation}: {message}")]
-    Patching {
-        /// Patching operation that failed.
-        operation: String,
-        /// Error message.
-        message: String,
-    },
-
-    /// Retry exhausted
-    #[error("Retry exhausted after {attempts} attempts: {last_error}")]
+    /// Every attempt of a retried operation failed.
     RetryExhausted {
         /// Number of attempts made before giving up.
         attempts: u32,
-        /// Display text of the last error encountered.
-        last_error: String,
         /// The last error encountered.
-        #[source]
-        source: Box<Error>,
+        last: Box<Error>,
+    },
+    /// Binary patching failed.
+    Patching {
+        /// Patching operation that failed.
+        operation: String,
     },
 }
 
-// `std::io::Error` and `serde_json::Error` aren't `Clone`, so we can't derive it.
-// Reconstruct both best-effort (kind + message) so `Error` — and thus the
-// broadcast `CdpMessage` — is cloneable.
-impl Clone for Error {
-    fn clone(&self) -> Self {
-        use serde::de::Error as _;
-        match self {
-            Self::Action {
-                code,
-                receipt,
-                source,
-            } => Self::Action {
-                code: *code,
-                receipt: receipt.clone(),
-                source: source.clone(),
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = &self.message;
+        match &self.detail {
+            Detail::Action { cause, .. } => write!(f, "Action {}: {cause}", self.code),
+            Detail::Cdp { method, code } => match (method, code) {
+                (Some(m), Some(c)) => write!(f, "CDP error in {m}: {message} (code {c})"),
+                (Some(m), None) => write!(f, "CDP error in {m}: {message}"),
+                _ => write!(f, "CDP error: {message}"),
             },
-            Self::Coded { code, message } => Self::Coded {
-                code: *code,
-                message: message.clone(),
-            },
-            Self::Transport { context, source } => Self::Transport {
-                context: context.clone(),
-                source: source
-                    .as_ref()
-                    .map(|e| std::io::Error::new(e.kind(), e.to_string())),
-            },
-            Self::Cdp {
-                method,
-                code,
-                message,
-            } => Self::Cdp {
-                method: method.clone(),
-                code: *code,
-                message: message.clone(),
-            },
-            Self::ElementNotFound(s) => Self::ElementNotFound(s.clone()),
-            Self::ElementNotVisible { selector } => Self::ElementNotVisible {
-                selector: selector.clone(),
-            },
-            Self::InvalidUrl(s) => Self::InvalidUrl(s.clone()),
-            Self::ValueMismatch {
+            Detail::Element { .. } => f.write_str(message),
+            Detail::ValueMismatch {
                 selector,
                 expected_chars,
                 actual_chars,
-            } => Self::ValueMismatch {
-                selector: selector.clone(),
-                expected_chars: *expected_chars,
-                actual_chars: *actual_chars,
-            },
-            Self::Serialization(e) => Self::Serialization(serde_json::Error::custom(e.to_string())),
-            Self::EvaluationTooLarge { maximum_bytes } => Self::EvaluationTooLarge {
-                maximum_bytes: *maximum_bytes,
-            },
-            Self::Io(e) => Self::Io(std::io::Error::new(e.kind(), e.to_string())),
-            Self::ChromeNotFound => Self::ChromeNotFound,
-            Self::Patching { operation, message } => Self::Patching {
-                operation: operation.clone(),
-                message: message.clone(),
-            },
-            Self::RetryExhausted {
-                attempts,
-                last_error,
-                source,
-            } => Self::RetryExhausted {
-                attempts: *attempts,
-                last_error: last_error.clone(),
-                source: source.clone(),
+            } => write!(
+                f,
+                "Value mismatch for {selector}: the control holds {actual_chars} characters after filling {expected_chars}"
+            ),
+            Detail::TooLarge { maximum_bytes } => write!(
+                f,
+                "Evaluation result exceeds its JSON byte limit of {maximum_bytes}"
+            ),
+            Detail::RetryExhausted { attempts, last } => {
+                write!(f, "Retry exhausted after {attempts} attempts: {last}")
+            }
+            Detail::Patching { operation } => {
+                write!(f, "Patching error in {operation}: {message}")
+            }
+            Detail::None => match self.code {
+                ErrorCode::Transport => match &self.source {
+                    Some(source) => write!(f, "Transport error: {message}: {source}"),
+                    None => write!(f, "Transport error: {message}"),
+                },
+                ErrorCode::Serialization => write!(f, "Serialization error: {message}"),
+                ErrorCode::Io => write!(f, "IO error: {message}"),
+                ErrorCode::InvalidUrl => write!(f, "Invalid URL: {message}"),
+                ErrorCode::ChromeNotFound => f.write_str("Chrome not found"),
+                code => write!(f, "{code}: {message}"),
             },
         }
     }
 }
 
-/// Display for the `Cdp` variant, including method/code context when present.
-#[allow(
-    clippy::ref_option,
-    reason = "thiserror's `fmt =` passes each field by reference"
-)]
-fn cdp_fmt(
-    method: &Option<String>,
-    code: &Option<i64>,
-    message: &str,
-    f: &mut std::fmt::Formatter<'_>,
-) -> std::fmt::Result {
-    match (method, code) {
-        (Some(m), Some(c)) => write!(f, "CDP error in {m}: {message} (code {c})"),
-        (Some(m), None) => write!(f, "CDP error in {m}: {message}"),
-        _ => write!(f, "CDP error: {message}"),
+impl StdError for Error {
+    /// The action or retry's inner error, else the io or serde error.
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match &self.detail {
+            Detail::Action { cause, .. } => Some(cause.as_ref()),
+            Detail::RetryExhausted { last, .. } => Some(last.as_ref()),
+            _ => self
+                .source
+                .as_deref()
+                .map(|source| source as &(dyn StdError + 'static)),
+        }
     }
 }
 
-/// Display for the `Transport` variant, including the io error cause when present.
-#[allow(
-    clippy::ref_option,
-    reason = "thiserror's `fmt =` passes each field by reference"
-)]
-fn transport_fmt(
-    context: &str,
-    source: &Option<std::io::Error>,
-    f: &mut std::fmt::Formatter<'_>,
-) -> std::fmt::Result {
-    match source {
-        Some(err) => write!(f, "Transport error: {context}: {err}"),
-        None => write!(f, "Transport error: {context}"),
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self::new(ErrorCode::Io, error.to_string(), Detail::None).with_source(error)
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(error: serde_json::Error) -> Self {
+        Self::new(ErrorCode::Serialization, error.to_string(), Detail::None).with_source(error)
     }
 }
 
 impl Error {
+    fn new(code: ErrorCode, message: impl Into<String>, detail: Detail) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            detail,
+            source: None,
+        }
+    }
+
+    fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
+        self.source = Some(Arc::new(source));
+        self
+    }
+
     /// Decode a CDP JavaScript exception without exposing protocol implementation types.
     pub fn javascript_exception(details: &serde_json::Value) -> Self {
         match serde_json::from_value::<crate::cdp::types::ExceptionDetails>(details.clone()) {
@@ -242,46 +177,54 @@ impl Error {
             Err(_) => Self::cdp_msg("JavaScript exception details unavailable"),
         }
     }
-    /// Create a transport error with context
+
+    /// Create an [`ErrorCode::Transport`] error with context.
     pub fn transport(context: impl Into<String>) -> Self {
-        Self::Transport {
-            context: context.into(),
-            source: None,
-        }
+        Self::coded(ErrorCode::Transport, context)
     }
 
-    /// Create a transport error with IO source
+    /// Create an [`ErrorCode::Transport`] error with an IO source.
     pub fn transport_io(context: impl Into<String>, source: std::io::Error) -> Self {
-        Self::Transport {
-            context: context.into(),
-            source: Some(source),
-        }
+        Self::transport(context).with_source(source)
     }
 
     /// Create a CDP error with full command context.
     pub fn cdp(method: impl Into<String>, code: i64, message: impl Into<String>) -> Self {
-        Self::Cdp {
-            method: Some(method.into()),
-            code: Some(code),
-            message: message.into(),
-        }
+        Self::cdp_parts(Some(method.into()), Some(code), message)
     }
 
-    /// Create a CDP error without command context.
+    /// Create a `cdp_error` without command context: a page JavaScript
+    /// exception or an eoka-internal invariant.
     pub fn cdp_msg(message: impl Into<String>) -> Self {
-        Self::Cdp {
-            method: None,
-            code: None,
-            message: message.into(),
-        }
+        Self::cdp_parts(None, None, message)
     }
 
-    /// Create an error eoka raised itself, with a stable code.
-    pub fn coded(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self::Coded {
-            code,
-            message: message.into(),
+    pub(crate) fn cdp_parts(
+        method: Option<String>,
+        code: Option<i64>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::new(ErrorCode::CdpError, message, Detail::Cdp { method, code })
+    }
+
+    /// Names the command of a CDP reply error, which Chrome sends without
+    /// it. Other errors, and replies that already name one, are unchanged.
+    pub(crate) fn with_cdp_method(mut self, command: &str) -> Self {
+        if let Detail::Cdp {
+            method: method @ None,
+            code: Some(_),
+        } = &mut self.detail
+        {
+            *method = Some(command.to_owned());
         }
+        self
+    }
+
+    /// Create an error eoka raised itself, with a stable code. It displays
+    /// as `"{code}: {message}"`, except that `transport`, `serialization`,
+    /// `io`, `invalid_url` and `chrome_not_found` keep their fixed wording.
+    pub fn coded(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::new(code, message, Detail::None)
     }
 
     /// Create an [`ErrorCode::Timeout`] error. This and [`Error::launch`] are
@@ -312,153 +255,170 @@ impl Error {
         Self::coded(ErrorCode::InputState, message)
     }
 
-    /// The stable code of this error, when it has one: every
-    /// [`Error::Coded`] and [`Error::Action`], plus
-    /// [`Error::ValueMismatch`], [`Error::InvalidUrl`],
-    /// [`Error::EvaluationTooLarge`] and [`Error::ChromeNotFound`].
-    pub fn code(&self) -> Option<ErrorCode> {
-        match self {
-            Self::Coded { code, .. } | Self::Action { code, .. } => Some(*code),
-            Self::ValueMismatch { .. } => Some(ErrorCode::ValueMismatch),
-            Self::InvalidUrl(_) => Some(ErrorCode::InvalidUrl),
-            Self::EvaluationTooLarge { .. } => Some(ErrorCode::ResultTooLarge),
-            Self::ChromeNotFound => Some(ErrorCode::ChromeNotFound),
+    /// Create an [`ErrorCode::ElementNotFound`] error.
+    pub fn element_not_found(selector: impl Into<String>) -> Self {
+        let selector = selector.into();
+        Self::new(
+            ErrorCode::ElementNotFound,
+            format!("Element not found: {selector}"),
+            Detail::Element { selector },
+        )
+    }
+
+    /// Create an [`ErrorCode::ElementNotVisible`] error: the element exists
+    /// in the DOM but is not rendered.
+    pub fn element_not_visible(selector: impl Into<String>) -> Self {
+        let selector = selector.into();
+        Self::new(
+            ErrorCode::ElementNotVisible,
+            format!(
+                "Element not visible: '{selector}' exists in DOM but is not rendered (hidden, display:none, or off-screen)"
+            ),
+            Detail::Element { selector },
+        )
+    }
+
+    /// Create an [`ErrorCode::InvalidUrl`] error. The message should omit the
+    /// URL, which may hold secrets.
+    pub fn invalid_url(message: impl Into<String>) -> Self {
+        Self::coded(ErrorCode::InvalidUrl, message)
+    }
+
+    /// Create an [`ErrorCode::ValueMismatch`] error from character counts,
+    /// never the values.
+    pub fn value_mismatch(
+        selector: impl Into<String>,
+        expected_chars: usize,
+        actual_chars: usize,
+    ) -> Self {
+        let selector = selector.into();
+        Self::new(
+            ErrorCode::ValueMismatch,
+            format!("the control holds {actual_chars} characters after filling {expected_chars}"),
+            Detail::ValueMismatch {
+                selector,
+                expected_chars,
+                actual_chars,
+            },
+        )
+    }
+
+    /// Create an [`ErrorCode::ResultTooLarge`] error for a JavaScript result
+    /// over its UTF-8 JSON byte limit.
+    pub fn too_large(maximum_bytes: usize) -> Self {
+        Self::new(
+            ErrorCode::ResultTooLarge,
+            format!("result exceeds its JSON byte limit of {maximum_bytes}"),
+            Detail::TooLarge { maximum_bytes },
+        )
+    }
+
+    /// Create an [`ErrorCode::RetryExhausted`] error around the last failure.
+    pub fn retry_exhausted(attempts: u32, last: Error) -> Self {
+        Self::new(
+            ErrorCode::RetryExhausted,
+            String::new(),
+            Detail::RetryExhausted {
+                attempts,
+                last: Box::new(last),
+            },
+        )
+    }
+
+    /// Create a failed-action error with its receipt and underlying cause.
+    pub fn action(code: ErrorCode, receipt: crate::ActionReceipt, cause: Error) -> Self {
+        Self::new(
+            code,
+            String::new(),
+            Detail::Action {
+                receipt: Box::new(receipt),
+                cause: Box::new(cause),
+            },
+        )
+    }
+
+    /// Create an [`ErrorCode::ChromeNotFound`] error.
+    pub fn chrome_not_found() -> Self {
+        Self::coded(ErrorCode::ChromeNotFound, "Chrome not found")
+    }
+
+    /// Create an [`ErrorCode::Patching`] error.
+    pub fn patching(operation: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(
+            ErrorCode::Patching,
+            message,
+            Detail::Patching {
+                operation: operation.into(),
+            },
+        )
+    }
+
+    /// The stable code of this error.
+    pub fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    /// The message as raised: a coded error's text, Chrome's CDP message or
+    /// a transport error's context, which `Display` prefixes with the code or
+    /// a fixed wording. An element error's message is its full text (the
+    /// selector is in [`Detail::Element`]); `value_mismatch` and
+    /// `result_too_large` carry a fixed phrase. An action or exhausted retry
+    /// returns its cause's message.
+    pub fn message(&self) -> &str {
+        match &self.detail {
+            Detail::Action { cause, .. } => cause.message(),
+            Detail::RetryExhausted { last, .. } => last.message(),
+            _ => &self.message,
+        }
+    }
+
+    /// Structured context beyond the code and message.
+    pub fn detail(&self) -> &Detail {
+        &self.detail
+    }
+
+    /// The receipt of a failed action.
+    pub fn receipt(&self) -> Option<&crate::ActionReceipt> {
+        match &self.detail {
+            Detail::Action { receipt, .. } => Some(receipt),
+            _ => None,
+        }
+    }
+
+    /// The error inside a failed action, or the last error of an exhausted
+    /// retry.
+    pub fn cause(&self) -> Option<&Error> {
+        match &self.detail {
+            Detail::Action { cause, .. } => Some(cause),
+            Detail::RetryExhausted { last, .. } => Some(last),
+            _ => None,
+        }
+    }
+
+    /// The method and CDP code of a `cdp_error`, each when known.
+    pub fn cdp_context(&self) -> Option<(Option<&str>, Option<i64>)> {
+        match &self.detail {
+            Detail::Cdp { method, code } => Some((method.as_deref(), *code)),
             _ => None,
         }
     }
 
     /// Whether retrying the same call unchanged can succeed.
     ///
-    /// Usage errors (invalid URLs, arguments or options, serialization,
-    /// oversized results, a missing Chrome, invalid held-input state) are
-    /// permanent; a [`Error::Coded`] error follows [`ErrorCode::is_transient`]. An action error is
+    /// Follows [`ErrorCode::is_transient`]: usage errors (invalid URLs,
+    /// arguments or options, serialization, oversized results, a missing
+    /// Chrome, invalid held-input state) are permanent. An action error is
     /// transient only when no input was sent and its code is transient, so a
     /// retry never repeats input that may have landed.
     pub fn is_retryable(&self) -> bool {
-        match self {
-            Self::Action { code, receipt, .. } => {
-                receipt.dispatch == crate::DispatchState::NotSent && code.is_transient()
+        match &self.detail {
+            Detail::Action { receipt, .. } => {
+                receipt.dispatch == crate::DispatchState::NotSent && self.code.is_transient()
             }
-            Self::Coded { code, .. } => code.is_transient(),
-            Self::InvalidUrl(_)
-            | Self::Serialization(_)
-            | Self::EvaluationTooLarge { .. }
-            | Self::ChromeNotFound
-            | Self::ValueMismatch { .. }
-            | Self::RetryExhausted { .. } => false,
-            _ => true,
-        }
-    }
-
-    /// Create a patching error
-    pub fn patching(operation: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::Patching {
-            operation: operation.into(),
-            message: message.into(),
+            _ => self.code.is_transient(),
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::error::Error as StdError;
-
-    #[test]
-    fn test_transport_io_display_includes_context_and_cause() {
-        let err = Error::transport_io(
-            "Failed to connect",
-            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "boom"),
-        );
-        let msg = format!("{err}");
-        // Both the context and the underlying io cause must appear.
-        assert!(
-            msg.contains("Failed to connect"),
-            "missing context in: {msg}"
-        );
-        assert!(msg.contains("boom"), "missing io cause in: {msg}");
-    }
-
-    #[test]
-    fn test_transport_io_exposes_source() {
-        let err = Error::transport_io(
-            "Failed to connect",
-            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "boom"),
-        );
-        assert!(
-            err.source().is_some(),
-            "transport_io error should expose its io source"
-        );
-    }
-
-    #[test]
-    fn test_cdp_display_with_and_without_context() {
-        let full = Error::cdp("DOM.resolveNode", -1, "boom");
-        assert_eq!(
-            format!("{full}"),
-            "CDP error in DOM.resolveNode: boom (code -1)"
-        );
-        let simple = Error::cdp_msg("no value");
-        assert_eq!(format!("{simple}"), "CDP error: no value");
-    }
-
-    #[test]
-    fn test_error_codes_compare_with_their_string_form() {
-        let error = Error::coded(ErrorCode::HistoryUnavailable, "no entry");
-        assert_eq!(error.code(), Some(ErrorCode::HistoryUnavailable));
-        assert!(ErrorCode::HistoryUnavailable == "history_unavailable");
-        assert_eq!(error.to_string(), "history_unavailable: no entry");
-        assert_eq!(
-            serde_json::to_value(ErrorCode::ValueMismatch).unwrap(),
-            serde_json::json!("value_mismatch")
-        );
-    }
-
-    #[test]
-    fn test_permanent_errors_are_not_retryable() {
-        assert!(!Error::InvalidUrl("x".into()).is_retryable());
-        assert!(!Error::coded(ErrorCode::AmbiguousTarget, "x").is_retryable());
-        assert!(!Error::ChromeNotFound.is_retryable());
-        assert!(Error::timeout("x").is_retryable());
-        assert!(Error::launch("x").is_retryable());
-        assert!(Error::decode("x").is_retryable());
-        assert!(Error::coded(ErrorCode::NavigationFailed, "x").is_retryable());
-        assert!(!Error::input_state("x").is_retryable());
-        assert!(!Error::invalid_argument("x").is_retryable());
-        assert_eq!(Error::timeout("x").code(), Some(ErrorCode::Timeout));
-        assert_eq!(Error::timeout("x").to_string(), "timeout: x");
-        assert_eq!(
-            Error::ChromeNotFound.code(),
-            Some(ErrorCode::ChromeNotFound)
-        );
-        assert_eq!(
-            Error::InvalidUrl("x".into()).code(),
-            Some(ErrorCode::InvalidUrl)
-        );
-        assert_eq!(
-            Error::EvaluationTooLarge { maximum_bytes: 1 }.code(),
-            Some(ErrorCode::ResultTooLarge)
-        );
-        assert!(Error::coded(ErrorCode::ActionabilityChanged, "x").is_retryable());
-    }
-
-    #[test]
-    fn test_value_mismatch_hides_values() {
-        let error = Error::ValueMismatch {
-            selector: "#password".into(),
-            expected_chars: 8,
-            actual_chars: 6,
-        };
-        let text = error.to_string();
-        assert!(text.contains("#password") && text.contains('8') && text.contains('6'));
-    }
-
-    #[test]
-    fn test_transport_display_plain_message() {
-        let err = Error::transport("plain msg");
-        let msg = format!("{err}");
-        assert!(msg.contains("plain msg"), "missing message in: {msg}");
-        // No source for the context-only constructor.
-        assert!(err.source().is_none());
-    }
-}
+mod tests;

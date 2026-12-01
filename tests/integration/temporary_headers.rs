@@ -34,7 +34,7 @@ async fn headers_clear_after_success_error_timeout_and_task_abort() {
         .unwrap();
     assert!(page.text().await.unwrap().contains("fixture-only"));
     assert_eq!(
-        page.evaluate::<String>("fetch('/check').then(r=>r.text())")
+        page.eval::<String>("fetch('/check').then(r=>r.text())")
             .await
             .unwrap(),
         "absent"

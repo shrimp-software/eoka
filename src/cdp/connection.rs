@@ -119,10 +119,7 @@ async fn target_is_gone(transport: &Weak<Transport>, target_id: &str) -> bool {
     // -32602 is Chrome's "No target with given id found".
     matches!(
         tokio::time::timeout(TARGET_PROBE_TIMEOUT, probe).await,
-        Ok(Err(crate::Error::Cdp {
-            code: Some(-32602),
-            ..
-        }))
+        Ok(Err(error)) if matches!(error.cdp_context(), Some((_, Some(-32602))))
     )
 }
 

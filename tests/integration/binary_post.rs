@@ -231,7 +231,7 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
                         let case = json!({ "api": api, "kind": kind, "size": size });
                         let script = format!("({POST_SCRIPT})({case})");
                         let result: Value = page
-                            .evaluate(&script)
+                            .eval(&script)
                             .await
                             .map_err(|error| format!("intercept={intercept}, {case}: {error}"))?;
                         let expected = json!({ "status": 200, "length": size, "matches": true });
@@ -265,7 +265,7 @@ async fn javascript_lone_surrogates_return_without_stalling_the_transport() {
     let outcome = async {
         let page = browser.new_page("about:blank").await?;
         let value: Value = page
-            .evaluate(
+            .eval(
                 r#"({
                     high: "\uD800",
                     low: "\uDC00",
@@ -275,7 +275,7 @@ async fn javascript_lone_surrogates_return_without_stalling_the_transport() {
                 })"#,
             )
             .await?;
-        let next: i32 = page.evaluate("6 * 7").await?;
+        let next: i32 = page.eval("6 * 7").await?;
         Ok::<_, eoka::Error>((value, next))
     }
     .await;

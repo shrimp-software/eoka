@@ -3,8 +3,7 @@
 //! Run with: cargo run --example smoke
 
 use eoka::{
-    Action, ActionOptions, ActionOutcome, Browser, DispatchState, Error, Expectation, LocatorSpec,
-    Result,
+    Action, ActionOptions, ActionOutcome, Browser, DispatchState, Expectation, LocatorSpec, Result,
 };
 use std::time::Duration;
 
@@ -19,7 +18,7 @@ async fn main() -> Result<()> {
     assert!(page.exists("#btn").await);
     assert!(!page.exists("#nope").await);
     let text: String = page
-        .evaluate("document.getElementById('btn').textContent")
+        .eval("document.getElementById('btn').textContent")
         .await?;
     assert_eq!(text, "Click Me");
     println!("1. Element finding: ok");
@@ -36,7 +35,7 @@ async fn main() -> Result<()> {
         .await?;
     page.wait(Duration::from_millis(100)).await;
     let text: String = page
-        .evaluate("document.getElementById('btn').textContent")
+        .eval("document.getElementById('btn').textContent")
         .await?;
     assert_eq!(text, "Clicked!");
     println!("2. Click: ok");
@@ -87,10 +86,10 @@ async fn main() -> Result<()> {
         )
     };
     let missing = skip(LocatorSpec::css("#nonexistent"), None).await;
-    assert!(matches!(
-        missing,
-        Err(Error::Action { ref receipt, .. }) if receipt.dispatch == DispatchState::NotSent
-    ));
+    assert!(missing
+        .err()
+        .and_then(|error| error.receipt().map(|receipt| receipt.dispatch))
+        .is_some_and(|dispatch| dispatch == DispatchState::NotSent));
     let receipt = skip(
         LocatorSpec::text("Submit"),
         Some(Expectation::Text {
@@ -108,9 +107,7 @@ async fn main() -> Result<()> {
         .await?;
     page.wait_for("#email", Duration::from_secs(5)).await?;
     page.fill("#email", "new@test.com").await?;
-    let val: String = page
-        .evaluate("document.getElementById('email').value")
-        .await?;
+    let val: String = page.eval("document.getElementById('email').value").await?;
     assert_eq!(val, "new@test.com");
     println!("6. Fill: ok");
 
@@ -124,9 +121,7 @@ async fn main() -> Result<()> {
             value: "hello".into(),
         })
         .await?;
-    let val: String = page
-        .evaluate("document.getElementById('inp').value")
-        .await?;
+    let val: String = page.eval("document.getElementById('inp').value").await?;
     assert_eq!(val, "hello");
     println!("7. Type into: ok");
 
@@ -170,9 +165,9 @@ async fn main() -> Result<()> {
     println!("12. Screenshot: ok ({} bytes)", png.len());
 
     // === JavaScript evaluate ===
-    let result: i32 = page.evaluate("1 + 2").await?;
+    let result: i32 = page.eval("1 + 2").await?;
     assert_eq!(result, 3);
-    let result: String = page.evaluate("'hello' + ' world'").await?;
+    let result: String = page.eval("'hello' + ' world'").await?;
     assert_eq!(result, "hello world");
     println!("13. JS evaluate: ok");
 
@@ -194,7 +189,8 @@ async fn main() -> Result<()> {
     page.wait(Duration::from_millis(300)).await;
     let cb = page.find("#cb").await?;
     assert!(!cb.is_checked().await?);
-    page.execute("document.getElementById('cb').checked = true")
+    page.eval("document.getElementById('cb').checked = true")
+        .discard()
         .await?;
     let cb = page.find("#cb").await?;
     assert!(cb.is_checked().await?);

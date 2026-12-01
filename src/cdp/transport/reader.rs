@@ -116,16 +116,16 @@ impl Transport {
                 tracing::trace!("CDP response (id={id})");
                 let result = if let Some(error) = msg.get("error") {
                     // CDP replies omit the method; `CommandResponse::wait` adds it.
-                    Err(Error::Cdp {
-                        method: None,
-                        code: Some(
+                    Err(Error::cdp_parts(
+                        None,
+                        Some(
                             error
                                 .get("code")
                                 .and_then(serde_json::Value::as_i64)
                                 .unwrap_or(-1),
                         ),
-                        message: error_message(error),
-                    })
+                        error_message(error),
+                    ))
                 } else {
                     Ok(msg.get_mut("result").map_or_else(|| json!({}), Value::take))
                 };

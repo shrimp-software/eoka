@@ -409,7 +409,7 @@ async fn concurrent_owned_launches_keep_independent_runtime_state() {
     first.close().await.unwrap();
     assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
     assert_eq!(
-        page.evaluate::<String>("'other-browser-still-usable'")
+        page.eval::<String>("'other-browser-still-usable'")
             .await
             .unwrap(),
         "other-browser-still-usable"
@@ -450,11 +450,12 @@ async fn persistent_profile_restarts_preserve_storage_and_caller_files() {
                 .await
                 .unwrap();
             let retained = page
-                .evaluate::<Option<String>>("localStorage.getItem('restart-marker')")
+                .eval::<Option<String>>("localStorage.getItem('restart-marker')")
                 .await
                 .unwrap();
             assert_eq!(retained.as_deref(), (launch > 0).then_some("retained"));
-            page.execute("localStorage.setItem('restart-marker', 'retained')")
+            page.eval("localStorage.setItem('restart-marker', 'retained')")
+                .discard()
                 .await
                 .unwrap();
             browser.close().await.unwrap();

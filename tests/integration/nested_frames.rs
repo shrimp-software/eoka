@@ -1,4 +1,4 @@
-use eoka::{Browser, Page};
+use eoka::{Browser, Frame, Page};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -74,7 +74,8 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
                     .find(|f| f.url.ends_with("/inner"))
                 {
                     let ready: bool = page
-                        .evaluate_in_frame_id(&inner.id, "!!document.querySelector('#target')")
+                        .eval("!!document.querySelector('#target')")
+                        .frame(Frame::Id(inner.id.clone()))
                         .await
                         .unwrap();
                     if ready {
@@ -98,55 +99,110 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             vec![ancestry[1].clone()]
         );
         assert!(page.frame_ancestor_ids("unrelated-id").await.is_err());
-        let form: Value = page.evaluate_in_frame("#outer", r#"(() => {
+        let form: Value = page.eval(r#"(() => {
             document.querySelector('#email').value='fixture@example.invalid';
             document.body.dataset.calls=String(Number(document.body.dataset.calls || 0)+1);
             return {host:location.hostname,email:document.querySelector('#email').value,mainGlobal:typeof pageOnly};
-        })()"#).await.unwrap();
+        })()"#).frame(Frame::Selector("#outer".into())).await.unwrap();
         assert_eq!(form["host"], if isolated { "b.test" } else { "a.test" });
         assert_eq!(form["email"], "fixture@example.invalid");
         assert_eq!(form["mainGlobal"], "undefined");
         assert_eq!(
-            page.evaluate_in_frame::<String>("#outer", "document.body.dataset.calls")
+            page.eval::<String>("document.body.dataset.calls")
+                .frame(Frame::Selector("#outer".into()))
                 .await
                 .unwrap(),
             "1"
         );
         assert_eq!(
-            page.evaluate_in_frame::<Value>("#outer", "null")
+            page.eval::<Value>("null")
+                .frame(Frame::Selector("#outer".into()))
                 .await
                 .unwrap(),
             Value::Null
         );
-        page.execute_sync(r#"document.querySelector('#outer').setAttribute('data-label',"a'b")"#)
+        // New combinations: frame + discard, frame + no_await, frame + json.
+        page.eval("document.body.dataset.calls='2'")
+            .frame(Frame::Selector("#outer".into()))
+            .discard()
+            .await
+            .unwrap();
+        assert!(page
+            .eval("(() => { throw new Error('framed') })()")
+            .frame(Frame::Selector("#outer".into()))
+            .discard()
+            .await
+            .is_err());
+        assert_eq!(
+            page.eval::<Value>("new Promise(() => {})")
+                .frame(Frame::Selector("#outer".into()))
+                .no_await()
+                .await
+                .unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            page.eval::<String>("document.body.dataset.calls")
+                .frame(Frame::Selector("#outer".into()))
+                .json(64)
+                .await
+                .unwrap(),
+            "2"
+        );
+        assert_eq!(
+            page.eval::<Value>("'x'.repeat(65)")
+                .frame(Frame::Selector("#outer".into()))
+                .json(64)
+                .await
+                .unwrap_err()
+                .code(),
+            eoka::ErrorCode::ResultTooLarge
+        );
+        page.eval("document.body.dataset.calls='1'")
+            .frame(Frame::Selector("#outer".into()))
+            .no_await()
+            .discard()
+            .await
+            .unwrap();
+        page.eval(r#"document.querySelector('#outer').setAttribute('data-label',"a'b")"#)
+            .no_await()
+            .discard()
             .await
             .unwrap();
         assert_eq!(
-            page.evaluate_in_frame::<u32>(r#"iframe[data-label="a'b"]"#, "1+1")
+            page.eval::<u32>("1+1")
+                .frame(Frame::Selector(r#"iframe[data-label="a'b"]"#.into()))
                 .await
                 .unwrap(),
             2
         );
         for invalid in ["0", "#missing", "body", fixture.url.as_str()] {
             assert!(page
-                .evaluate_in_frame::<Value>(invalid, "document.body.dataset.wrong='yes'")
+                .eval::<Value>("document.body.dataset.wrong='yes'")
+                .frame(Frame::Selector(invalid.to_string()))
                 .await
                 .is_err());
         }
-        page.execute_sync(
+        page.eval(
             "document.body.appendChild(document.createElement('iframe')).id='duplicate-frame'",
         )
+        .no_await()
+        .discard()
         .await
         .unwrap();
         assert!(page
-            .evaluate_in_frame::<Value>("iframe", "document.body.dataset.wrong='yes'")
+            .eval::<Value>("document.body.dataset.wrong='yes'")
+            .frame(Frame::Selector("iframe".into()))
             .await
             .is_err());
-        page.execute_sync("document.querySelector('#duplicate-frame').remove()")
+        page.eval("document.querySelector('#duplicate-frame').remove()")
+            .no_await()
+            .discard()
             .await
             .unwrap();
         assert!(!page
-            .evaluate_in_frame::<bool>("#outer", "'wrong' in document.body.dataset")
+            .eval::<bool>("'wrong' in document.body.dataset")
+            .frame(Frame::Selector("#outer".into()))
             .await
             .unwrap());
         let targets: Value = page
@@ -171,7 +227,8 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             assert_eq!(oopifs, 0, "fixture must exercise same-process routing");
         }
         let host: String = page
-            .evaluate_in_frame_id(&inner.id, "location.hostname")
+            .eval("location.hostname")
+            .frame(Frame::Id(inner.id.clone()))
             .await
             .unwrap();
         assert_eq!(host, if isolated { "c.test" } else { "a.test" });
@@ -203,7 +260,8 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
                 return true;
             }})()"#
             );
-            page.evaluate_in_frame_id::<bool>(&inner.id, &script)
+            page.eval::<bool>(&script)
+                .frame(Frame::Id(inner.id.clone()))
                 .await
                 .unwrap();
             let reflected = page
@@ -214,10 +272,10 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
                 reflected[2] < reflected[0],
                 "{mode} shadow reflection: {reflected:?}"
             );
-            page.evaluate_in_frame_id::<bool>(
-                &inner.id,
+            page.eval::<bool>(
                 "(document.body.appendChild(document.querySelector('#target')),true)",
             )
+            .frame(Frame::Id(inner.id.clone()))
             .await
             .unwrap();
             let supported = page
@@ -226,33 +284,34 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
                 .unwrap();
             assert!(supported[2] > supported[0]);
         }
-        page.evaluate_in_frame_id::<bool>(
-            &inner.id,
-            "(document.querySelector('#target').style.display='none',true)",
-        )
-        .await
-        .unwrap();
+        page.eval::<bool>("(document.querySelector('#target').style.display='none',true)")
+            .frame(Frame::Id(inner.id.clone()))
+            .await
+            .unwrap();
         assert!(page
             .frame_element_content_quad(&inner.id, "#target", 0)
             .await
             .is_err());
-        page.evaluate_in_frame_id::<bool>(
-            &inner.id,
-            "(document.querySelector('#target').style.display='',true)",
-        )
-        .await
-        .unwrap();
-        page.evaluate_in_frame_id::<bool>(&inner.id, "(() => { for(let i=0;i<65;i++)document.body.appendChild(document.createElement('span'));return true; })()").await.unwrap();
+        page.eval::<bool>("(document.querySelector('#target').style.display='',true)")
+            .frame(Frame::Id(inner.id.clone()))
+            .await
+            .unwrap();
+        page.eval::<bool>("(() => { for(let i=0;i<65;i++)document.body.appendChild(document.createElement('span'));return true; })()").frame(Frame::Id(inner.id.clone())).await.unwrap();
         assert!(page
             .frame_element_content_quad(&inner.id, "span", 0)
             .await
             .is_err());
-        let null: Option<String> = page.evaluate_in_frame_id(&inner.id, "null").await.unwrap();
+        let null: Option<String> = page
+            .eval("null")
+            .frame(Frame::Id(inner.id.clone()))
+            .await
+            .unwrap();
         assert_eq!(null, None);
-        let null: Option<String> = page.evaluate_sync("null").await.unwrap();
+        let null: Option<String> = page.eval("null").no_await().await.unwrap();
         assert_eq!(null, None);
         assert!(page
-            .evaluate_in_frame_id::<Value>(&inner.id, "undefined")
+            .eval::<Value>("undefined")
+            .frame(Frame::Id(inner.id.clone()))
             .await
             .is_err());
         assert_coordinates(&page, &inner.id).await;
@@ -271,14 +330,17 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .await
             .is_err());
         assert!(other
-            .evaluate_in_frame_id::<Value>(&inner.id, "1")
+            .eval::<Value>("1")
+            .frame(Frame::Id(inner.id.clone()))
             .await
             .is_err());
-        page.evaluate_sync::<bool>("(document.querySelector('iframe').remove(), true)")
+        page.eval::<bool>("(document.querySelector('iframe').remove(), true)")
+            .no_await()
             .await
             .unwrap();
         assert!(page
-            .evaluate_in_frame_id::<Value>(&inner.id, "1")
+            .eval::<Value>("1")
+            .frame(Frame::Id(inner.id.clone()))
             .await
             .is_err());
         assert!(page.frame_ancestor_ids(&inner.id).await.is_err());
@@ -302,7 +364,8 @@ const PAINT: &str =
     "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))";
 
 async fn assert_coordinates(page: &Page, frame_id: &str) {
-    page.evaluate_in_frame_id::<bool>(frame_id, PAINT)
+    page.eval::<bool>(PAINT)
+        .frame(Frame::Id(frame_id.to_string()))
         .await
         .unwrap();
     let (x, y) = page
@@ -319,7 +382,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
     );
     for ancestor in page.frame_ancestor_ids(frame_id).await.unwrap() {
         for tag in ["div", "iframe"] {
-            page.evaluate_in_frame_id::<bool>(&ancestor, &format!("(() => {{const cover=document.createElement('{tag}');cover.id='input-cover';cover.style='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';document.body.appendChild(cover);return true}})()")).await.unwrap();
+            page.eval::<bool>(&format!("(() => {{const cover=document.createElement('{tag}');cover.id='input-cover';cover.style='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';document.body.appendChild(cover);return true}})()")).frame(Frame::Id(ancestor.to_string())).await.unwrap();
             assert!(
                 page.frame_point_for_input(frame_id, 60.0, 60.0)
                     .await
@@ -332,12 +395,10 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
                     .unwrap(),
                 (x, y)
             );
-            page.evaluate_in_frame_id::<bool>(
-                &ancestor,
-                "(document.querySelector('#input-cover').remove(),true)",
-            )
-            .await
-            .unwrap();
+            page.eval::<bool>("(document.querySelector('#input-cover').remove(),true)")
+                .frame(Frame::Id(ancestor.to_string()))
+                .await
+                .unwrap();
         }
     }
     assert_eq!(
@@ -348,12 +409,13 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
     );
     page.click_at(x, y).await.unwrap();
     let clicked: [f64; 2] = page
-        .evaluate_in_frame_id(frame_id, "JSON.parse(document.body.dataset.clicked)")
+        .eval("JSON.parse(document.body.dataset.clicked)")
+        .frame(Frame::Id(frame_id.to_string()))
         .await
         .expect("click reached inner button");
     assert!((clicked[0] - 60.0).abs() < 1.0);
     assert!((clicked[1] - 60.0).abs() < 1.0);
-    let _: bool = page.evaluate_sync("(() => { const e=document.querySelector('iframe'); e.style.transformOrigin='0 0'; e.style.transform='translate(15px,20px) scale(0.8)'; return true; })()").await.unwrap();
+    let _: bool = page.eval("(() => { const e=document.querySelector('iframe'); e.style.transformOrigin='0 0'; e.style.transform='translate(15px,20px) scale(0.8)'; return true; })()").no_await().await.unwrap();
     let scaled = page
         .frame_point_to_viewport(frame_id, 60.0, 60.0)
         .await
@@ -366,20 +428,24 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
             .unwrap(),
         scaled
     );
-    page.evaluate_in_frame_id::<bool>(frame_id, "(delete document.body.dataset.clicked, true)")
+    page.eval::<bool>("(delete document.body.dataset.clicked, true)")
+        .frame(Frame::Id(frame_id.to_string()))
         .await
         .unwrap();
-    page.evaluate_in_frame_id::<bool>(frame_id, PAINT)
+    page.eval::<bool>(PAINT)
+        .frame(Frame::Id(frame_id.to_string()))
         .await
         .unwrap();
     page.click_at(scaled.0, scaled.1).await.unwrap();
     let clicked: [f64; 2] = page
-        .evaluate_in_frame_id(frame_id, "JSON.parse(document.body.dataset.clicked)")
+        .eval("JSON.parse(document.body.dataset.clicked)")
+        .frame(Frame::Id(frame_id.to_string()))
         .await
         .expect("scaled click reached inner button");
     assert!((clicked[0] - 60.0).abs() <= 2.0 && (clicked[1] - 60.0).abs() <= 2.0);
     let _: bool = page
-        .evaluate_sync("(document.querySelector('iframe').style.transform='none', true)")
+        .eval("(document.querySelector('iframe').style.transform='none', true)")
+        .no_await()
         .await
         .unwrap();
     assert!(page
@@ -394,10 +460,8 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
         .find(|f| f.url.ends_with("/middle"))
         .unwrap();
     let _: bool = page
-        .evaluate_in_frame_id(
-            &middle.id,
-            "(document.body.style.height='1000px', scrollTo(0, 15), true)",
-        )
+        .eval("(document.body.style.height='1000px', scrollTo(0, 15), true)")
+        .frame(Frame::Id(middle.id.clone()))
         .await
         .unwrap();
     let (_, scrolled_y) = page
@@ -413,7 +477,8 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
         scrolled_y
     );
     let _: bool = page
-        .evaluate_sync("(document.querySelector('iframe').style.display='none', true)")
+        .eval("(document.querySelector('iframe').style.display='none', true)")
+        .no_await()
         .await
         .unwrap();
     assert!(page
@@ -421,24 +486,28 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
         .await
         .is_err());
     let _: bool = page
-        .evaluate_sync("(document.querySelector('iframe').style.display='block', true)")
+        .eval("(document.querySelector('iframe').style.display='block', true)")
+        .no_await()
         .await
         .unwrap();
     let _: Value = page
-        .evaluate_sync("document.querySelector('iframe').style.transform='rotate(15deg)'")
+        .eval("document.querySelector('iframe').style.transform='rotate(15deg)'")
+        .no_await()
         .await
         .unwrap();
     assert!(page
         .frame_point_to_viewport(frame_id, 60.0, 60.0)
         .await
         .is_err());
-    page.evaluate_sync::<bool>("(document.querySelector('iframe').style.transform='none',true)")
+    page.eval::<bool>("(document.querySelector('iframe').style.transform='none',true)")
+        .no_await()
         .await
         .unwrap();
     for mode in ["open", "closed"] {
-        page.evaluate_sync::<bool>(&format!("(() => {{ const host=document.getElementById('{mode}-host'); window.fixtureRoot=host.attachShadow({{mode:'{mode}'}}); fixtureRoot.innerHTML='<div style=\"transform:scaleX(-1)\"><slot></slot></div>'; return true; }})()")).await.unwrap();
+        page.eval::<bool>(&format!("(() => {{ const host=document.getElementById('{mode}-host'); window.fixtureRoot=host.attachShadow({{mode:'{mode}'}}); fixtureRoot.innerHTML='<div style=\"transform:scaleX(-1)\"><slot></slot></div>'; return true; }})()")).no_await().await.unwrap();
         assert_eq!(
-            page.evaluate_in_frame_id::<i32>(frame_id, "1")
+            page.eval::<i32>("1")
+                .frame(Frame::Id(frame_id.to_string()))
                 .await
                 .unwrap(),
             1
@@ -449,14 +518,16 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
                 .is_err(),
             "{mode} shadow reflection accepted"
         );
-        page.evaluate_sync::<bool>("(fixtureRoot.firstElementChild.style.transform='none',true)")
+        page.eval::<bool>("(fixtureRoot.firstElementChild.style.transform='none',true)")
+            .no_await()
             .await
             .unwrap();
-        page.evaluate::<bool>(PAINT).await.unwrap();
+        page.eval::<bool>(PAINT).await.unwrap();
         page.frame_point_to_viewport(frame_id, 60.0, 60.0)
             .await
             .unwrap_or_else(|e| panic!("{mode} positive shadow control: {e}"));
-        page.evaluate_sync::<bool>("(fixtureRoot.firstElementChild.style.opacity='0',true)")
+        page.eval::<bool>("(fixtureRoot.firstElementChild.style.opacity='0',true)")
+            .no_await()
             .await
             .unwrap();
         assert!(
@@ -465,7 +536,8 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
                 .is_err(),
             "{mode} hidden slot accepted"
         );
-        page.evaluate_sync::<bool>("(fixtureRoot.firstElementChild.style.opacity='1',true)")
+        page.eval::<bool>("(fixtureRoot.firstElementChild.style.opacity='1',true)")
+            .no_await()
             .await
             .unwrap();
     }

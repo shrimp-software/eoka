@@ -60,7 +60,7 @@ async fn test_hover() {
 
     // Check that hover was triggered
     let hovered: bool = page
-        .evaluate("window.hovered")
+        .eval("window.hovered")
         .await
         .expect("Failed to evaluate");
     assert!(hovered);
@@ -105,7 +105,7 @@ async fn test_press_key() {
         .expect("Failed to press key");
 
     let key: String = page
-        .evaluate("window.lastKey")
+        .eval("window.lastKey")
         .await
         .expect("Failed to evaluate");
     assert_eq!(key, "Enter");
@@ -121,7 +121,7 @@ async fn test_press_key() {
         .expect("Failed to press tab");
 
     let key: String = page
-        .evaluate("window.lastKey")
+        .eval("window.lastKey")
         .await
         .expect("Failed to evaluate");
     assert_eq!(key, "Tab");

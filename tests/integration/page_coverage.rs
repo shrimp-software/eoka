@@ -15,7 +15,7 @@ fn options() -> ActionOptions {
 async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<div id=outer style='width:160px;height:100px;overflow:auto'><div style='width:500px;height:500px;padding:120px 0 0 180px;box-sizing:border-box'><div id=inner style='width:140px;height:80px;overflow:auto'><div style='width:400px;height:350px;padding:200px 0 0 200px;box-sizing:border-box'><button id=go>Go</button></div></div></div></div><p id=status>ready</p>`;window.hits=0;document.querySelector('#go').onclick=()=>{window.hits++;document.querySelector('#status').textContent='done'}").await.unwrap();
+    page.eval("document.body.innerHTML=`<div id=outer style='width:160px;height:100px;overflow:auto'><div style='width:500px;height:500px;padding:120px 0 0 180px;box-sizing:border-box'><div id=inner style='width:140px;height:80px;overflow:auto'><div style='width:400px;height:350px;padding:200px 0 0 200px;box-sizing:border-box'><button id=go>Go</button></div></div></div></div><p id=status>ready</p>`;window.hits=0;document.querySelector('#go').onclick=()=>{window.hits++;document.querySelector('#status').textContent='done'}").discard().await.unwrap();
     let receipt = page
         .locator("#go")
         .click(ActionOptions {
@@ -29,10 +29,10 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
-    assert!(page.evaluate::<bool>("['outer','inner'].every(id=>{const e=document.getElementById(id);return e.scrollTop>0&&e.scrollLeft>0})").await.unwrap());
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
+    assert!(page.eval::<bool>("['outer','inner'].every(id=>{const e=document.getElementById(id);return e.scrollTop>0&&e.scrollLeft>0})").await.unwrap());
 
-    page.execute("document.body.insertAdjacentHTML('beforeend',`<div style='position:fixed;inset:0;background:white;z-index:9999'></div>`)").await.unwrap();
+    page.eval("document.body.insertAdjacentHTML('beforeend',`<div style='position:fixed;inset:0;background:white;z-index:9999'></div>`)").discard().await.unwrap();
     let error = page
         .explore(
             Action::Click {
@@ -48,9 +48,9 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, Error::Action { receipt, .. } if receipt.outcome == ActionOutcome::NotDispatched)
+        matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::NotDispatched)
     );
-    assert_eq!(page.evaluate::<u32>("window.hits").await.unwrap(), 1);
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
 
@@ -66,7 +66,7 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
         ("month", "2026-10", "2026-10"),
         ("week", "2026-W42", "2026-W42"),
     ] {
-        page.execute(&format!("document.body.innerHTML='<input id=field required type={kind}>';window.events=[];for(const event of ['input','change'])document.querySelector('#field').addEventListener(event,()=>window.events.push(event))")).await.unwrap();
+        page.eval(&format!("document.body.innerHTML='<input id=field required type={kind}>';window.events=[];for(const event of ['input','change'])document.querySelector('#field').addEventListener(event,()=>window.events.push(event))")).discard().await.unwrap();
         let receipt = page
             .locator("#field")
             .fill(requested, options())
@@ -74,14 +74,14 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
             .unwrap();
         assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete, "{kind}");
         assert_eq!(
-            page.evaluate::<String>("document.querySelector('#field').value")
+            page.eval::<String>("document.querySelector('#field').value")
                 .await
                 .unwrap(),
             expected,
             "{kind}"
         );
         assert_eq!(
-            page.evaluate::<Vec<String>>("window.events").await.unwrap(),
+            page.eval::<Vec<String>>("window.events").await.unwrap(),
             ["input", "change"],
             "{kind}"
         );
@@ -99,30 +99,25 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
             .await
             .unwrap_err();
         assert!(
-            matches!(error, Error::Action { code, receipt, .. } if code=="invalid_input_value" && receipt.dispatch==DispatchState::NotSent)
+            matches!(error.receipt(), Some(receipt) if error.code() == "invalid_input_value" && receipt.dispatch==DispatchState::NotSent)
         );
         assert_eq!(
-            page.evaluate::<String>("document.querySelector('#field').value")
+            page.eval::<String>("document.querySelector('#field').value")
                 .await
                 .unwrap(),
             expected
         );
-        assert_eq!(
-            page.evaluate::<usize>("window.events.length")
-                .await
-                .unwrap(),
-            2
-        );
+        assert_eq!(page.eval::<usize>("window.events.length").await.unwrap(), 2);
 
         page.locator("#field").fill("", options()).await.unwrap();
         assert_eq!(
-            page.evaluate::<String>("document.querySelector('#field').value")
+            page.eval::<String>("document.querySelector('#field').value")
                 .await
                 .unwrap(),
             ""
         );
         assert_eq!(
-            page.evaluate::<Vec<String>>("window.events").await.unwrap(),
+            page.eval::<Vec<String>>("window.events").await.unwrap(),
             ["input", "change", "input", "change"]
         );
     }
@@ -134,9 +129,10 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
 async fn unsupported_input_reports_an_error_before_dispatch() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute(
+    page.eval(
         "document.body.innerHTML='<input id=checkbox type=checkbox><input id=date type=date>'",
     )
+    .discard()
     .await
     .unwrap();
     for action in [
@@ -153,7 +149,7 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
     ] {
         let error = page.explore(action, options()).await.unwrap_err();
         assert!(
-            matches!(error, Error::Action { code, receipt, .. } if code=="unsupported_input" && receipt.dispatch==DispatchState::NotSent)
+            matches!(error.receipt(), Some(receipt) if error.code() == "unsupported_input" && receipt.dispatch==DispatchState::NotSent)
         );
     }
     browser.close().await.unwrap();
@@ -164,7 +160,7 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
 async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<button id=hidden style='visibility:hidden'>Hidden</button><div style='visibility:hidden'><button id=inherited>Hidden parent</button></div><button id=none style='display:none'>None</button><div id=zero style='width:0;height:0'></div><button id=transparent style='opacity:0'>Transparent</button><button id=offscreen style='position:absolute;top:3000px'>Offscreen</button><button id=disabled disabled>Disabled</button>`").await.unwrap();
+    page.eval("document.body.innerHTML=`<button id=hidden style='visibility:hidden'>Hidden</button><div style='visibility:hidden'><button id=inherited>Hidden parent</button></div><button id=none style='display:none'>None</button><div id=zero style='width:0;height:0'></div><button id=transparent style='opacity:0'>Transparent</button><button id=offscreen style='position:absolute;top:3000px'>Offscreen</button><button id=disabled disabled>Disabled</button>`").discard().await.unwrap();
     for selector in ["#hidden", "#inherited", "#none", "#zero"] {
         assert!(
             !page
@@ -181,12 +177,8 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
             .unwrap();
         assert!(
             matches!(
-                page.wait_for_visible(selector, Duration::from_millis(100))
-                    .await,
-                Err(Error::Coded {
-                    code: eoka::ErrorCode::Timeout,
-                    ..
-                })
+                page.wait_for_visible(selector, Duration::from_millis(100)).await,
+                Err(error) if error.code() == eoka::ErrorCode::Timeout
             ),
             "{selector}"
         );
@@ -205,11 +197,10 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
             .await
             .unwrap();
     }
-    page.execute(
-        "setTimeout(()=>document.querySelector('#hidden').style.visibility='visible',100)",
-    )
-    .await
-    .unwrap();
+    page.eval("setTimeout(()=>document.querySelector('#hidden').style.visibility='visible',100)")
+        .discard()
+        .await
+        .unwrap();
     let element = page
         .wait_for_visible("#hidden", Duration::from_millis(2000))
         .await
@@ -227,7 +218,7 @@ async fn history_without_an_entry_fails_before_dispatch() {
     for action in [Action::Forward, Action::History { delta: -5 }] {
         let error = page.act(action, options()).await.unwrap_err();
         assert!(
-            matches!(&error, Error::Action { code, receipt, .. } if code == "history_unavailable"
+            matches!(error.receipt(), Some(receipt) if error.code() == "history_unavailable"
                 && receipt.dispatch == DispatchState::NotSent
                 && receipt.outcome == ActionOutcome::NotDispatched),
             "{error:?}"
@@ -248,7 +239,7 @@ async fn history_without_an_entry_fails_before_dispatch() {
 async fn find_by_text_returns_innermost_static_match() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<div id=app><div id=wrap><span id=target>Sign in</span></div><p>Other</p></div>`").await.unwrap();
+    page.eval("document.body.innerHTML=`<div id=app><div id=wrap><span id=target>Sign in</span></div><p>Other</p></div>`").discard().await.unwrap();
     let found = page.find_by_text("Sign in").await.unwrap();
     assert_eq!(
         found.get_attribute("id").await.unwrap().as_deref(),
@@ -257,7 +248,8 @@ async fn find_by_text_returns_innermost_static_match() {
     let all = page.find_all_by_text("Sign in").await.unwrap();
     assert_eq!(all.len(), 1, "ancestors must not be returned");
     // Quotes and template syntax are data, not code.
-    page.execute(r"document.body.innerHTML=`<p id=q>it's \${x}</p>`")
+    page.eval(r"document.body.innerHTML=`<p id=q>it's \${x}</p>`")
+        .discard()
         .await
         .unwrap();
     let quoted = page.find_by_text("it's ${x}").await.unwrap();
@@ -273,7 +265,7 @@ async fn find_by_text_returns_innermost_static_match() {
 async fn fill_reports_a_masked_value_before_the_deadline() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<input id=phone>`;document.querySelector('#phone').addEventListener('input',e=>{e.target.value=e.target.value.replace(/\\D/g,'')})").await.unwrap();
+    page.eval("document.body.innerHTML=`<input id=phone>`;document.querySelector('#phone').addEventListener('input',e=>{e.target.value=e.target.value.replace(/\\D/g,'')})").discard().await.unwrap();
     let started = std::time::Instant::now();
     let error = page
         .act(
@@ -293,25 +285,21 @@ async fn fill_reports_a_masked_value_before_the_deadline() {
         started.elapsed() < std::time::Duration::from_secs(10),
         "waited out the deadline"
     );
-    match error {
-        Error::Action { code, source, .. } => {
-            assert_eq!(code, "value_mismatch");
-            let text = source.to_string();
-            assert!(
-                !text.contains("12ab"),
-                "value leaked into the error: {text}"
-            );
-            assert!(matches!(
-                *source,
-                Error::ValueMismatch {
-                    expected_chars: 4,
-                    actual_chars: 2,
-                    ..
-                }
-            ));
+    assert_eq!(error.code(), "value_mismatch");
+    let source = error.cause().expect("an action error");
+    let text = source.to_string();
+    assert!(
+        !text.contains("12ab"),
+        "value leaked into the error: {text}"
+    );
+    assert!(matches!(
+        source.detail(),
+        eoka::Detail::ValueMismatch {
+            expected_chars: 4,
+            actual_chars: 2,
+            ..
         }
-        other => panic!("unexpected {other:?}"),
-    }
+    ));
     browser.close().await.unwrap();
 }
 
@@ -339,7 +327,7 @@ async fn goto_to_an_attachment_fails_fast_as_aborted() {
     let error = page.goto(&fixture.url).await.unwrap_err();
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert!(
-        matches!(&error, Error::Action { code, .. } if code == "navigation_aborted"),
+        error.receipt().is_some() && error.code() == "navigation_aborted",
         "{error:?}"
     );
     browser.close().await.unwrap();
@@ -389,11 +377,11 @@ async fn with_retry_stops_on_permanent_errors() {
     let error = page
         .with_retry(5, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err::<(), _>(Error::InvalidUrl("bad".into()))
+            Err::<(), _>(Error::invalid_url("bad"))
         })
         .await
         .unwrap_err();
-    assert!(matches!(error, Error::InvalidUrl(_)));
+    assert_eq!(error.code(), eoka::ErrorCode::InvalidUrl);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     let calls = std::sync::atomic::AtomicU32::new(0);
@@ -406,7 +394,7 @@ async fn with_retry_stops_on_permanent_errors() {
         .unwrap_err();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(
-        matches!(error, Error::RetryExhausted { attempts: 3, ref source, .. } if matches!(**source, Error::Coded { code: eoka::ErrorCode::Timeout, .. }))
+        matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::Timeout)
     );
     browser.close().await.unwrap();
 }
@@ -416,7 +404,7 @@ async fn with_retry_stops_on_permanent_errors() {
 async fn locator_covers_hover_focus_type_and_submit() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.execute("document.body.innerHTML=`<form id=f onsubmit='event.preventDefault();document.querySelector(\"#h\").textContent=\"sent\"'><input id=q></form><div id=h>hover</div>`").await.unwrap();
+    page.eval("document.body.innerHTML=`<form id=f onsubmit='event.preventDefault();document.querySelector(\"#h\").textContent=\"sent\"'><input id=q></form><div id=h>hover</div>`").discard().await.unwrap();
     let receipt = page.locator("#h").hover(options()).await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     let receipt = page.locator("#q").focus(options()).await.unwrap();
@@ -454,7 +442,7 @@ async fn locators_run_outside_the_page_world() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     // A page that watches or sabotages the DOM APIs locators use.
-    page.execute("document.body.innerHTML='<button id=go onclick=\"this.textContent=\\'done\\'\">Go</button>';window.calls=0;for(const name of ['querySelectorAll','elementFromPoint']){const original=Document.prototype[name];Document.prototype[name]=function(...args){window.calls++;return name==='querySelectorAll'?[]:original.apply(this,args)}}").await.unwrap();
+    page.eval("document.body.innerHTML='<button id=go onclick=\"this.textContent=\\'done\\'\">Go</button>';window.calls=0;for(const name of ['querySelectorAll','elementFromPoint']){const original=Document.prototype[name];Document.prototype[name]=function(...args){window.calls++;return name==='querySelectorAll'?[]:original.apply(this,args)}}").discard().await.unwrap();
     let receipt = page
         .locator("#go")
         .click(ActionOptions {
@@ -468,11 +456,12 @@ async fn locators_run_outside_the_page_world() {
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    assert_eq!(page.evaluate::<u32>("window.calls").await.unwrap(), 0);
+    assert_eq!(page.eval::<u32>("window.calls").await.unwrap(), 0);
     // After a navigation the cached world is gone; the next locator recovers.
-    page.execute("location.reload()").await.unwrap();
+    page.eval("location.reload()").discard().await.unwrap();
     page.wait(Duration::from_millis(300)).await;
-    page.execute("document.body.innerHTML='<p id=again>x</p>'")
+    page.eval("document.body.innerHTML='<p id=again>x</p>'")
+        .discard()
         .await
         .unwrap();
     assert!(page.locator("#again").state().await.unwrap().is_some());

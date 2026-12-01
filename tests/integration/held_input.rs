@@ -43,7 +43,7 @@ async fn test_held_input_and_release_all() {
         .expect("Failed to release held inputs");
 
     let events: Vec<String> = page
-        .evaluate("window.events")
+        .eval("window.events")
         .await
         .expect("Failed to read events");
     assert!(
@@ -107,7 +107,7 @@ async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_s
         .expect("Failed to click held pointer");
 
     let events: Vec<String> = page
-        .evaluate("window.pointerEvents")
+        .eval("window.pointerEvents")
         .await
         .expect("Failed to read pointer events");
     assert!(
@@ -163,7 +163,7 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
         .await
         .expect("Second Page failed to move held pointer");
     let pointer_events: Vec<String> = first
-        .evaluate("window.pointerEvents")
+        .eval("window.pointerEvents")
         .await
         .expect("Failed to read pointer events");
     assert!(
@@ -199,7 +199,7 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
         .await
         .expect("Failed to release control");
     let key_events: Vec<String> = first
-        .evaluate("window.keyEvents")
+        .eval("window.keyEvents")
         .await
         .expect("Failed to read key events");
     assert!(
@@ -244,7 +244,7 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .await
         .expect("Session Human failed to move");
     let pointer_events: Vec<String> = page
-        .evaluate("window.pointerEvents")
+        .eval("window.pointerEvents")
         .await
         .expect("Failed to read pointer events");
     assert!(
@@ -273,7 +273,7 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .await
         .expect("Failed to release control");
     let key_events: Vec<String> = page
-        .evaluate("window.keyEvents")
+        .eval("window.keyEvents")
         .await
         .expect("Failed to read key events");
     assert!(
@@ -318,7 +318,7 @@ async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
         .await
         .expect("Failed to release mouse buttons");
     let pointer_events: Vec<String> = page
-        .evaluate("window.pointerEvents")
+        .eval("window.pointerEvents")
         .await
         .expect("Failed to read pointer events");
     assert!(
@@ -341,7 +341,7 @@ async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
         .expect("Failed to release control");
     page.key_up("a").await.expect("Failed to release a");
     let key_events: Vec<String> = page
-        .evaluate("window.keyEvents")
+        .eval("window.keyEvents")
         .await
         .expect("Failed to read key events");
     assert!(

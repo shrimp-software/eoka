@@ -53,9 +53,9 @@ async fn probe() -> (Value, String) {
     .await;
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let signals: Value = page.evaluate(PROBE).await.unwrap();
+    let signals: Value = page.eval(PROBE).await.unwrap();
     let accept_language: String = page
-        .evaluate("document.querySelector('meta[name=al]').content")
+        .eval("document.querySelector('meta[name=al]').content")
         .await
         .unwrap();
     browser.close().await.unwrap();
@@ -180,7 +180,7 @@ async fn timezone_is_native_and_exact() {
     let browser = launch(|c| c.timezone = Some("America/New_York".into())).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
-        .evaluate(
+        .eval(
             r#"({
             nov15: new Date('2026-11-15T12:00Z').getTimezoneOffset(),
             mar5: new Date('2026-03-05T12:00Z').getTimezoneOffset(),
@@ -294,7 +294,7 @@ async fn patched_apis_keep_native_shape() {
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let v: Value = page.evaluate(SHAPE_PROBE).await.unwrap();
+    let v: Value = page.eval(SHAPE_PROBE).await.unwrap();
     browser.close().await.unwrap();
     eprintln!("{v:#}");
 
@@ -382,7 +382,7 @@ async fn fonts_check_reports_page_registered_fonts() {
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
-        .evaluate(
+        .eval(
             r#"(async () => {
             await document.fonts.load("16px 'Eoka Page Font'");
             return {
@@ -440,7 +440,7 @@ async fn webrtc_bypasses_no_configured_proxy() {
     let fixture = blank_fixture().await;
     let direct = launch(|c| c.geo_align = false).await;
     let page = direct.new_page(&fixture.url).await.unwrap();
-    let v: Value = page.evaluate(WEBRTC_PROBE).await.unwrap();
+    let v: Value = page.eval(WEBRTC_PROBE).await.unwrap();
     direct.close().await.unwrap();
     assert_eq!(v["state"], "open", "WebRTC must work without a proxy: {v}");
 
@@ -451,7 +451,7 @@ async fn webrtc_bypasses_no_configured_proxy() {
     })
     .await;
     let page = proxied.new_page(&fixture.url).await.unwrap();
-    let v: Value = page.evaluate(WEBRTC_PROBE).await.unwrap();
+    let v: Value = page.eval(WEBRTC_PROBE).await.unwrap();
     proxied.close().await.unwrap();
     assert_eq!(v["udp"], 0, "no non-proxied UDP candidates: {v}");
 }
@@ -473,7 +473,7 @@ async fn user_feature_flags_merge_with_stealth_flags() {
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
-        .evaluate(
+        .eval(
             r#"({
             hover: matchMedia('(hover: hover)').matches,
             pointer: matchMedia('(pointer: fine)').matches,
@@ -499,12 +499,12 @@ async fn human_paths_start_at_the_pointer() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let human = page.human().with_speed(eoka::HumanSpeed::Fast);
     human.move_to(100.0, 120.0).await.unwrap();
-    page.evaluate::<Value>("window.events = []").await.unwrap();
+    page.eval::<Value>("window.events = []").await.unwrap();
     human.move_to(500.0, 400.0).await.unwrap();
-    let second: Value = page.evaluate("window.events").await.unwrap();
-    page.evaluate::<Value>("window.events = []").await.unwrap();
+    let second: Value = page.eval("window.events").await.unwrap();
+    page.eval::<Value>("window.events = []").await.unwrap();
     human.scroll(300.0).await.unwrap();
-    let wheel: Value = page.evaluate("window.events").await.unwrap();
+    let wheel: Value = page.eval("window.events").await.unwrap();
     browser.close().await.unwrap();
 
     let second = second.as_array().unwrap();

@@ -65,7 +65,7 @@ fn shadow_retryable(error: &Error) -> bool {
     frame_discovery_raced(error)
         || crate::error::classify::is_navigation_race(error)
         || node_left_document(error)
-        || error.code() == Some(ErrorCode::TargetUnavailable)
+        || error.code() == ErrorCode::TargetUnavailable
 }
 
 impl Page {

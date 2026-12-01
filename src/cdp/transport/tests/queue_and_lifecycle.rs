@@ -74,8 +74,8 @@ async fn commands_on_a_detached_session_fail_without_waiting_for_their_deadline(
             .unwrap_err();
         // The same error Chrome returns for a command to a missing session.
         assert!(
-            matches!(&error, Error::Cdp { method: Some(method), code: Some(-32001), message }
-                if method == "Fixture.detached" && message == "Session with given id not found."),
+            error.cdp_context() == Some((Some("Fixture.detached"), Some(-32001)))
+                && error.message() == "Session with given id not found.",
             "{error:?}"
         );
         let alive = sent.iter().find(|c| c["sessionId"] == "alive").unwrap();
@@ -164,27 +164,21 @@ async fn cdp_errors_keep_their_data_and_timeouts_name_method_and_id() {
         send_json(&mut peer, json!({"id":command["id"],"error":{"code":-32602,"message":"Invalid parameters","data":"Failed to deserialize params.url"}})).await;
     };
     let (result, ()) = tokio::join!(transport.send::<_, Value>("Page.navigate", &params), reply);
-    match result.unwrap_err() {
-        Error::Cdp {
-            method,
-            code,
-            message,
-        } => {
-            assert_eq!(method.as_deref(), Some("Page.navigate"));
-            assert_eq!(code, Some(-32602));
-            assert_eq!(
-                message,
-                "Invalid parameters: Failed to deserialize params.url"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.cdp_context(),
+        Some((Some("Page.navigate"), Some(-32602)))
+    );
+    assert_eq!(
+        error.message(),
+        "Invalid parameters: Failed to deserialize params.url"
+    );
     transport.cmd_timeout = Duration::from_millis(20);
     let error = transport
         .send::<_, Value>("Fixture.silent", &params)
         .await
         .unwrap_err();
-    assert!(matches!(error, Error::Transport { .. }), "{error:?}");
+    assert_eq!(error.code(), crate::ErrorCode::Transport, "{error:?}");
     let text = error.to_string();
     assert!(
         text.contains("Fixture.silent") && text.contains("id="),

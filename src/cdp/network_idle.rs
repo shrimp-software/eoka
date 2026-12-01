@@ -457,15 +457,14 @@ mod tests {
             .unwrap();
         assert_eq!(start.elapsed(), Duration::from_millis(100));
         let start = Instant::now();
-        assert!(matches!(
+        assert_eq!(
             state
                 .wait(Duration::from_secs(1), Duration::from_millis(100))
-                .await,
-            Err(Error::Coded {
-                code: crate::ErrorCode::Timeout,
-                ..
-            })
-        ));
+                .await
+                .unwrap_err()
+                .code(),
+            crate::ErrorCode::Timeout
+        );
         assert_eq!(start.elapsed(), Duration::from_millis(100));
     }
 
@@ -481,12 +480,6 @@ mod tests {
             ))
             .is_pending());
         tokio::time::advance(Duration::from_millis(200)).await;
-        assert!(matches!(
-            wait.await,
-            Err(Error::Coded {
-                code: crate::ErrorCode::Timeout,
-                ..
-            })
-        ));
+        assert_eq!(wait.await.unwrap_err().code(), crate::ErrorCode::Timeout);
     }
 }

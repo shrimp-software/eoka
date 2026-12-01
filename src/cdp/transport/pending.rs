@@ -107,18 +107,7 @@ impl CommandResponse {
             .await
             .map_err(|error| Error::transport(format!("Response channel closed: {error}")))?;
         drop(self.registration);
-        result.map_err(|error| match error {
-            Error::Cdp {
-                method: None,
-                code: code @ Some(_),
-                message,
-            } => Error::Cdp {
-                method: Some(self.method.into()),
-                code,
-                message,
-            },
-            other => other,
-        })
+        result.map_err(|error| error.with_cdp_method(&self.method))
     }
 }
 
@@ -151,11 +140,11 @@ pub(super) fn fail_session_pending(pending: &PendingMap, session: &str) -> usize
     };
     let count = requests.len();
     for request in requests {
-        drop(request.sender.send(Err(Error::Cdp {
-            method: None,
-            code: Some(SESSION_GONE_CODE),
-            message: SESSION_GONE_MESSAGE.into(),
-        })));
+        drop(request.sender.send(Err(Error::cdp_parts(
+            None,
+            Some(SESSION_GONE_CODE),
+            SESSION_GONE_MESSAGE,
+        ))));
     }
     count
 }

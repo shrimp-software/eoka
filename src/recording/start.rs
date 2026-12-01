@@ -14,13 +14,11 @@ use crate::{Error, Page};
 
 fn classify_start(error: Error) -> RecordingError {
     use crate::error::classify::{recording_start_failure, RecordingStartFailure};
-    let Error::Cdp { message, .. } = &error else {
-        return RecordingError::Core(error);
-    };
+    let message = || error.message().to_owned();
     match recording_start_failure(&error) {
-        Some(RecordingStartFailure::Unsupported) => RecordingError::Unsupported(message.clone()),
+        Some(RecordingStartFailure::Unsupported) => RecordingError::Unsupported(message()),
         Some(RecordingStartFailure::AlreadyActive) => RecordingError::AlreadyActive,
-        Some(RecordingStartFailure::Precondition) => RecordingError::Precondition(message.clone()),
+        Some(RecordingStartFailure::Precondition) => RecordingError::Precondition(message()),
         None => RecordingError::Core(error),
     }
 }
@@ -125,7 +123,7 @@ impl Page {
                         transport,
                     })
                 }
-                Err(RecordingError::Core(error @ Error::Cdp { .. })) => {
+                Err(RecordingError::Core(error)) if error.cdp_context().is_some() => {
                     // Chromium resets media_recorder_ on every failed Start result.
                     state.finish_locked(&mut lifecycle, &slot);
                     Err(classify_start(error))

@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// How long a filled value must stay unchanged and wrong before fill reports
-/// [`Error::ValueMismatch`].
+/// [`ErrorCode::ValueMismatch`].
 const VALUE_SETTLE: Duration = Duration::from_millis(750);
 
 struct Cleanup {
@@ -264,11 +264,7 @@ impl Page {
                         .as_ref()
                         .is_some_and(ActionInput::has_held_input);
                 let code = action_code(&source);
-                Err(Error::Action {
-                    code,
-                    receipt: Box::new(receipt),
-                    source: Box::new(source),
-                })
+                Err(Error::action(code, receipt, source))
             }
         }
     }
@@ -362,9 +358,8 @@ impl Page {
     pub(super) async fn check_expectation(&self, expect: &Expectation) -> Result<bool> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => return self
-                .evaluate_sync(
-                    "document.readyState === 'interactive' || document.readyState === 'complete'",
-                )
+                .eval("document.readyState === 'interactive' || document.readyState === 'complete'")
+                .no_await()
                 .await,
             // Callers validate first, so `conditions` is never empty.
             Expectation::All { conditions } => {
@@ -545,33 +540,34 @@ fn validate_timeout_ms(timeout_ms: u64, what: &str) -> Result<()> {
 
 fn value_mismatch(action: &Action, expected: &Value, actual: &Value) -> Error {
     let chars = |v: &Value| v.as_str().map_or(0, |s| s.chars().count());
-    Error::ValueMismatch {
-        selector: action.target().map_or_else(
+    Error::value_mismatch(
+        action.target().map_or_else(
             || "the focused control".into(),
             |t| format!("{:?}", t.query),
         ),
-        expected_chars: chars(expected),
-        actual_chars: chars(actual),
-    }
+        chars(expected),
+        chars(actual),
+    )
 }
 
 /// The stable code an action failure reports for its underlying cause.
 fn action_code(source: &Error) -> ErrorCode {
-    match source {
-        Error::ElementNotFound(_) | Error::ElementNotVisible { .. } => ErrorCode::TargetUnavailable,
-        _ => match source.code() {
-            Some(ErrorCode::Timeout) => ErrorCode::ActionTimeout,
-            // Not action-specific: keep reporting them as a generic failure.
-            Some(
-                ErrorCode::LaunchFailed
-                | ErrorCode::DecodeFailed
-                | ErrorCode::ChromeNotFound
-                | ErrorCode::InvalidUrl
-                | ErrorCode::ResultTooLarge,
-            )
-            | None => ErrorCode::ActionFailed,
-            Some(code) => code,
-        },
+    match source.code() {
+        ErrorCode::ElementNotFound | ErrorCode::ElementNotVisible => ErrorCode::TargetUnavailable,
+        ErrorCode::Timeout => ErrorCode::ActionTimeout,
+        // Not action-specific: keep reporting them as a generic failure.
+        ErrorCode::LaunchFailed
+        | ErrorCode::DecodeFailed
+        | ErrorCode::ChromeNotFound
+        | ErrorCode::InvalidUrl
+        | ErrorCode::ResultTooLarge
+        | ErrorCode::CdpError
+        | ErrorCode::Transport
+        | ErrorCode::Serialization
+        | ErrorCode::Io
+        | ErrorCode::Patching
+        | ErrorCode::RetryExhausted => ErrorCode::ActionFailed,
+        code => code,
     }
 }
 
@@ -643,19 +639,33 @@ mod code_tests {
                 Error::coded(ErrorCode::NavigationFailed, "x"),
                 ErrorCode::NavigationFailed,
             ),
+            (Error::element_not_found("x"), ErrorCode::TargetUnavailable),
             (
-                Error::ElementNotFound("x".into()),
+                Error::element_not_visible("x"),
                 ErrorCode::TargetUnavailable,
             ),
+            (Error::value_mismatch("x", 1, 2), ErrorCode::ValueMismatch),
             (Error::launch("x"), ErrorCode::ActionFailed),
             (Error::decode("x"), ErrorCode::ActionFailed),
-            (Error::InvalidUrl("x".into()), ErrorCode::ActionFailed),
-            (Error::ChromeNotFound, ErrorCode::ActionFailed),
+            (Error::invalid_url("x"), ErrorCode::ActionFailed),
+            (Error::chrome_not_found(), ErrorCode::ActionFailed),
+            (Error::too_large(1), ErrorCode::ActionFailed),
+            (Error::cdp_msg("x"), ErrorCode::ActionFailed),
+            (Error::cdp("M.x", -32000, "x"), ErrorCode::ActionFailed),
+            (Error::transport("x"), ErrorCode::ActionFailed),
             (
-                Error::EvaluationTooLarge { maximum_bytes: 1 },
+                Error::from(std::io::Error::other("x")),
                 ErrorCode::ActionFailed,
             ),
-            (Error::cdp_msg("x"), ErrorCode::ActionFailed),
+            (
+                Error::from(serde_json::from_str::<u8>("x").unwrap_err()),
+                ErrorCode::ActionFailed,
+            ),
+            (Error::patching("x", "y"), ErrorCode::ActionFailed),
+            (
+                Error::retry_exhausted(2, Error::timeout("x")),
+                ErrorCode::ActionFailed,
+            ),
         ];
         for (error, expected) in cases {
             assert_eq!(action_code(&error), expected, "{error}");
