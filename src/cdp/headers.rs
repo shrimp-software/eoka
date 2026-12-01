@@ -1,6 +1,7 @@
 //! Serializes temporary header scopes and retains cleanup across cancellation.
 
 use super::Transport;
+use crate::error::classify::{cdp_failure, CdpFailure};
 use crate::util::LockExt;
 use crate::{Error, Result};
 use serde_json::{json, Value};
@@ -129,7 +130,13 @@ impl HeaderState {
             runtime.spawn(async move {
                 let result = tokio::time::timeout(CLEANUP_TIMEOUT, async {
                     for session in sessions {
-                        set_headers(&transport, &session, HashMap::new()).await?;
+                        // A session that is gone took its headers with it.
+                        if let Err(error) = set_headers(&transport, &session, HashMap::new()).await
+                        {
+                            if cdp_failure(&error) != Some(CdpFailure::SessionGone) {
+                                return Err(error);
+                            }
+                        }
                     }
                     Ok::<_, Error>(())
                 })
@@ -301,6 +308,45 @@ mod tests {
             assert_eq!(clear["sessionId"], expected);
             reply(&mut peer, &clear, false).await;
         }
+        recovery.await.unwrap().unwrap();
+        state.wait().await.unwrap();
+    }
+
+    /// Chrome's reply when the session's target is gone.
+    async fn session_gone(peer: &mut Peer, command: &Value) {
+        send_json(
+            peer,
+            json!({"id":command["id"],"error":{"code":-32001,"message":"Session with given id not found."}}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_gone_session_counts_as_cleared() {
+        let (transport, mut peer) = peer().await;
+        let state = Arc::new(HeaderState::default());
+        // A restoration whose session is gone has nothing left to clear.
+        let guard = state.temporary(transport.clone(), "closed").await.unwrap();
+        let finish = tokio::spawn(guard.finish());
+        let clear = next(&mut peer, "Network.setExtraHTTPHeaders").await;
+        session_gone(&mut peer, &clear).await;
+        finish.await.unwrap().unwrap();
+        // Recovery skips a failed session that has since gone away.
+        let guard = state.temporary(transport.clone(), "gone").await.unwrap();
+        let finish = tokio::spawn(guard.finish());
+        let clear = next(&mut peer, "Network.setExtraHTTPHeaders").await;
+        reply(&mut peer, &clear, true).await;
+        assert!(finish.await.unwrap().is_err());
+        let recovery = tokio::spawn({
+            let (state, transport) = (state.clone(), transport.clone());
+            async move { state.clear(transport, "live").await }
+        });
+        let clear = next(&mut peer, "Network.setExtraHTTPHeaders").await;
+        assert_eq!(clear["sessionId"], "gone");
+        session_gone(&mut peer, &clear).await;
+        let clear = next(&mut peer, "Network.setExtraHTTPHeaders").await;
+        assert_eq!(clear["sessionId"], "live");
+        reply(&mut peer, &clear, false).await;
         recovery.await.unwrap().unwrap();
         state.wait().await.unwrap();
     }
