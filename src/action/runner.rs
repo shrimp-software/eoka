@@ -326,7 +326,6 @@ impl Page {
                 }
             }
         }
-        self.invalidate_document();
         while !self.check_settling(&Expectation::DocumentReady).await? {
             pause_for_progress(events, self.session().session_id()).await;
         }

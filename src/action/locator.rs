@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::{Action, ActionOptions, ActionReceipt, LocatorQuery, LocatorSpec};
 use crate::util::LockExt;
-use crate::{cdp::Session, error::classify, Error, ErrorCode, Page, Result};
+use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
 
 /// A read-only observation of a resolved control, without its input value.
 #[derive(Debug, Clone)]
@@ -271,7 +271,111 @@ pub(crate) async fn is_visible(page: &Page, spec: &LocatorSpec) -> Result<bool> 
     Ok(node.properties().await?["visible"] == true)
 }
 
-pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<Node>> {
+/// Calls `body` on the element `spec` pins, in the isolated world, and
+/// returns its result by value. The node's object group is released on drop.
+pub(crate) async fn call_on(
+    page: &Page,
+    spec: &LocatorSpec,
+    body: &str,
+    args: Vec<Value>,
+) -> Result<Value> {
+    let node = resolve(page, spec).await?.ok_or_else(|| {
+        Error::coded(
+            ErrorCode::TargetStale,
+            "pinned element no longer refers to a live node",
+        )
+    })?;
+    node.call(body, args).await
+}
+
+/// `spec` with an explicit first index, so several matches are not ambiguous.
+fn first(mut spec: LocatorSpec) -> LocatorSpec {
+    spec.index = Some(0);
+    spec
+}
+
+/// The first element `spec` matches, without the strict-uniqueness check.
+pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Option<Element>> {
+    match resolve(page, &first(spec)).await? {
+        Some(node) => Ok(Some(node.element(page).await?)),
+        None => Ok(None),
+    }
+}
+
+/// Whether the first element `spec` matches is visible, with a handle to it
+/// when it is. `None` means no match. Visibility is read from the same
+/// resolved node, with the rule `properties.js` gives actions.
+pub(crate) async fn first_visibility(
+    page: &Page,
+    spec: LocatorSpec,
+) -> Result<Option<Option<Element>>> {
+    let Some(node) = resolve(page, &first(spec)).await? else {
+        return Ok(None);
+    };
+    if node.properties().await?["visible"] != true {
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(node.element(page).await?)))
+}
+
+/// Every element `spec` matches, in document (or text-priority) order.
+pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<Element>> {
+    let (node, count) = resolve_all(page, spec).await?;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    // Indexed properties of the isolated-world array, in its object group so
+    // dropping `node` releases them too.
+    let properties: Value = node
+        .session
+        .send(
+            "Runtime.getProperties",
+            &json!({"objectId":node.object,"ownProperties":true}),
+        )
+        .await?;
+    let mut indexed: Vec<(usize, &str)> = properties["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|property| {
+            let index = property["name"].as_str()?.parse().ok()?;
+            Some((index, property["value"]["objectId"].as_str()?))
+        })
+        .collect();
+    indexed.sort_unstable_by_key(|(index, _)| *index);
+    let mut elements = Vec::with_capacity(indexed.len());
+    for (_, object) in indexed {
+        elements.push(Element {
+            page: page.clone(),
+            backend_node_id: describe(&node.session, object).await?,
+        });
+    }
+    Ok(elements)
+}
+
+/// The backend node id of a remote object.
+async fn describe(session: &Session, object: &str) -> Result<i64> {
+    let described: Value = session
+        .send("DOM.describeNode", &json!({ "objectId": object }))
+        .await?;
+    described["node"]["backendNodeId"]
+        .as_i64()
+        .ok_or_else(|| Error::cdp("DOM.describeNode", -1, "No backendNodeId returned"))
+}
+
+impl Node {
+    /// A handle pinned to this node's backend id. Top frame only.
+    async fn element(&self, page: &Page) -> Result<Element> {
+        Ok(Element {
+            page: page.clone(),
+            backend_node_id: describe(&self.session, &self.object).await?,
+        })
+    }
+}
+
+/// A fresh node with its own object group, on the session that owns
+/// `spec`'s frame, and that frame's id.
+async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let mut node = Node {
         session: page.session().clone(),
@@ -295,6 +399,51 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
         }
         None => page.target_id().to_owned(),
     };
+    Ok((node, frame_id))
+}
+
+/// Whether a CDP reply carries eoka's stale-world exception.
+fn world_mismatch(reply: &Value) -> bool {
+    reply["exceptionDetails"]["exception"]["description"]
+        .as_str()
+        .is_some_and(|text| text.contains(WORLD_MISMATCH))
+}
+
+/// What an attempt in a stale world returns: Chrome's lost-context error, or
+/// a mismatched world token.
+enum Attempt<T> {
+    Done(T),
+    Stale(Option<Error>),
+}
+
+/// Runs `attempt` in the frame's cached isolated world, replacing the world
+/// up to twice when it turns out stale. When it stays stale the last real CDP
+/// error is returned, so navigation-race checks still recognise it.
+async fn in_world<T, F, Fut>(node: &Node, frame_id: &str, attempt: F) -> Result<T>
+where
+    F: Fn(World) -> Fut,
+    Fut: std::future::Future<Output = Result<Attempt<T>>>,
+{
+    let mut last = None;
+    for _ in 0..3 {
+        let world = isolated_world(&node.session, frame_id).await?;
+        match attempt(world).await? {
+            Attempt::Done(value) => return Ok(value),
+            Attempt::Stale(error) => {
+                forget_isolated_world(&node.session, frame_id);
+                last = error.or(last);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(classify::world_replaced))
+}
+
+/// The lost-context errors a cached world can produce.
+fn stale_context(error: &Error) -> bool {
+    classify::is(error, classify::CdpFailure::ContextLost)
+}
+
+pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<Node>> {
     let pinned = match spec.query {
         LocatorQuery::BackendNode { id } => Some(json!({"backendNodeId": id})),
         LocatorQuery::Node { id } => Some(json!({"nodeId": id})),
@@ -303,87 +452,10 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
         | LocatorQuery::Placeholder { .. }
         | LocatorQuery::Role { .. } => None,
     };
-    if let Some(mut params) = pinned {
-        let stale = || {
-            Error::coded(
-                ErrorCode::TargetStale,
-                "pinned element no longer refers to a live node",
-            )
-        };
-        params["objectGroup"] = json!(node.group);
-        let result: Value = node.session.send("DOM.resolveNode", &params).await?;
-        node.object = result["object"]["objectId"]
-            .as_str()
-            .ok_or_else(stale)?
-            .into();
-        if !node
-            .call("function(){return this.isConnected === true}", vec![])
-            .await?
-            .as_bool()
-            .unwrap_or(false)
-        {
-            return Err(stale());
-        }
-        return Ok(Some(node));
+    if let Some(params) = pinned {
+        return resolve_pinned(page, spec, params).await.map(Some);
     }
-    let query = serde_json::to_string(&spec.query)?;
-    let expression = format!(
-        "({})({query})",
-        include_str!("resolve.js").replace(
-            "TEXT_CANDIDATES",
-            include_str!("../page/text_candidates.js")
-        )
-    );
-    let mut attempt = 0;
-    let result: Value = loop {
-        attempt += 1;
-        let world = isolated_world(&node.session, &frame_id).await?;
-        let guarded = format!(
-            "(()=>{{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return {expression}}})()",
-            world.token
-        );
-        let params = json!({"expression":guarded,"objectGroup":node.group,"returnByValue":false,"contextId":world.context});
-        let result = node
-            .session
-            .send::<_, Value>("Runtime.evaluate", &params)
-            .await;
-        let stale = match &result {
-            Err(error) => classify::is(error, classify::CdpFailure::ContextLost),
-            Ok(value) => value["exceptionDetails"]["exception"]["description"]
-                .as_str()
-                .is_some_and(|text| text.contains(WORLD_MISMATCH)),
-        };
-        if stale && attempt < 3 {
-            forget_isolated_world(&node.session, &frame_id);
-            continue;
-        }
-        break result?;
-    };
-    if let Some(exception) = result.get("exceptionDetails") {
-        let stale = exception["exception"]["description"]
-            .as_str()
-            .is_some_and(|text| text.contains(WORLD_MISMATCH));
-        // A world that stayed stale after three attempts is a page-state
-        // race; any other exception means the query itself is invalid.
-        return Err(if stale {
-            Error::cdp_msg("Invalid locator query")
-        } else {
-            Error::invalid_argument("invalid locator query")
-        });
-    }
-    node.object = result["result"]["objectId"]
-        .as_str()
-        .ok_or_else(|| Error::cdp_msg("Locator did not return an array"))?
-        .into();
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "a JavaScript array length is at most 2^32 - 1, which fits usize on 32- and 64-bit targets"
-    )]
-    let count = node
-        .call("function(){return this.length}", vec![])
-        .await?
-        .as_u64()
-        .ok_or_else(|| Error::cdp_msg("Invalid locator count"))? as usize;
+    let (mut node, count) = resolve_all(page, spec).await?;
     let index = spec.index.unwrap_or(0);
     if count == 0 || index >= count {
         return Ok(None);
@@ -409,6 +481,107 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
         .ok_or_else(|| Error::cdp_msg("Locator element disappeared"))?
         .into();
     Ok(Some(node))
+}
+
+/// Resolves a pinned node into the frame's isolated world. A node that is no
+/// longer connected is stale, never retargeted.
+async fn resolve_pinned(page: &Page, spec: &LocatorSpec, params: Value) -> Result<Node> {
+    let stale = || {
+        Error::coded(
+            ErrorCode::TargetStale,
+            "pinned element no longer refers to a live node",
+        )
+    };
+    let (mut node, frame_id) = start(page, spec).await?;
+    let object = in_world(&node, &frame_id, |world| {
+        let mut params = params.clone();
+        params["objectGroup"] = json!(node.group);
+        params["executionContextId"] = json!(world.context);
+        let session = node.session.clone();
+        async move {
+            let resolved = match session.send::<_, Value>("DOM.resolveNode", &params).await {
+                Err(error) if stale_context(&error) => return Ok(Attempt::Stale(Some(error))),
+                result => result?,
+            };
+            let object = resolved["object"]["objectId"]
+                .as_str()
+                .ok_or_else(stale)?
+                .to_owned();
+            // The token proves the context is still eoka's world, not a
+            // reused id that now belongs to the page.
+            let checked = session
+                .send::<_, Value>(
+                    "Runtime.callFunctionOn",
+                    &json!({
+                        "objectId":object,"returnByValue":true,
+                        "functionDeclaration":"function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}return this.isConnected===true}",
+                        "arguments":[{"value":world.token},{"value":WORLD_MISMATCH}],
+                    }),
+                )
+                .await;
+            match checked {
+                Err(error) if stale_context(&error) => Ok(Attempt::Stale(Some(error))),
+                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
+                Ok(reply) => match call_value(&reply)?.as_bool() {
+                    Some(true) => Ok(Attempt::Done(object)),
+                    _ => Err(stale()),
+                },
+                Err(error) => Err(error),
+            }
+        }
+    })
+    .await?;
+    node.object = object;
+    Ok(node)
+}
+
+/// Runs a non-pinned query in the frame's isolated world and returns the node
+/// holding the array of every match, in order, and its length.
+pub(super) async fn resolve_all(page: &Page, spec: &LocatorSpec) -> Result<(Node, usize)> {
+    let (mut node, frame_id) = start(page, spec).await?;
+    let query = serde_json::to_string(&spec.query)?;
+    let expression = format!(
+        "({})({query})",
+        include_str!("resolve.js").replace(
+            "TEXT_CANDIDATES",
+            include_str!("../page/text_candidates.js")
+        )
+    );
+    let result: Value = in_world(&node, &frame_id, |world| {
+        let guarded = format!(
+            "(()=>{{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return {expression}}})()",
+            world.token
+        );
+        let params = json!({"expression":guarded,"objectGroup":node.group,"returnByValue":false,"contextId":world.context});
+        let session = node.session.clone();
+        async move {
+            match session.send::<_, Value>("Runtime.evaluate", &params).await {
+                Err(error) if stale_context(&error) => Ok(Attempt::Stale(Some(error))),
+                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
+                result => result.map(Attempt::Done),
+            }
+        }
+    })
+    .await?;
+    // Any exception other than a stale world means the query itself is
+    // invalid, such as a CSS selector that does not parse.
+    if result.get("exceptionDetails").is_some() {
+        return Err(Error::invalid_argument("invalid locator query"));
+    }
+    node.object = result["result"]["objectId"]
+        .as_str()
+        .ok_or_else(|| Error::cdp_msg("Locator did not return an array"))?
+        .into();
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a JavaScript array length is at most 2^32 - 1, which fits usize on 32- and 64-bit targets"
+    )]
+    let count = node
+        .call("function(){return this.length}", vec![])
+        .await?
+        .as_u64()
+        .ok_or_else(|| Error::cdp_msg("Invalid locator count"))? as usize;
+    Ok((node, count))
 }
 
 const WORLD_MISMATCH: &str = "eoka: stale isolated world";

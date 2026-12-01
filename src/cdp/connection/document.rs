@@ -94,96 +94,6 @@ impl Session {
         .await
     }
 
-    /// Get the document root node
-    pub(crate) async fn get_document(&self) -> Result<DOMNode> {
-        let result: DOMGetDocumentResult = self
-            .send(
-                "DOM.getDocument",
-                &DOMGetDocument {
-                    depth: Some(0),
-                    pierce: Some(true),
-                },
-            )
-            .await?;
-        Ok(result.root)
-    }
-
-    /// Query for a single element
-    pub(crate) async fn query_selector(&self, node_id: i32, selector: &str) -> Result<i32> {
-        let result: DOMQuerySelectorResult = self
-            .send(
-                "DOM.querySelector",
-                &DOMQuerySelector {
-                    node_id,
-                    selector: selector.to_string(),
-                },
-            )
-            .await?;
-        Ok(result.node_id)
-    }
-
-    /// Query for all matching elements
-    pub(crate) async fn query_selector_all(
-        &self,
-        node_id: i32,
-        selector: &str,
-    ) -> Result<Vec<i32>> {
-        let result: DOMQuerySelectorAllResult = self
-            .send(
-                "DOM.querySelectorAll",
-                &DOMQuerySelectorAll {
-                    node_id,
-                    selector: selector.to_string(),
-                },
-            )
-            .await?;
-        Ok(result.node_ids)
-    }
-
-    /// Evaluate JavaScript and return a remote object reference (not by value).
-    /// The result, and objects derived from it such as `Runtime.getProperties`
-    /// entries, live in a per-call group released when the guard drops.
-    pub(crate) async fn evaluate_for_remote_object(
-        &self,
-        expression: &str,
-    ) -> Result<(RuntimeEvaluateResult, ObjectGroup)> {
-        let group = ObjectGroup::new(self);
-        let result = self
-            .evaluate_impl(expression, false, Some(&group.name), true)
-            .await?;
-        Ok((result, group))
-    }
-
-    /// Convert a remote object ID to a DOM node_id via DOM.requestNode
-    pub(crate) async fn request_node(&self, object_id: &str) -> Result<i32> {
-        let result: DOMRequestNodeResult = self
-            .send(
-                "DOM.requestNode",
-                &DOMRequestNode {
-                    object_id: object_id.to_string(),
-                },
-            )
-            .await?;
-        Ok(result.node_id)
-    }
-
-    /// Get all own properties of a remote object (used for array element enumeration)
-    pub(crate) async fn get_properties(
-        &self,
-        object_id: &str,
-    ) -> Result<Vec<crate::cdp::types::PropertyDescriptor>> {
-        let result: crate::cdp::types::RuntimeGetPropertiesResult = self
-            .send(
-                "Runtime.getProperties",
-                &crate::cdp::types::RuntimeGetProperties {
-                    object_id: object_id.to_string(),
-                    own_properties: Some(true),
-                },
-            )
-            .await?;
-        Ok(result.result)
-    }
-
     /// Evaluate a JavaScript expression and return the result by value,
     /// awaiting a promise result when `await_promise` is set.
     pub(crate) async fn evaluate(
@@ -191,23 +101,12 @@ impl Session {
         expression: &str,
         await_promise: bool,
     ) -> Result<RuntimeEvaluateResult> {
-        self.evaluate_impl(expression, true, None, await_promise)
-            .await
-    }
-
-    async fn evaluate_impl(
-        &self,
-        expression: &str,
-        return_by_value: bool,
-        object_group: Option<&str>,
-        await_promise: bool,
-    ) -> Result<RuntimeEvaluateResult> {
         self.send(
             "Runtime.evaluate",
             &RuntimeEvaluate {
                 expression: expression.to_string(),
-                object_group: object_group.map(String::from),
-                return_by_value: Some(return_by_value),
+                object_group: None,
+                return_by_value: Some(true),
                 await_promise: Some(await_promise),
             },
         )

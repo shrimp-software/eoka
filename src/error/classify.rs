@@ -106,6 +106,17 @@ pub(crate) fn is_navigation_race(error: &Error) -> bool {
     )
 }
 
+/// The error for an isolated world that stayed replaced through every retry
+/// while Chrome itself reported no error. It carries Chrome's lost-context
+/// text, so [`is_navigation_race`] and [`CdpFailure::ContextLost`] match it.
+pub(crate) fn world_replaced() -> Error {
+    Error::cdp(
+        "Runtime.evaluate",
+        -32000,
+        "Execution context was destroyed.",
+    )
+}
+
 /// Whether a node id refers to a document that was replaced. Narrower than
 /// [`CdpFailure::ContextLost`]: lost remote objects are not included.
 pub(crate) fn node_left_document(error: &Error) -> bool {

@@ -132,36 +132,6 @@ impl Page {
         .await
     }
 
-    /// Wait for URL to change from current URL
-    pub async fn wait_for_url_change(&self, timeout: Duration) -> Result<String> {
-        tokio::time::timeout(timeout, async {
-            let original_url = self.url().await?;
-            Self::poll_until(
-                timeout,
-                format!("URL did not change from '{original_url}' within {timeout:?}"),
-                || async {
-                    let url = self.url().await?;
-                    Ok((url != original_url).then_some(url))
-                },
-            )
-            .await
-        })
-        .await
-        .map_err(|_| Error::timeout("URL did not change before the deadline"))?
-    }
-
-    /// Wait for any of the given selectors to appear
-    ///
-    /// Returns the first selector that matches.
-    pub async fn wait_for_any(&self, selectors: &[&str], timeout: Duration) -> Result<Element> {
-        Self::poll_until(
-            timeout,
-            format!("None of the selectors found within {timeout:?}: {selectors:?}"),
-            || async { retry_if_not_found(self.find_any(selectors).await) },
-        )
-        .await
-    }
-
     /// Wait for the loaded top document's fetch/XHR requests to finish and stay
     /// idle for `idle`. Includes response bodies and requests started
     /// before this call. WebSockets, workers and subframes are outside this scope.

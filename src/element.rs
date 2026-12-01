@@ -40,21 +40,6 @@ pub struct Element {
 }
 
 impl Element {
-    /// Pins a frontend node id from the current document to its backend id.
-    pub(crate) async fn from_node_id(page: &Page, node_id: i32) -> Result<Self> {
-        let described: Value = page
-            .session
-            .send("DOM.describeNode", &json!({ "nodeId": node_id }))
-            .await?;
-        let backend_node_id = described["node"]["backendNodeId"]
-            .as_i64()
-            .ok_or_else(|| Error::cdp("DOM.describeNode", -1, "No backendNodeId returned"))?;
-        Ok(Self {
-            page: page.clone(),
-            backend_node_id,
-        })
-    }
-
     fn action_target(&self) -> LocatorSpec {
         LocatorSpec {
             query: LocatorQuery::BackendNode {

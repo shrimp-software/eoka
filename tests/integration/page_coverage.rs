@@ -245,8 +245,14 @@ async fn find_by_text_returns_innermost_static_match() {
         found.get_attribute("id").await.unwrap().as_deref(),
         Some("target")
     );
-    let all = page.find_all_by_text("Sign in").await.unwrap();
-    assert_eq!(all.len(), 1, "ancestors must not be returned");
+    // A strict text locator resolves without AmbiguousTarget: ancestors are
+    // not matches.
+    assert!(page
+        .locator_text("Sign in")
+        .state()
+        .await
+        .unwrap()
+        .is_some());
     // Quotes and template syntax are data, not code.
     page.eval(r"document.body.innerHTML=`<p id=q>it's \${x}</p>`")
         .discard()

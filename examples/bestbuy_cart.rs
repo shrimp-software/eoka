@@ -168,7 +168,8 @@ async fn main() -> Result<()> {
     }
 
     // Check if a modal appeared and handle it
-    if page.text_exists("Go to Cart").await || page.text_exists("View Cart").await {
+    if page.find_by_text("Go to Cart").await.is_ok() || page.find_by_text("View Cart").await.is_ok()
+    {
         println!("Cart modal detected!");
 
         // Option to go to cart

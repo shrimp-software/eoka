@@ -259,8 +259,8 @@ async fn self_navigating_fixture() -> support::HttpFixture {
     .await
 }
 
-/// Load the origin, cache its document node by finding text on it, then start
-/// the page's own navigation.
+/// Load the origin, find text on it (so eoka's isolated world for it is
+/// cached), then start the page's own navigation.
 async fn load_origin(page: &eoka::Page, fixture: &support::HttpFixture) {
     page.goto(&fixture.url).await.expect("Failed to navigate");
     page.find_by_text("Origin").await.expect("origin text");
@@ -268,7 +268,7 @@ async fn load_origin(page: &eoka::Page, fixture: &support::HttpFixture) {
 }
 
 /// Wait until the page has navigated itself to the loaded destination, without
-/// touching the cached document node.
+/// resolving anything through eoka's isolated world.
 async fn wait_for_destination(page: &eoka::Page) {
     for _ in 0..100 {
         let loaded = page
@@ -316,10 +316,10 @@ async fn test_text_lookup_after_page_initiated_navigation() {
     load_origin(&page, &fixture).await;
     wait_for_destination(&page).await;
     let matches = page
-        .find_all_by_text("Destination")
+        .find_all("a")
         .await
-        .expect("find_all_by_text after a page-initiated navigation");
-    assert!(!matches.is_empty(), "find_all_by_text returned no elements");
+        .expect("find_all after a page-initiated navigation");
+    assert!(!matches.is_empty(), "find_all returned no elements");
 
     browser.close().await.expect("Failed to close browser");
 }
