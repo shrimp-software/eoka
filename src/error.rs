@@ -18,12 +18,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// expose an action failure's evidence and underlying error, and
 /// [`Error::cdp_context`] the method and code of a Chrome protocol error.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct Error {
     code: ErrorCode,
     message: String,
     detail: Detail,
-    form: Form,
     source: Option<Arc<dyn StdError + Send + Sync>>,
 }
 
@@ -35,9 +33,9 @@ pub struct Error {
 pub enum Detail {
     /// No further context.
     None,
-    /// A Chrome protocol error. `method`/`code` carry command context when
-    /// the error came from a command response, and are `None` for
-    /// context-free failures.
+    /// A `cdp_error`: a Chrome protocol error, a page JavaScript exception
+    /// or an eoka-internal invariant. `method`/`code` carry command context
+    /// when the error came from a command response, and are `None` otherwise.
     Cdp {
         /// CDP command method that failed, if known.
         method: Option<String>,
@@ -52,6 +50,7 @@ pub enum Detail {
         cause: Box<Error>,
     },
     /// An element was not found, or exists in the DOM but is not rendered.
+    /// [`Error::message`] is the full text; the selector lives here.
     Element {
         /// Selector or description of the element.
         selector: String,
@@ -86,15 +85,6 @@ pub enum Detail {
     },
 }
 
-/// How `Display` renders an error without structured detail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Form {
-    /// `"{code}: {message}"`, for errors raised through [`Error::coded`].
-    Coded,
-    /// The fixed wording of the dedicated constructors.
-    Named,
-}
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = &self.message;
@@ -105,11 +95,7 @@ impl fmt::Display for Error {
                 (Some(m), None) => write!(f, "CDP error in {m}: {message}"),
                 _ => write!(f, "CDP error: {message}"),
             },
-            Detail::Element { selector } if self.code == ErrorCode::ElementNotVisible => write!(
-                f,
-                "Element not visible: '{selector}' exists in DOM but is not rendered (hidden, display:none, or off-screen)"
-            ),
-            Detail::Element { selector } => write!(f, "Element not found: {selector}"),
+            Detail::Element { .. } => f.write_str(message),
             Detail::ValueMismatch {
                 selector,
                 expected_chars,
@@ -128,7 +114,7 @@ impl fmt::Display for Error {
             Detail::Patching { operation } => {
                 write!(f, "Patching error in {operation}: {message}")
             }
-            Detail::None if self.form == Form::Named => match self.code {
+            Detail::None => match self.code {
                 ErrorCode::Transport => match &self.source {
                     Some(source) => write!(f, "Transport error: {message}: {source}"),
                     None => write!(f, "Transport error: {message}"),
@@ -139,7 +125,6 @@ impl fmt::Display for Error {
                 ErrorCode::ChromeNotFound => f.write_str("Chrome not found"),
                 code => write!(f, "{code}: {message}"),
             },
-            Detail::None => write!(f, "{}: {message}", self.code),
         }
     }
 }
@@ -160,29 +145,24 @@ impl StdError for Error {
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
-        Self::named(ErrorCode::Io, error.to_string()).with_source(error)
+        Self::new(ErrorCode::Io, error.to_string(), Detail::None).with_source(error)
     }
 }
 
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
-        Self::named(ErrorCode::Serialization, error.to_string()).with_source(error)
+        Self::new(ErrorCode::Serialization, error.to_string(), Detail::None).with_source(error)
     }
 }
 
 impl Error {
-    fn new(code: ErrorCode, message: impl Into<String>, detail: Detail, form: Form) -> Self {
+    fn new(code: ErrorCode, message: impl Into<String>, detail: Detail) -> Self {
         Self {
             code,
             message: message.into(),
             detail,
-            form,
             source: None,
         }
-    }
-
-    fn named(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self::new(code, message, Detail::None, Form::Named)
     }
 
     fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
@@ -200,7 +180,7 @@ impl Error {
 
     /// Create an [`ErrorCode::Transport`] error with context.
     pub fn transport(context: impl Into<String>) -> Self {
-        Self::named(ErrorCode::Transport, context)
+        Self::coded(ErrorCode::Transport, context)
     }
 
     /// Create an [`ErrorCode::Transport`] error with an IO source.
@@ -213,7 +193,8 @@ impl Error {
         Self::cdp_parts(Some(method.into()), Some(code), message)
     }
 
-    /// Create a CDP error without command context.
+    /// Create a `cdp_error` without command context: a page JavaScript
+    /// exception or an eoka-internal invariant.
     pub fn cdp_msg(message: impl Into<String>) -> Self {
         Self::cdp_parts(None, None, message)
     }
@@ -223,12 +204,7 @@ impl Error {
         code: Option<i64>,
         message: impl Into<String>,
     ) -> Self {
-        Self::new(
-            ErrorCode::CdpError,
-            message,
-            Detail::Cdp { method, code },
-            Form::Named,
-        )
+        Self::new(ErrorCode::CdpError, message, Detail::Cdp { method, code })
     }
 
     /// Names the command of a CDP reply error, which Chrome sends without
@@ -245,9 +221,10 @@ impl Error {
     }
 
     /// Create an error eoka raised itself, with a stable code. It displays
-    /// as `"{code}: {message}"`.
+    /// as `"{code}: {message}"`, except that `transport`, `serialization`,
+    /// `io`, `invalid_url` and `chrome_not_found` keep their fixed wording.
     pub fn coded(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self::new(code, message, Detail::None, Form::Coded)
+        Self::new(code, message, Detail::None)
     }
 
     /// Create an [`ErrorCode::Timeout`] error. This and [`Error::launch`] are
@@ -283,9 +260,8 @@ impl Error {
         let selector = selector.into();
         Self::new(
             ErrorCode::ElementNotFound,
-            selector.clone(),
+            format!("Element not found: {selector}"),
             Detail::Element { selector },
-            Form::Named,
         )
     }
 
@@ -295,16 +271,17 @@ impl Error {
         let selector = selector.into();
         Self::new(
             ErrorCode::ElementNotVisible,
-            selector.clone(),
+            format!(
+                "Element not visible: '{selector}' exists in DOM but is not rendered (hidden, display:none, or off-screen)"
+            ),
             Detail::Element { selector },
-            Form::Named,
         )
     }
 
     /// Create an [`ErrorCode::InvalidUrl`] error. The message should omit the
     /// URL, which may hold secrets.
     pub fn invalid_url(message: impl Into<String>) -> Self {
-        Self::named(ErrorCode::InvalidUrl, message)
+        Self::coded(ErrorCode::InvalidUrl, message)
     }
 
     /// Create an [`ErrorCode::ValueMismatch`] error from character counts,
@@ -323,7 +300,6 @@ impl Error {
                 expected_chars,
                 actual_chars,
             },
-            Form::Named,
         )
     }
 
@@ -334,7 +310,6 @@ impl Error {
             ErrorCode::ResultTooLarge,
             format!("result exceeds its JSON byte limit of {maximum_bytes}"),
             Detail::TooLarge { maximum_bytes },
-            Form::Named,
         )
     }
 
@@ -342,12 +317,11 @@ impl Error {
     pub fn retry_exhausted(attempts: u32, last: Error) -> Self {
         Self::new(
             ErrorCode::RetryExhausted,
-            last.to_string(),
+            String::new(),
             Detail::RetryExhausted {
                 attempts,
                 last: Box::new(last),
             },
-            Form::Named,
         )
     }
 
@@ -355,18 +329,17 @@ impl Error {
     pub fn action(code: ErrorCode, receipt: crate::ActionReceipt, cause: Error) -> Self {
         Self::new(
             code,
-            cause.to_string(),
+            String::new(),
             Detail::Action {
                 receipt: Box::new(receipt),
                 cause: Box::new(cause),
             },
-            Form::Named,
         )
     }
 
     /// Create an [`ErrorCode::ChromeNotFound`] error.
     pub fn chrome_not_found() -> Self {
-        Self::named(ErrorCode::ChromeNotFound, "Chrome not found")
+        Self::coded(ErrorCode::ChromeNotFound, "Chrome not found")
     }
 
     /// Create an [`ErrorCode::Patching`] error.
@@ -377,7 +350,6 @@ impl Error {
             Detail::Patching {
                 operation: operation.into(),
             },
-            Form::Named,
         )
     }
 
@@ -386,11 +358,18 @@ impl Error {
         self.code
     }
 
-    /// The message as raised: a coded error's text, Chrome's CDP message, a
-    /// transport error's context or an element's selector. `Display` adds
-    /// the code or a fixed prefix.
+    /// The message as raised: a coded error's text, Chrome's CDP message or
+    /// a transport error's context, which `Display` prefixes with the code or
+    /// a fixed wording. An element error's message is its full text (the
+    /// selector is in [`Detail::Element`]); `value_mismatch` and
+    /// `result_too_large` carry a fixed phrase. An action or exhausted retry
+    /// returns its cause's message.
     pub fn message(&self) -> &str {
-        &self.message
+        match &self.detail {
+            Detail::Action { cause, .. } => cause.message(),
+            Detail::RetryExhausted { last, .. } => last.message(),
+            _ => &self.message,
+        }
     }
 
     /// Structured context beyond the code and message.
@@ -416,17 +395,12 @@ impl Error {
         }
     }
 
-    /// The method and CDP code of a Chrome protocol error, each when known.
+    /// The method and CDP code of a `cdp_error`, each when known.
     pub fn cdp_context(&self) -> Option<(Option<&str>, Option<i64>)> {
         match &self.detail {
             Detail::Cdp { method, code } => Some((method.as_deref(), *code)),
             _ => None,
         }
-    }
-
-    /// Whether this is an action failure (carries a receipt).
-    pub(crate) fn is_action(&self) -> bool {
-        matches!(self.detail, Detail::Action { .. })
     }
 
     /// Whether retrying the same call unchanged can succeed.

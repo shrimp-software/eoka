@@ -163,7 +163,7 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
     ) {
         return false;
     }
-    if error.code() == ErrorCode::ActionabilityChanged && !error.is_action() {
+    if error.code() == ErrorCode::ActionabilityChanged && error.receipt().is_none() {
         return true;
     }
     match error.cdp_context() {
