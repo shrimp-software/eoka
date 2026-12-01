@@ -118,8 +118,13 @@ input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
-Locators always resolve in one cached isolated world per frame
-(`src/action/locator.rs`), never in the page's main world.
+Locators, finders (`find`, `find_all`, `find_by_text`), waits and `Element`
+reads all resolve in one cached isolated world per frame
+(`src/action/locator.rs`), never in the page's main world; pinned `Element`
+nodes too. `find` and `find_by_text` take the first match and are never
+ambiguous. Waits and `wait_for_expectation` share one poll loop
+(`src/page/wait.rs`: 10/20/50ms backoff, one deadline, a navigation race or
+lost context is "not yet").
 `Expectation::DocumentReady`, `Enabled` and `All` express readiness within one
 deadline. `Destination` controls current/new-tab verification, with correlated
 child targets recorded in `ActionReceipt::destination_target_id`.
@@ -150,8 +155,8 @@ replays input that may have landed. An action error (`Detail::Action`, with
 Pointer preparation scrolls clipped targets through scroll containers. Fill
 supports native date/time/month/week values with browser normalization; invalid
 native values and unsupported input actions fail before dispatch.
-`Element::is_visible` and visibility waits share the action visibility rules and
-do not imply enabled state or hit testing. Browser regressions for these cases
+`Element::is_visible`, visibility waits and `Expectation::Visible` read the same
+`properties.js` rule in the same world and do not imply enabled state or hit testing. Browser regressions for these cases
 live in `tests/page_coverage.rs`.
 
 ## Public API Overview
@@ -167,12 +172,10 @@ live in `tests/page_coverage.rs`.
 - `browser.serve_cdp(CdpProxyOptions)` - Experimental loopback CDP endpoint for Playwright/Puppeteer/Browser Use; client pages get eoka's identity (`RuntimeMode::Emulate` keeps `Runtime.enable` off Chrome)
 
 ### Page - Finding Elements
-- `page.find(selector)` / `page.find_all(selector)` - By CSS selector
-- `page.find_by_text(text)` - By visible text (interactive first, then the innermost static match)
-- `page.find_by_text_match(text, TextMatch)` - With match strategy (Exact/Contains/StartsWith/EndsWith)
-- `page.find_all_by_text(text)` - All elements with text
-- `page.find_any(&[selectors])` - First matching selector
-- `page.exists(selector)` / `page.text_exists(text)` - Check existence
+- `page.find(selector)` / `page.find_all(selector)` - By CSS selector (first match / all, document order)
+- `page.find_by_text(text)` - By visible text, case-insensitive contains (interactive first, then the innermost static match)
+- `page.exists(selector)` - Check existence
+- All matches of a text: `page.locator_text(text).nth(i)`
 
 ### Page - Navigation
 - `page.goto(url)` - Navigate to URL
@@ -196,10 +199,8 @@ live in `tests/page_coverage.rs`.
 - `page.wait_for(selector, timeout)` - Wait for element in DOM; every wait/retry timing is a `std::time::Duration`
 - `page.wait_for_visible(selector, timeout)` - Wait for a rendered element with visible CSS and a nonzero box
 - `page.wait_for_hidden(selector, timeout)` - Wait for element to disappear
-- `page.wait_for_any(&[selectors], timeout)` - Wait for any selector
 - `page.wait_for_text(text, timeout)` - Wait for text to appear
 - `page.wait_for_url_contains(pattern, timeout)` - Wait for URL pattern
-- `page.wait_for_url_change(timeout)` - Wait for navigation
 - `page.wait_for_network_idle(idle, timeout)` - Private CDP tracking of the loaded top document's fetch/XHR requests through body completion, including preexisting requests. Excludes workers/subframes/WebSockets. Previously untracked attached tabs need full navigation/reload; same-document navigation is insufficient. Tracking failures/disconnection return errors; the entire wait obeys the timeout.
 - `page.wait(duration)` - Fixed delay
 
@@ -266,7 +267,7 @@ live in `tests/page_coverage.rs`.
 - `elem.type_text(text)` (`ActionCall`) / `elem.focus()` - Input
 - `elem.is_visible()` - Check if rendered (returns `Result<bool>`)
 - `elem.bounding_box()` - Get position/size (handles rotated elements)
-- `elem.get_attribute(name)` - Get attribute
+- `elem.get_attribute(name)` - Get attribute (reads run in eoka's isolated world; a detached node fails with `target_stale`)
 - `elem.tag_name()` / `elem.value()` / `elem.text()` / `elem.outer_html()`
 - `elem.is_enabled()` / `elem.is_checked()` - State
 - `elem.css(property)` - Computed style
@@ -360,8 +361,8 @@ an explicitly configured user agent must match it; the detected Chrome version
 updates it. macOS identities claim Apple-silicon renderers and `arm`.
 
 ### Text Finding Priority
-`src/page/text_candidates.js` is shared by `find_by_text`, `find_all_by_text`
-and text locators:
+`src/page/text_candidates.js` is shared by `find_by_text`, `wait_for_text`
+and text locators, in the isolated world:
 1. Interactive elements: `a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]`
 2. Otherwise the innermost static match among `div, span, p, label, h1-h6, li, td, th`
 Arguments reach page scripts as JSON, never spliced into source.

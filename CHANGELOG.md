@@ -4,6 +4,49 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-30
+
+One element finder and one wait loop.
+
+### Removed
+
+- **Breaking:** duplicate finders and waits. Replacements:
+
+  | Removed | Use |
+  |---|---|
+  | `find_by_text_match(text, TextMatch)`, `TextMatch` | `find_by_text` (contains), or `LocatorSpec::text` with `exact` |
+  | `find_all_by_text(text)` | `find_by_text`, or `page.locator_text(text).nth(i)` |
+  | `text_exists(text)` | `find_by_text(text).await.is_ok()` |
+  | `find_any(&[..])` / `wait_for_any(&[..], t)` | a selector list (`find("#a, #b")`), or loop over `find`/`wait_for` |
+  | `wait_for_url_change(t)` | `wait_for_url_contains`, or `wait_for_expectation(&Expectation::Url { .. }, t)` |
+
+### Changed
+
+- `find`, `find_all`, `exists`, `find_by_text` and the waits resolve through
+  the locator engine in eoka's cached isolated world, never the page's own
+  world, so a page that patches `querySelectorAll`, `Array.prototype` or
+  DOM accessors cannot change their results or observe the calls. `find` and
+  `find_by_text` still return the first match and are never ambiguous. The
+  document node cache is gone.
+- `Element` reads (`text`, `value`, `get_attribute`, `tag_name`,
+  `is_enabled`, `is_checked`, `css`) and the pinned-element path behind
+  `click`, `is_visible`, `focus` and `scroll_into_view` run in the isolated
+  world too. Results for standard DOM are unchanged; a custom element's
+  JavaScript-defined `value`/`disabled`/`checked` accessors are not visible
+  there. Reading an element that was removed from the document now fails with
+  `target_stale` instead of reading the detached node.
+- An invalid CSS selector passed to `find`, `find_all`, `exists` or a wait
+  fails with `invalid_argument` instead of a raw CDP error.
+- All waits, including `wait_for_expectation`, share one poll loop: 10/20/50ms
+  backoff, one deadline for the whole wait, and a navigation race or lost
+  context counts as "not yet". `wait_for_expectation` used to poll every 25ms
+  and fail on a navigation race. Signatures, return values and timeout
+  messages are unchanged. `wait_for_visible`, `wait_for_hidden`,
+  `Element::is_visible` and `Expectation::Visible` use one visibility rule.
+- A locator whose isolated world stays lost through its retries returns
+  Chrome's lost-context CDP error (so navigation-race checks recognise it)
+  instead of `Invalid locator query`.
+
 ## [0.16.0] - 2026-11-30
 
 ### Changed

@@ -259,13 +259,17 @@ of its waiting caller.
 ### Finding Elements
 
 ```rust
-page.find("#button").await?;                    // CSS selector
+page.find("#button").await?;                    // CSS selector, first match
+page.find("#email, [name='email']").await?;     // selector list: first match in the document
 page.find_all(".item").await?;                  // all matches
-page.find_by_text("Sign In").await?;            // by visible text
-page.find_any(&["#email", "[name='email']"]).await?; // first match
+page.find_by_text("Sign In").await?;            // by visible text, interactive first
+page.locator_text("Apple").nth(1);              // a later text match
 page.exists("#popup").await;                    // bool
-page.text_exists("Error").await;                // bool
 ```
+
+Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
+run in eoka's isolated world, like locators: a page that patches DOM
+prototypes cannot change their results or see the calls.
 
 ### Clicking
 
@@ -339,10 +343,9 @@ let t = Duration::from_secs(10);
 page.wait_for("#results", t).await?;                // in DOM
 page.wait_for_visible("#email", t).await?;          // visible CSS + nonzero box
 page.wait_for_hidden(".loading", Duration::from_secs(5)).await?;
-page.wait_for_any(&["#ok", ".error"], t).await?;
 page.wait_for_text("Success", t).await?;
 page.wait_for_url_contains("dashboard", t).await?;
-page.wait_for_url_change(t).await?;
+page.wait_for_expectation(&Expectation::Url { value: "/done".into(), contains: true }, t).await?;
 page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
 ```
 
