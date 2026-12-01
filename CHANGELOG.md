@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-30
+
 ### Changed
 
 - **Breaking:** `Error` is one struct (`code`, `message`, `Detail`, source)
@@ -39,6 +41,12 @@ All notable changes to this project will be documented in this file.
   | `evaluate_function(f, &args)` | `eval_fn(f, &args)` |
   | `execute_function(f, &args)` | `eval_fn(f, &args).discard()` |
   | `evaluate_json(&Page::function_expression(f, &args)?, n)` | `eval_fn(f, &args).json(n)` |
+
+### Fixed
+
+- A temporary header restoration, or `clear_extra_headers` recovery, on a
+  session Chrome reports gone counts as cleared, so recovery no longer fails
+  forever after the original tab closed.
 
 ## [0.15.0] - 2026-11-30
 
