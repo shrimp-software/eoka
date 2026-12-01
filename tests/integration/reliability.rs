@@ -311,6 +311,18 @@ async fn function_evaluation_has_fresh_locals_and_calls_once() {
         .await
         .is_err());
     assert_eq!(page.eval::<u32>("calls").await.unwrap(), 2);
+    let commented = "(value)=>value+1 // trailing comment";
+    let value: u32 = page.eval_fn(commented, &[1.into()]).await.unwrap();
+    assert_eq!(value, 2);
+    page.eval_fn(commented, &[1.into()])
+        .discard()
+        .await
+        .unwrap();
+    page.eval_fn(commented, &[1.into()])
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
     browser.close().await.unwrap();
 }
 

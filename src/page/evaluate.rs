@@ -348,7 +348,8 @@ impl Page {
             ));
         }
         let encoded = serde_json::to_string(&args)?;
-        Ok(format!("({function})(...JSON.parse({encoded}))"))
+        // The newline ends a trailing `//` comment in `function`.
+        Ok(format!("({function}\n)(...JSON.parse({encoded}))"))
     }
 
     /// Check a raw evaluation result for exceptions and decode its value.
@@ -515,6 +516,16 @@ mod tests {
                 assert_eq!(framed.await_promise, top.await_promise);
             }
         }
+    }
+
+    #[test]
+    fn a_trailing_line_comment_does_not_swallow_the_call() {
+        let invocation = Page::function_expression("(a) => a // note", &[]).unwrap();
+        assert_eq!(
+            invocation,
+            r#"((a) => a // note
+)(...JSON.parse("[]"))"#
+        );
     }
 
     #[test]
