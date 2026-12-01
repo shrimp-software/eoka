@@ -124,15 +124,9 @@ Locators always resolve in one cached isolated world per frame
 deadline. `Destination` controls current/new-tab verification, with correlated
 child targets recorded in `ActionReceipt::destination_target_id`.
 `Locator::state` returns a `ControlState` without input values.
-JavaScript has two entry points returning an `Eval` builder (`src/page/evaluate.rs`):
-`Page::eval(js)` (lenient `returnByValue`, top frame main world) and
-`Page::eval_fn(f, &args)`, which accepts a function and bounded JSON arguments,
-executes once in fresh scope and propagates actual exceptions. Function results
-reject non-JSON values before CDP serialization and are limited to 1 MiB of UTF-8
-JSON; `.json(max_bytes)` applies this validator to any evaluation with an explicit
-limit. `.frame(Frame::Id|Selector)` runs in that frame's isolated world,
-`.no_await()` skips promise awaiting and `.discard()` keeps only exceptions
-(overriding `.json`); strict JSON with `.no_await()` and no discard is rejected.
+JavaScript runs through `Page::eval`/`eval_fn`, which return an `Eval` builder
+whose doc (`src/page/evaluate.rs`) is the one statement of the frame, json,
+no_await and discard rules.
 
 `Locator` offers click, double_click, hover, fill, type_text, focus, submit, select, upload and scroll_into_view. `Page::act(Action, ActionOptions)` and
 `Page::locator`/`locator_text` provide receipts, strict execution-time resolution,

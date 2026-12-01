@@ -205,7 +205,8 @@ fn prepare(source: Source, options: &Options) -> Result<Prepared> {
 }
 
 impl<'a> Eval<'a, ()> {
-    /// Ignore the result: only exceptions fail. Overrides [`json`](Self::json).
+    /// Ignore the result: only exceptions fail. See [`Eval`] for how it
+    /// combines with the other options.
     ///
     /// For [`Page::eval`] the expression's value must still be returnable by
     /// CDP. For [`Page::eval_fn`] the call is wrapped so its result is never
