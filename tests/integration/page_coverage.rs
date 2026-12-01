@@ -528,7 +528,12 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
         removed.get_attribute("id").await.unwrap().as_deref(),
         Some("second")
     );
-    assert!(!removed.is_visible().await.unwrap_or(false));
+    // Visibility is an action-style check: a detached node is stale, not
+    // hidden, and is never retargeted.
+    assert_eq!(
+        removed.is_visible().await.unwrap_err().code(),
+        eoka::ErrorCode::TargetStale
+    );
 
     // An invalid selector is an argument error, not a raw CDP failure.
     let Err(invalid) = page.find("p[").await else {
