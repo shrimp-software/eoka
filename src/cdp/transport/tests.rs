@@ -421,6 +421,7 @@ async fn pending_registration_cleans_cancelled_writer_and_reply_waits() {
         PendingRequest {
             sender: unrelated,
             session: None,
+            survives_crash: false,
         },
     );
     for _ in 0..8 {

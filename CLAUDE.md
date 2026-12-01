@@ -289,7 +289,15 @@ lane for pongs and automatic Fetch replies, so the reader never waits on a
 write. Events are broadcast as `Arc<CdpMessage>` (`EVENT_CHANNEL_CAPACITY`
 4096); a subscriber that lags must recover (rescan targets, re-read the frame
 tree) rather than fail an action that was already dispatched. Pending commands
-record their session and fail with Chrome's `-32001` on detach. `Connection`
+record their session and fail with Chrome's `-32001` on detach. On
+`Inspector.targetCrashed` they fail with `target_crashed`, and the session
+refuses the commands the dead renderer would answer until
+`Inspector.targetReloadedAfterCrash` (`pending::survives_crash` lists the
+browser-side ones, probed on Chrome 156; navigation recovers the page). The
+reader also counts main-frame `Page.frameNavigated` per session
+(`Transport::document_epoch`); an `Element` records the count when found and
+is `target_stale` once it changes, since a new renderer reuses node ids.
+`tests/integration/failure_injection.rs` covers these paths. `Connection`
 drops target state on `Target.targetDestroyed`, or on detach once
 `Target.getTargetInfo` reports the target gone. Command ids use
 1..=999,999,999 and automatic replies 1e9..=i32::MAX, both wrapping.

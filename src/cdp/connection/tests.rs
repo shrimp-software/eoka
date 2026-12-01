@@ -141,6 +141,11 @@ async fn failed_network_monitor_is_recreated_on_the_next_setup() {
         .unwrap();
     until(|| first.failed()).await;
     drop(first);
+    // Setup runs again once navigation has replaced the renderer.
+    inject
+        .send(json!({"method":"Inspector.targetReloadedAfterCrash","sessionId":"session-page","params":{}}))
+        .unwrap();
+    until(|| !session.transport().is_crashed("session-page")).await;
     session.monitor_network(true).await.unwrap();
     let second = session.target.monitor.lock().await.clone().unwrap();
     assert!(!second.failed());

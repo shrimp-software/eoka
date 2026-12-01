@@ -11,7 +11,7 @@ use std::str::FromStr;
 /// |---|---|---|
 /// | Deadline | `action_timeout`, `timeout`, `retry_exhausted` | Retry, or allow more time (`retry_exhausted` already retried: not transient) |
 /// | Usage | `invalid_argument`, `invalid_url`, `invalid_timeout`, `invalid_expectation`, `expectation_required`, `expectation_already_satisfied`, `ambiguous_target`, `ambiguous_destination`, `unsupported_input`, `invalid_input_value`, `result_too_large` | Change the call; retrying it unchanged fails again |
-/// | Target | `element_not_found`, `element_not_visible`, `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again |
+/// | Target | `element_not_found`, `element_not_visible`, `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `target_crashed`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again; a crashed page needs `goto` or `reload` |
 /// | Navigation | `navigation_failed`, `navigation_aborted` | Retry the navigation |
 /// | Outcome | `action_failed`, `value_mismatch`, `input_state`, `cleanup_uncertain` | Inspect the receipt: input may have landed |
 /// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed`, `patching` | Check the environment or wait for the owner; `chrome_not_found`, `unsupported` and `download_unsupported` are permanent, the rest transient |
@@ -51,6 +51,9 @@ pub enum ErrorCode {
     TargetUnavailable,
     /// A pinned element handle no longer refers to a live node.
     TargetStale,
+    /// The page's renderer process crashed. Only `goto`, `reload` and history
+    /// navigation reach the page until one of them loads a new renderer.
+    TargetCrashed,
     /// More than one element matched a strict locator.
     AmbiguousTarget,
     /// The target stopped being actionable between preparation and input.
@@ -125,6 +128,7 @@ impl ErrorCode {
         Self::InvalidInputValue,
         Self::TargetUnavailable,
         Self::TargetStale,
+        Self::TargetCrashed,
         Self::AmbiguousTarget,
         Self::ActionabilityChanged,
         Self::HistoryUnavailable,
@@ -170,6 +174,7 @@ impl ErrorCode {
             Self::InvalidInputValue => "invalid_input_value",
             Self::TargetUnavailable => "target_unavailable",
             Self::TargetStale => "target_stale",
+            Self::TargetCrashed => "target_crashed",
             Self::AmbiguousTarget => "ambiguous_target",
             Self::ActionabilityChanged => "actionability_changed",
             Self::HistoryUnavailable => "history_unavailable",

@@ -383,6 +383,10 @@ elem.css("color").await?;
 elem.scroll_into_view().await?;
 ```
 
+A handle fails with `target_stale` once the page commits another document. If
+the page's renderer crashes, page calls fail with `target_crashed` until
+`goto` or `reload` loads a new one.
+
 ### Keyboard, Hover, Select, Upload
 
 Printable `press_key` / `key_down` events carry native text: `"o"` inserts `o`,

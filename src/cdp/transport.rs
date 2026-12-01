@@ -38,8 +38,9 @@ use interception::{
 };
 pub use pending::CommandDispatch;
 use pending::{
-    fail_pending, fail_session_pending, CommandResponse, CompletionRoutes, PendingMap,
-    PendingRegistration, PendingRequest, WithdrawOnDrop, DISPATCH_CLAIMED, DISPATCH_SENT,
+    crash_session, fail_pending, fail_session_pending, survives_crash, target_crashed,
+    CommandResponse, CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, Sessions,
+    WithdrawOnDrop, DISPATCH_CLAIMED, DISPATCH_SENT,
 };
 use process::ChildCleanupGuard;
 pub(crate) use process::{chrome_version_output, launch_chrome_with_profile_dir, stop_child};
@@ -116,6 +117,7 @@ struct ReaderCompletionState {
     reason: CloseReason,
     shutdown: SocketShutdownGuard,
     lifecycle: LifecycleSink,
+    sessions: Arc<Sessions>,
     /// Signalled by the writer when it gives up. Shutting the socket down does
     /// not wake a pending read on every platform (Windows), so the reader also
     /// stops on this.
@@ -190,6 +192,8 @@ pub struct Transport {
     next_id: AtomicU64,
     /// Pending requests waiting for responses
     pending: Arc<PendingMap>,
+    /// Crashed sessions and document counts, kept by the reader.
+    sessions: Arc<Sessions>,
     completion_routes: Arc<CompletionRoutes>,
     /// Weak reference: only the reader keeps the event stream open.
     event_tx: broadcast::WeakSender<Arc<CdpMessage>>,
@@ -248,6 +252,18 @@ impl Transport {
 
     pub(crate) fn command_timeout(&self) -> Duration {
         self.cmd_timeout
+    }
+
+    /// How many main-frame documents `session` has committed. A backend node
+    /// id is only meaningful within one count: a new renderer (after a crash
+    /// or a cross-site navigation) numbers its nodes from scratch.
+    pub(crate) fn document_epoch(&self, session: &str) -> u64 {
+        self.sessions.lock_unpoisoned().document(session)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_crashed(&self, session: &str) -> bool {
+        self.sessions.lock_unpoisoned().is_crashed(session)
     }
 
     /// Whether the WebSocket reader or writer has exited.
@@ -360,6 +376,11 @@ impl Transport {
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
         }
+        if let Some(session) = session {
+            if !survives_crash(method) && self.sessions.lock_unpoisoned().is_crashed(session) {
+                return Err(target_crashed());
+            }
+        }
         let mut id = self.next_command_id();
         while pending.contains_key(&id) {
             id = self.next_command_id();
@@ -384,6 +405,7 @@ impl Transport {
             PendingRequest {
                 sender,
                 session: session.cloned(),
+                survives_crash: survives_crash(method),
             },
         );
         drop(pending);

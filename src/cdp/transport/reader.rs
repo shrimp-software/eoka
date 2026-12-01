@@ -21,6 +21,7 @@ impl Transport {
             reason,
             shutdown,
             lifecycle,
+            sessions,
             writer_failed,
         } = completion_state;
         let mut exit_reason;
@@ -142,6 +143,7 @@ impl Transport {
                 // Before private routing, which consumes monitor-session events.
                 session_lifecycle(
                     &pending,
+                    &sessions,
                     &lifecycle,
                     &method,
                     session_id.as_deref(),
@@ -238,6 +240,7 @@ fn error_message(error: &Value) -> String {
 /// about detached or destroyed targets.
 fn session_lifecycle(
     pending: &PendingMap,
+    sessions: &Sessions,
     lifecycle: &LifecycleSink,
     method: &str,
     session: Option<&str>,
@@ -252,6 +255,7 @@ fn session_lifecycle(
         "Target.detachedFromTarget" => {
             if let Some(detached) = params["sessionId"].as_str() {
                 fail_session_pending(pending, detached);
+                sessions.lock_unpoisoned().forget(detached);
             }
             if let Some(target_id) = params["targetId"].as_str() {
                 notify(TargetLifecycle::Detached {
@@ -269,10 +273,29 @@ fn session_lifecycle(
         "Inspector.detached" => {
             if let Some(session) = session {
                 fail_session_pending(pending, session);
+                sessions.lock_unpoisoned().forget(session);
             }
         }
-        // Inspector.targetCrashed is deliberately not handled: the target and
-        // session survive a crash, and browser-side commands still reply.
+        // The target and session survive a crash, but the renderer that
+        // answers page commands is gone: fail them now, not at the deadline.
+        // Navigation still works and loads a new renderer.
+        "Inspector.targetCrashed" => {
+            if let Some(session) = session {
+                crash_session(pending, sessions, session);
+            }
+        }
+        "Inspector.targetReloadedAfterCrash" => {
+            if let Some(session) = session {
+                sessions.lock_unpoisoned().recovered(session);
+            }
+        }
+        // A new main-frame document, perhaps in a new renderer that reuses
+        // the old one's node ids. Read before any reply that follows it.
+        "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
+            if let Some(session) = session {
+                sessions.lock_unpoisoned().new_document(session);
+            }
+        }
         _ => {}
     }
 }

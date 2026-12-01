@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-01
+
+Failure injection: Chrome dying, a renderer crashing or swapping, the
+connection dropping and an event flood each end in a clear error, quickly.
+
+### Added
+
+- `ErrorCode::TargetCrashed` (`target_crashed`). When a page's renderer
+  crashes, its pending commands fail at once and later page commands are
+  refused without waiting for the CDP deadline. Before, each one hung until
+  the deadline. `goto`, `reload` and history navigation still work and load a
+  new renderer.
+- Browser tests in `tests/integration/failure_injection.rs`: Chrome killed
+  mid-wait, a renderer killed (`chrome://kill`) and recovered, a cross-site
+  renderer swap, a dropped connection, and an event flood past the 4096-event
+  buffer during a click and a wait.
+
+### Fixed
+
+- An `Element` from before the page committed another document fails with
+  `target_stale` at once. Before, after a crash recovery or a cross-site
+  navigation, the new renderer could reuse the old node id, so the handle
+  silently read or acted on a different element. Raw
+  `LocatorQuery::BackendNode` specs are not checked this way.
+
 ## [0.17.0] - 2026-11-30
 
 One element finder and one wait loop.

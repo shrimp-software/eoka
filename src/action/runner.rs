@@ -150,8 +150,17 @@ impl Page {
             } else {
                 Vec::new()
             };
-            let main = self.session().get_frame_tree().await?.frame;
-            let (main_frame, previous_loader) = (main.id, main.loader_id);
+            let (main_frame, previous_loader) = match self.session().get_frame_tree().await {
+                Ok(tree) => (tree.frame.id, tree.frame.loader_id),
+                // A crashed renderer cannot answer, but navigation loads a new
+                // one. A page target's main frame id is its target id.
+                Err(error)
+                    if error.code() == ErrorCode::TargetCrashed && action.is_navigation() =>
+                {
+                    (self.target_id().to_owned(), None)
+                }
+                Err(error) => return Err(error),
+            };
             let mut events = self.session().transport().subscribe();
             let (node, verification) = loop {
                 let attempt = async {

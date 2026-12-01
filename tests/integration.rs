@@ -28,6 +28,8 @@ mod drag_cancellation;
 mod drag_coordination;
 #[path = "integration/exploration.rs"]
 mod exploration;
+#[path = "integration/failure_injection.rs"]
+mod failure_injection;
 #[path = "integration/forms.rs"]
 mod forms;
 #[path = "integration/frame_response_capture.rs"]

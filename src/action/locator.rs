@@ -295,8 +295,9 @@ fn first(mut spec: LocatorSpec) -> LocatorSpec {
 
 /// The first element `spec` matches, without the strict-uniqueness check.
 pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Option<Element>> {
+    let document = page.document();
     match resolve(page, &first(spec)).await? {
-        Some(node) => Ok(Some(node.element(page).await?)),
+        Some(node) => Ok(Some(node.element(page, document).await?)),
         None => Ok(None),
     }
 }
@@ -318,6 +319,7 @@ pub(crate) async fn first_visibility(
     spec: LocatorSpec,
     element: bool,
 ) -> Result<Visibility> {
+    let document = page.document();
     let Some(node) = resolve(page, &first(spec)).await? else {
         return Ok(Visibility::Missing);
     };
@@ -325,7 +327,7 @@ pub(crate) async fn first_visibility(
         return Ok(Visibility::Hidden);
     }
     Ok(Visibility::Visible(if element {
-        Some(node.element(page).await?)
+        Some(node.element(page, document).await?)
     } else {
         None
     }))
@@ -333,6 +335,7 @@ pub(crate) async fn first_visibility(
 
 /// Every element `spec` matches, in document (or text-priority) order.
 pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<Element>> {
+    let document = page.document();
     let Some(node) = query(page, spec, Pick::All).await? else {
         return Err(Error::cdp_msg("Locator did not return an array"));
     };
@@ -361,6 +364,7 @@ pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<
             Ok::<_, Error>(Element {
                 page: page.clone(),
                 backend_node_id: describe(&node.session, object).await?,
+                document,
             })
         }))
         .await?;
@@ -379,11 +383,13 @@ async fn describe(session: &Session, object: &str) -> Result<i64> {
 }
 
 impl Node {
-    /// A handle pinned to this node's backend id. Top frame only.
-    async fn element(&self, page: &Page) -> Result<Element> {
+    /// A handle pinned to this node's backend id, in the page document
+    /// `document` counted before the node was found. Top frame only.
+    async fn element(&self, page: &Page, document: u64) -> Result<Element> {
         Ok(Element {
             page: page.clone(),
             backend_node_id: describe(&self.session, &self.object).await?,
+            document,
         })
     }
 }
@@ -482,7 +488,7 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
     query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
 }
 
-fn stale() -> Error {
+pub(crate) fn stale() -> Error {
     Error::coded(
         ErrorCode::TargetStale,
         "pinned element no longer refers to a live node",
@@ -871,6 +877,7 @@ mod tests {
         let new = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(&page, "p").await,
+            document: page.document(),
         };
         assert_eq!(new.text().await.unwrap(), "new");
         let world = cached_world(&page).expect("the replacement world is cached");
@@ -959,10 +966,12 @@ mod tests {
         let button = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(page, "go").await,
+            document: page.document(),
         };
         let field = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(page, "field").await,
+            document: page.document(),
         };
         assert!(button.is_visible().await.unwrap());
         assert_eq!(button.text().await.unwrap(), "go");

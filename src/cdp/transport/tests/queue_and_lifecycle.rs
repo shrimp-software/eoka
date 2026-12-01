@@ -212,6 +212,7 @@ async fn command_ids_wrap_within_their_range_and_skip_pending_ids() {
         PendingRequest {
             sender,
             session: None,
+            survives_crash: false,
         },
     );
     let (_, wrapped) = transport
@@ -241,4 +242,84 @@ async fn close_reaps_the_owned_child_on_a_blocking_thread() {
     assert!(transport.runtime.lock().unwrap().is_none());
     assert!(!path.exists());
     assert!(transport.wait_for_owned_exit(Duration::ZERO).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_crashed_session_fails_page_commands_until_navigation_replaces_its_renderer() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let params = json!({});
+    let crashed = transport.send_to_session::<_, Value>("crashed", "Runtime.evaluate", &params);
+    let survivor = transport.send_to_session::<_, Value>("alive", "Runtime.evaluate", &params);
+    tokio::pin!(crashed, survivor);
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        tokio::select! {
+            _ = &mut crashed => panic!("no reply yet"),
+            _ = &mut survivor => panic!("no reply yet"),
+            command = next_command(&mut peer) => sent.push(command),
+        }
+    }
+    // Only main-frame documents count.
+    for frame in [
+        json!({"id":"main"}),
+        json!({"id":"child","parentId":"main"}),
+    ] {
+        send_json(
+            &mut peer,
+            json!({"method":"Page.frameNavigated","sessionId":"crashed","params":{"frame":frame}}),
+        )
+        .await;
+    }
+    send_json(
+        &mut peer,
+        json!({"method":"Inspector.targetCrashed","sessionId":"crashed","params":{}}),
+    )
+    .await;
+    let error = tokio::time::timeout(Duration::from_secs(1), &mut crashed)
+        .await
+        .expect("a crash must fail the session's commands at once")
+        .unwrap_err();
+    assert_eq!(error.code(), crate::ErrorCode::TargetCrashed, "{error:?}");
+    assert_eq!(transport.document_epoch("crashed"), 1);
+    assert_eq!(transport.document_epoch("alive"), 0);
+
+    // Refused before reaching Chrome, whose renderer would never answer.
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        transport.send_to_session::<_, Value>("crashed", "DOM.getDocument", &params),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(error.code(), crate::ErrorCode::TargetCrashed, "{error:?}");
+
+    // Navigation still goes out, and Chrome's recovery event lifts the block.
+    let url = json!({"url":"about:blank"});
+    let navigate = transport.send_to_session::<_, Value>("crashed", "Page.navigate", &url);
+    tokio::pin!(navigate);
+    let command = tokio::select! {
+        _ = &mut navigate => panic!("no reply yet"),
+        command = next_command(&mut peer) => command,
+    };
+    assert_eq!(command["method"], "Page.navigate");
+    send_json(
+        &mut peer,
+        json!({"method":"Inspector.targetReloadedAfterCrash","sessionId":"crashed","params":{}}),
+    )
+    .await;
+    send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
+    navigate.await.unwrap();
+    let evaluate = transport.send_to_session::<_, Value>("crashed", "Runtime.evaluate", &params);
+    tokio::pin!(evaluate);
+    let command = tokio::select! {
+        _ = &mut evaluate => panic!("no reply yet"),
+        command = next_command(&mut peer) => command,
+    };
+    send_json(&mut peer, json!({"id":command["id"],"result":{"ok":true}})).await;
+    assert_eq!(evaluate.await.unwrap()["ok"], true);
+
+    let alive = sent.iter().find(|c| c["sessionId"] == "alive").unwrap();
+    send_json(&mut peer, json!({"id":alive["id"],"result":{"ok":true}})).await;
+    assert_eq!(survivor.await.unwrap()["ok"], true);
+    transport.close().await.unwrap();
 }
