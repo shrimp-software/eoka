@@ -444,6 +444,92 @@ async fn locator_covers_hover_focus_type_and_submit() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
+    use serde_json::{json, Value};
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let main_world = |expression: &str| {
+        let session = page.session().clone();
+        let params = json!({"expression": expression, "returnByValue": true});
+        async move {
+            let reply: Value = session.send("Runtime.evaluate", &params).await.unwrap();
+            assert!(reply.get("exceptionDetails").is_none(), "{reply}");
+            reply["result"]["value"].clone()
+        }
+    };
+    main_world("document.body.innerHTML=`<div><p class=item id=first>one</p><p class=item id=second>two</p></div><span id=label>Sign in</span><button id=btn>Sign in</button><input id=field value=real><div id=late style='display:none'>late</div>`").await;
+    // Every DOM, Array and accessor eoka's finders and Element reads use now
+    // lies and counts its calls; none of them may be reached.
+    main_world(r"window.calls=0;const hit=()=>{window.calls++};
+        for(const proto of [Document.prototype,Element.prototype,DocumentFragment.prototype]){proto.querySelectorAll=function(){hit();return []};proto.querySelector=function(){hit();return null}}
+        for(const name of ['filter','map','some','includes','concat','find','forEach']){Array.prototype[name]=function(){hit();return []}}
+        Array.from=function(){hit();return []};
+        const getter=(proto,name,value)=>Object.defineProperty(proto,name,{get(){hit();return value},configurable:true});
+        getter(HTMLInputElement.prototype,'value','hacked');
+        getter(Node.prototype,'textContent','hacked');
+        getter(HTMLElement.prototype,'innerText','hacked');
+        Element.prototype.getAttribute=function(){hit();return 'hacked'};
+        Element.prototype.getBoundingClientRect=function(){hit();return new DOMRect(0,0,0,0)};
+        window.getComputedStyle=function(){hit();return {visibility:'hidden',getPropertyValue(){return 'hacked'}}};
+        setTimeout(()=>{document.getElementById('late').style.display='block'},200);").await;
+
+    // find is first-match where a strict locator is ambiguous.
+    let first = page.find("p.item").await.unwrap();
+    assert_eq!(
+        first.get_attribute("id").await.unwrap().as_deref(),
+        Some("first")
+    );
+    assert_eq!(first.text().await.unwrap(), "one");
+    assert!(first.is_visible().await.unwrap());
+    let ambiguous = page.locator("p.item").state().await.unwrap_err();
+    assert_eq!(ambiguous.code(), eoka::ErrorCode::AmbiguousTarget);
+
+    let all = page.find_all("p.item").await.unwrap();
+    let mut ids = Vec::new();
+    for element in &all {
+        ids.push(
+            element
+                .get_attribute("id")
+                .await
+                .unwrap()
+                .unwrap_or_default(),
+        );
+    }
+    assert_eq!(ids, ["first", "second"]);
+    assert!(page.find_all("p.none").await.unwrap().is_empty());
+    assert!(page.exists("#field").await);
+    assert!(!page.exists("#missing").await);
+
+    // Interactive elements win over static ones.
+    let sign_in = page.find_by_text("Sign in").await.unwrap();
+    assert_eq!(sign_in.tag_name().await.unwrap(), "button");
+    assert_eq!(
+        sign_in.get_attribute("id").await.unwrap().as_deref(),
+        Some("btn")
+    );
+
+    let field = page.find("#field").await.unwrap();
+    assert_eq!(field.value().await.unwrap(), "real");
+    assert!(field.is_enabled().await.unwrap());
+    assert_eq!(field.css("display").await.unwrap(), "inline-block");
+
+    let late = page
+        .wait_for_visible("#late", Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(late.text().await.unwrap(), "late");
+    assert_eq!(main_world("window.calls").await, json!(0));
+
+    // An invalid selector is an argument error, not a raw CDP failure.
+    let Err(invalid) = page.find("p[").await else {
+        panic!("an invalid selector must fail");
+    };
+    assert_eq!(invalid.code(), eoka::ErrorCode::InvalidArgument);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn locators_run_outside_the_page_world() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
