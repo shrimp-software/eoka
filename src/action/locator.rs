@@ -333,12 +333,11 @@ pub(crate) async fn first_visibility(
 
 /// Every element `spec` matches, in document (or text-priority) order.
 pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<Element>> {
-    let (node, count) = resolve_all(page, spec).await?;
-    if count == 0 {
-        return Ok(Vec::new());
-    }
+    let Some(node) = query(page, spec, Pick::All).await? else {
+        return Err(Error::cdp_msg("Locator did not return an array"));
+    };
     // Indexed properties of the isolated-world array, in its object group so
-    // dropping `node` releases them too.
+    // dropping `node` releases them too. An empty array has none.
     let properties: Value = node
         .session
         .send(
@@ -475,32 +474,7 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
     if let Some(params) = pinned(spec) {
         return resolve_pinned(page, spec, params, true).await.map(Some);
     }
-    let (mut node, count) = resolve_all(page, spec).await?;
-    let index = spec.index.unwrap_or(0);
-    if count == 0 || index >= count {
-        return Ok(None);
-    }
-    if count > 1 && spec.index.is_none() {
-        return Err(Error::coded(
-            ErrorCode::AmbiguousTarget,
-            "locator matched multiple elements; select first/nth explicitly",
-        ));
-    }
-    let result: Value = node
-        .session
-        .send(
-            "Runtime.callFunctionOn",
-            &json!({
-                "objectId":node.object,"functionDeclaration":"function(i){return this[i]}",
-                "arguments":[{"value":index}],"returnByValue":false,"objectGroup":node.group,
-            }),
-        )
-        .await?;
-    node.object = result["result"]["objectId"]
-        .as_str()
-        .ok_or_else(|| Error::cdp_msg("Locator element disappeared"))?
-        .into();
-    Ok(Some(node))
+    query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
 }
 
 /// Resolves a pinned node into the frame's isolated world. With `connected`,
@@ -562,17 +536,36 @@ async fn resolve_pinned(
     Ok(node)
 }
 
-/// Runs a non-pinned query in the frame's isolated world and returns the node
-/// holding the array of every match, in order, and its length.
-pub(super) async fn resolve_all(page: &Page, spec: &LocatorSpec) -> Result<(Node, usize)> {
+/// What a non-pinned query returns.
+#[derive(Clone, Copy)]
+pub(super) enum Pick {
+    /// The array of every match, in order.
+    All,
+    /// The only match; several matches are ambiguous.
+    Strict,
+    /// The match at a zero-based index.
+    Index(usize),
+}
+
+/// Runs a non-pinned query in the frame's isolated world in one
+/// `Runtime.evaluate`. Returns the node holding the picked element, or the
+/// array of every match for [`Pick::All`]; `None` when nothing is picked.
+pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     let (mut node, frame_id) = start(page, spec).await?;
     let query = serde_json::to_string(&spec.query)?;
+    let pick = match pick {
+        Pick::All => Value::Null,
+        Pick::Strict => json!({ "index": null }),
+        Pick::Index(index) => json!({ "index": index }),
+    };
     let expression = format!(
-        "({})({query})",
-        include_str!("resolve.js").replace(
-            "TEXT_CANDIDATES",
-            include_str!("../page/text_candidates.js")
-        )
+        "({})({query},{pick})",
+        include_str!("resolve.js")
+            .replace(
+                "TEXT_CANDIDATES",
+                include_str!("../page/text_candidates.js")
+            )
+            .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
     );
     let result: Value = in_world(&node, &frame_id, |world| {
         let guarded = format!(
@@ -590,27 +583,29 @@ pub(super) async fn resolve_all(page: &Page, spec: &LocatorSpec) -> Result<(Node
         }
     })
     .await?;
-    // Any exception other than a stale world means the query itself is
-    // invalid, such as a CSS selector that does not parse.
-    if result.get("exceptionDetails").is_some() {
+    if let Some(exception) = result.get("exceptionDetails") {
+        if exception["exception"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains(AMBIGUOUS))
+        {
+            return Err(Error::coded(
+                ErrorCode::AmbiguousTarget,
+                "locator matched multiple elements; select first/nth explicitly",
+            ));
+        }
+        // Any other exception means the query itself is invalid, such as a
+        // CSS selector that does not parse.
         return Err(Error::invalid_argument("invalid locator query"));
     }
-    node.object = result["result"]["objectId"]
-        .as_str()
-        .ok_or_else(|| Error::cdp_msg("Locator did not return an array"))?
-        .into();
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "a JavaScript array length is at most 2^32 - 1, which fits usize on 32- and 64-bit targets"
-    )]
-    let count = node
-        .call("function(){return this.length}", vec![])
-        .await?
-        .as_u64()
-        .ok_or_else(|| Error::cdp_msg("Invalid locator count"))? as usize;
-    Ok((node, count))
+    // A miss is `null`, which has no object id.
+    let Some(object) = result["result"]["objectId"].as_str() else {
+        return Ok(None);
+    };
+    node.object = object.into();
+    Ok(Some(node))
 }
 
+const AMBIGUOUS: &str = "eoka: ambiguous locator";
 const WORLD_MISMATCH: &str = "eoka: stale isolated world";
 
 #[derive(Clone, Copy)]
@@ -675,8 +670,10 @@ mod tests {
             .new_page("data:text/html,<p>a</p><p>b</p>")
             .await
             .unwrap();
-        let (node, count) = resolve_all(&page, &LocatorSpec::css("p")).await.unwrap();
-        assert_eq!(count, 2);
+        let node = query(&page, &LocatorSpec::css("p"), Pick::All)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             all_elements(&page, &LocatorSpec::css("p"))
                 .await
