@@ -133,8 +133,16 @@ impl IdleState {
                     return;
                 }
             }
-            "Inspector.detached" | "Inspector.targetCrashed" => {
+            "Inspector.detached" => {
                 state.failure = Some("Network idle monitoring target disconnected");
+            }
+            // The target and this session survive a renderer crash. The dead
+            // document's requests never finish; the navigation that loads a
+            // new renderer is tracked from its commit, as after attaching.
+            "Inspector.targetCrashed" => {
+                state.active.clear();
+                state.trusted = false;
+                state.loaded = false;
             }
             _ => return,
         }

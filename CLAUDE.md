@@ -293,8 +293,10 @@ record their session and fail with Chrome's `-32001` on detach. On
 `Inspector.targetCrashed` they fail with `target_crashed`, and the session
 refuses the commands the dead renderer would answer until
 `Inspector.targetReloadedAfterCrash` (`pending::survives_crash` lists the
-browser-side ones, probed on Chrome 156; navigation recovers the page). The
-reader also counts main-frame `Page.frameNavigated` per session
+browser-side ones, probed on Chrome 156; navigation recovers the page). Header
+cleanup on a crashed page loads `about:blank` first (Chrome keeps the
+headers for the next renderer). The reader also counts main-frame
+`Page.frameNavigated` (and crash recoveries) per session
 (`Transport::document_epoch`); an `Element` records the count when found and
 is `target_stale` once it changes, since a new renderer reuses node ids.
 `tests/integration/failure_injection.rs` covers these paths. `Connection`

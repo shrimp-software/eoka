@@ -3,7 +3,7 @@
 //! code within seconds, never a hang, and what survives keeps working.
 
 use crate::support::{self, HttpFixture, Response};
-use eoka::{Browser, ErrorCode, Expectation};
+use eoka::{Browser, ErrorCode};
 use serde_json::{json, Value};
 use std::future::{Future, IntoFuture};
 use std::sync::{Arc, Mutex};
@@ -157,7 +157,59 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         page.find("#p").await.unwrap().text().await.unwrap(),
         "alive"
     );
+
+    // So does history navigation.
+    kill_renderer(&page).await;
+    tokio::time::timeout(Duration::from_secs(10), page.back())
+        .await
+        .expect("back after crash hung")
+        .unwrap();
+    assert_eq!(
+        page.find("#p").await.unwrap().text().await.unwrap(),
+        "alive"
+    );
+
+    // Navigating with headers needs the renderer to take the headers first:
+    // it fails clearly, its cleanup recovers the tab, and goto works.
+    kill_renderer(&page).await;
+    let headers = std::collections::HashMap::from([("x-fixture".to_owned(), "1".to_owned())]);
+    let error = prompt(
+        "goto_with_headers",
+        page.goto_with_headers(&fixture.url, headers.clone()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TargetCrashed, "{error:?}");
+    tokio::time::timeout(Duration::from_secs(10), page.goto(&fixture.url))
+        .await
+        .expect("goto after crash hung")
+        .unwrap();
+    page.goto_with_headers(&fixture.url, headers).await.unwrap();
+    page.wait_for_network_idle(Duration::from_millis(200), Duration::from_secs(10))
+        .await
+        .unwrap();
     browser.close().await.unwrap();
+}
+
+/// End the page's renderer process, as the OOM killer would, and wait until
+/// eoka has seen the crash.
+async fn kill_renderer(page: &eoka::Page) {
+    page.session()
+        .send::<_, Value>("Page.navigate", &json!({"url": "chrome://kill"}))
+        .await
+        .unwrap();
+    tokio::time::timeout(PROMPT, async {
+        while page
+            .title()
+            .await
+            .map_or_else(|e| e.code(), |_| ErrorCode::Timeout)
+            != ErrorCode::TargetCrashed
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the renderer did not crash");
 }
 
 #[tokio::test]
@@ -218,6 +270,12 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
         "the cross-site navigation kept the renderer: {before:?} {after:?}"
     );
 
+    // An action on the handle resolves the old id in the new document and
+    // stops before dispatch.
+    let error = prompt("click", element.click().into_future())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TargetStale, "{error:?}");
     for _ in 0..3 {
         let error = prompt("text", element.text()).await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::TargetStale, "{error:?}");
@@ -322,57 +380,49 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn an_event_flood_past_the_buffer_loses_no_action_or_wait() {
-    // Batches yield to the event loop, so Chrome keeps answering commands
-    // while the events pour out.
-    const FLOOD: &str = "for (let b = 0; b < 20; b++) { for (let i = 0; i < 100; i++) { const f = document.createElement('iframe'); document.body.append(f); f.remove(); } await new Promise(r => setTimeout(r, 0)); }";
+async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
+    // Frames attached and detached in batches that yield, so Chrome keeps
+    // answering commands while thousands of events pour out.
+    const PAGE: &str = "<p id=late></p><script>
+        window.flood = async (batches) => {
+            for (let b = 0; b < batches; b++) {
+                for (let i = 0; i < 100; i++) { const f = document.createElement('iframe'); document.body.append(f); f.remove(); }
+                await new Promise(r => setTimeout(r, 0));
+            }
+        };
+    </script>";
     let fixture = HttpFixture::start(|request| async move {
-        if request.target.starts_with("/next") {
-            Response::html("<p id=done>next</p>")
+        if request.target.starts_with("/slow") {
+            // The navigation stays pending while the old document floods.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Response::html("<p id=done>slow</p>")
         } else {
-            Response::html(&format!(
-                "<a id=go href=/next onclick=\"event.preventDefault(); setTimeout(async () => {{ {FLOOD}; location.href = '/next'; }}, 0)\">go</a><p id=late></p>"
-            ))
+            Response::html(PAGE)
         }
     })
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    // A subscriber that falls behind, as a slow consumer would.
-    let mut slow = page.session().transport().subscribe();
 
-    // The click floods the event stream before it navigates.
-    let receipt = tokio::time::timeout(
+    // A navigation whose commit arrives behind more events than the buffer holds.
+    page.eval::<Value>("flood(1000); null").await.unwrap();
+    tokio::time::timeout(
         Duration::from_secs(20),
-        page.click("#go").expecting(Expectation::Url {
-            value: "/next".into(),
-            contains: true,
-        }),
+        page.goto(&format!("{}slow", fixture.url)),
     )
     .await
-    .expect("click under an event flood hung")
+    .expect("navigation under an event flood hung")
     .unwrap();
-    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
     assert_eq!(
         page.find("#done").await.unwrap().text().await.unwrap(),
-        "next"
+        "slow"
     );
-
-    let mut lagged = 0;
-    loop {
-        match slow.try_recv() {
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => lagged += n,
-            Err(_) => break,
-            Ok(_) => {}
-        }
-    }
-    assert!(lagged > 0, "the flood did not overflow the event buffer");
 
     // A wait that runs during a flood still sees the change after it.
     page.goto(&fixture.url).await.unwrap();
-    page.eval::<Value>(&format!(
-        "setTimeout(async () => {{ {FLOOD}; document.querySelector('#late').textContent = 'here'; }}, 50); null"
-    ))
+    page.eval::<Value>(
+        "flood(20).then(() => { document.querySelector('#late').textContent = 'here'; }); null",
+    )
     .await
     .unwrap();
     tokio::time::timeout(

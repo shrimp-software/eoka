@@ -47,17 +47,24 @@ pub(super) async fn mutation(
     super::locator::call_value(&result)
 }
 
+/// With `document` (an element handle's), a target resolved after the page
+/// left that document is stale: a new renderer may have reused its node id.
 pub(super) async fn prepare(
     page: &Page,
     action: &Action,
     dispatch: &Dispatch,
     wait: bool,
+    document: Option<u64>,
 ) -> Result<Option<Node>> {
     let Some(target) = action.target() else {
         return Ok(None);
     };
     loop {
-        let Some(node) = resolve(page, target).await? else {
+        let resolved = resolve(page, target).await?;
+        if document.is_some_and(|document| document != page.document()) {
+            return Err(super::stale());
+        }
+        let Some(node) = resolved else {
             dispatch.note("preparation: target not found");
             if !wait {
                 return Err(Error::element_not_found("Action target"));

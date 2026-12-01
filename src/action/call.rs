@@ -37,7 +37,7 @@ impl ActionCall {
         }
     }
 
-    /// Refuse to run once the page has left `document` (an element's).
+    /// An element's action: refused once the page has left `document`.
     pub(crate) fn pinned(mut self, document: u64) -> Self {
         self.document = Some(document);
         self
@@ -71,13 +71,14 @@ impl IntoFuture for ActionCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self
-                .document
-                .is_some_and(|document| document != self.page.document())
-            {
-                return Err(super::stale());
+            match self.document {
+                Some(document) => {
+                    self.page
+                        .run_pinned(self.action, self.options, true, document)
+                        .await
+                }
+                None => self.page.explore(self.action, self.options).await,
             }
-            self.page.explore(self.action, self.options).await
         })
     }
 }

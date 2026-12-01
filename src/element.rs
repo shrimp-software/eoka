@@ -70,6 +70,14 @@ impl Element {
         ActionCall::new(&self.page, action).pinned(self.document)
     }
 
+    /// A strict action on this element with the page's defaults.
+    async fn act(&self, action: Action) -> Result<()> {
+        self.page
+            .run_pinned(action, self.page.action_options(), false, self.document)
+            .await
+            .map(drop)
+    }
+
     fn action_target(&self) -> LocatorSpec {
         LocatorSpec {
             query: LocatorQuery::BackendNode {
@@ -174,12 +182,10 @@ impl Element {
 
     /// Focus this element
     pub async fn focus(&self) -> Result<()> {
-        self.live()?;
-        self.page
-            .act_default(Action::Focus {
-                target: self.action_target(),
-            })
-            .await
+        self.act(Action::Focus {
+            target: self.action_target(),
+        })
+        .await
     }
     /// Check for a rendered, nonzero box with visible CSS visibility.
     /// Offscreen, transparent and disabled elements can still be visible.
@@ -249,12 +255,10 @@ impl Element {
 
     /// Scroll this element into view
     pub async fn scroll_into_view(&self) -> Result<()> {
-        self.live()?;
-        self.page
-            .act_default(Action::ScrollIntoView {
-                target: self.action_target(),
-            })
-            .await
+        self.act(Action::ScrollIntoView {
+            target: self.action_target(),
+        })
+        .await
     }
 }
 

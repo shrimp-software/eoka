@@ -261,7 +261,7 @@ impl Transport {
         self.sessions.lock_unpoisoned().document(session)
     }
 
-    #[cfg(test)]
+    /// Whether `session`'s renderer crashed and no navigation has replaced it.
     pub(crate) fn is_crashed(&self, session: &str) -> bool {
         self.sessions.lock_unpoisoned().is_crashed(session)
     }

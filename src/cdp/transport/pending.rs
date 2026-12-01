@@ -178,8 +178,11 @@ impl SessionHealth {
         *self.documents.entry(Arc::from(session)).or_default() += 1;
     }
 
+    /// The crashed page has a new renderer; its document is not loaded yet,
+    /// but node ids from before the crash already mean nothing.
     pub(super) fn recovered(&mut self, session: &str) {
         self.crashed.remove(session);
+        self.new_document(session);
     }
 
     pub(super) fn forget(&mut self, session: &str) {
@@ -188,11 +191,16 @@ impl SessionHealth {
     }
 }
 
-/// Commands the browser process still answers for a crashed page; the rest
-/// would wait for a renderer that is gone. Navigation loads a new one. Checked
-/// against Chrome 156 (`failure_injection` tests); Chrome is not consistent
-/// within a domain (`Network.getCookies` answers, `Network.enable` hangs),
-/// so anything unlisted is refused.
+/// Commands that may still reach a crashed page; the rest would wait for a
+/// renderer that is gone, and fail at once instead. Navigation loads a new one.
+/// Chrome 156 answered the probed ones on a crashed tab: navigation and
+/// history, `stopLoading`, `bringToFront`, `setDownloadBehavior`, screencast,
+/// `Network.getCookies`, and the `Target`, `Browser`, `IO`, `Fetch`,
+/// `Storage` and `Security` domains. The other entries are browser-side
+/// operations (dialogs, screen recording, cookie writes) not probed yet.
+/// Chrome is not consistent within a domain (`Network.enable` hangs), so
+/// anything unlisted is refused, including commands that answer but cannot
+/// take effect without a renderer (input, device metrics).
 pub(super) fn survives_crash(method: &str) -> bool {
     let (domain, command) = method.split_once('.').unwrap_or((method, ""));
     match domain {

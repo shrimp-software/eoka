@@ -14,20 +14,31 @@ connection dropping and an event flood each end in a clear error, quickly.
 - `ErrorCode::TargetCrashed` (`target_crashed`). When a page's renderer
   crashes, its pending commands fail at once and later page commands are
   refused without waiting for the CDP deadline. Before, each one hung until
-  the deadline. `goto`, `reload` and history navigation still work and load a
-  new renderer.
+  the deadline and `goto` could not recover the tab. `goto`, `reload`,
+  `back` and `forward` load a new renderer and recover it.
 - Browser tests in `tests/integration/failure_injection.rs`: Chrome killed
   mid-wait, a renderer killed (`chrome://kill`) and recovered, a cross-site
-  renderer swap, a dropped connection, and an event flood past the 4096-event
-  buffer during a click and a wait.
+  renderer swap, a dropped connection, and an event flood past the
+  4096-event buffer while a navigation is pending (it reaches the lag
+  recovery in navigation) and while a wait runs.
 
 ### Fixed
 
 - An `Element` from before the page committed another document fails with
-  `target_stale` at once. Before, after a crash recovery or a cross-site
-  navigation, the new renderer could reuse the old node id, so the handle
-  silently read or acted on a different element. Raw
-  `LocatorQuery::BackendNode` specs are not checked this way.
+  `target_stale`. Before, after a crash recovery or a cross-site navigation,
+  the new renderer could reuse the old node id, so the handle silently read or
+  acted on a different element. Finders re-resolve when a navigation commits
+  while they run, and element actions check after resolving their target.
+  Raw `LocatorQuery::BackendNode` specs are not checked; eoka-tools' refs
+  already compare the document's loader before use.
+- Temporary headers no longer block a crashed tab. Chrome gives a crashed
+  page's extra headers to its next renderer, so header cleanup on a crashed
+  page loads `about:blank` (no request that could carry them), then clears
+  them. Before, `goto_with_headers` on a crashed tab left a cleanup failure
+  that blocked every later navigation.
+- `wait_for_network_idle` works after crash recovery. The monitor used to
+  fail permanently on a crash; it now drops the dead document's requests and
+  tracks the recovery navigation.
 
 ## [0.17.0] - 2026-11-30
 
