@@ -244,3 +244,63 @@ async fn an_invalid_timezone_fails_instead_of_leaking_the_host_zone() {
     assert!(browser.new_blank_page().await.is_err());
     browser.close().await.unwrap();
 }
+
+// Regression: Human::type_text sent only `char` events, so pages saw keypress
+// and input without keydown/keyup, unlike a real keyboard and InputMode::Human.
+#[tokio::test]
+#[ignore = "requires Chrome; disposable local document"]
+async fn human_typing_sends_full_key_events_on_every_path() {
+    let (browser, page) = fixture().await;
+    let types = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|event| event["trusted"] == true)
+            .map(|event| {
+                format!(
+                    "{}:{}",
+                    event["type"].as_str().unwrap(),
+                    event["code"].as_str().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let per_char = |code: &str| {
+        ["keydown", "keypress", "beforeinput", "input", "keyup"]
+            .iter()
+            .map(|t| format!("{t}:{}", if t.contains("input") { "" } else { code }))
+            .collect::<Vec<_>>()
+    };
+    let expected = [per_char("KeyA"), per_char("KeyB")].concat();
+
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+    page.human().type_text("ab").await.unwrap();
+    let human: Vec<Value> = page.eval("events").no_await().await.unwrap();
+    assert_eq!(types(&human), expected, "page.human().type_text");
+
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+    page.act(
+        Action::Type {
+            target: LocatorSpec::css("#field"),
+            text: "ab".into(),
+            input_mode: InputMode::Human,
+        },
+        eoka::ActionOptions::expecting(value("#field", "ab")),
+    )
+    .await
+    .unwrap();
+    let action: Vec<Value> = page.eval("events").no_await().await.unwrap();
+    assert_eq!(
+        types(&action),
+        expected,
+        "Action::Type with InputMode::Human"
+    );
+    browser.close().await.unwrap();
+}

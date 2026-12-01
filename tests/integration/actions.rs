@@ -304,3 +304,43 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     assert_eq!(page.eval::<u32>("window.inputEvents").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
+
+// Engine human clicks followed a fixed 24-point path; they now follow the
+// shared HumanSpeed::Normal profile, which scales with distance.
+#[tokio::test]
+#[ignore = "requires Chrome; local action fixture"]
+async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
+    let server = support::HttpFixture::html("<div style='height:500px'></div><button id=go style='margin-left:600px' onclick=\"document.querySelector('#result').textContent='done'\">Go</button><p id=result>pending</p><script>window.moves=[];addEventListener('mousemove',e=>{if(e.isTrusted)moves.push([e.clientX,e.clientY])})</script>").await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.mouse_move(5.0, 5.0).await.unwrap();
+    page.eval::<serde_json::Value>("moves=[]").await.unwrap();
+    let started = Instant::now();
+    page.act(
+        Action::Click {
+            target: LocatorSpec::css("#go"),
+            human: true,
+            double: false,
+        },
+        ActionOptions {
+            timeout_ms: 10_000,
+            ..expected_text("#result", "done")
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    let moves: Vec<(f64, f64)> = page.eval("moves").await.unwrap();
+    // About 750px from (5,5): the Normal profile uses its 50-point maximum.
+    assert!(moves.len() >= 40, "{} moves", moves.len());
+    let first = moves[0];
+    assert!(
+        first.0 < 60.0 && first.1 < 60.0,
+        "path did not start at the pointer: {first:?}"
+    );
+    browser.close().await.unwrap();
+}

@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-01
+
+One input layer: every human-like path shares one profile, and every input
+event is built in one place, as Puppeteer and Playwright build all actions on
+one mouse and keyboard.
+
+### Fixed
+
+- `Human::type_text` sent only CDP `char` events, so a page saw `keypress`
+  and `input` with an empty `code` and no `keydown` or `keyup`, which no
+  keyboard produces. It now sends a trusted keydown/keyup pair per character,
+  like `InputMode::Human`. A held Control, Alt or Meta now turns a typed
+  character into a shortcut instead of inserting it.
+
+### Changed
+
+- `Action { human: true }` and `InputMode::Human` follow the
+  `HumanSpeed::Normal` profile that `page.human()` uses: a move has 10–50
+  points by distance (it was always 24) with 5–25ms between them, a click
+  waits 50–150ms before pressing and holds 50–120ms, and typing gaps are
+  50–150ms with longer gaps after spaces and punctuation and an occasional
+  pause. A human click about 750px from the pointer now takes about 1.1s end
+  to end, so give human actions a timeout above a couple of seconds. Shadow
+  clicks use the same click timing.
+- On a page with no pointer position yet, engine human moves start at a random
+  point in the viewport, as `Human::move_to` does, instead of near the
+  target.
+- Input events from every path carry an explicit `buttons` field (`0` when
+  none are held); the action engine no longer builds them as JSON literals.
+
+### Internal
+
+- `ActionInput::cleanup` and `Page::release_all_inputs` share one release
+  loop; the random-pause helpers are one.
+
 ## [0.17.1] - 2026-12-01
 
 Failure injection: Chrome dying, a renderer crashing or swapping, the

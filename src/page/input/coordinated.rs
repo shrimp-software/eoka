@@ -180,21 +180,172 @@ pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<(
     result
 }
 
-pub(crate) async fn coordinated_key_char(session: &Session, text: &str) -> Result<()> {
+/// Type one character as a trusted keydown/keyup pair with the held
+/// modifiers, holding the input lock so other input cannot interleave.
+pub(crate) async fn coordinated_type_char(session: &Session, ch: char) -> Result<()> {
     let state = session.held_input().lock().await;
-    let modifiers = state.active_key_modifiers();
-    session
-        .dispatch_key_event_full(crate::cdp::InputDispatchKeyEventFull {
-            r#type: crate::cdp::KeyEventType::Char,
-            modifiers: (modifiers != 0).then_some(modifiers),
-            text: Some(text.to_string()),
-            unmodified_text: Some(text.to_string()),
-            ..Default::default()
-        })
-        .await
+    let (down, up) = char_key_events(ch, state.active_key_modifiers());
+    session.dispatch_key_event_full(down).await?;
+    crate::stealth::human::profile::key_hold().await;
+    session.dispatch_key_event_full(up).await
 }
 
-pub(super) async fn dispatch_coordinated_mouse_event(
+/// The keydown/keyup pair a keyboard sends for `ch`. A newline is Enter
+/// (Chrome inserts it only as `"\r"`); uppercase and shifted symbols carry
+/// Shift. Control, Alt and Meta suppress the inserted text.
+pub(super) fn char_key_events(
+    ch: char,
+    held_modifiers: i32,
+) -> (
+    crate::cdp::InputDispatchKeyEventFull,
+    crate::cdp::InputDispatchKeyEventFull,
+) {
+    use crate::cdp::{
+        modifiers::{ALT, CTRL, META, SHIFT},
+        KeyEventType,
+    };
+    let (key, typed) = if ch == '\n' {
+        ("Enter".to_string(), "\r".to_string())
+    } else {
+        (ch.to_string(), ch.to_string())
+    };
+    let (code, virtual_key, shift) = crate::keyboard::char_key(ch);
+    let modifiers = held_modifiers | if shift { SHIFT } else { 0 };
+    let text = (modifiers & (ALT | CTRL | META) == 0).then_some(typed);
+    let down = crate::cdp::InputDispatchKeyEventFull {
+        r#type: KeyEventType::KeyDown,
+        modifiers: Some(modifiers),
+        unmodified_text: text.clone(),
+        text,
+        key: Some(key),
+        code: Some(code),
+        windows_virtual_key_code: Some(virtual_key),
+        native_virtual_key_code: Some(virtual_key),
+    };
+    let up = crate::cdp::InputDispatchKeyEventFull {
+        r#type: KeyEventType::KeyUp,
+        text: None,
+        unmodified_text: None,
+        ..down.clone()
+    };
+    (down, up)
+}
+
+/// Where input events go: straight to the session, or through an action's
+/// tracked dispatch (which records whether a primary command may have run).
+#[derive(Clone, Copy)]
+pub(crate) enum Sink<'a> {
+    Direct,
+    Tracked(&'a crate::action::dispatch::Dispatch),
+}
+
+impl Sink<'_> {
+    /// Send one input event. `preparation` marks a tracked command that
+    /// cannot change page state (pointer moves before the real input).
+    pub(super) async fn send(
+        self,
+        session: &Session,
+        method: &str,
+        event: impl serde::Serialize,
+        preparation: bool,
+    ) -> Result<()> {
+        match self {
+            Sink::Direct => session
+                .send::<_, serde_json::Value>(method, &event)
+                .await
+                .map(drop),
+            Sink::Tracked(dispatch) => dispatch
+                .send(session, method, serde_json::to_value(event)?, preparation)
+                .await
+                .map(drop),
+        }
+    }
+}
+
+/// Release every held key, then every held button. With `keep_going`, a
+/// failed release is kept for a later retry and the rest still go out; the
+/// first error is returned at the end. Without it the first error stops.
+pub(super) async fn release_held(
+    session: &Session,
+    state: &mut HeldInputState,
+    sink: Sink<'_>,
+    keep_going: bool,
+) -> Result<()> {
+    let mut first_error = None;
+    for id in state.keys.keys().cloned().collect::<Vec<_>>() {
+        let Ok((key, modifiers)) = state.key_up_event(&id) else {
+            continue;
+        };
+        let event = key_event(&key, crate::cdp::KeyEventType::KeyUp, modifiers);
+        match sink
+            .send(session, "Input.dispatchKeyEvent", event, false)
+            .await
+        {
+            Ok(()) => state.finish_key_up(&id),
+            Err(error) if keep_going => {
+                first_error.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let held = state
+        .mouse_buttons
+        .iter()
+        .map(|(button, position)| (*button, *position))
+        .collect::<Vec<_>>();
+    for (button, (x, y)) in held {
+        let Ok(buttons) = state.mouse_up_mask(button) else {
+            continue;
+        };
+        let event = mouse_event(
+            MouseEventType::MouseReleased,
+            x,
+            y,
+            Some(button),
+            Some(1),
+            buttons,
+        );
+        match sink
+            .send(session, "Input.dispatchMouseEvent", event, false)
+            .await
+        {
+            Ok(()) => {
+                state.finish_mouse_up(button);
+                state.pointer = Some((x, y));
+            }
+            Err(error) if keep_going => {
+                first_error.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// A pointer event as every input path sends it: `buttons` is the mask
+/// after the event, and pressure is 0.5 while any button is held.
+pub(super) fn mouse_event(
+    event_type: MouseEventType,
+    x: f64,
+    y: f64,
+    button: Option<MouseButton>,
+    click_count: Option<i32>,
+    buttons: i32,
+) -> crate::cdp::InputDispatchMouseEvent {
+    crate::cdp::InputDispatchMouseEvent {
+        r#type: event_type,
+        x,
+        y,
+        button: button.map(MouseButton::cdp),
+        click_count,
+        buttons: Some(buttons),
+        force: Some(if buttons == 0 { 0.0 } else { 0.5 }),
+        delta_x: None,
+        delta_y: None,
+    }
+}
+
+async fn dispatch_coordinated_mouse_event(
     session: &Session,
     event_type: MouseEventType,
     x: f64,
@@ -204,17 +355,7 @@ pub(super) async fn dispatch_coordinated_mouse_event(
     buttons: i32,
 ) -> Result<()> {
     session
-        .dispatch_mouse_event_full(crate::cdp::InputDispatchMouseEvent {
-            r#type: event_type,
-            x,
-            y,
-            button: button.map(MouseButton::cdp),
-            click_count,
-            buttons: (buttons != 0).then_some(buttons),
-            force: Some(if buttons == 0 { 0.0 } else { 0.5 }),
-            delta_x: None,
-            delta_y: None,
-        })
+        .dispatch_mouse_event_full(mouse_event(event_type, x, y, button, click_count, buttons))
         .await
 }
 
@@ -251,7 +392,7 @@ pub(super) fn key_event(
     }
 }
 
-pub(super) async fn dispatch_coordinated_key_event(
+async fn dispatch_coordinated_key_event(
     session: &Session,
     held_key: &HeldKey,
     event_type: crate::cdp::KeyEventType,
@@ -265,6 +406,76 @@ pub(super) async fn dispatch_coordinated_key_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    // The action engine built these payloads as JSON literals before it
+    // shared the typed builders; the wire format must not change.
+    #[test]
+    fn typed_events_match_the_engine_payloads_they_replaced() {
+        use MouseEventType::{MouseMoved, MousePressed, MouseReleased};
+        let wire =
+            |event: crate::cdp::InputDispatchMouseEvent| serde_json::to_value(event).unwrap();
+        assert_eq!(
+            wire(mouse_event(MouseMoved, 1.5, 2.0, None, None, 0)),
+            json!({"type":"mouseMoved","x":1.5,"y":2.0,"buttons":0,"force":0.0})
+        );
+        assert_eq!(
+            wire(mouse_event(
+                MousePressed,
+                1.5,
+                2.0,
+                Some(MouseButton::Left),
+                Some(2),
+                1
+            )),
+            json!({"type":"mousePressed","x":1.5,"y":2.0,"button":"left","buttons":1,"clickCount":2,"force":0.5})
+        );
+        assert_eq!(
+            wire(mouse_event(
+                MouseReleased,
+                1.5,
+                2.0,
+                Some(MouseButton::Left),
+                Some(2),
+                0
+            )),
+            json!({"type":"mouseReleased","x":1.5,"y":2.0,"button":"left","buttons":0,"clickCount":2,"force":0.0})
+        );
+        assert_eq!(
+            wire(mouse_event(MouseMoved, 3.0, 4.0, None, None, 1)),
+            json!({"type":"mouseMoved","x":3.0,"y":4.0,"buttons":1,"force":0.5})
+        );
+
+        for (ch, key, code, text, vk, modifiers) in [
+            ('a', "a", "KeyA", "a", 65, 0),
+            ('A', "A", "KeyA", "A", 65, 8),
+            ('\n', "Enter", "Enter", "\r", 13, 0),
+        ] {
+            let (down, up) = char_key_events(ch, 0);
+            assert_eq!(
+                serde_json::to_value(down).unwrap(),
+                json!({"type":"keyDown","key":key,"code":code,"text":text,"unmodifiedText":text,
+                    "windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk,"modifiers":modifiers}),
+                "{ch:?}"
+            );
+            assert_eq!(
+                serde_json::to_value(up).unwrap(),
+                json!({"type":"keyUp","key":key,"code":code,
+                    "windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk,"modifiers":modifiers}),
+                "{ch:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_control_key_turns_a_typed_character_into_a_shortcut() {
+        use crate::cdp::modifiers::{CTRL, SHIFT};
+        let (down, _) = char_key_events('a', CTRL);
+        assert_eq!(down.modifiers, Some(CTRL));
+        assert!(down.text.is_none() && down.unmodified_text.is_none());
+        let (down, _) = char_key_events('a', SHIFT);
+        assert_eq!(down.text.as_deref(), Some("a"));
+    }
 
     #[test]
     fn key_payload_carries_text_only_on_unmodified_or_shift_key_down() {

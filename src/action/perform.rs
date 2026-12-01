@@ -278,7 +278,7 @@ pub(super) async fn perform(
             let (x, y) = point(page, node, true).await?;
             if *human {
                 input.human_move(dispatch, x, y).await?;
-                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                crate::stealth::human::profile::pre_press().await;
             } else {
                 input.move_to(dispatch, x, y).await?;
             }
@@ -331,15 +331,7 @@ pub(super) async fn perform(
             if *human {
                 input.human_move(dispatch, x, y).await?;
             }
-            dispatch
-                .send(
-                    page.session(),
-                    "Input.dispatchMouseEvent",
-                    json!({"type":"mouseMoved","x":x,"y":y,"buttons":0,"force":0.0}),
-                    false,
-                )
-                .await?;
-            input.record_pointer(x, y);
+            input.hover(dispatch, x, y).await?;
             Ok(property("hovered", json!(true)))
         }
         Action::ScrollIntoView { .. } => {

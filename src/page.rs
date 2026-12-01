@@ -27,8 +27,8 @@ use crate::error::Result;
 use crate::StealthConfig;
 
 pub(crate) use input::{
-    coordinated_key_char, coordinated_key_down, coordinated_key_up, coordinated_mouse_down,
-    coordinated_mouse_move, coordinated_mouse_up, coordinated_mouse_wheel, ActionInput, DragInput,
+    coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
+    coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, ActionInput, DragInput,
     HeldInputState,
 };
 

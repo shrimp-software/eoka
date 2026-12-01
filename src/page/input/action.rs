@@ -1,21 +1,18 @@
 use super::{
-    dispatch_coordinated_key_event, dispatch_coordinated_mouse_event, held_key_from_combo,
-    key_event, HeldInputState, MouseButton, MouseEventType, Session,
+    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, HeldInputState,
+    MouseButton, MouseEventType, Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
-use serde_json::json;
-use std::ops::Range;
+use crate::stealth::human::profile::{self, HumanSpeed};
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
 /// Pause between the pointer moves of a drag.
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 
-/// Sleep a uniformly random number of milliseconds in `range`.
-async fn pause_ms(range: Range<u64>) {
-    tokio::time::sleep(Duration::from_millis(fastrand::u64(range))).await;
-}
+/// The profile engine human actions use.
+const HUMAN_SPEED: HumanSpeed = HumanSpeed::Normal;
 
 pub(crate) struct ActionInput {
     session: Session,
@@ -47,36 +44,82 @@ impl ActionInput {
         })
     }
 
-    pub(crate) async fn move_to(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
-        dispatch
+    async fn send_mouse(
+        &self,
+        dispatch: &Dispatch,
+        event: crate::cdp::InputDispatchMouseEvent,
+        preparation: bool,
+    ) -> Result<()> {
+        Sink::Tracked(dispatch)
             .send(
                 &self.session,
                 "Input.dispatchMouseEvent",
-                json!({"type":"mouseMoved","x":x,"y":y,"buttons":0,"force":0.0}),
-                true,
+                event,
+                preparation,
             )
-            .await?;
+            .await
+    }
+
+    async fn send_key(
+        &self,
+        dispatch: &Dispatch,
+        event: crate::cdp::InputDispatchKeyEventFull,
+    ) -> Result<()> {
+        Sink::Tracked(dispatch)
+            .send(&self.session, "Input.dispatchKeyEvent", event, false)
+            .await
+    }
+
+    async fn pointer_to(
+        &mut self,
+        dispatch: &Dispatch,
+        x: f64,
+        y: f64,
+        preparation: bool,
+    ) -> Result<()> {
+        let buttons = self.state.mouse_button_mask();
+        self.send_mouse(
+            dispatch,
+            mouse_event(MouseEventType::MouseMoved, x, y, None, None, buttons),
+            preparation,
+        )
+        .await?;
         self.state.pointer = Some((x, y));
         Ok(())
     }
 
-    /// Record a pointer position dispatched outside this helper.
-    pub(crate) fn record_pointer(&mut self, x: f64, y: f64) {
-        self.state.pointer = Some((x, y));
+    /// Move the pointer before input; a preparation command.
+    pub(crate) async fn move_to(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
+        self.pointer_to(dispatch, x, y, true).await
     }
 
+    /// Move the pointer as the action itself (hover).
+    pub(crate) async fn hover(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
+        self.pointer_to(dispatch, x, y, false).await
+    }
+
+    /// Follow the human profile's path from the real pointer. An untouched
+    /// page has no pointer, and then the path comes in from a random point
+    /// in the viewport, as `Human::move_to` does.
     pub(crate) async fn human_move(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
-        // Start where the pointer really is; only an untouched page has no
-        // position, and then the path comes in from a nearby point.
-        let start = self.state.pointer.unwrap_or_else(|| {
-            (
-                (x + fastrand::f64() * 400.0 - 200.0).max(0.0),
-                (y + fastrand::f64() * 200.0 - 100.0).max(0.0),
-            )
-        });
-        for (px, py) in crate::stealth::human::bezier_curve(start, (x, y), 24) {
+        let start = match self.state.pointer {
+            Some(pointer) => pointer,
+            None => {
+                let metrics = dispatch
+                    .send(
+                        &self.session,
+                        "Page.getLayoutMetrics",
+                        serde_json::json!({}),
+                        true,
+                    )
+                    .await
+                    .ok();
+                profile::approach_start(None, profile::viewport_size(metrics.as_ref()))
+            }
+        };
+        for (px, py) in HUMAN_SPEED.path(start, (x, y)) {
             self.move_to(dispatch, px, py).await?;
-            pause_ms(5..13).await;
+            HUMAN_SPEED.move_pause().await;
         }
         Ok(())
     }
@@ -93,12 +136,40 @@ impl ActionInput {
             .state
             .reserve_mouse_down(MouseButton::Left, (x, y))
             .map_err(crate::Error::input_state)?;
-        dispatch.send(&self.session, "Input.dispatchMouseEvent", json!({"type":"mousePressed","x":x,"y":y,"button":"left","buttons":buttons,"clickCount":count,"force":0.5}), false).await?;
+        self.send_mouse(
+            dispatch,
+            mouse_event(
+                MouseEventType::MousePressed,
+                x,
+                y,
+                Some(MouseButton::Left),
+                Some(count),
+                buttons,
+            ),
+            false,
+        )
+        .await?;
         self.state.pointer = Some((x, y));
         if human {
-            pause_ms(50..120).await;
+            profile::click_hold().await;
         }
-        dispatch.send(&self.session, "Input.dispatchMouseEvent", json!({"type":"mouseReleased","x":x,"y":y,"button":"left","buttons":0,"clickCount":count,"force":0.0}), false).await?;
+        let buttons = self
+            .state
+            .mouse_up_mask(MouseButton::Left)
+            .map_err(crate::Error::input_state)?;
+        self.send_mouse(
+            dispatch,
+            mouse_event(
+                MouseEventType::MouseReleased,
+                x,
+                y,
+                Some(MouseButton::Left),
+                Some(count),
+                buttons,
+            ),
+            false,
+        )
+        .await?;
         self.state.finish_mouse_up(MouseButton::Left);
         Ok(())
     }
@@ -110,26 +181,16 @@ impl ActionInput {
             .reserve_key_down(id.clone(), held.clone())
             .map_err(crate::Error::input_state)?
             | held.combo_modifiers;
-        dispatch
-            .send(
-                &self.session,
-                "Input.dispatchKeyEvent",
-                serde_json::to_value(key_event(
-                    &held,
-                    crate::cdp::KeyEventType::KeyDown,
-                    modifiers,
-                ))?,
-                false,
-            )
-            .await?;
-        dispatch
-            .send(
-                &self.session,
-                "Input.dispatchKeyEvent",
-                serde_json::to_value(key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers))?,
-                false,
-            )
-            .await?;
+        self.send_key(
+            dispatch,
+            key_event(&held, crate::cdp::KeyEventType::KeyDown, modifiers),
+        )
+        .await?;
+        self.send_key(
+            dispatch,
+            key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers),
+        )
+        .await?;
         self.state.finish_key_up(&id);
         Ok(())
     }
@@ -144,58 +205,31 @@ impl ActionInput {
         if mode == crate::InputMode::Human && !text.is_empty() {
             for ch in text.chars() {
                 before_insert().await?;
-                // A newline is the Enter key, which Chrome only inserts as "\r".
-                let (key, typed) = if ch == '\n' {
-                    ("Enter".to_string(), "\r".to_string())
-                } else {
-                    (ch.to_string(), ch.to_string())
-                };
-                let (code, virtual_key, shift) = crate::keyboard::char_key(ch);
-                let mut event = json!({"type":"keyDown","key":key,"code":code,"text":typed,"unmodifiedText":typed,
-                    "windowsVirtualKeyCode":virtual_key,"nativeVirtualKeyCode":virtual_key,"modifiers":if shift { 8 } else { 0 }});
-                dispatch
-                    .send(
-                        &self.session,
-                        "Input.dispatchKeyEvent",
-                        event.clone(),
-                        false,
-                    )
-                    .await?;
-                pause_ms(15..45).await;
-                event["type"] = json!("keyUp");
-                if let Some(fields) = event.as_object_mut() {
-                    fields.remove("text");
-                    fields.remove("unmodifiedText");
-                }
-                dispatch
-                    .send(&self.session, "Input.dispatchKeyEvent", event, false)
-                    .await?;
-                pause_ms(if ch == ' ' || ch.is_ascii_punctuation() {
-                    90..220
-                } else {
-                    50..150
-                })
-                .await;
+                let (down, up) = char_key_events(ch, self.state.active_key_modifiers());
+                self.send_key(dispatch, down).await?;
+                profile::key_hold().await;
+                self.send_key(dispatch, up).await?;
+                tokio::time::sleep(HUMAN_SPEED.key_gap(ch)).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
             for ch in text.chars() {
                 before_insert().await?;
-                dispatch
+                Sink::Tracked(dispatch)
                     .send(
                         &self.session,
                         "Input.insertText",
-                        json!({"text":ch.to_string()}),
+                        serde_json::json!({"text":ch.to_string()}),
                         false,
                     )
                     .await?;
             }
         } else {
             before_insert().await?;
-            dispatch
+            Sink::Tracked(dispatch)
                 .send(
                     &self.session,
                     "Input.insertText",
-                    json!({"text":text}),
+                    serde_json::json!({"text":text}),
                     false,
                 )
                 .await?;
@@ -212,65 +246,57 @@ impl ActionInput {
         dy: f64,
     ) -> Result<()> {
         self.move_to(dispatch, x, y).await?;
-        self.state
+        let buttons = self
+            .state
             .reserve_mouse_down(MouseButton::Left, (x, y))
             .map_err(crate::Error::input_state)?;
-        dispatch.send(&self.session,"Input.dispatchMouseEvent",json!({"type":"mousePressed","x":x,"y":y,"button":"left","buttons":1,"clickCount":1,"force":0.5}),false).await?;
+        self.send_mouse(
+            dispatch,
+            mouse_event(
+                MouseEventType::MousePressed,
+                x,
+                y,
+                Some(MouseButton::Left),
+                Some(1),
+                buttons,
+            ),
+            false,
+        )
+        .await?;
         for step in 1..=24 {
             let t = f64::from(step) / 24.0;
             let shifted = t - 1.0;
             let t = 1.0 + 2.70158 * shifted.powi(3) + 1.70158 * shifted.powi(2);
             let (px, py) = (x + dx * t, y + dy * t);
             self.state.mouse_buttons.insert(MouseButton::Left, (px, py));
-            dispatch
-                .send(
-                    &self.session,
-                    "Input.dispatchMouseEvent",
-                    json!({"type":"mouseMoved","x":px,"y":py,"buttons":1,"force":0.5}),
-                    false,
-                )
-                .await?;
-            self.state.pointer = Some((px, py));
+            self.pointer_to(dispatch, px, py, false).await?;
             tokio::time::sleep(DRAG_STEP_PAUSE).await;
         }
-        dispatch.send(&self.session,"Input.dispatchMouseEvent",json!({"type":"mouseReleased","x":x+dx,"y":y+dy,"button":"left","buttons":0,"clickCount":1,"force":0.0}),false).await?;
+        let (end_x, end_y) = (x + dx, y + dy);
+        let buttons = self
+            .state
+            .mouse_up_mask(MouseButton::Left)
+            .map_err(crate::Error::input_state)?;
+        self.send_mouse(
+            dispatch,
+            mouse_event(
+                MouseEventType::MouseReleased,
+                end_x,
+                end_y,
+                Some(MouseButton::Left),
+                Some(1),
+                buttons,
+            ),
+            false,
+        )
+        .await?;
         self.state.finish_mouse_up(MouseButton::Left);
-        self.state.pointer = Some((x + dx, y + dy));
+        self.state.pointer = Some((end_x, end_y));
         Ok(())
     }
 
+    /// Release whatever this action still holds; stops at the first failure.
     pub(crate) async fn cleanup(&mut self) -> Result<()> {
-        while let Some(id) = self.state.keys.keys().next().cloned() {
-            let (key, modifiers) = self
-                .state
-                .key_up_event(&id)
-                .map_err(crate::Error::input_state)?;
-            dispatch_coordinated_key_event(
-                &self.session,
-                &key,
-                crate::cdp::KeyEventType::KeyUp,
-                modifiers,
-            )
-            .await?;
-            self.state.finish_key_up(&id);
-        }
-        while let Some((&button, &(x, y))) = self.state.mouse_buttons.iter().next() {
-            let buttons = self
-                .state
-                .mouse_up_mask(button)
-                .map_err(crate::Error::input_state)?;
-            dispatch_coordinated_mouse_event(
-                &self.session,
-                MouseEventType::MouseReleased,
-                x,
-                y,
-                Some(button),
-                Some(1),
-                buttons,
-            )
-            .await?;
-            self.state.finish_mouse_up(button);
-        }
-        Ok(())
+        release_held(&self.session, &mut self.state, Sink::Direct, false).await
     }
 }
