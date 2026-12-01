@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::evaluate::check_js_result;
+use super::evaluate::{check_js_result, decode_lenient};
 use super::{FrameInfo, Page, ShadowClickReceipt};
 use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
@@ -256,7 +256,7 @@ impl Page {
         loop {
             let entry = snapshot.get(id)?;
             let context = entry.session.create_isolated_world(id).await?;
-            let size: [f64; 2] = self.eval_impl(
+            let size: [f64; 2] = decode_lenient(
                 entry
                     .session
                     .evaluate_in_context("[innerWidth, innerHeight]", context, true)
@@ -316,7 +316,7 @@ impl Page {
                     }),
                 )
                 .await;
-            let geometry: Geometry = self.eval_impl(result?)?;
+            let geometry: Geometry = decode_lenient(result?)?;
             if geometry.unsupported
                 || geometry.width <= 0.0
                 || geometry.height <= 0.0
@@ -351,7 +351,7 @@ impl Page {
                         }),
                     )
                     .await?;
-                if !self.eval_impl::<bool>(result)? {
+                if !decode_lenient::<bool>(result)? {
                     return Err(Error::coded(
                         ErrorCode::ActionabilityChanged,
                         "an iframe owner is covered",

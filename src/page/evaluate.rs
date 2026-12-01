@@ -90,7 +90,6 @@ enum Decode {
 #[derive(Debug)]
 struct Prepared {
     expression: String,
-    await_promise: bool,
     decode: Decode,
 }
 
@@ -121,22 +120,12 @@ pub struct Eval<'a, T> {
     output: PhantomData<fn() -> T>,
 }
 
+#[derive(Default)]
 struct Options {
     frame: Option<Frame>,
-    await_promise: bool,
+    no_await: bool,
     maximum_bytes: Option<usize>,
     discard: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            frame: None,
-            await_promise: true,
-            maximum_bytes: None,
-            discard: false,
-        }
-    }
 }
 
 impl<'a, T> Eval<'a, T> {
@@ -158,7 +147,7 @@ impl<'a, T> Eval<'a, T> {
     /// Don't await a promise result (CDP `awaitPromise: false`). Use when the
     /// page may hold unresolved promises that would block evaluation.
     pub fn no_await(mut self) -> Self {
-        self.options.await_promise = false;
+        self.options.no_await = true;
         self
     }
 
@@ -174,27 +163,24 @@ impl<'a, T> Eval<'a, T> {
 }
 
 /// Turn a source and options into the expression to send and how to decode it.
-fn prepare(source: &Source, options: &Options) -> Result<Prepared> {
+fn prepare(source: Source, options: &Options) -> Result<Prepared> {
     let (source, function) = match source {
-        Source::Expression(expression) => (expression.as_str(), false),
-        Source::Function(Ok(invocation)) => (invocation.as_str(), true),
-        Source::Function(Err(error)) => return Err(error.clone()),
+        Source::Expression(expression) => (expression, false),
+        Source::Function(invocation) => (invocation?, true),
     };
     if let Some(Frame::Selector(selector)) = &options.frame {
         if selector.len() > MAX_FRAME_SELECTOR_BYTES {
             return Err(Error::invalid_argument("Frame selector exceeds 4096 bytes"));
         }
     }
-    let await_promise = options.await_promise;
     if options.discard {
-        let expression = match (function, await_promise) {
-            (false, _) => source.to_string(),
-            (true, true) => format!("(async()=>{{await {source};}})()"),
-            (true, false) => format!("void ({source})"),
+        let expression = match (function, options.no_await) {
+            (false, _) => source,
+            (true, false) => format!("(async()=>{{await {source};}})()"),
+            (true, true) => format!("void ({source})"),
         };
         return Ok(Prepared {
             expression,
-            await_promise,
             decode: Decode::Discard,
         });
     }
@@ -203,19 +189,17 @@ fn prepare(source: &Source, options: &Options) -> Result<Prepared> {
         .or(function.then_some(MAX_FUNCTION_BYTES));
     let Some(limit) = limit else {
         return Ok(Prepared {
-            expression: source.to_string(),
-            await_promise,
+            expression: source,
             decode: Decode::Lenient,
         });
     };
-    if !await_promise {
+    if options.no_await {
         return Err(Error::invalid_argument(
             "Strict JSON evaluation awaits its value; no_await requires discard",
         ));
     }
     Ok(Prepared {
-        expression: JsonEvaluation::expression(source, limit)?,
-        await_promise,
+        expression: JsonEvaluation::expression(&source, limit)?,
         decode: Decode::Json(limit),
     })
 }
@@ -238,24 +222,22 @@ impl<'a, T: serde::de::DeserializeOwned + 'a> IntoFuture for Eval<'a, T> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let prepared = prepare(&self.source, &self.options)?;
+            let prepared = prepare(self.source, &self.options)?;
+            let await_promise = !self.options.no_await;
             let page = self.page;
-            let result = match &self.options.frame {
-                None if prepared.await_promise => {
-                    page.session.evaluate(&prepared.expression).await?
+            let result = match self.options.frame {
+                None => {
+                    page.session
+                        .evaluate(&prepared.expression, await_promise)
+                        .await?
                 }
-                None => page.session.evaluate_sync(&prepared.expression).await?,
                 Some(frame) => {
                     let frame_id = match frame {
-                        Frame::Id(id) => id.clone(),
-                        Frame::Selector(selector) => page.frame_id_for_selector(selector).await?,
+                        Frame::Id(id) => id,
+                        Frame::Selector(selector) => page.frame_id_for_selector(&selector).await?,
                     };
-                    page.evaluate_in_frame_world(
-                        &frame_id,
-                        &prepared.expression,
-                        prepared.await_promise,
-                    )
-                    .await?
+                    page.evaluate_in_frame_world(&frame_id, &prepared.expression, await_promise)
+                        .await?
                 }
             };
             decode(result, &prepared.decode)
@@ -299,66 +281,62 @@ impl Page {
     pub fn eval_fn<T>(&self, function: &str, arguments: &[serde_json::Value]) -> Eval<'_, T> {
         Eval::new(
             self,
-            Source::Function(Self::function_expression(function, arguments)),
+            Source::Function(function_expression(function, arguments)),
         )
     }
+}
 
-    /// Build an explicit function invocation; arguments never become executable source.
-    pub(crate) fn function_expression(
-        function: &str,
-        arguments: &[serde_json::Value],
-    ) -> Result<String> {
-        fn validate(value: &serde_json::Value, depth: usize) -> Result<()> {
-            if depth > 64 {
-                return Err(Error::invalid_argument(
-                    "JavaScript argument nesting exceeds 64",
-                ));
-            }
-            match value {
-                serde_json::Value::Number(n)
-                    if n.as_f64().is_none_or(|n| {
-                        !n.is_finite() || (n.fract() == 0.0 && n.abs() > 9_007_199_254_740_991.0)
-                    }) =>
-                {
-                    return Err(Error::invalid_argument(
-                        "JavaScript argument contains an unsafe number",
-                    ))
-                }
-                serde_json::Value::Array(values) => {
-                    for value in values {
-                        validate(value, depth + 1)?;
-                    }
-                }
-                serde_json::Value::Object(values) => {
-                    for value in values.values() {
-                        validate(value, depth + 1)?;
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
-        }
-        for value in arguments {
-            validate(value, 0)?;
-        }
-        let args = serde_json::to_string(arguments)?;
-        if args.len() > MAX_FUNCTION_BYTES || function.len() > MAX_FUNCTION_BYTES {
+/// Build an explicit function invocation; arguments never become executable source.
+fn function_expression(function: &str, arguments: &[serde_json::Value]) -> Result<String> {
+    fn validate(value: &serde_json::Value, depth: usize) -> Result<()> {
+        if depth > 64 {
             return Err(Error::invalid_argument(
-                "JavaScript function or arguments exceed 1 MiB",
+                "JavaScript argument nesting exceeds 64",
             ));
         }
-        let encoded = serde_json::to_string(&args)?;
-        // The newline ends a trailing `//` comment in `function`.
-        Ok(format!("({function}\n)(...JSON.parse({encoded}))"))
+        match value {
+            serde_json::Value::Number(n)
+                if n.as_f64().is_none_or(|n| {
+                    !n.is_finite() || (n.fract() == 0.0 && n.abs() > 9_007_199_254_740_991.0)
+                }) =>
+            {
+                return Err(Error::invalid_argument(
+                    "JavaScript argument contains an unsafe number",
+                ))
+            }
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    validate(value, depth + 1)?;
+                }
+            }
+            serde_json::Value::Object(values) => {
+                for value in values.values() {
+                    validate(value, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
+    for value in arguments {
+        validate(value, 0)?;
+    }
+    let args = serde_json::to_string(arguments)?;
+    if args.len() > MAX_FUNCTION_BYTES || function.len() > MAX_FUNCTION_BYTES {
+        return Err(Error::invalid_argument(
+            "JavaScript function or arguments exceed 1 MiB",
+        ));
+    }
+    let encoded = serde_json::to_string(&args)?;
+    // The newline ends a trailing `//` comment in `function`.
+    Ok(format!("({function}\n)(...JSON.parse({encoded}))"))
+}
 
-    /// Check a raw evaluation result for exceptions and decode its value.
-    pub(super) fn eval_impl<T: serde::de::DeserializeOwned>(
-        &self,
-        result: RuntimeEvaluateResult,
-    ) -> Result<T> {
-        decode(result, &Decode::Lenient)
-    }
+/// Check a raw evaluation result for exceptions and decode its value leniently.
+pub(super) fn decode_lenient<T: serde::de::DeserializeOwned>(
+    result: RuntimeEvaluateResult,
+) -> Result<T> {
+    decode(result, &Decode::Lenient)
 }
 
 #[cfg(test)]
@@ -395,48 +373,41 @@ mod tests {
     ) -> Options {
         Options {
             frame,
-            await_promise: !no_await,
+            no_await,
             maximum_bytes: json,
             discard,
         }
     }
 
     fn invocation() -> Source {
-        Source::Function(Page::function_expression(
-            "(a) => a",
-            &[serde_json::json!(1)],
-        ))
+        Source::Function(function_expression("(a) => a", &[serde_json::json!(1)]))
     }
 
     #[test]
-    fn expression_defaults_are_lenient_and_awaited() {
-        let prepared = prepare(&Source::Expression("1 + 1".into()), &Options::default()).unwrap();
-        assert_eq!(prepared.expression, "1 + 1");
-        assert!(prepared.await_promise);
-        assert_eq!(prepared.decode, Decode::Lenient);
-        let prepared = prepare(
-            &Source::Expression("1 + 1".into()),
-            &options(None, true, None, false),
-        )
-        .unwrap();
-        assert_eq!(
-            (prepared.expression.as_str(), prepared.await_promise),
-            ("1 + 1", false)
-        );
+    fn expressions_default_to_lenient_decoding() {
+        for no_await in [false, true] {
+            let prepared = prepare(
+                Source::Expression("1 + 1".into()),
+                &options(None, no_await, None, false),
+            )
+            .unwrap();
+            assert_eq!(prepared.expression, "1 + 1");
+            assert_eq!(prepared.decode, Decode::Lenient);
+        }
     }
 
     #[test]
     fn functions_default_to_strict_json_with_one_mebibyte() {
-        let prepared = prepare(&invocation(), &Options::default()).unwrap();
+        let prepared = prepare(invocation(), &Options::default()).unwrap();
         assert_eq!(prepared.decode, Decode::Json(MAX_FUNCTION_BYTES));
         assert!(prepared
             .expression
             .ends_with(&format!(", {MAX_FUNCTION_BYTES})")));
         assert!(prepared.expression.contains("JSON.parse"));
-        let prepared = prepare(&invocation(), &options(None, false, Some(16), false)).unwrap();
+        let prepared = prepare(invocation(), &options(None, false, Some(16), false)).unwrap();
         assert_eq!(prepared.decode, Decode::Json(16));
         let prepared = prepare(
-            &Source::Expression("x".into()),
+            Source::Expression("x".into()),
             &options(None, false, Some(64), false),
         )
         .unwrap();
@@ -449,17 +420,16 @@ mod tests {
 
     #[test]
     fn discard_overrides_json_and_keeps_the_await_wrapper() {
-        let invocation_text =
-            Page::function_expression("(a) => a", &[serde_json::json!(1)]).unwrap();
+        let invocation_text = function_expression("(a) => a", &[serde_json::json!(1)]).unwrap();
         for json in [None, Some(8)] {
-            let prepared = prepare(&invocation(), &options(None, false, json, true)).unwrap();
+            let prepared = prepare(invocation(), &options(None, false, json, true)).unwrap();
             assert_eq!(prepared.decode, Decode::Discard);
             assert_eq!(
                 prepared.expression,
                 format!("(async()=>{{await {invocation_text};}})()")
             );
             let prepared = prepare(
-                &Source::Expression("x()".into()),
+                Source::Expression("x()".into()),
                 &options(None, false, json, true),
             )
             .unwrap();
@@ -468,59 +438,32 @@ mod tests {
                 ("x()", Decode::Discard)
             );
         }
-        let prepared = prepare(&invocation(), &options(None, true, None, true)).unwrap();
+        let prepared = prepare(invocation(), &options(None, true, None, true)).unwrap();
         assert_eq!(prepared.expression, format!("void ({invocation_text})"));
-        assert!(!prepared.await_promise);
         let prepared = prepare(
-            &Source::Expression("x()".into()),
+            Source::Expression("x()".into()),
             &options(None, true, Some(8), true),
         )
         .unwrap();
         assert_eq!(
-            (prepared.expression.as_str(), prepared.await_promise),
-            ("x()", false)
+            (prepared.expression.as_str(), prepared.decode),
+            ("x()", Decode::Discard)
         );
     }
 
     #[test]
     fn strict_json_without_await_is_rejected_unless_discarded() {
         for source in [invocation(), Source::Expression("x".into())] {
-            let error = prepare(&source, &options(None, true, Some(8), false)).unwrap_err();
+            let error = prepare(source, &options(None, true, Some(8), false)).unwrap_err();
             assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
         }
-        let error = prepare(&invocation(), &options(None, true, None, false)).unwrap_err();
+        let error = prepare(invocation(), &options(None, true, None, false)).unwrap_err();
         assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
     }
 
     #[test]
-    fn frames_do_not_change_the_expression() {
-        for frame in [Frame::Id("f".into()), Frame::Selector("iframe".into())] {
-            for (no_await, json, discard) in [
-                (false, None, false),
-                (true, None, false),
-                (false, Some(8), false),
-                (true, None, true),
-            ] {
-                let framed = prepare(
-                    &Source::Expression("x".into()),
-                    &options(Some(frame.clone()), no_await, json, discard),
-                )
-                .unwrap();
-                let top = prepare(
-                    &Source::Expression("x".into()),
-                    &options(None, no_await, json, discard),
-                )
-                .unwrap();
-                assert_eq!(framed.expression, top.expression);
-                assert_eq!(framed.decode, top.decode);
-                assert_eq!(framed.await_promise, top.await_promise);
-            }
-        }
-    }
-
-    #[test]
     fn a_trailing_line_comment_does_not_swallow_the_call() {
-        let invocation = Page::function_expression("(a) => a // note", &[]).unwrap();
+        let invocation = function_expression("(a) => a // note", &[]).unwrap();
         assert_eq!(
             invocation,
             r#"((a) => a // note
@@ -530,22 +473,19 @@ mod tests {
 
     #[test]
     fn argument_and_selector_errors_surface_before_dispatch() {
-        let source = Source::Function(Page::function_expression(
-            "f",
-            &[serde_json::json!(f64::MAX)],
-        ));
-        let error = prepare(&source, &Options::default()).unwrap_err();
+        let source = Source::Function(function_expression("f", &[serde_json::json!(f64::MAX)]));
+        let error = prepare(source, &Options::default()).unwrap_err();
         assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
         let selector = "a".repeat(MAX_FRAME_SELECTOR_BYTES + 1);
         let error = prepare(
-            &Source::Expression("x".into()),
+            Source::Expression("x".into()),
             &options(Some(Frame::Selector(selector)), false, None, false),
         )
         .unwrap_err();
         assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
         let selector = "a".repeat(MAX_FRAME_SELECTOR_BYTES);
         assert!(prepare(
-            &Source::Expression("x".into()),
+            Source::Expression("x".into()),
             &options(Some(Frame::Selector(selector)), false, None, false),
         )
         .is_ok());

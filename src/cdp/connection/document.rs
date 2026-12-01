@@ -184,15 +184,15 @@ impl Session {
         Ok(result.result)
     }
 
-    /// Evaluate JavaScript expression and return the result by value
-    pub(crate) async fn evaluate(&self, expression: &str) -> Result<RuntimeEvaluateResult> {
-        self.evaluate_impl(expression, true, None, true).await
-    }
-
-    /// Evaluate JavaScript synchronously (don't await promises).
-    /// Use this when the page may have unresolved promises that would block.
-    pub(crate) async fn evaluate_sync(&self, expression: &str) -> Result<RuntimeEvaluateResult> {
-        self.evaluate_impl(expression, true, None, false).await
+    /// Evaluate a JavaScript expression and return the result by value,
+    /// awaiting a promise result when `await_promise` is set.
+    pub(crate) async fn evaluate(
+        &self,
+        expression: &str,
+        await_promise: bool,
+    ) -> Result<RuntimeEvaluateResult> {
+        self.evaluate_impl(expression, true, None, await_promise)
+            .await
     }
 
     async fn evaluate_impl(
