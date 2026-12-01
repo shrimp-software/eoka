@@ -81,7 +81,6 @@ impl Page {
                         expression:
                             "({ready:document.readyState==='complete',top:window===window.top})"
                                 .into(),
-                        object_group: None,
                         return_by_value: Some(true),
                         await_promise: Some(false),
                     },

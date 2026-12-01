@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct RuntimeEvaluate {
     pub expression: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub object_group: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub return_by_value: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub await_promise: Option<bool>,

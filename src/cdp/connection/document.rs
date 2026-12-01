@@ -105,7 +105,6 @@ impl Session {
             "Runtime.evaluate",
             &RuntimeEvaluate {
                 expression: expression.to_string(),
-                object_group: None,
                 return_by_value: Some(true),
                 await_promise: Some(await_promise),
             },
