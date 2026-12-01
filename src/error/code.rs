@@ -4,7 +4,8 @@ use std::fmt;
 use std::str::FromStr;
 
 /// Stable machine-readable code of every [`crate::Error`], returned by
-/// [`crate::Error::code`]. Chrome's own protocol errors carry `cdp_error`.
+/// [`crate::Error::code`]. Chrome's protocol errors, page JavaScript
+/// exceptions and eoka-internal invariant failures carry `cdp_error`.
 ///
 /// | Category | Codes | What to do |
 /// |---|---|---|
@@ -13,8 +14,8 @@ use std::str::FromStr;
 /// | Target | `element_not_found`, `element_not_visible`, `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again |
 /// | Navigation | `navigation_failed`, `navigation_aborted` | Retry the navigation |
 /// | Outcome | `action_failed`, `value_mismatch`, `input_state`, `cleanup_uncertain` | Inspect the receipt: input may have landed |
-/// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed`, `patching` | Check the environment or wait for the owner |
-/// | Protocol | `cdp_error`, `transport`, `io`, `serialization` | Chrome or the connection failed; `serialization` is permanent |
+/// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed`, `patching` | Check the environment or wait for the owner; `chrome_not_found`, `unsupported` and `download_unsupported` are permanent, the rest transient |
+/// | Protocol | `cdp_error`, `transport`, `io`, `serialization` | Chrome, page JavaScript, an eoka invariant or the connection failed; `serialization` is permanent |
 ///
 /// [`ErrorCode::is_transient`] is the authority on which codes are worth
 /// retrying unchanged.
@@ -93,7 +94,8 @@ pub enum ErrorCode {
     ElementNotFound,
     /// The element exists in the DOM but is not rendered.
     ElementNotVisible,
-    /// Chrome answered a protocol command with an error.
+    /// Chrome answered a protocol command with an error, page JavaScript
+    /// threw, or an eoka-internal invariant failed.
     CdpError,
     /// The connection to Chrome failed.
     Transport,
@@ -277,9 +279,9 @@ impl FromStr for ErrorCode {
 
 impl<'de> serde::Deserialize<'de> for ErrorCode {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
-        text.parse()
-            .map_err(|_| serde::de::Error::unknown_variant(&text, &[]))
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -304,6 +306,7 @@ mod tests {
         for text in codes {
             let code: ErrorCode = text.parse().unwrap();
             assert_eq!(code.as_str(), text);
+            assert!(code == text && text == code);
             let json = serde_json::to_value(code).unwrap();
             assert_eq!(json, serde_json::json!(text));
             assert_eq!(serde_json::from_value::<ErrorCode>(json).unwrap(), code);
@@ -312,19 +315,21 @@ mod tests {
         assert_eq!(unique.len(), ErrorCode::ALL.len());
         let error = "nope".parse::<ErrorCode>().unwrap_err();
         assert_eq!(error.code(), ErrorCode::InvalidArgument);
-        assert!(serde_json::from_value::<ErrorCode>(serde_json::json!("nope")).is_err());
+        let error = serde_json::from_value::<ErrorCode>(serde_json::json!("nope")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid_argument: unknown error code \"nope\""
+        );
     }
 
     /// The category table in the `ErrorCode` docs lists every code.
     #[test]
     fn doc_table_lists_every_code() {
-        let source = include_str!("code.rs");
-        let table: Vec<&str> = source.lines().filter(|l| l.starts_with("/// |")).collect();
-        let codes: Vec<&str> = source
+        let table: Vec<&str> = include_str!("code.rs")
             .lines()
-            .filter_map(|l| l.trim().strip_prefix("Self::")?.split_once(" => "))
-            .map(|(_, rest)| rest.trim_matches(|c| c == '"' || c == ','))
+            .filter(|l| l.starts_with("/// |"))
             .collect();
+        let codes = source_codes();
         assert!(codes.len() > 30, "{codes:?}");
         for code in codes {
             let quoted = format!("`{code}`");
