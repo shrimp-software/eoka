@@ -302,20 +302,34 @@ pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Opti
     }
 }
 
-/// Whether the first element `spec` matches is visible, with a handle to it
-/// when it is. `None` means no match. Visibility is read from the same
-/// resolved node, with the rule `properties.js` gives actions.
+/// The first match's visibility, by the rule `properties.js` gives actions.
+pub(crate) enum Visibility {
+    /// Nothing matches.
+    Missing,
+    /// The first match is not visible.
+    Hidden,
+    /// The first match is visible; a handle to it when one was asked for.
+    Visible(Option<Element>),
+}
+
+/// The visibility of the first element `spec` matches, read from the same
+/// resolved node. With `element`, a visible match comes with its handle.
 pub(crate) async fn first_visibility(
     page: &Page,
     spec: LocatorSpec,
-) -> Result<Option<Option<Element>>> {
+    element: bool,
+) -> Result<Visibility> {
     let Some(node) = resolve(page, &first(spec)).await? else {
-        return Ok(None);
+        return Ok(Visibility::Missing);
     };
     if node.properties().await?["visible"] != true {
-        return Ok(Some(None));
+        return Ok(Visibility::Hidden);
     }
-    Ok(Some(Some(node.element(page).await?)))
+    Ok(Visibility::Visible(if element {
+        Some(node.element(page).await?)
+    } else {
+        None
+    }))
 }
 
 /// Every element `spec` matches, in document (or text-priority) order.

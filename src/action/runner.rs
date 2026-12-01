@@ -455,14 +455,12 @@ impl Page {
                 "download_started cannot be observed without an action",
             ));
         }
-        tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-            while !self.check_expectation(expectation).await? {
-                perform::pause().await;
-            }
-            Ok(())
-        })
+        crate::page::poll(
+            Duration::from_millis(timeout_ms),
+            "Page expectation was not satisfied".into(),
+            || async { Ok(self.check_expectation(expectation).await?.then_some(())) },
+        )
         .await
-        .map_err(|_| Error::timeout("Page expectation was not satisfied"))?
     }
 }
 

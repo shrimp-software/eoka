@@ -34,6 +34,7 @@ pub(crate) use input::{
 
 use crate::element::Element;
 pub(crate) use navigation::{classify_navigation, NavigationStart};
+pub(crate) use wait::poll;
 
 /// A mouse button used by held pointer input methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
