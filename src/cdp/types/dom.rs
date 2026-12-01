@@ -1,56 +1,6 @@
 //! Dom domain protocol types.
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMGetDocument {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub depth: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pierce: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(crate) struct DOMGetDocumentResult {
-    #[serde(default)]
-    pub root: DOMNode,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMNode {
-    #[serde(default)]
-    pub node_id: i32,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMQuerySelector {
-    pub node_id: i32,
-    pub selector: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMQuerySelectorResult {
-    #[serde(default)]
-    pub node_id: i32,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMQuerySelectorAll {
-    pub node_id: i32,
-    pub selector: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMQuerySelectorAllResult {
-    #[serde(default)]
-    pub node_ids: Vec<i32>,
-}
+use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct DOMGetBoxModelResult {
@@ -120,19 +70,6 @@ impl Quad {
             ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         )
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMRequestNode {
-    pub object_id: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DOMRequestNodeResult {
-    #[serde(default)]
-    pub node_id: i32,
 }
 
 #[cfg(test)]

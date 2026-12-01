@@ -20,11 +20,9 @@ pub use response_capture::{
     FrameResponseCaptureReport,
 };
 
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
 use crate::cdp::Session;
-use crate::error::classify::{self, CdpFailure};
 use crate::error::Result;
 use crate::StealthConfig;
 
@@ -36,20 +34,7 @@ pub(crate) use input::{
 
 use crate::element::Element;
 pub(crate) use navigation::{classify_navigation, NavigationStart};
-
-/// Text matching strategy for find_by_text operations
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TextMatch {
-    /// Exact match (trimmed, case-sensitive)
-    Exact,
-    /// Contains the text (case-insensitive) - default
-    #[default]
-    Contains,
-    /// Starts with the text (case-insensitive)
-    StartsWith,
-    /// Ends with the text (case-insensitive)
-    EndsWith,
-}
+pub(crate) use wait::poll;
 
 /// A mouse button used by held pointer input methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,16 +52,12 @@ pub enum MouseButton {
 }
 
 /// A browser page with stealth capabilities. Cheap to clone (`Arc`-backed
-/// shared state) — clones refer to the same tab and share the document cache.
+/// shared state) — clones refer to the same tab.
 #[derive(Clone)]
 pub struct Page {
     pub(crate) session: Session,
     pub(crate) action_defaults: crate::ActionDefaults,
     pub(crate) config: Arc<StealthConfig>,
-    /// Cached root `DOM.getDocument` node id (invalidated on navigation).
-    /// CDP node IDs are positive, so zero represents an empty cache. Fetching
-    /// twice during a race is harmless and avoids a poisonable lock.
-    root_node: Arc<AtomicI32>,
 }
 
 impl Page {
@@ -86,7 +67,6 @@ impl Page {
             action_defaults: crate::ActionDefaults::default(),
             session,
             config,
-            root_node: Arc::new(AtomicI32::new(0)),
         }
     }
 
@@ -103,39 +83,6 @@ impl Page {
     /// options its shorthand actions run with. Set `expect` for [`Page::act`].
     pub fn action_options(&self) -> crate::ActionOptions {
         self.action_defaults.options()
-    }
-
-    /// Return the cached root document node id, fetching it once if needed.
-    async fn document_node(&self) -> Result<i32> {
-        let id = self.root_node.load(Ordering::Acquire);
-        if id != 0 {
-            return Ok(id);
-        }
-        let doc = self.session.get_document().await?;
-        self.root_node.store(doc.node_id, Ordering::Release);
-        Ok(doc.node_id)
-    }
-
-    /// Drop the cached document node (call after navigation).
-    pub(crate) fn invalidate_document(&self) {
-        self.root_node.store(0, Ordering::Release);
-    }
-
-    /// Run an operation against the cached document node, retrying once if stale.
-    async fn with_document<T, F, Fut>(&self, op: F) -> Result<T>
-    where
-        F: Fn(i32) -> Fut,
-        Fut: std::future::Future<Output = Result<T>>,
-    {
-        let doc = self.document_node().await?;
-        match op(doc).await {
-            Err(ref e) if classify::is(e, CdpFailure::NodeGone) => {
-                self.invalidate_document();
-                let doc = self.document_node().await?;
-                op(doc).await
-            }
-            other => other,
-        }
     }
 
     /// Override this page's desktop viewport in CSS pixels and its device scale factor.

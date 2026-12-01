@@ -46,8 +46,8 @@ async fn main() -> Result<()> {
     let link = page.find_by_text("Sign In").await?;
     let tag = link.tag_name().await?;
     assert_eq!(tag, "a");
-    assert!(page.text_exists("Hello World").await);
-    assert!(!page.text_exists("Goodbye").await);
+    assert!(page.find_by_text("Hello World").await.is_ok());
+    assert!(page.find_by_text("Goodbye").await.is_err());
     println!("3. Text finding: ok");
 
     // === Element inspection on UNFOCUSABLE elements (the bug fix) ===
@@ -137,12 +137,12 @@ async fn main() -> Result<()> {
         .await?;
     println!("9. Wait for visible: ok");
 
-    // === Find any (selector fallback) ===
+    // === Selector fallback: a selector list returns the first match ===
     page.goto(r#"data:text/html,<input name="email" type="text">"#)
         .await?;
     page.wait(Duration::from_millis(300)).await;
-    let _el = page.find_any(&["#email", "input[name='email']"]).await?;
-    println!("10. Find any: ok");
+    let _el = page.find("#email, input[name='email']").await?;
+    println!("10. Selector fallback: ok");
 
     // === Debug state ===
     page.goto("data:text/html,<form><input><input><button>Go</button></form><a>Link</a>")
@@ -220,13 +220,14 @@ async fn main() -> Result<()> {
         .await?;
     println!("18. wait_for_url_contains: ok");
 
-    // === find_all_by_text ===
+    // === locator_text with an explicit index ===
     page.goto(r#"data:text/html,<div>Apple</div><span>Apple</span><p>Apple</p><div>Banana</div>"#)
         .await?;
     page.wait(Duration::from_millis(300)).await;
-    let matches = page.find_all_by_text("Apple").await?;
-    assert_eq!(matches.len(), 3);
-    println!("19. find_all_by_text: ok (found {})", matches.len());
+    let apples = page.locator_text("Apple");
+    assert!(apples.clone().nth(2).state().await?.is_some());
+    assert!(apples.nth(3).state().await?.is_none());
+    println!("19. locator_text: ok (found 3)");
 
     // === with_retry ===
     let attempt_count = std::sync::atomic::AtomicU32::new(0);

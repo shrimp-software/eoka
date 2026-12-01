@@ -41,7 +41,6 @@ impl Page {
     /// acknowledgment, determine whether a download actually started.
     pub async fn navigate_for_download(&self, url: &str, referrer: Option<&str>) -> Result<()> {
         let result = self.session.navigate(url, referrer).await?;
-        self.invalidate_document();
         classify_navigation(
             result.is_download == Some(true),
             result.error_text.as_deref(),

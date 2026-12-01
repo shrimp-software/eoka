@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-30
+
+One element finder and one wait loop.
+
+### Removed
+
+- **Breaking:** duplicate finders and waits. Replacements:
+
+  | Removed | Use |
+  |---|---|
+  | `find_by_text_match(text, TextMatch)`, `TextMatch` | `Contains`: `find_by_text`. `Exact`: build `LocatorSpec { query: LocatorQuery::Text { text, exact: true }, frame_id: None, index: None }` directly (`LocatorSpec::text` is always contains) and use it with `page.locator_spec`, which acts on the match but returns no `Element`. `StartsWith`/`EndsWith`: no replacement |
+  | `find_all_by_text(text)` | No full replacement. `find_by_text` gives the first match. `page.locator_text(text).nth(i)` reaches the i-th match, but when any interactive element matches, only interactive matches are candidates, so the static matches `find_all_by_text` also returned are unreachable. `Locator` has no count: step `i` until `nth(i).state()` returns `None` |
+  | `text_exists(text)` | `find_by_text(text).await.is_ok()` |
+  | `find_any(&[..])` / `wait_for_any(&[..], t)` | a selector list (`find("#a, #b")`), or loop over `find`/`wait_for` |
+  | `wait_for_url_change(t)` | `wait_for_url_contains`, or `wait_for_expectation(&Expectation::Url { .. }, t)` |
+
+### Changed
+
+- `find`, `find_all`, `exists`, `find_by_text` and the waits resolve through
+  the locator engine in eoka's cached isolated world, never the page's own
+  world, so a page that patches `querySelectorAll`, `Array.prototype` or
+  DOM accessors cannot change their results or observe the calls. `find` and
+  `find_by_text` still return the first match and are never ambiguous. The
+  document node cache is gone.
+- `Element` reads (`text`, `value`, `get_attribute`, `tag_name`,
+  `is_enabled`, `is_checked`, `css`) and the pinned-element path behind
+  `click`, `is_visible`, `focus` and `scroll_into_view` run in the isolated
+  world too. Results for standard DOM are unchanged; a custom element's
+  JavaScript-defined `value`/`disabled`/`checked` accessors are not visible
+  there. A pinned `LocatorQuery::BackendNode`/`Node` resolves in the
+  isolated world of the frame that holds it. Without a `frame_id`, a node of
+  a same-process child frame (same-origin, or same-site cross-origin) is
+  found in its own frame, and a click on it maps its frame coordinates to the
+  page; out-of-process frames still need their `frame_id`.
+- An invalid CSS selector passed to `find`, `find_all`, `exists` or a wait
+  fails with `invalid_argument` instead of a raw CDP error.
+- All waits, including `wait_for_expectation`, share one poll loop: 10/20/50ms
+  backoff, one deadline for the whole wait, and a navigation race or lost
+  context counts as "not yet". `wait_for_expectation` used to poll every 25ms
+  and fail on a navigation race. A pinned `BackendNode`/`Node` target that
+  is gone still fails at once with `target_stale`. Signatures, return values
+  and timeout messages are unchanged. `wait_for_visible`, `wait_for_hidden`,
+  `Element::is_visible` and `Expectation::Visible` use one visibility rule.
+- A locator whose isolated world stays stale through its retries returns a
+  lost-context CDP error (Chrome's own, or "Execution context was destroyed."
+  when only eoka's world token showed it) instead of `Invalid locator query`,
+  so navigation-race checks and waits treat it as "not yet".
+
 ## [0.16.0] - 2026-11-30
 
 ### Changed

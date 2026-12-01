@@ -188,52 +188,6 @@ async fn chrome_target_state_is_released_when_tabs_close_outside_eoka() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn chrome_object_groups_release_derived_property_objects() {
-    let browser = chrome().await;
-    let page = browser
-        .new_page("data:text/html,<p>a</p><p>b</p>")
-        .await
-        .unwrap();
-    let session = page.session().clone();
-    let (result, group) = session
-        .evaluate_for_remote_object("[...document.querySelectorAll('p')]")
-        .await
-        .unwrap();
-    let array = result.result.object_id.unwrap();
-    let element = session
-        .get_properties(&array)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|property| property.name == "0")
-        .and_then(|property| property.value)
-        .and_then(|value| value.object_id)
-        .unwrap();
-    let call = |object: String| {
-        let session = session.clone();
-        async move {
-            session
-                .send::<_, Value>(
-                    "Runtime.callFunctionOn",
-                    &json!({"objectId":object,"functionDeclaration":"function(){return 1}","returnByValue":true}),
-                )
-                .await
-        }
-    };
-    call(element.clone()).await.unwrap();
-    drop(group);
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while call(element.clone()).await.is_ok() || call(array.clone()).await.is_ok() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("releasing the group must release the array and its property objects");
-    browser.close().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
 async fn chrome_removed_out_of_process_frame_releases_its_target_state() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -4,34 +4,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RuntimeGetProperties {
-    pub object_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub own_properties: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RuntimeGetPropertiesResult {
-    #[serde(default)]
-    pub result: Vec<PropertyDescriptor>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PropertyDescriptor {
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub value: Option<RemoteObject>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeEvaluate {
     pub expression: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub object_group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_by_value: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
