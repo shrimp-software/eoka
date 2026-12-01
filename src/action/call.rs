@@ -30,7 +30,7 @@ impl ActionCall {
         Self {
             page: page.clone(),
             action,
-            options: page.action_defaults.options(),
+            options: page.action_options(),
         }
     }
 

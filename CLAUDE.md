@@ -138,7 +138,8 @@ expectation. Page and Element shorthand for those actions returns `ActionCall`
 only (`OutcomeUnknown`), `.expecting(..)` proves one call and `.timeout(Duration)`
 sets its deadline (1ms..=24h; sub-millisecond rounds up). Human clicks/hovers use
 `Action::{Click,Hover} { human: true }`. `type_text` requires an editable focus. Page handles carry
-`ActionDefaults` (`with_action_defaults`) and never an expectation. Element handles
+`ActionDefaults` (`with_action_defaults`; `action_options()` returns them as
+`ActionOptions`) and never an expectation. Element handles
 stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scroll
 and navigation verify intrinsic results; an aborted navigation fails at once with
 `navigation_aborted`, and post-dispatch checks treat a destroyed context as
@@ -261,7 +262,7 @@ live in `tests/page_coverage.rs`.
 - `page.with_retry(attempts, delay, operation)` - Retry flaky operations
 
 ### Element
-- `elem.click()` - Click (`ActionCall`)
+- `elem.click()` / `elem.human_click()` - Click (`ActionCall`)
 - `elem.center()` - Get center coordinates
 - `elem.type_text(text)` (`ActionCall`) / `elem.focus()` - Input
 - `elem.is_visible()` - Check if rendered (returns `Result<bool>`)

@@ -96,7 +96,7 @@ impl RequestCapture {
                             params,
                             session_id: Some(source),
                         }) if *source == session_id && method.starts_with("Network.") => {
-                            if worker_shared.store().apply(method, params).is_some() {
+                            if worker_shared.store().apply(method, params) {
                                 worker_shared.notify();
                             }
                         }

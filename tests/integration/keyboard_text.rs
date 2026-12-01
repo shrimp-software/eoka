@@ -1,17 +1,17 @@
 use crate::support;
 
-use eoka::{Browser, Expectation, LocatorSpec, Page};
+use eoka::{Action, Browser, Expectation, InputMode, LocatorSpec, Page};
 use serde_json::Value;
 
 /// Fill with trusted key events at irregular intervals; fill verifies the value.
 async fn human_fill(page: &Page, selector: &str, value: &str) {
     page.act(
-        eoka::Action::Fill {
+        Action::Fill {
             target: LocatorSpec::css(selector),
             value: value.into(),
-            input_mode: eoka::InputMode::Human,
+            input_mode: InputMode::Human,
         },
-        eoka::ActionOptions::default(),
+        page.action_options(),
     )
     .await
     .unwrap();

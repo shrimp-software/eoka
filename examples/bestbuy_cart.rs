@@ -3,7 +3,9 @@
 //! Run with: cargo run --example bestbuy_cart
 //! Or visible: cargo run --example bestbuy_cart -- --visible
 
-use eoka::{Action, ActionOptions, Browser, Expectation, LocatorSpec, Page, Result};
+use eoka::{
+    Action, ActionOptions, Browser, DispatchState, Error, Expectation, LocatorSpec, Page, Result,
+};
 use std::time::Duration;
 
 const PRODUCT_URL: &str = "https://www.bestbuy.com/product/steelseries-apex-3-full-size-wired-membrane-whisper-quiet-switch-gaming-keyboard-with-10-zone-rgb-backlighting-black/J3LG47VT9S";
@@ -35,8 +37,8 @@ async fn main() -> Result<()> {
 
     // Handle any cookie consent/privacy banners
     println!("Checking for cookie banners...");
-    click_text_if_present(&page, "Accept").await;
-    click_text_if_present(&page, "Close").await;
+    let _ = click_text_if_present(&page, "Accept").await;
+    let _ = click_text_if_present(&page, "Close").await;
     page.wait(Duration::from_millis(500)).await;
 
     // Take initial screenshot
@@ -169,10 +171,10 @@ async fn main() -> Result<()> {
         println!("Cart modal detected!");
 
         // Option to go to cart
-        if click_text_if_present(&page, "Go to Cart").await {
+        if click_text_if_present(&page, "Go to Cart").await? {
             println!("Clicking 'Go to Cart'...");
             page.wait(Duration::from_secs(2)).await;
-        } else if click_text_if_present(&page, "View Cart").await {
+        } else if click_text_if_present(&page, "View Cart").await? {
             println!("Clicking 'View Cart'...");
             page.wait(Duration::from_secs(2)).await;
         }
@@ -212,33 +214,43 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Click with human-like motion and require `expected` to become true.
+/// Click the first match with human-like motion (as `find`/`find_by_text`
+/// picked it) and require `expected` to become true.
 async fn human_click(page: &Page, target: LocatorSpec, expected: &Expectation) -> Result<()> {
-    page.act(
-        Action::Click {
-            target,
-            human: true,
-            double: false,
+    let action = Action::Click {
+        target: LocatorSpec {
+            index: Some(0),
+            ..target
         },
-        ActionOptions::expecting(expected.clone()),
-    )
-    .await?;
+        human: true,
+        double: false,
+    };
+    let options = ActionOptions {
+        expect: Some(expected.clone()),
+        ..page.action_options()
+    };
+    page.act(action, options).await?;
     Ok(())
 }
 
 /// Click an element by text if it is there and actionable right now.
-async fn click_text_if_present(page: &Page, text: &str) -> bool {
-    page.explore(
-        Action::Click {
-            target: LocatorSpec::text(text),
-            human: false,
-            double: false,
-        },
-        ActionOptions {
-            wait_for_target: false,
-            ..ActionOptions::default()
-        },
-    )
-    .await
-    .is_ok()
+/// `Ok(false)` means it was skipped and no click was sent.
+async fn click_text_if_present(page: &Page, text: &str) -> Result<bool> {
+    let action = Action::Click {
+        target: LocatorSpec::text(text),
+        human: false,
+        double: false,
+    };
+    let options = ActionOptions {
+        wait_for_target: false,
+        ..page.action_options()
+    };
+    match page.explore(action, options).await {
+        Ok(_) => Ok(true),
+        Err(Error::Action { receipt, .. }) if receipt.dispatch == DispatchState::NotSent => {
+            Ok(false)
+        }
+        Err(Error::ElementNotFound(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }

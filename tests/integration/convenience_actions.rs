@@ -3,7 +3,9 @@
 use crate::support;
 use std::time::Duration;
 
-use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, LocatorSpec};
+use eoka::{
+    Action, ActionOptions, ActionOutcome, DispatchState, Error, ErrorCode, Expectation, LocatorSpec,
+};
 use std::future::IntoFuture;
 
 const FIXTURE: &str = "<!doctype html><body><script>window.hits=0</script>\
@@ -51,17 +53,33 @@ async fn click_now(
         ActionOptions {
             wait_for_target: false,
             expect,
-            ..ActionOptions::default()
+            ..page.action_options()
         },
     )
     .await
 }
 
+/// The target was skipped for the reasons the removed `try_click` reported as
+/// `Ok(false)`, and no input was sent.
 fn assert_not_sent(result: eoka::Result<eoka::ActionReceipt>, what: &str) {
     match result {
-        Err(Error::Action { receipt, .. }) => {
+        Err(Error::Action {
+            receipt, source, ..
+        }) => {
             assert_eq!(receipt.dispatch, DispatchState::NotSent, "{what}");
             assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{what}");
+            assert!(
+                matches!(
+                    *source,
+                    Error::ElementNotFound(_)
+                        | Error::ElementNotVisible { .. }
+                        | Error::Coded {
+                            code: ErrorCode::ActionabilityChanged | ErrorCode::TargetStale,
+                            ..
+                        }
+                ),
+                "{what}: unexpected source {source:?}"
+            );
         }
         other => panic!("{what}: expected an undispatched action error, got {other:?}"),
     }
@@ -195,11 +213,7 @@ async fn calls_can_move_to_another_task_and_do_nothing_until_awaited() {
 
     let call = page.click("#noop");
     tokio::spawn(call.into_future()).await.unwrap().unwrap();
-    tokio::spawn(page.click("#noop").into_future())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(hits(&page).await, 2);
+    assert_eq!(hits(&page).await, 1);
     browser.close().await.unwrap();
 }
 

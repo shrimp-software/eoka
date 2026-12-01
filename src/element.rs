@@ -90,6 +90,12 @@ impl Element {
         ActionCall::new(&self.page, Action::click(self.action_target(), false))
     }
 
+    /// Click this element with human-like mouse movement. Awaiting proves
+    /// dispatch only; see [`ActionCall`].
+    pub fn human_click(&self) -> ActionCall {
+        ActionCall::new(&self.page, Action::click(self.action_target(), true))
+    }
+
     /// Drag horizontally from this element's center using human-like motion.
     /// See [`crate::stealth::Human::drag_by`] for ownership and cleanup semantics.
     pub fn human_drag_by(&self, dx: f64) -> ActionCall {
@@ -177,10 +183,7 @@ impl Element {
 
     /// Type text into this element. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn type_text(&self, text: &str) -> ActionCall {
-        ActionCall::new(
-            &self.page,
-            Action::type_text(self.action_target(), text, Default::default()),
-        )
+        ActionCall::new(&self.page, Action::type_text(self.action_target(), text))
     }
 
     /// Focus this element

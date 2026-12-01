@@ -65,8 +65,8 @@ async fn main() -> Result<()> {
         Expectation::Visible { target: LocatorSpec::css("#email") },
     )).await?;
     page.wait_for_visible("#email", Duration::from_secs(10)).await?;
-    page.act(human_fill("#email", "user@example.com"), ActionOptions::default()).await?;
-    page.act(human_fill("#password", "secret123"), ActionOptions::default()).await?;
+    page.act(human_fill("#email", "user@example.com"), page.action_options()).await?;
+    page.act(human_fill("#password", "secret123"), page.action_options()).await?;
     page.act(human_click("Log In"), ActionOptions::expecting(
         Expectation::Text { target: LocatorSpec::css("#welcome"), value: "Welcome back".into(), contains: true },
     )).await?;
@@ -278,8 +278,9 @@ disabled targets are errors, and an action is never replayed after dispatch.
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
 // By visible text and with human-like mouse movement (human: true; Action::Hover
 // takes it too). explore proves dispatch only; act requires an expectation.
+// page.action_options() is the handle's defaults (with_action_defaults) as options.
 let submit = LocatorSpec::text("Submit");
-page.explore(Action::Click { target: submit, human: true, double: false }, ActionOptions::default()).await?;
+page.explore(Action::Click { target: submit, human: true, double: false }, page.action_options()).await?;
 
 // Proven: VerifiedComplete, or Err with a receipt. Applies to this call only.
 page.click("#button")
@@ -322,7 +323,7 @@ page.act(Action::Fill {
     target: LocatorSpec::css("#email"),
     value: "user@example.com".into(),
     input_mode: InputMode::Human,
-}, ActionOptions::default()).await?;
+}, page.action_options()).await?;
 ```
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
@@ -359,6 +360,7 @@ or tracking failure returns an error, and the timeout bounds the entire wait.
 ```rust
 let elem = page.find("#btn").await?;
 elem.click().await?;
+elem.human_click().await?;          // human-like mouse movement
 elem.is_visible().await?;           // Result<bool>
 elem.bounding_box().await;          // Option<BoundingBox>
 elem.get_attribute("href").await?;  // Option<String>
@@ -393,7 +395,7 @@ page.copy().await?;
 page.paste().await?;
 
 page.hover("#menu").await?;
-page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, ActionOptions::default()).await?;
+page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, page.action_options()).await?;
 
 page.select("#country", "US").await?;
 page.select_by_text("#country", "United States").await?;

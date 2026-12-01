@@ -2,7 +2,10 @@
 //!
 //! Run with: cargo run --example smoke
 
-use eoka::{Action, ActionOptions, ActionOutcome, Browser, Expectation, LocatorSpec, Result};
+use eoka::{
+    Action, ActionOptions, ActionOutcome, Browser, DispatchState, Error, Expectation, LocatorSpec,
+    Result,
+};
 use std::time::Duration;
 
 #[tokio::main]
@@ -65,7 +68,7 @@ async fn main() -> Result<()> {
     assert_eq!(tag, "span");
     println!("4. Element inspection on unfocusable elements: ok");
 
-    // === Try-click ===
+    // === Skip-click: no wait for the target ===
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button onclick="this.textContent='Submitted'">Submit</button>"#)
         .await?;
     page.wait(Duration::from_millis(500)).await;
@@ -79,11 +82,15 @@ async fn main() -> Result<()> {
             ActionOptions {
                 wait_for_target: false,
                 expect,
-                ..ActionOptions::default()
+                ..page.action_options()
             },
         )
     };
-    assert!(skip(LocatorSpec::css("#nonexistent"), None).await.is_err());
+    let missing = skip(LocatorSpec::css("#nonexistent"), None).await;
+    assert!(matches!(
+        missing,
+        Err(Error::Action { ref receipt, .. }) if receipt.dispatch == DispatchState::NotSent
+    ));
     let receipt = skip(
         LocatorSpec::text("Submit"),
         Some(Expectation::Text {
@@ -94,7 +101,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    println!("5. Try-click: ok");
+    println!("5. Skip-click: ok");
 
     // === Fill ===
     page.goto(r#"data:text/html,<input id="email" type="text" value="old">"#)
@@ -259,14 +266,14 @@ async fn main() -> Result<()> {
     assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
     println!("22. screenshot_jpeg: ok ({} bytes)", jpeg.len());
 
-    // === Network: real page (last because cross-origin nav disrupts CDP) ===
+    // === Real page (last because cross-origin nav disrupts CDP) ===
     page.goto("https://example.com").await?;
     page.wait(Duration::from_millis(2000)).await;
     let url = page.url().await?;
     assert!(url.contains("example.com"));
     let title = page.title().await?;
     assert!(!title.is_empty());
-    println!("23. Network + real page: ok (url={url}, title={title})");
+    println!("23. Real page: ok (url={url}, title={title})");
 
     // === Cookies ===
     page.set_cookie("test_cookie", "test_value", Some("example.com"), Some("/"))

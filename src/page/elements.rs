@@ -2,7 +2,7 @@ use super::evaluate::check_js_result;
 use super::{Element, Page, TextMatch};
 use crate::action::ActionCall;
 use crate::error::{Error, Result};
-use crate::{Action, InputMode, LocatorSpec};
+use crate::{Action, LocatorSpec};
 
 /// A JavaScript expression evaluating to the elements `text` matches, in
 /// priority order. Arguments are JSON literals, never spliced as source.
@@ -23,9 +23,7 @@ fn text_candidates_expression(text: &str, match_type: TextMatch, all: bool) -> R
 impl Page {
     /// Run `action` with this page's [`crate::ActionDefaults`], discarding the receipt.
     pub(crate) async fn act_default(&self, action: Action) -> Result<()> {
-        self.act(action, self.action_defaults.options())
-            .await
-            .map(|_| ())
+        self.act(action, self.action_options()).await.map(|_| ())
     }
 
     /// Drag horizontally from the selected element's center.
@@ -178,10 +176,7 @@ impl Page {
 
     /// Type text into an element by selector. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn type_into(&self, selector: &str, text: &str) -> ActionCall {
-        ActionCall::new(
-            self,
-            Action::type_text(LocatorSpec::css(selector), text, InputMode::default()),
-        )
+        ActionCall::new(self, Action::type_text(LocatorSpec::css(selector), text))
     }
 
     /// Fill a form field: click, clear, type, and verify the resulting value.
@@ -191,12 +186,8 @@ impl Page {
     /// min/max/step constraints; accepted range values dispatch bubbling
     /// `input` and `change` events.
     pub async fn fill(&self, selector: &str, value: &str) -> Result<()> {
-        self.act_default(Action::fill(
-            LocatorSpec::css(selector),
-            value,
-            InputMode::default(),
-        ))
-        .await
+        self.act_default(Action::fill(LocatorSpec::css(selector), value))
+            .await
     }
 
     /// Find the first element matching any of the given selectors
@@ -256,7 +247,7 @@ impl Page {
 
     /// Hover over element (for revealing menus)
     pub async fn hover(&self, selector: &str) -> Result<()> {
-        self.act_default(Action::hover(LocatorSpec::css(selector), false))
+        self.act_default(Action::hover(LocatorSpec::css(selector)))
             .await
     }
 }

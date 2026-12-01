@@ -98,6 +98,12 @@ impl Page {
         page
     }
 
+    /// This handle's [`crate::ActionDefaults`] as [`crate::ActionOptions`], the
+    /// options its shorthand actions run with. Set `expect` for [`Page::act`].
+    pub fn action_options(&self) -> crate::ActionOptions {
+        self.action_defaults.options()
+    }
+
     /// Return the cached root document node id, fetching it once if needed.
     async fn document_node(&self) -> Result<i32> {
         let id = self.root_node.load(Ordering::Acquire);
