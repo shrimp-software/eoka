@@ -611,7 +611,7 @@ async fn pinned_object(
                     "Runtime.callFunctionOn",
                     &json!({
                         "objectId":object,"returnByValue":true,
-                        "functionDeclaration":"function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}return {connected:this.isConnected===true,own:this.ownerDocument===document}}",
+                        "functionDeclaration":"function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}const view=this.ownerDocument.defaultView;return {connected:this.isConnected===true,own:this.ownerDocument===document,framed:view!==null&&view!==window}}",
                         "arguments":[{"value":world.token},{"value":WORLD_MISMATCH}],
                     }),
                 )
@@ -628,6 +628,13 @@ async fn pinned_object(
             if state["own"] != true {
                 if let Some(frame) = owner_frame(&session, &object, &group).await? {
                     return Ok(Attempt::Done(Pinned::Frame(frame)));
+                }
+                // Another frame's document whose owner this world cannot
+                // see (it sits in a cross-origin document): that frame's own
+                // world has to resolve it. A template's or a detached
+                // document has no window and stays here.
+                if state["framed"] == true {
+                    return Ok(Attempt::Done(Pinned::Elsewhere));
                 }
             }
             if connected && state["connected"] != true {
@@ -850,19 +857,30 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Chrome"]
     async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
-        let base = serve(|path| format!("<p>{}</p>", &path[1..])).await;
+        let base = serve(|path| format!("<p id=p>{}</p>", &path[1..])).await;
         let browser = launch().await;
         let page = browser.new_page(&format!("{base}/old")).await.unwrap();
         let old = page.find("p").await.unwrap();
         assert_eq!(old.text().await.unwrap(), "old");
+        let dead = cached_world(&page).expect("the first find caches a world");
         page.goto(&format!("{base}/new")).await.unwrap();
 
-        // The cached world died with the old document, so the first read
-        // replaces it once and then reports the node stale.
+        // A live node of the new document, pinned before any locator ran
+        // there: the cached world died with the old document, so the read
+        // replaces it once and succeeds.
+        let new = Element {
+            page: page.clone(),
+            backend_node_id: backend_id_in_frames(&page, "p").await,
+        };
+        assert_eq!(new.text().await.unwrap(), "new");
+        let world = cached_world(&page).expect("the replacement world is cached");
+        assert_ne!(world, dead);
+
+        // The old node is stale at once.
         let start = std::time::Instant::now();
         let error = old.text().await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
-        let world = cached_world(&page).expect("the replacement world is cached");
+        assert_eq!(cached_world(&page), Some(world));
         // Later reads keep that world: no new world per read, no waiting.
         for _ in 0..3 {
             assert_eq!(old.text().await.unwrap_err().code(), ErrorCode::TargetStale);
@@ -980,6 +998,46 @@ mod tests {
             "<body onclick='window.topClicks++'><script>window.topClicks=0</script>\
              <div style='margin:200px 0 0 300px'><iframe src='{inner}' style='width:300px;height:150px'></iframe></div></body>"
         )
+    }
+
+    /// Pages for nested-frame layouts; the query carries the next URL, so
+    /// one router serves every origin.
+    fn frames_router(path: &str) -> String {
+        if let Some(next) = path.strip_prefix("/top?") {
+            framed_page(next)
+        } else if let Some(next) = path.strip_prefix("/mid?") {
+            format!("<iframe src='{next}' style='margin:10px;width:260px;height:120px'></iframe>")
+        } else if let Some(other) = path.strip_prefix("/two?") {
+            format!(
+                "<body onclick='window.topClicks++'><script>window.topClicks=0</script>\
+                 <iframe src='{other}/blank'></iframe>\
+                 <div style='margin:100px 0 0 300px'><iframe src='{other}/inner' style='width:300px;height:150px'></iframe></div></body>"
+            )
+        } else if path == "/blank" {
+            "<p>blank</p>".into()
+        } else {
+            inner_page()
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Chrome"]
+    async fn chrome_a_pinned_node_resolves_in_its_own_frame_among_nested_and_sibling_frames() {
+        let a = serve(frames_router).await;
+        let b = serve(frames_router).await;
+        let browser = launch().await;
+        // Top a, child b, grandchild a: the top world can wrap the node but
+        // cannot see its frame owner, which sits in b's document.
+        let page = browser
+            .new_page(&format!("{a}/top?{b}/mid?{a}/inner"))
+            .await
+            .unwrap();
+        pinned_frame_element_works(&page).await;
+        // Two b siblings under a: the first sibling's world can wrap the
+        // second's node, but the node belongs to the second.
+        page.goto(&format!("{a}/two?{b}")).await.unwrap();
+        pinned_frame_element_works(&page).await;
+        browser.close().await.unwrap();
     }
 
     fn inner_page() -> String {

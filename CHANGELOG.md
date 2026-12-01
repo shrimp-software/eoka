@@ -43,8 +43,9 @@ One element finder and one wait loop.
 - All waits, including `wait_for_expectation`, share one poll loop: 10/20/50ms
   backoff, one deadline for the whole wait, and a navigation race or lost
   context counts as "not yet". `wait_for_expectation` used to poll every 25ms
-  and fail on a navigation race. Signatures, return values and timeout
-  messages are unchanged. `wait_for_visible`, `wait_for_hidden`,
+  and fail on a navigation race. A pinned `BackendNode`/`Node` target that
+  is gone still fails at once with `target_stale`. Signatures, return values
+  and timeout messages are unchanged. `wait_for_visible`, `wait_for_hidden`,
   `Element::is_visible` and `Expectation::Visible` use one visibility rule.
 - A locator whose isolated world stays stale through its retries returns a
   lost-context CDP error (Chrome's own, or "Execution context was destroyed."
