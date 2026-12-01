@@ -12,7 +12,8 @@ All notable changes to this project will be documented in this file.
   with `Error::element_not_found`, `invalid_url`, `value_mismatch`,
   `too_large`, `retry_exhausted`, `action` and `chrome_not_found`.
   `Error::code()` returns `ErrorCode`, not `Option`. New codes:
-  `element_not_found`, `element_not_visible`, `cdp_error`, `transport`,
+  `element_not_found`, `element_not_visible`, `cdp_error` (Chrome protocol
+  errors, page JavaScript exceptions, eoka-internal invariants), `transport`,
   `serialization`, `io`, `patching`, `retry_exhausted`; element errors now
   carry codes outside actions too. `Display` text, `is_retryable` and action
   codes are unchanged. `ErrorCode` implements `FromStr` and `Deserialize`.

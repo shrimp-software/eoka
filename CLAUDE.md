@@ -385,13 +385,14 @@ Classification gates on `Error::cdp_context()`, never on message text alone.
 
 One struct: `Error { code: ErrorCode, message, detail: Detail, source }`.
 `code()` always returns an `ErrorCode`; `message()` is the raw text (Chrome's
-message, the transport context, a selector). Accessors: `detail()`,
+message, the transport context, an element error's full text; an action or
+retry returns its cause's). Accessors: `detail()`,
 `receipt()`/`cause()` (action and retry), `cdp_context() -> Option<(method, code)>`
 and `std::error::Error::source` (inner error, else io/serde).
 
 ```rust
 Detail::None                                  // coded, transport, io, serialization, invalid_url, chrome_not_found
-Detail::Cdp { method, code }                  // cdp_error: Chrome protocol errors
+Detail::Cdp { method, code }                  // cdp_error: Chrome protocol errors, page JS exceptions, eoka invariants
 Detail::Action { receipt, cause }             // action failures; code is the action code
 Detail::Element { selector }                  // element_not_found / element_not_visible
 Detail::ValueMismatch { selector, expected_chars, actual_chars } // never the values
