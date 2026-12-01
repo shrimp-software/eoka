@@ -31,9 +31,12 @@ impl BoundingBox {
 /// A handle to a DOM element. Owns a cheap clone of its `Page`, so it is
 /// `'static` — you can store it, return it, and pass it around freely.
 ///
-/// Pinned to Chrome's backend node id, which survives document re-requests.
-/// Removing the node or navigating makes the handle stale: it then errors on
-/// use and is never retargeted to a replacement.
+/// Pinned to Chrome's backend node id. Its JavaScript reads (`text`,
+/// `value`, `get_attribute`, ...) run in eoka's isolated world, so page
+/// scripts that patch DOM prototypes cannot change their results; a custom
+/// element's JavaScript-defined accessors are not visible there. Removing the
+/// node or navigating makes the handle stale: it then fails with
+/// `target_stale` and is never retargeted to a replacement.
 pub struct Element {
     pub(crate) page: Page,
     pub(crate) backend_node_id: i64,
@@ -113,45 +116,11 @@ impl Element {
             .await
     }
 
-    /// Calls `function` with this element as `this`, returning the result by
-    /// value. The remote object is released so repeated calls don't pin nodes.
+    /// Calls `function` with this element as `this` in eoka's isolated
+    /// world, returning the result by value. The remote object is released
+    /// afterwards so repeated calls don't pin nodes.
     async fn call_on_element(&self, function: &str, args: &[Value]) -> Result<Value> {
-        let resolved: Value = self
-            .page
-            .session
-            .send(
-                "DOM.resolveNode",
-                &json!({ "backendNodeId": self.backend_node_id }),
-            )
-            .await?;
-        let object_id = resolved["object"]["objectId"]
-            .as_str()
-            .ok_or_else(|| Error::cdp("DOM.resolveNode", -1, "No object_id returned"))?
-            .to_owned();
-        let arguments: Vec<Value> = args.iter().map(|value| json!({ "value": value })).collect();
-        let result: Result<Value> = self
-            .page
-            .session
-            .send(
-                "Runtime.callFunctionOn",
-                &json!({
-                    "objectId": object_id,
-                    "functionDeclaration": function,
-                    "arguments": arguments,
-                    "returnByValue": true,
-                }),
-            )
-            .await;
-        let _ = self
-            .page
-            .session
-            .send::<_, Value>("Runtime.releaseObject", &json!({ "objectId": object_id }))
-            .await;
-        let result = result?;
-        if let Some(details) = result.get("exceptionDetails") {
-            return Err(Error::javascript_exception(details));
-        }
-        Ok(result["result"]["value"].clone())
+        crate::action::call_on(&self.page, &self.action_target(), function, args.to_vec()).await
     }
 
     /// Call a function on the element, returning a String (empty on null/non-string)
