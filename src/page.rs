@@ -122,6 +122,13 @@ impl Page {
         self.session.reset_viewport().await
     }
 
+    /// This page's document count; see `Transport::document_epoch`.
+    pub(crate) fn document(&self) -> u64 {
+        self.session
+            .transport()
+            .document_epoch(self.session.session_id())
+    }
+
     /// Get the underlying CDP session
     pub fn session(&self) -> &Session {
         &self.session

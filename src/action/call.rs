@@ -23,6 +23,8 @@ pub struct ActionCall {
     page: Page,
     action: Action,
     options: ActionOptions,
+    /// For an element handle: the page document it was found in.
+    document: Option<u64>,
 }
 
 impl ActionCall {
@@ -31,7 +33,14 @@ impl ActionCall {
             page: page.clone(),
             action,
             options: page.action_options(),
+            document: None,
         }
+    }
+
+    /// An element's action: refused once the page has left `document`.
+    pub(crate) fn pinned(mut self, document: u64) -> Self {
+        self.document = Some(document);
+        self
     }
 
     /// Require this condition to become true after dispatch, for this call only.
@@ -61,6 +70,15 @@ impl IntoFuture for ActionCall {
     type IntoFuture = ActionFuture<ActionReceipt>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.page.explore(self.action, self.options).await })
+        Box::pin(async move {
+            match self.document {
+                Some(document) => {
+                    self.page
+                        .run_pinned(self.action, self.options, true, document)
+                        .await
+                }
+                None => self.page.explore(self.action, self.options).await,
+            }
+        })
     }
 }

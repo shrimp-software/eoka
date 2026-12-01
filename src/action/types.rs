@@ -408,6 +408,19 @@ impl Action {
         }
     }
 
+    /// Whether this action navigates the page, which also recovers a crashed one.
+    pub(crate) fn is_navigation(&self) -> bool {
+        matches!(
+            self,
+            Self::Navigate { .. }
+                | Self::NavigateWithHeaders { .. }
+                | Self::Reload
+                | Self::Back
+                | Self::Forward
+                | Self::History { .. }
+        )
+    }
+
     /// Whether this action requires caller-supplied completion evidence.
     pub fn requires_expectation(&self) -> bool {
         matches!(

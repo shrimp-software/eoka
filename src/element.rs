@@ -35,14 +35,49 @@ impl BoundingBox {
 /// `value`, `get_attribute`, ...) run in eoka's isolated world, so page
 /// scripts that patch DOM prototypes cannot change their results; a custom
 /// element's JavaScript-defined accessors are not visible there. Removing the
-/// node or navigating makes the handle stale for actions (a removed node can
-/// still be read); it is never retargeted to a replacement.
+/// node makes the handle stale for actions (a removed node can still be read);
+/// it is never retargeted to a replacement. Once the page commits another
+/// document, every use fails with `target_stale`: a new renderer (after a
+/// crash or a cross-site navigation) numbers its nodes from scratch, so the old
+/// id may name a different node. While the page is crashed, uses fail with
+/// `target_crashed`.
 pub struct Element {
     pub(crate) page: Page,
     pub(crate) backend_node_id: i64,
+    /// The page's document count when the node was found.
+    pub(crate) document: u64,
 }
 
 impl Element {
+    /// Fails with `target_stale` once the page has moved to another document.
+    fn live(&self) -> Result<()> {
+        if self.page.document() == self.document {
+            Ok(())
+        } else {
+            Err(crate::action::stale())
+        }
+    }
+
+    /// `result`, unless the page changed documents while it was produced:
+    /// Chrome sends the navigation event before any later reply.
+    fn still_live<T>(&self, result: Result<T>) -> Result<T> {
+        let value = result?;
+        self.live()?;
+        Ok(value)
+    }
+
+    fn action(&self, action: Action) -> ActionCall {
+        ActionCall::new(&self.page, action).pinned(self.document)
+    }
+
+    /// A strict action on this element with the page's defaults.
+    async fn act(&self, action: Action) -> Result<()> {
+        self.page
+            .run_pinned(action, self.page.action_options(), false, self.document)
+            .await
+            .map(drop)
+    }
+
     fn action_target(&self) -> LocatorSpec {
         LocatorSpec {
             query: LocatorQuery::BackendNode {
@@ -54,14 +89,16 @@ impl Element {
     }
 
     async fn box_model(&self) -> Result<crate::cdp::types::BoxModel> {
-        let result: crate::cdp::types::DOMGetBoxModelResult = self
-            .page
-            .session
-            .send(
-                "DOM.getBoxModel",
-                &json!({ "backendNodeId": self.backend_node_id }),
-            )
-            .await?;
+        self.live()?;
+        let result: crate::cdp::types::DOMGetBoxModelResult = self.still_live(
+            self.page
+                .session
+                .send(
+                    "DOM.getBoxModel",
+                    &json!({ "backendNodeId": self.backend_node_id }),
+                )
+                .await,
+        )?;
         Ok(result.model)
     }
 
@@ -75,38 +112,37 @@ impl Element {
 
     /// Click this element. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn click(&self) -> ActionCall {
-        ActionCall::new(&self.page, Action::click(self.action_target(), false))
+        self.action(Action::click(self.action_target(), false))
     }
 
     /// Click this element with human-like mouse movement. Awaiting proves
     /// dispatch only; see [`ActionCall`].
     pub fn human_click(&self) -> ActionCall {
-        ActionCall::new(&self.page, Action::click(self.action_target(), true))
+        self.action(Action::click(self.action_target(), true))
     }
 
     /// Drag horizontally from this element's center using human-like motion.
     /// See [`crate::stealth::Human::drag_by`] for ownership and cleanup semantics.
     pub fn human_drag_by(&self, dx: f64) -> ActionCall {
-        ActionCall::new(
-            &self.page,
-            Action::Drag {
-                target: self.action_target(),
-                dx,
-                dy: 0.0,
-            },
-        )
+        self.action(Action::Drag {
+            target: self.action_target(),
+            dx,
+            dy: 0.0,
+        })
     }
 
     /// Get outer HTML
     pub async fn outer_html(&self) -> Result<String> {
-        let result: Value = self
-            .page
-            .session
-            .send(
-                "DOM.getOuterHTML",
-                &json!({ "backendNodeId": self.backend_node_id }),
-            )
-            .await?;
+        self.live()?;
+        let result: Value = self.still_live(
+            self.page
+                .session
+                .send(
+                    "DOM.getOuterHTML",
+                    &json!({ "backendNodeId": self.backend_node_id }),
+                )
+                .await,
+        )?;
         Ok(result["outerHTML"].as_str().unwrap_or_default().to_owned())
     }
 
@@ -120,7 +156,11 @@ impl Element {
     /// world, returning the result by value. The remote object is released
     /// afterwards so repeated calls don't pin nodes.
     async fn call_on_element(&self, function: &str, args: &[Value]) -> Result<Value> {
-        crate::action::call_on(&self.page, &self.action_target(), function, args.to_vec()).await
+        self.live()?;
+        self.still_live(
+            crate::action::call_on(&self.page, &self.action_target(), function, args.to_vec())
+                .await,
+        )
     }
 
     /// Call a function on the element, returning a String (empty on null/non-string)
@@ -137,21 +177,21 @@ impl Element {
 
     /// Type text into this element. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn type_text(&self, text: &str) -> ActionCall {
-        ActionCall::new(&self.page, Action::type_text(self.action_target(), text))
+        self.action(Action::type_text(self.action_target(), text))
     }
 
     /// Focus this element
     pub async fn focus(&self) -> Result<()> {
-        self.page
-            .act_default(Action::Focus {
-                target: self.action_target(),
-            })
-            .await
+        self.act(Action::Focus {
+            target: self.action_target(),
+        })
+        .await
     }
     /// Check for a rendered, nonzero box with visible CSS visibility.
     /// Offscreen, transparent and disabled elements can still be visible.
     pub async fn is_visible(&self) -> Result<bool> {
-        crate::action::is_visible(&self.page, &self.action_target()).await
+        self.live()?;
+        self.still_live(crate::action::is_visible(&self.page, &self.action_target()).await)
     }
 
     /// Get the element's bounding box
@@ -215,11 +255,10 @@ impl Element {
 
     /// Scroll this element into view
     pub async fn scroll_into_view(&self) -> Result<()> {
-        self.page
-            .act_default(Action::ScrollIntoView {
-                target: self.action_target(),
-            })
-            .await
+        self.act(Action::ScrollIntoView {
+            target: self.action_target(),
+        })
+        .await
     }
 }
 

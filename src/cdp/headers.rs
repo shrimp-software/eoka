@@ -3,7 +3,7 @@
 use super::Transport;
 use crate::error::classify::{cdp_failure, CdpFailure};
 use crate::util::LockExt;
-use crate::{Error, Result};
+use crate::{Error, ErrorCode, Result};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -130,12 +130,14 @@ impl HeaderState {
             runtime.spawn(async move {
                 let result = tokio::time::timeout(CLEANUP_TIMEOUT, async {
                     for session in sessions {
-                        // A session that is gone took its headers with it.
-                        if let Err(error) = set_headers(&transport, &session, HashMap::new()).await
-                        {
-                            if cdp_failure(&error) != Some(CdpFailure::SessionGone) {
-                                return Err(error);
+                        match set_headers(&transport, &session, HashMap::new()).await {
+                            Ok(()) => {}
+                            // A session that is gone took its headers with it.
+                            Err(error) if cdp_failure(&error) == Some(CdpFailure::SessionGone) => {}
+                            Err(error) if error.code() == ErrorCode::TargetCrashed => {
+                                clear_after_crash(&transport, &session).await?;
                             }
+                            Err(error) => return Err(error),
                         }
                     }
                     Ok::<_, Error>(())
@@ -150,6 +152,20 @@ impl HeaderState {
             finished.send_replace(Some(Err("restoration requires an active runtime".into())));
         }
     }
+}
+
+/// Clear the headers of a crashed page. Chrome gives them to the next
+/// renderer, so they must be cleared, and only a live renderer can. about:blank
+/// loads one without a request that could carry them.
+async fn clear_after_crash(transport: &Transport, session: &str) -> Result<()> {
+    transport
+        .send_to_session::<_, Value>(session, "Page.navigate", &json!({"url":"about:blank"}))
+        .await?;
+    // The caller's deadline bounds this; Chrome reports the new renderer first.
+    while transport.is_crashed(session) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    set_headers(transport, session, HashMap::new()).await
 }
 
 /// Chrome applies extra headers only while the Network domain is enabled, so

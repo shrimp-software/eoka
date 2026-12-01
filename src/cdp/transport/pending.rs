@@ -32,6 +32,8 @@ pub(super) type PendingMap = std::sync::Mutex<HashMap<u64, PendingRequest>>;
 pub(super) struct PendingRequest {
     pub(super) sender: oneshot::Sender<Result<Value>>,
     pub(super) session: Option<Arc<str>>,
+    /// Answered by the browser process, so a renderer crash does not fail it.
+    pub(super) survives_crash: bool,
 }
 
 pub(super) type CompletionRoutes = std::sync::Mutex<HashMap<Arc<str>, u64>>;
@@ -147,4 +149,113 @@ pub(super) fn fail_session_pending(pending: &PendingMap, session: &str) -> usize
         ))));
     }
     count
+}
+
+/// What the reader knows about each session's renderer. Locked only while
+/// holding the pending map's lock (or alone), so a command is either failed by
+/// a crash or refused after it.
+#[derive(Default)]
+pub(super) struct SessionHealth {
+    /// Sessions whose renderer crashed and has not been replaced yet.
+    crashed: std::collections::HashSet<Arc<str>>,
+    /// Main-frame documents committed per session: a node id from an earlier
+    /// count may name a different node, in a new renderer.
+    documents: HashMap<Arc<str>, u64>,
+}
+
+pub(super) type Sessions = std::sync::Mutex<SessionHealth>;
+
+impl SessionHealth {
+    pub(super) fn is_crashed(&self, session: &str) -> bool {
+        self.crashed.contains(session)
+    }
+
+    pub(super) fn document(&self, session: &str) -> u64 {
+        self.documents.get(session).copied().unwrap_or(0)
+    }
+
+    pub(super) fn new_document(&mut self, session: &str) {
+        *self.documents.entry(Arc::from(session)).or_default() += 1;
+    }
+
+    /// The crashed page has a new renderer; its document is not loaded yet,
+    /// but node ids from before the crash already mean nothing.
+    pub(super) fn recovered(&mut self, session: &str) {
+        self.crashed.remove(session);
+        self.new_document(session);
+    }
+
+    pub(super) fn forget(&mut self, session: &str) {
+        self.crashed.remove(session);
+        self.documents.remove(session);
+    }
+}
+
+/// Commands that may still reach a crashed page; the rest would wait for a
+/// renderer that is gone, and fail at once instead. Navigation loads a new one.
+/// Chrome 156 answered the probed ones on a crashed tab: navigation and
+/// history, `stopLoading`, `bringToFront`, `setDownloadBehavior`, screencast,
+/// `Network.getCookies`, and the `Target`, `Browser`, `IO`, `Fetch`,
+/// `Storage` and `Security` domains. The other entries are browser-side
+/// operations (dialogs, screen recording, cookie writes) not probed yet.
+/// Chrome is not consistent within a domain (`Network.enable` hangs), so
+/// anything unlisted is refused, including commands that answer but cannot
+/// take effect without a renderer (input, device metrics).
+pub(super) fn survives_crash(method: &str) -> bool {
+    let (domain, command) = method.split_once('.').unwrap_or((method, ""));
+    match domain {
+        "Target" | "Browser" | "IO" | "Fetch" | "Storage" | "Security" | "SystemInfo" => true,
+        "Page" => matches!(
+            command,
+            "navigate"
+                | "reload"
+                | "getNavigationHistory"
+                | "navigateToHistoryEntry"
+                | "stopLoading"
+                | "close"
+                | "bringToFront"
+                | "setDownloadBehavior"
+                | "handleJavaScriptDialog"
+                | "startScreencast"
+                | "stopScreencast"
+                | "screencastFrameAck"
+                | "startScreenRecording"
+                | "stopScreenRecording"
+        ),
+        "Network" => matches!(
+            command,
+            "getCookies" | "getAllCookies" | "setCookie" | "setCookies" | "deleteCookies"
+        ),
+        _ => false,
+    }
+}
+
+pub(super) fn target_crashed() -> Error {
+    Error::coded(
+        crate::ErrorCode::TargetCrashed,
+        "The page's renderer crashed; goto or reload it to recover",
+    )
+}
+
+/// Mark `session` crashed and fail its pending commands that its renderer
+/// would have answered: they never will be.
+pub(super) fn crash_session(pending: &PendingMap, sessions: &Sessions, session: &str) {
+    let requests: Vec<PendingRequest> = {
+        let mut pending = pending.lock_unpoisoned();
+        sessions
+            .lock_unpoisoned()
+            .crashed
+            .insert(Arc::from(session));
+        let ids: Vec<u64> = pending
+            .iter()
+            .filter(|(_, request)| {
+                request.session.as_deref() == Some(session) && !request.survives_crash
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        ids.iter().filter_map(|id| pending.remove(id)).collect()
+    };
+    for request in requests {
+        drop(request.sender.send(Err(target_crashed())));
+    }
 }

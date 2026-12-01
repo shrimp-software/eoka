@@ -295,9 +295,33 @@ fn first(mut spec: LocatorSpec) -> LocatorSpec {
 
 /// The first element `spec` matches, without the strict-uniqueness check.
 pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Option<Element>> {
-    match resolve(page, &first(spec)).await? {
-        Some(node) => Ok(Some(node.element(page).await?)),
-        None => Ok(None),
+    let spec = &first(spec);
+    in_one_document(page, |document| async move {
+        match resolve(page, spec).await? {
+            Some(node) => Ok(Some(node.element(page, document).await?)),
+            None => Ok(None),
+        }
+    })
+    .await
+}
+
+/// Runs `find` with the page's document count until the count is the same
+/// after it, so a handle is never pinned to a count from before a navigation
+/// that committed while it was being found. After three tries the last result
+/// stands: its handles fail with `target_stale` rather than guess.
+async fn in_one_document<T, F, Fut>(page: &Page, find: F) -> Result<T>
+where
+    F: Fn(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut tries = 0;
+    loop {
+        let document = page.document();
+        let found = find(document).await?;
+        tries += 1;
+        if tries == 3 || page.document() == document {
+            return Ok(found);
+        }
     }
 }
 
@@ -318,21 +342,29 @@ pub(crate) async fn first_visibility(
     spec: LocatorSpec,
     element: bool,
 ) -> Result<Visibility> {
-    let Some(node) = resolve(page, &first(spec)).await? else {
-        return Ok(Visibility::Missing);
-    };
-    if node.properties().await?["visible"] != true {
-        return Ok(Visibility::Hidden);
-    }
-    Ok(Visibility::Visible(if element {
-        Some(node.element(page).await?)
-    } else {
-        None
-    }))
+    let spec = &first(spec);
+    in_one_document(page, |document| async move {
+        let Some(node) = resolve(page, spec).await? else {
+            return Ok(Visibility::Missing);
+        };
+        if node.properties().await?["visible"] != true {
+            return Ok(Visibility::Hidden);
+        }
+        Ok(Visibility::Visible(if element {
+            Some(node.element(page, document).await?)
+        } else {
+            None
+        }))
+    })
+    .await
 }
 
 /// Every element `spec` matches, in document (or text-priority) order.
 pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<Element>> {
+    in_one_document(page, |document| all_elements_in(page, spec, document)).await
+}
+
+async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Result<Vec<Element>> {
     let Some(node) = query(page, spec, Pick::All).await? else {
         return Err(Error::cdp_msg("Locator did not return an array"));
     };
@@ -361,6 +393,7 @@ pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<
             Ok::<_, Error>(Element {
                 page: page.clone(),
                 backend_node_id: describe(&node.session, object).await?,
+                document,
             })
         }))
         .await?;
@@ -379,11 +412,13 @@ async fn describe(session: &Session, object: &str) -> Result<i64> {
 }
 
 impl Node {
-    /// A handle pinned to this node's backend id. Top frame only.
-    async fn element(&self, page: &Page) -> Result<Element> {
+    /// A handle pinned to this node's backend id, in the page document
+    /// `document` counted before the node was found. Top frame only.
+    async fn element(&self, page: &Page, document: u64) -> Result<Element> {
         Ok(Element {
             page: page.clone(),
             backend_node_id: describe(&self.session, &self.object).await?,
+            document,
         })
     }
 }
@@ -482,7 +517,7 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
     query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
 }
 
-fn stale() -> Error {
+pub(crate) fn stale() -> Error {
     Error::coded(
         ErrorCode::TargetStale,
         "pinned element no longer refers to a live node",
@@ -871,6 +906,7 @@ mod tests {
         let new = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(&page, "p").await,
+            document: page.document(),
         };
         assert_eq!(new.text().await.unwrap(), "new");
         let world = cached_world(&page).expect("the replacement world is cached");
@@ -959,10 +995,12 @@ mod tests {
         let button = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(page, "go").await,
+            document: page.document(),
         };
         let field = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(page, "field").await,
+            document: page.document(),
         };
         assert!(button.is_visible().await.unwrap());
         assert_eq!(button.text().await.unwrap(), "go");

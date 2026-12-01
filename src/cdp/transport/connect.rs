@@ -45,6 +45,7 @@ impl Transport {
 
         let pending: Arc<PendingMap> = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let completion_routes = Arc::new(CompletionRoutes::default());
+        let sessions = Arc::new(Sessions::default());
         let closed = Arc::new(AtomicBool::new(false));
         let reason = CloseReason::default();
         let lifecycle = LifecycleSink::default();
@@ -69,6 +70,7 @@ impl Transport {
             reason: Arc::clone(&reason),
             shutdown: SocketShutdownGuard(Arc::clone(&shutdown_socket)),
             lifecycle: Arc::clone(&lifecycle),
+            sessions: Arc::clone(&sessions),
             writer_failed: Arc::clone(&writer_failed),
         };
         let writer_state = writer::WriterState {
@@ -114,6 +116,7 @@ impl Transport {
             shutdown_socket,
             next_id: AtomicU64::new(COMMAND_ID_MIN),
             pending,
+            sessions,
             completion_routes,
             event_tx,
             request_routes,

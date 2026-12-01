@@ -69,14 +69,28 @@ impl Page {
     /// Resolve, prepare and execute an action once, then verify its result.
     /// The returned error retains a receipt when completion is uncertain.
     pub async fn act(&self, action: Action, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run_action(action, options, false).await
+        self.run_action(action, options, false, None).await
     }
 
     /// Execute one exploratory action with the same actionability and deadline checks.
     /// Without intrinsic or caller-supplied completion evidence, successful dispatch
     /// returns `Ok` with `ActionOutcome::OutcomeUnknown`, never verified completion.
     pub async fn explore(&self, action: Action, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run_action(action, options, true).await
+        self.run_action(action, options, true, None).await
+    }
+
+    /// Run an element handle's action. It fails with `target_stale` if the
+    /// page left `document`, the count the element was found in, by the time
+    /// its target is resolved.
+    pub(crate) async fn run_pinned(
+        &self,
+        action: Action,
+        options: ActionOptions,
+        exploratory: bool,
+        document: u64,
+    ) -> Result<ActionReceipt> {
+        self.run_action(action, options, exploratory, Some(document))
+            .await
     }
 
     async fn run_action(
@@ -84,6 +98,7 @@ impl Page {
         action: Action,
         options: ActionOptions,
         exploratory: bool,
+        document: Option<u64>,
     ) -> Result<ActionReceipt> {
         let started = tokio::time::Instant::now();
         let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
@@ -150,13 +165,28 @@ impl Page {
             } else {
                 Vec::new()
             };
-            let main = self.session().get_frame_tree().await?.frame;
-            let (main_frame, previous_loader) = (main.id, main.loader_id);
+            let (main_frame, previous_loader) = match self.session().get_frame_tree().await {
+                Ok(tree) => (tree.frame.id, tree.frame.loader_id),
+                // A crashed renderer cannot answer, but navigation loads a new
+                // one. A page target's main frame id is its target id.
+                Err(error)
+                    if error.code() == ErrorCode::TargetCrashed && action.is_navigation() =>
+                {
+                    (self.target_id().to_owned(), None)
+                }
+                Err(error) => return Err(error),
+            };
             let mut events = self.session().transport().subscribe();
             let (node, verification) = loop {
                 let attempt = async {
-                    let mut node =
-                        perform::prepare(self, &action, &dispatch, options.wait_for_target).await?;
+                    let mut node = perform::prepare(
+                        self,
+                        &action,
+                        &dispatch,
+                        options.wait_for_target,
+                        document,
+                    )
+                    .await?;
                     if matches!(action, Action::Hover { .. }) {
                         if let Some(node) = node.as_mut() {
                             node.arm_hover().await?;

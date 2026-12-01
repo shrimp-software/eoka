@@ -9,7 +9,7 @@ mod types;
 
 pub use call::ActionCall;
 pub(crate) use locator::{
-    all_elements, call_on, first_element, first_visibility, is_visible, Visibility,
+    all_elements, call_on, first_element, first_visibility, is_visible, stale, Visibility,
 };
 pub use locator::{ControlState, Locator};
 pub use types::*;
