@@ -33,9 +33,11 @@ One element finder and one wait loop.
   `click`, `is_visible`, `focus` and `scroll_into_view` run in the isolated
   world too. Results for standard DOM are unchanged; a custom element's
   JavaScript-defined `value`/`disabled`/`checked` accessors are not visible
-  there. A pinned `LocatorQuery::BackendNode`/`Node` now resolves in the
-  isolated world of the frame `frame_id` names (the top frame by default), so
-  a node inside a child frame needs that frame's `frame_id`.
+  there. A pinned `LocatorQuery::BackendNode`/`Node` resolves in the
+  isolated world of the frame that holds it. Without a `frame_id`, a node of
+  a same-process child frame (same-origin, or same-site cross-origin) is
+  found in its own frame, and a click on it maps its frame coordinates to the
+  page; out-of-process frames still need their `frame_id`.
 - An invalid CSS selector passed to `find`, `find_all`, `exists` or a wait
   fails with `invalid_argument` instead of a raw CDP error.
 - All waits, including `wait_for_expectation`, share one poll loop: 10/20/50ms

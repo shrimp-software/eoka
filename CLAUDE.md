@@ -121,7 +121,7 @@ keydown/keyup pairs at irregular intervals. Fill fails with `ValueMismatch`
 Locators, finders (`find`, `find_all`, `find_by_text`), waits and `Element`
 reads all resolve in one cached isolated world per frame
 (`src/action/locator.rs`), never in the page's main world; pinned `Element`
-nodes too. `find` and `find_by_text` take the first match and are never
+nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `find_by_text` take the first match and are never
 ambiguous. Waits and `wait_for_expectation` share one poll loop
 (`src/page/wait.rs`: 10/20/50ms backoff, one deadline, a navigation race or
 lost context is "not yet").

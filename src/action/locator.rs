@@ -482,36 +482,111 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
     query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
 }
 
-/// Resolves a pinned node into the frame's isolated world. With `connected`,
-/// a node that is no longer in the document is stale, never retargeted.
+fn stale() -> Error {
+    Error::coded(
+        ErrorCode::TargetStale,
+        "pinned element no longer refers to a live node",
+    )
+}
+
+/// Resolves a pinned node into the isolated world of the frame whose
+/// document holds it. With `connected`, a node that is no longer in the
+/// document is stale, never retargeted.
+///
+/// Without a `frame_id` the top frame is tried first. A node of a
+/// same-origin child frame resolves there too, but its reads and input
+/// coordinates belong to its own frame, so it moves to that frame's world;
+/// a cross-origin child frame's node does not resolve in the top world at
+/// all, so the page's other frames are searched for it.
 async fn resolve_pinned(
     page: &Page,
     spec: &LocatorSpec,
     params: Value,
     connected: bool,
 ) -> Result<Node> {
-    let stale = || {
-        Error::coded(
-            ErrorCode::TargetStale,
-            "pinned element no longer refers to a live node",
-        )
-    };
     let (mut node, frame_id) = start(page, spec).await?;
-    let object = in_world(&node, &frame_id, |world| {
+    let found = match pinned_object(&node, &frame_id, &params, connected).await? {
+        Pinned::Here(object) => Some((object, None)),
+        Pinned::Frame(frame) => match pinned_object(&node, &frame, &params, connected).await? {
+            Pinned::Here(object) => Some((object, Some(frame))),
+            Pinned::Frame(_) | Pinned::Elsewhere => None,
+        },
+        Pinned::Elsewhere if spec.frame_id.is_none() => {
+            child_frame_object(&node, &params, connected).await?
+        }
+        Pinned::Elsewhere => None,
+    };
+    let (object, frame) = found.ok_or_else(stale)?;
+    node.object = object;
+    if frame.is_some() {
+        node.frame_id = frame;
+    }
+    Ok(node)
+}
+
+/// Where a pinned node resolved from one frame's isolated world.
+enum Pinned {
+    /// In this frame: the node's object.
+    Here(String),
+    /// In a child frame's document, reached through this one (same origin).
+    Frame(String),
+    /// Not reachable from this frame: another frame's or a replaced document.
+    Elsewhere,
+}
+
+/// Searches the session's child frames, in tree order, for the one whose
+/// isolated world resolves the pinned node; returns its object and frame.
+async fn child_frame_object(
+    node: &Node,
+    params: &Value,
+    connected: bool,
+) -> Result<Option<(String, Option<String>)>> {
+    fn collect(tree: &crate::cdp::FrameTree, frames: &mut Vec<String>) {
+        for child in &tree.child_frames {
+            frames.push(child.frame.id.clone());
+            collect(child, frames);
+        }
+    }
+    let mut frames = Vec::new();
+    collect(&node.session.get_frame_tree().await?, &mut frames);
+    for frame in frames {
+        match pinned_object(node, &frame, params, connected).await {
+            Ok(Pinned::Here(object)) => return Ok(Some((object, Some(frame)))),
+            Ok(Pinned::Frame(_) | Pinned::Elsewhere) => {}
+            // A frame this session cannot reach, such as one that just went
+            // away or lives in another process.
+            Err(error) if error.cdp_context().is_some() => {
+                tracing::debug!("pinned node search skipped frame {frame}: {error}");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+/// Resolves a pinned node in one frame's isolated world.
+async fn pinned_object(
+    node: &Node,
+    frame_id: &str,
+    params: &Value,
+    connected: bool,
+) -> Result<Pinned> {
+    in_world(node, frame_id, |world| {
         let mut params = params.clone();
         params["objectGroup"] = json!(node.group);
         params["executionContextId"] = json!(world.context);
         let session = node.session.clone();
+        let group = node.group.clone();
         async move {
             let resolved = match session.send::<_, Value>("DOM.resolveNode", &params).await {
                 Err(error) if stale_context(&error) => return Ok(Attempt::Stale(Some(error))),
-                // Chrome gives this both for a node from another document
+                // Chrome gives this both for a node this world cannot reach
                 // and for a context that no longer exists. A world created
                 // for this attempt, or one whose token still answers, is
-                // live: the node is what is gone.
+                // live: the node is elsewhere.
                 Err(error) if classify::node_left_document(&error) => {
                     return if world.fresh || world_answers(&session, world).await {
-                        Err(stale())
+                        Ok(Attempt::Done(Pinned::Elsewhere))
                     } else {
                         Ok(Attempt::Stale(Some(error)))
                     };
@@ -523,10 +598,12 @@ async fn resolve_pinned(
                 }
                 result => result?,
             };
-            let object = resolved["object"]["objectId"]
-                .as_str()
-                .ok_or_else(stale)?
-                .to_owned();
+            // A null object: the node's document is not this world's to
+            // reach (a cross-origin frame's, or a replaced one).
+            let Some(object) = resolved["object"]["objectId"].as_str() else {
+                return Ok(Attempt::Done(Pinned::Elsewhere));
+            };
+            let object = object.to_owned();
             // The token proves the context is still eoka's world, not a
             // reused id that now belongs to the page.
             let checked = session
@@ -534,31 +611,53 @@ async fn resolve_pinned(
                     "Runtime.callFunctionOn",
                     &json!({
                         "objectId":object,"returnByValue":true,
-                        "functionDeclaration":"function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}return this.isConnected===true}",
+                        "functionDeclaration":"function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}return {connected:this.isConnected===true,own:this.ownerDocument===document}}",
                         "arguments":[{"value":world.token},{"value":WORLD_MISMATCH}],
                     }),
                 )
                 .await;
-            match checked {
+            let state = match checked {
                 // The object was just created in this world, so losing it
                 // means the world went too.
                 Err(error) if classify::is(&error, classify::CdpFailure::ContextLost) => {
-                    Ok(Attempt::Stale(Some(error)))
+                    return Ok(Attempt::Stale(Some(error)));
                 }
-                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
-                Ok(reply) => {
-                    if connected && call_value(&reply)?.as_bool() != Some(true) {
-                        return Err(stale());
-                    }
-                    Ok(Attempt::Done(object))
+                Ok(reply) if world_mismatch(&reply) => return Ok(Attempt::Stale(None)),
+                reply => call_value(&reply?)?,
+            };
+            if state["own"] != true {
+                if let Some(frame) = owner_frame(&session, &object, &group).await? {
+                    return Ok(Attempt::Done(Pinned::Frame(frame)));
                 }
-                Err(error) => Err(error),
             }
+            if connected && state["connected"] != true {
+                return Err(stale());
+            }
+            Ok(Attempt::Done(Pinned::Here(object)))
         }
     })
-    .await?;
-    node.object = object;
-    Ok(node)
+    .await
+}
+
+/// The id of the frame whose document holds `object`, when that document
+/// belongs to a frame (not a template's or a detached one).
+async fn owner_frame(session: &Session, object: &str, group: &str) -> Result<Option<String>> {
+    let owner: Value = session
+        .send(
+            "Runtime.callFunctionOn",
+            &json!({
+                "objectId":object,"objectGroup":group,"returnByValue":false,
+                "functionDeclaration":"function(){return this.ownerDocument.defaultView?.frameElement ?? null}",
+            }),
+        )
+        .await?;
+    let Some(owner) = owner["result"]["objectId"].as_str() else {
+        return Ok(None);
+    };
+    let described: Value = session
+        .send("DOM.describeNode", &json!({ "objectId": owner }))
+        .await?;
+    Ok(described["node"]["frameId"].as_str().map(str::to_owned))
 }
 
 /// What a non-pinned query returns.
@@ -803,6 +902,120 @@ mod tests {
         // The new document resolves in the same world.
         assert_eq!(page.find("p").await.unwrap().text().await.unwrap(), "new");
         assert_eq!(cached_world(&page), Some(world));
+        browser.close().await.unwrap();
+    }
+
+    /// The backend node id of the element with `id` anywhere in the page,
+    /// child frames included, once it exists.
+    async fn backend_id_in_frames(page: &Page, id: &str) -> i64 {
+        fn find(node: &Value, id: &str) -> Option<i64> {
+            let attributes = node["attributes"].as_array();
+            if attributes.is_some_and(|a| a.chunks(2).any(|pair| pair[0] == "id" && pair[1] == id))
+            {
+                return node["backendNodeId"].as_i64();
+            }
+            let children = node["children"].as_array().into_iter().flatten();
+            children
+                .chain(node.get("contentDocument"))
+                .find_map(|child| find(child, id))
+        }
+        for _ in 0..100 {
+            let document: Value = page
+                .session()
+                .send("DOM.getDocument", &json!({"depth":-1,"pierce":true}))
+                .await
+                .unwrap();
+            if let Some(found) = find(&document["root"], id) {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no element #{id} in any frame");
+    }
+
+    /// An Element pinned by backend id with no frame, as eoka-tools builds
+    /// from accessibility refs, works inside a child frame: reads run in that
+    /// frame's isolated world and a click lands on the element, not at its
+    /// frame-local coordinates.
+    async fn pinned_frame_element_works(page: &Page) {
+        let button = Element {
+            page: page.clone(),
+            backend_node_id: backend_id_in_frames(page, "go").await,
+        };
+        let field = Element {
+            page: page.clone(),
+            backend_node_id: backend_id_in_frames(page, "field").await,
+        };
+        assert!(button.is_visible().await.unwrap());
+        assert_eq!(button.text().await.unwrap(), "go");
+        assert_eq!(
+            button.get_attribute("id").await.unwrap().as_deref(),
+            Some("go")
+        );
+        assert_eq!(field.value().await.unwrap(), "inner");
+        let receipt = button
+            .click()
+            .expecting(crate::Expectation::Text {
+                target: LocatorSpec {
+                    query: LocatorQuery::BackendNode {
+                        id: button.backend_node_id,
+                    },
+                    frame_id: None,
+                    index: None,
+                },
+                value: "clicked".into(),
+                contains: false,
+            })
+            .timeout(Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(receipt.outcome, crate::ActionOutcome::VerifiedComplete);
+        assert_eq!(button.text().await.unwrap(), "clicked");
+        // The top frame's own clicks were not hit.
+        assert_eq!(page.eval::<u32>("window.topClicks").await.unwrap(), 0);
+    }
+
+    fn framed_page(inner: &str) -> String {
+        format!(
+            "<body onclick='window.topClicks++'><script>window.topClicks=0</script>\
+             <div style='margin:200px 0 0 300px'><iframe src='{inner}' style='width:300px;height:150px'></iframe></div></body>"
+        )
+    }
+
+    fn inner_page() -> String {
+        "<button id=go style='margin:40px' onclick=\"this.textContent='clicked'\">go</button><input id=field value=inner>".into()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Chrome"]
+    async fn chrome_a_pinned_node_in_a_same_origin_frame_resolves_in_its_frame() {
+        let base = serve(|path| {
+            if path == "/inner" {
+                inner_page()
+            } else {
+                framed_page("/inner")
+            }
+        })
+        .await;
+        let browser = launch().await;
+        let page = browser.new_page(&format!("{base}/")).await.unwrap();
+        pinned_frame_element_works(&page).await;
+        browser.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Chrome"]
+    async fn chrome_a_pinned_node_in_a_cross_origin_frame_resolves_in_its_frame() {
+        // Another port on the same host is cross-origin but same-site, so
+        // the frame stays in the page's process and session.
+        let inner = serve(|_| inner_page()).await;
+        let base = serve(|path| framed_page(path.strip_prefix("/?").unwrap_or_default())).await;
+        let browser = launch().await;
+        let page = browser
+            .new_page(&format!("{base}/?{inner}/"))
+            .await
+            .unwrap();
+        pinned_frame_element_works(&page).await;
         browser.close().await.unwrap();
     }
 
