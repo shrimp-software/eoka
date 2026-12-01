@@ -175,7 +175,7 @@ live in `tests/page_coverage.rs`.
 - `page.find(selector)` / `page.find_all(selector)` - By CSS selector (first match / all, document order)
 - `page.find_by_text(text)` - By visible text, case-insensitive contains (interactive first, then the innermost static match)
 - `page.exists(selector)` - Check existence
-- All matches of a text: `page.locator_text(text).nth(i)`
+- No text form of `find_all`: `page.locator_text(text).nth(i)` reaches the i-th match, but only interactive matches when any exist (static ones are then unreachable); `Locator` has no count (`nth(i).state()` is `None` past the end). Exact text needs `LocatorQuery::Text { exact: true }` built directly; starts-with/ends-with matching is gone
 
 ### Page - Navigation
 - `page.goto(url)` - Navigate to URL

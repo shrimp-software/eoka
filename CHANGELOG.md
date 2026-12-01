@@ -14,8 +14,8 @@ One element finder and one wait loop.
 
   | Removed | Use |
   |---|---|
-  | `find_by_text_match(text, TextMatch)`, `TextMatch` | `find_by_text` (contains), or `LocatorSpec::text` with `exact` |
-  | `find_all_by_text(text)` | `find_by_text`, or `page.locator_text(text).nth(i)` |
+  | `find_by_text_match(text, TextMatch)`, `TextMatch` | `Contains`: `find_by_text`. `Exact`: build `LocatorSpec { query: LocatorQuery::Text { text, exact: true }, frame_id: None, index: None }` directly (`LocatorSpec::text` is always contains) and use it with `page.locator_spec`, which acts on the match but returns no `Element`. `StartsWith`/`EndsWith`: no replacement |
+  | `find_all_by_text(text)` | No full replacement. `find_by_text` gives the first match. `page.locator_text(text).nth(i)` reaches the i-th match, but when any interactive element matches, only interactive matches are candidates, so the static matches `find_all_by_text` also returned are unreachable. `Locator` has no count: step `i` until `nth(i).state()` returns `None` |
   | `text_exists(text)` | `find_by_text(text).await.is_ok()` |
   | `find_any(&[..])` / `wait_for_any(&[..], t)` | a selector list (`find("#a, #b")`), or loop over `find`/`wait_for` |
   | `wait_for_url_change(t)` | `wait_for_url_contains`, or `wait_for_expectation(&Expectation::Url { .. }, t)` |

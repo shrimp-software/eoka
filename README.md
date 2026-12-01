@@ -263,9 +263,16 @@ page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
 page.find_all(".item").await?;                  // all matches
 page.find_by_text("Sign In").await?;            // by visible text, interactive first
-page.locator_text("Apple").nth(1);              // a later text match
+page.locator_text("Apple").nth(1);              // 2nd match (interactive ones first, see below)
 page.exists("#popup").await;                    // bool
 ```
+
+There is no `find_all` for text. `locator_text(text).nth(i)` only sees the
+interactive matches when any element like a button or link matches, so static
+matches are then unreachable, and `Locator` has no count (`nth(i).state()`
+returns `None` past the end). Exact text needs a `LocatorSpec` built with
+`LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
+were removed.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
