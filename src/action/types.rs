@@ -203,14 +203,13 @@ impl Expectation {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum InputMode {
-    /// Deliver one native input event per Unicode scalar, 30ms apart.
+    /// Deliver one native input event per Unicode scalar.
     #[default]
     Sequential,
     /// Insert the whole string in one native input event.
     Bulk,
     /// Type like a person: a `keydown`/`keyup` pair per character (US layout
-    /// codes where one exists) at irregular 50–150ms intervals. Used by
-    /// `human_type` and `human_fill`.
+    /// codes where one exists) at irregular 50–150ms intervals.
     Human,
 }
 
@@ -440,7 +439,7 @@ pub struct ActionOptions {
     /// Scope of the completion expectation. Does not change the input target.
     #[serde(default)]
     pub destination: Destination,
-    /// Wait for target actionability; false makes try-actions skip immediately.
+    /// Wait for target actionability; false fails at once, without sending input, when the target is missing or not actionable.
     #[serde(default = "wait_for_target")]
     pub wait_for_target: bool,
     #[serde(default = "default_timeout")]

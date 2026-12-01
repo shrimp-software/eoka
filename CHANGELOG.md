@@ -11,6 +11,12 @@ All notable changes to this project will be documented in this file.
 - `Page::action_options()`: this handle's `ActionDefaults` as `ActionOptions`,
   the options its shorthand actions run with.
 
+### Changed
+
+- Schema descriptions of `InputMode` and `ActionOptions::wait_for_target`
+  no longer mention removed methods or the dropped 30ms character pause.
+  Tool manifests that pin these descriptions need regenerating.
+
 ### Removed
 
 Breaking: duplicate shorthands and unused types are gone.
