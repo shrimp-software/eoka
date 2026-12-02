@@ -237,7 +237,7 @@ pub(super) async fn type_char(
     state.finish_key_up(&id);
     result?;
     if let Some(id) = shift_key {
-        profile::shift_lead().await;
+        profile::shift_trail().await;
         let (held, modifiers) = state.key_up_event(&id).map_err(crate::Error::input_state)?;
         let up = key_event(&held, KeyEventType::KeyUp, modifiers);
         let result = sink

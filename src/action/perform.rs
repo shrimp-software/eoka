@@ -146,6 +146,12 @@ pub(super) fn human_aim() -> (f64, f64) {
     (fraction(), fraction())
 }
 
+/// The target's width and height, the size Fitts's law aims at.
+pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
+    let rect = &node.properties().await?["rect"];
+    Ok(rect[2].as_f64().zip(rect[3].as_f64()))
+}
+
 /// The viewport point input goes to: the target's centre, or with `aim` the
 /// aimed point when it still hits the target (the centre otherwise).
 pub(super) async fn point(
@@ -301,7 +307,8 @@ pub(super) async fn perform(
             let aim = human.then(human_aim);
             let (x, y) = point(page, node, true, aim).await?;
             if *human {
-                input.human_move(dispatch, x, y, false).await?;
+                let size = target_size(node).await?;
+                input.human_move(dispatch, x, y, size, false).await?;
                 crate::stealth::human::profile::pre_press().await;
             } else {
                 input.move_to(dispatch, x, y).await?;
@@ -351,11 +358,13 @@ pub(super) async fn perform(
             Ok(property("focused", json!(true)))
         }
         Action::Hover { human, .. } => {
-            let (x, y) = point(page, required()?, false, human.then(human_aim)).await?;
+            let node = required()?;
+            let (x, y) = point(page, node, false, human.then(human_aim)).await?;
             if *human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.
-                input.human_move(dispatch, x, y, true).await?;
+                let size = target_size(node).await?;
+                input.human_move(dispatch, x, y, size, true).await?;
             }
             input.hover(dispatch, x, y).await?;
             Ok(property("hovered", json!(true)))

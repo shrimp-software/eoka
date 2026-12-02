@@ -77,9 +77,9 @@ impl<'a> Human<'a> {
     /// from the last dispatched pointer position.
     pub async fn move_to(&self, target_x: f64, target_y: f64) -> Result<()> {
         let start = self.pointer_point(approach_start).await;
-        for (x, y) in self.speed.path(start, (target_x, target_y)) {
+        for ((x, y), wait) in self.speed.motion(start, (target_x, target_y), None, true) {
+            profile::move_ticks(wait).await;
             self.mouse_move(x, y).await?;
-            self.speed.move_pause().await;
         }
         Ok(())
     }
@@ -219,7 +219,7 @@ impl<'a> Human<'a> {
     pub async fn type_text(&self, text: &str) -> Result<()> {
         for ch in text.chars() {
             coordinated_type_char(self.session, ch).await?;
-            sleep(self.speed.key_gap(ch)).await;
+            sleep(self.speed.key_gap()).await;
 
             if let Some(wrong) = self.speed.typo(text.len()) {
                 coordinated_type_char(self.session, wrong).await?;
@@ -235,27 +235,31 @@ impl<'a> Human<'a> {
     /// Press a key through the session's held-key coordinator.
     pub async fn press_key(&self, key: &str) -> Result<()> {
         coordinated_key_down(self.session, key).await?;
-        profile::press_hold().await;
+        profile::key_hold().await;
         coordinated_key_up(self.session, key).await
     }
 
-    /// Scroll the page by delta_y pixels (positive = down, negative = up).
-    /// Wheel events land at the current pointer, or the viewport centre when
-    /// no pointer position is known yet.
+    /// Scroll the page by about `delta_y` pixels (positive = down, negative =
+    /// up) in whole wheel notches of the claimed platform's size (120px on
+    /// Linux, 100 on Windows, 40 on macOS), so the page scrolls by the
+    /// nearest whole number of notches, at least one. Wheel events land at the
+    /// current pointer, or the viewport centre when no pointer position is
+    /// known yet.
     pub async fn scroll(&self, delta_y: f64) -> Result<()> {
-        let num_scrolls = random_range(3, 8);
-        let per_scroll = delta_y / num_scrolls as f64;
+        let notch = self.session.held_input().lock().await.wheel_notch();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a small, non-negative notch count"
+        )]
+        let notches = (delta_y.abs() / notch).round().max(1.0) as usize;
         let (x, y) = self.pointer_point(scroll_origin).await;
-
-        for _ in 0..num_scrolls {
-            let jitter = random_f64_range(-20.0, 20.0);
-            let scroll_amount = per_scroll + jitter;
-
-            self.mouse_wheel(x, y, 0.0, scroll_amount).await?;
-
-            pause(30, 100).await;
+        for i in 0..notches {
+            if i > 0 {
+                profile::wheel_gap().await;
+            }
+            self.mouse_wheel(x, y, 0.0, notch.copysign(delta_y)).await?;
         }
-
         Ok(())
     }
 }

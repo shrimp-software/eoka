@@ -167,6 +167,7 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
 async fn abort_after_mouse_down_releases_input_before_the_next_action() {
+    // A human click takes as long as Fitts's law gives the move.
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<button id=go>Go</button><input id=field><p id=result>pending</p>';window.down=0;window.up=0;document.addEventListener('mousedown',()=>window.down++);document.addEventListener('mouseup',()=>window.up++)").discard().await.unwrap();
@@ -179,11 +180,14 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
                     human: true,
                     double: false,
                 },
-                expected_text("#result", "done"),
+                ActionOptions {
+                    timeout_ms: 10_000,
+                    ..expected_text("#result", "done")
+                },
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(8), async {
         while page.eval::<u32>("window.down").await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }

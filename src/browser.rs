@@ -145,6 +145,11 @@ impl SessionSetup {
                 .await?;
             if let Some(ref fp) = self.fingerprint {
                 session.set_user_agent_full(ua_override_for(fp)).await?;
+                session
+                    .held_input()
+                    .lock()
+                    .await
+                    .claim_platform(fp.platform);
                 // Native ICU override: makes `Date.toString()`, `getHours()` and
                 // friends consistent with the claimed timezone (a JS shim alone
                 // leaves them reporting the host timezone).

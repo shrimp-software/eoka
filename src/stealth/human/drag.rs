@@ -155,9 +155,9 @@ impl Human<'_> {
             y,
             armed: false,
         };
-        for (px, py) in self.speed.path(start, (x, y)) {
+        for ((px, py), wait) in self.speed.motion(start, (x, y), None, false) {
+            super::profile::move_ticks(wait).await;
             release.move_to(px, py).await?;
-            self.speed.move_pause().await;
         }
         release.x = x;
         release.y = y;

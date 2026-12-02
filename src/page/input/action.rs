@@ -107,6 +107,7 @@ impl ActionInput {
         dispatch: &Dispatch,
         x: f64,
         y: f64,
+        target: Option<(f64, f64)>,
         stop_short: bool,
     ) -> Result<()> {
         let start = match self.state.pointer {
@@ -121,13 +122,13 @@ impl ActionInput {
                 profile::approach_start(None, profile::viewport_size(metrics.as_ref()))
             }
         };
-        let mut path = HUMAN_SPEED.path(start, (x, y));
+        let mut path = HUMAN_SPEED.motion(start, (x, y), target, true);
         if stop_short {
             path.pop();
         }
-        for (px, py) in path {
+        for ((px, py), wait) in path {
+            profile::move_ticks(wait).await;
             self.move_to(dispatch, px, py).await?;
-            HUMAN_SPEED.move_pause().await;
         }
         Ok(())
     }
@@ -214,7 +215,7 @@ impl ActionInput {
             for ch in text.chars() {
                 before_insert().await?;
                 type_char(&self.session, &mut self.state, Sink::Tracked(dispatch), ch).await?;
-                tokio::time::sleep(HUMAN_SPEED.key_gap(ch)).await;
+                tokio::time::sleep(HUMAN_SPEED.key_gap()).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
             for ch in text.chars() {

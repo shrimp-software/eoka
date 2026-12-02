@@ -494,7 +494,7 @@ async fn user_feature_flags_merge_with_stealth_flags() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn human_paths_start_at_the_pointer() {
-    let fixture = HttpFixture::html("<!doctype html><body style='height:5000px;margin:0'><script>window.events = []; addEventListener('mousemove', e => events.push(['move', e.clientX, e.clientY, e.movementX, e.movementY])); addEventListener('wheel', e => events.push(['wheel', e.clientX, e.clientY]));</script>").await;
+    let fixture = HttpFixture::html("<!doctype html><body style='height:5000px;margin:0'><script>window.events = []; addEventListener('mousemove', e => events.push(['move', e.clientX, e.clientY, e.movementX, e.movementY])); addEventListener('wheel', e => events.push(['wheel', e.clientX, e.clientY, e.deltaY]));</script>").await;
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let human = page.human().with_speed(eoka::HumanSpeed::Fast);
@@ -504,6 +504,8 @@ async fn human_paths_start_at_the_pointer() {
     let second: Value = page.eval("window.events").await.unwrap();
     page.eval::<Value>("window.events = []").await.unwrap();
     human.scroll(300.0).await.unwrap();
+    // Wheel listeners are passive: the last event can land after the ack.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let wheel: Value = page.eval("window.events").await.unwrap();
     browser.close().await.unwrap();
 
@@ -532,9 +534,20 @@ async fn human_paths_start_at_the_pointer() {
     let wheel = wheel.as_array().unwrap();
     assert!(!wheel.is_empty());
     assert!(
-        wheel
-            .iter()
-            .all(|e| e == &serde_json::json!(["wheel", 500, 400])),
+        wheel.iter().all(|e| e[1] == 500 && e[2] == 400),
+        "{wheel:?}"
+    );
+    // Whole notches of the claimed platform's size, like a wheel mouse
+    // (Chromium: 120px on Linux, 100 on Windows, 40 on macOS).
+    let notch = wheel[0][3].as_f64().unwrap();
+    assert!([120.0, 100.0, 40.0].contains(&notch), "{wheel:?}");
+    assert!(
+        wheel.iter().all(|e| e[3].as_f64() == Some(notch)),
+        "{wheel:?}"
+    );
+    assert_eq!(
+        wheel.len() as f64,
+        (300.0 / notch).round().max(1.0),
         "{wheel:?}"
     );
 }

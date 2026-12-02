@@ -27,12 +27,28 @@ pub(crate) struct HeldInputState {
     /// Where the last mouse event was dispatched, so human paths start at the
     /// real pointer position instead of jumping in from nowhere.
     pub(super) pointer: Option<(f64, f64)>,
+    /// Pixels per wheel notch for the platform this target claims.
+    wheel_notch: Option<f64>,
 }
 
 impl HeldInputState {
     /// Last dispatched pointer position, if any mouse event was sent.
     pub(crate) fn pointer(&self) -> Option<(f64, f64)> {
         self.pointer
+    }
+
+    /// Pixels per wheel notch: the claimed platform's, or the host's.
+    pub(crate) fn wheel_notch(&self) -> f64 {
+        self.wheel_notch.unwrap_or_else(|| {
+            crate::stealth::human::profile::wheel_notch(
+                crate::stealth::fingerprint::native_platform(),
+            )
+        })
+    }
+
+    /// Scroll like the platform this target's identity claims.
+    pub(crate) fn claim_platform(&mut self, platform: crate::stealth::fingerprint::Platform) {
+        self.wheel_notch = Some(crate::stealth::human::profile::wheel_notch(platform));
     }
 }
 
