@@ -182,9 +182,13 @@ pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<(
 
 /// Type one character as a trusted keydown/keyup pair with the held
 /// modifiers, holding the input lock so other input cannot interleave.
-pub(crate) async fn coordinated_type_char(session: &Session, ch: char) -> Result<()> {
+pub(crate) async fn coordinated_type_char(
+    session: &Session,
+    ch: char,
+    hold: std::time::Duration,
+) -> Result<()> {
     let mut state = session.held_input().lock().await;
-    type_char(session, &mut state, Sink::Direct, ch).await
+    type_char(session, &mut state, Sink::Direct, ch, hold).await
 }
 
 /// Type `ch` as a keyboard does: a capital or shifted symbol presses Shift
@@ -196,6 +200,7 @@ pub(super) async fn type_char(
     state: &mut HeldInputState,
     sink: Sink<'_>,
     ch: char,
+    hold: std::time::Duration,
 ) -> Result<()> {
     use crate::cdp::{modifiers::SHIFT, KeyEventType};
     use crate::stealth::human::profile;
@@ -230,7 +235,7 @@ pub(super) async fn type_char(
         state.cancel_key_down(&id);
         return Err(error);
     }
-    profile::key_hold().await;
+    tokio::time::sleep(hold).await;
     let result = sink
         .send(session, "Input.dispatchKeyEvent", up, false)
         .await;

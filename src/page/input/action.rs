@@ -110,19 +110,15 @@ impl ActionInput {
         target: Option<(f64, f64)>,
         stop_short: bool,
     ) -> Result<()> {
-        let start = match self.state.pointer {
-            Some(pointer) => pointer,
-            None => {
-                // A read, not input: sent directly, outside the action's dispatch record.
-                let metrics = self
-                    .session
-                    .send::<_, serde_json::Value>("Page.getLayoutMetrics", &serde_json::json!({}))
-                    .await
-                    .ok();
-                profile::approach_start(None, profile::viewport_size(metrics.as_ref()))
-            }
-        };
-        let mut path = HUMAN_SPEED.motion(start, (x, y), target, true);
+        // A read, not input: sent directly, outside the action's dispatch record.
+        let metrics = self
+            .session
+            .send::<_, serde_json::Value>("Page.getLayoutMetrics", &serde_json::json!({}))
+            .await
+            .ok();
+        let viewport = profile::viewport_size(metrics.as_ref());
+        let start = profile::approach_start(self.state.pointer, viewport);
+        let mut path = HUMAN_SPEED.motion(start, (x, y), target, Some(viewport));
         if stop_short {
             path.pop();
         }
@@ -214,8 +210,16 @@ impl ActionInput {
         if mode == crate::InputMode::Human && !text.is_empty() {
             for ch in text.chars() {
                 before_insert().await?;
-                type_char(&self.session, &mut self.state, Sink::Tracked(dispatch), ch).await?;
-                tokio::time::sleep(HUMAN_SPEED.key_gap()).await;
+                let (hold, gap) = HUMAN_SPEED.keystroke();
+                type_char(
+                    &self.session,
+                    &mut self.state,
+                    Sink::Tracked(dispatch),
+                    ch,
+                    hold,
+                )
+                .await?;
+                tokio::time::sleep(gap).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
             for ch in text.chars() {

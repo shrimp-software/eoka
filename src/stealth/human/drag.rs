@@ -155,7 +155,7 @@ impl Human<'_> {
             y,
             armed: false,
         };
-        let mut pacer = super::profile::Pacer::new(self.speed.motion(start, (x, y), None, false));
+        let mut pacer = super::profile::Pacer::new(self.speed.motion(start, (x, y), None, None));
         while let Some((px, py)) = pacer.next().await {
             release.move_to(px, py).await?;
         }

@@ -77,8 +77,12 @@ impl<'a> Human<'a> {
     /// from the last dispatched pointer position.
     pub async fn move_to(&self, target_x: f64, target_y: f64) -> Result<()> {
         let start = self.pointer_point(approach_start).await;
-        let mut pacer =
-            profile::Pacer::new(self.speed.motion(start, (target_x, target_y), None, true));
+        let mut pacer = profile::Pacer::new(self.speed.motion(
+            start,
+            (target_x, target_y),
+            None,
+            Some(self.viewport().await),
+        ));
         while let Some((x, y)) = pacer.next().await {
             self.mouse_move(x, y).await?;
         }
@@ -219,11 +223,12 @@ impl<'a> Human<'a> {
     /// keydown/keyup pair, with any held modifiers, as a keyboard sends it.
     pub async fn type_text(&self, text: &str) -> Result<()> {
         for ch in text.chars() {
-            coordinated_type_char(self.session, ch).await?;
-            sleep(self.speed.key_gap()).await;
+            let (hold, gap) = self.speed.keystroke();
+            coordinated_type_char(self.session, ch, hold).await?;
+            sleep(gap).await;
 
             if let Some(wrong) = self.speed.typo(text.len()) {
-                coordinated_type_char(self.session, wrong).await?;
+                coordinated_type_char(self.session, wrong, self.speed.keystroke().0).await?;
                 pause(100, 300).await;
                 coordinated_key_down(self.session, "Backspace").await?;
                 coordinated_key_up(self.session, "Backspace").await?;

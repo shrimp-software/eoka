@@ -29,8 +29,10 @@ one mouse and keyboard.
   and no Shift key event, which no keyboard sends.
 - Human clicks and hovers aim at a point inside the target, biased towards
   the centre and within its inner 60% (the centre if that point would miss
-  the target), chosen once per action. Before, every click landed on the
-  exact centre pixel. Non-human clicks still use the centre.
+  the target), chosen once per action as an offset from the centre; the
+  pre-press check still compares centres, so a target that grows on hover
+  is clicked. Before, every click landed on the exact centre pixel.
+  Non-human clicks still use the centre.
 - Human paths no longer start with a mouse move to where the pointer already
   is, and a human hover no longer repeats its last point; a mouse never
   reports a move without movement. `drag_by` and `drag_horizontal_by`
@@ -38,37 +40,43 @@ one mouse and keyboard.
 
 ### Changed
 
-- Human input follows published human timing. All of it lives in
-  `src/stealth/human/profile.rs`, shared by `page.human()`,
+- Human input follows published human timing where a figure exists. All of
+  it lives in `src/stealth/human/profile.rs`, shared by `page.human()`,
   `Action { human: true }` and `InputMode::Human` (both at
   `HumanSpeed::Normal`), and shadow clicks:
-  - **Keys** stay down for 116ms on average (SD 24ms), with 239ms from one
-    press to the next on average (SD 112ms). Both figures come from 136M
-    keystrokes in Dhakal et al., CHI 2018, which Camoufox also uses. Before,
-    keys stayed down 15–45ms. `Fast` and `Slow` scale the interval by 0.6
-    and 1.5. Shift goes down about 60ms before its key and comes up about
-    40ms after it.
-  - **Moves** last as long as Fitts's law gives them for the distance and the
-    target's extent along the approach, at 220ms per bit (mouse throughput of
-    about 4.5 bits/s, Soukoreff & MacKenzie 2004). They are scheduled about
-    every 8ms, like a 125 Hz mouse, against the clock: Chrome acknowledges a
-    mouse event only after its next frame, so positions that fall behind are
-    skipped and the page sees moves at its frame rate. Speed rises and falls in a bell, with minimum-jerk timing (Flash &
-    Hogan 1985). Positions are whole pixels and never repeat, and the curve's
+  - **Keys:** 239ms from one press to the next (SD 112ms) and 116ms held
+    (SD 24ms), from 136M keystrokes in Dhakal et al., CHI 2018, which Camoufox
+    also uses. Those SDs are across the study's typists; eoka draws every
+    keystroke from them. A hold never leaves less than a 20–50ms gap before
+    the next press. Before, keys stayed down 15–45ms. Shift leads its key by
+    about 60ms and trails it by about 40ms (Camoufox's timing).
+  - **Moves:** Fitts's law at 220ms per bit, i.e. a throughput of about
+    4.5 bits/s (Soukoreff & MacKenzie 2004 report 3.7–4.9 for the mouse), for
+    the distance and the target's extent along the approach. Speed rises and
+    falls in a bell, with minimum-jerk timing (Flash & Hogan 1985).
+    Positions are scheduled every ~8ms like a 125 Hz mouse, against the
+    clock: Chrome acknowledges a mouse event only after its next frame, so
+    positions that fall behind are skipped and the page sees moves at its
+    frame rate. Positions are whole pixels and never repeat, and the curve's
     spread shrinks for short moves.
   - **Long moves** (over 500px, ghost-cursor's threshold) pass the target by
-    2–5% of the distance (10–40px) and come back. No published overshoot rate
-    was found, so this part is a heuristic.
-  - **`Human::scroll`** sends whole wheel notches of the size Chrome uses on
-    the identity's platform: 120px on Linux, 100 on Windows (three lines),
-    and 40 on macOS (a slow notch). It scrolls the nearest whole number of
+    2–5% of the distance (10–40px), inside the viewport, and come back. No
+    published overshoot rate was found, so this part is a heuristic.
+  - **`Human::scroll`** sends whole wheel notches of the size Chromium's
+    source gives for the identity's platform: 120px on Linux
+    (`kWheelScrollAmount`), 100 on Windows (three lines), 40 per slow notch
+    on macOS (not checked on a Mac). It scrolls the nearest whole number of
     notches, at least one; before, it sent 3–8 random fractional amounts.
+  - **Choices, not published figures:** click pre-press (50–150ms) and hold
+    (50–120ms), the gap between wheel notches, the `Fast`/`Slow` factors
+    (0.6 and 1.5), the Shift SDs, the 40px target assumed by `Human::move_to`
+    and the aim inside the inner 60% of a target.
   - **Cost:** in local runs a human click took about 0.9s to a 120×40 button
-    800px away and about 1.5–1.8s to a small 30×20 button across the
-    viewport (before 0.18.0, roughly 0.3s), and human typing averaged about
-    230–290ms per character including Shift, about twice as long as before.
-    A 100-character human fill takes about 25–30s, close to the default
-    action timeout, so raise `timeout_ms` for long human input.
+    800px away and about 1.7s to a small 30×20 button across the viewport
+    (before 0.18.0, roughly 0.3s), and human typing averaged about 220–300ms
+    per character plus about 100ms per Shift, about twice as long as before. A
+    100-character human fill takes about 25s, close to the 30s default action
+    timeout, so raise `timeout_ms` for long human input.
   - `drag_by` and `drag_horizontal_by` approach their start point the same
     way; the held-button part of the drag is unchanged.
 - On a page with no pointer position yet, engine human moves start at a random

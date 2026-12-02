@@ -120,10 +120,10 @@ keydown/keyup pairs at irregular intervals. Human input has one profile
 (`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
 `Action { human: true }` (at `Normal`), `InputMode::Human` and shadow clicks
 take their paths, click timing and key rhythm from it, and every input event
-is built by `page/input/coordinated.rs`. Its numbers are published ones
-(key hold and interval from Dhakal et al. 2018, Fitts's law at 220ms/bit,
-125 Hz moves, Chromium's wheel notch per platform); the overshoot on moves
-over 500px is the one heuristic. Human clicks aim inside the target, typed
+is built by `page/input/coordinated.rs`. Key timing (Dhakal et al. 2018), Fitts's
+law at 220ms/bit, 125 Hz pacing and Chromium's wheel notches are published or
+sourced; click timing, overshoot and the speed factors are choices (the
+CHANGELOG lists which). Human clicks aim inside the target, typed
 capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
 Locators, finders (`find`, `find_all`, `find_by_text`), waits and `Element`

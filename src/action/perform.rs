@@ -138,12 +138,23 @@ pub(super) async fn prepare(
     }
 }
 
-/// Where a human pointer aims inside its target, as fractions of the visible
-/// half-size: chosen once per action, biased towards the centre and inside
-/// the inner 60%, so repeated clicks do not all land on one pixel.
-pub(super) fn human_aim() -> (f64, f64) {
+/// Where a human pointer aims inside its target, as a pixel offset from the
+/// centre: biased towards the centre and inside the inner 60% of the visible
+/// box, so repeated clicks do not all land on one pixel. Chosen once per
+/// action, so the pre-press check still compares centres: a target that grows
+/// on hover keeps its centre. No offset when the aimed point would miss.
+pub(super) async fn aim_offset(node: &Node) -> Result<(f64, f64)> {
     let fraction = || (fastrand::f64() + fastrand::f64() - 1.0) * 0.6;
-    (fraction(), fraction())
+    let offset = node
+        .call(
+            include_str!("aim.js"),
+            vec![json!(fraction()), json!(fraction())],
+        )
+        .await?;
+    Ok(offset[0]
+        .as_f64()
+        .zip(offset[1].as_f64())
+        .unwrap_or((0.0, 0.0)))
 }
 
 /// The target's width and height, the size Fitts's law aims at.
@@ -152,32 +163,18 @@ pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
     Ok(rect[2].as_f64().zip(rect[3].as_f64()))
 }
 
-/// The viewport point input goes to: the target's centre, or with `aim` the
-/// aimed point when it still hits the target (the centre otherwise).
-pub(super) async fn point(
-    page: &Page,
-    node: &Node,
-    require_enabled: bool,
-    aim: Option<(f64, f64)>,
-) -> Result<(f64, f64)> {
+/// The viewport point of the target's centre, where non-human input goes.
+pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
     let props = node.properties().await?;
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
         return Err(actionability_changed("target no longer receives input"));
     }
-    let mut x = props["x"]
+    let x = props["x"]
         .as_f64()
         .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
-    let mut y = props["y"]
+    let y = props["y"]
         .as_f64()
         .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
-    if let Some((fx, fy)) = aim {
-        let aimed = node
-            .call(include_str!("aim.js"), vec![json!(fx), json!(fy)])
-            .await?;
-        if let (Some(ax), Some(ay)) = (aimed[0].as_f64(), aimed[1].as_f64()) {
-            (x, y) = (ax, ay);
-        }
-    }
     if let Some(frame) = &node.frame_id {
         page.frame_point_for_input(frame, x, y).await
     } else {
@@ -294,7 +291,7 @@ pub(super) async fn perform(
             if !dx.is_finite() || !dy.is_finite() {
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
-            let (x, y) = point(page, required()?, true, None).await?;
+            let (x, y) = point(page, required()?, true).await?;
             input.drag(dispatch, x, y, *dx, *dy).await?;
             Ok(Verification::Explicit)
         }
@@ -304,8 +301,13 @@ pub(super) async fn perform(
         }
         Action::Click { human, double, .. } => {
             let node = required()?;
-            let aim = human.then(human_aim);
-            let (x, y) = point(page, node, true, aim).await?;
+            let (cx, cy) = point(page, node, true).await?;
+            let (ox, oy) = if *human {
+                aim_offset(node).await?
+            } else {
+                (0.0, 0.0)
+            };
+            let (x, y) = (cx + ox, cy + oy);
             if *human {
                 let size = target_size(node).await?;
                 input.human_move(dispatch, x, y, size, false).await?;
@@ -313,8 +315,8 @@ pub(super) async fn perform(
             } else {
                 input.move_to(dispatch, x, y).await?;
             }
-            let (checked_x, checked_y) = point(page, node, true, aim).await?;
-            if (x - checked_x).abs() > 0.5 || (y - checked_y).abs() > 0.5 {
+            let (checked_x, checked_y) = point(page, node, true).await?;
+            if (cx - checked_x).abs() > 0.5 || (cy - checked_y).abs() > 0.5 {
                 return Err(actionability_changed("target moved before input"));
             }
             input.click(dispatch, x, y, 1, *human).await?;
@@ -359,7 +361,13 @@ pub(super) async fn perform(
         }
         Action::Hover { human, .. } => {
             let node = required()?;
-            let (x, y) = point(page, node, false, human.then(human_aim)).await?;
+            let (cx, cy) = point(page, node, false).await?;
+            let (ox, oy) = if *human {
+                aim_offset(node).await?
+            } else {
+                (0.0, 0.0)
+            };
+            let (x, y) = (cx + ox, cy + oy);
             if *human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.

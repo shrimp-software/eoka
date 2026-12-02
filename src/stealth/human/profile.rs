@@ -183,7 +183,7 @@ impl HumanSpeed {
         start: Point,
         end: Point,
         target: Option<(f64, f64)>,
-        overshoot: bool,
+        overshoot: Option<Point>,
     ) -> Vec<(Point, u32)> {
         let (dx, dy) = (end.0 - start.0, end.1 - start.1);
         let distance = (dx * dx + dy * dy).sqrt();
@@ -198,30 +198,51 @@ impl HumanSpeed {
         quantize(start, end, &self.raw_motion(start, end, target, overshoot))
     }
 
-    fn raw_motion(self, start: Point, end: Point, target: f64, overshoot: bool) -> Vec<Point> {
+    /// `overshoot` is the viewport size when the move may overshoot: the
+    /// point past the target stays inside it, as the page could not see a
+    /// pointer outside its window.
+    fn raw_motion(
+        self,
+        start: Point,
+        end: Point,
+        target: f64,
+        overshoot: Option<Point>,
+    ) -> Vec<Point> {
         let (dx, dy) = (end.0 - start.0, end.1 - start.1);
         let distance = (dx * dx + dy * dy).sqrt();
         let spread = (distance * 0.25).min(50.0);
-        if !overshoot || distance <= OVERSHOOT_BEYOND {
+        let Some(viewport) = overshoot.filter(|_| distance > OVERSHOOT_BEYOND) else {
             return self.segment(start, end, target, spread);
-        }
+        };
         let past = (distance * random_f64_range(0.02, 0.05)).clamp(10.0, 40.0);
         let side = random_f64_range(-past, past) / 3.0;
         let (ux, uy) = (dx / distance, dy / distance);
         let beyond = (
-            (end.0 + ux * past - uy * side).max(0.0),
-            (end.1 + uy * past + ux * side).max(0.0),
+            (end.0 + ux * past - uy * side).clamp(0.0, (viewport.0 - 1.0).max(0.0)),
+            (end.1 + uy * past + ux * side).clamp(0.0, (viewport.1 - 1.0).max(0.0)),
         );
+        if ((beyond.0 - end.0).powi(2) + (beyond.1 - end.1).powi(2)).sqrt() < 5.0 {
+            // Against the edge: no room to pass the target.
+            return self.segment(start, end, target, spread);
+        }
         let mut points = self.segment(start, beyond, target, spread);
         points.extend(self.segment(beyond, end, target, 2.0));
         points
     }
 
-    /// Gap between a key's release and the next key's press: the published
-    /// press-to-press interval minus the mean hold.
-    pub(crate) fn key_gap(self) -> Duration {
+    /// One keystroke: how long the key stays down and the gap after it. The
+    /// press-to-press interval follows the published distribution; the hold
+    /// does too, but never leaves less than a 20–50ms gap (a fast typist
+    /// releases sooner), so short intervals do not pile gaps onto one floor.
+    pub(crate) fn keystroke(self) -> (Duration, Duration) {
         let interval = KEY_INTERVAL.scaled(self.factor()).sample();
-        Duration::from_secs_f64((interval - KEY_HOLD.mean).max(15.0) / 1000.0)
+        let floor = random_f64_range(20.0, 50.0);
+        let hold = KEY_HOLD.sample().min(interval - floor).max(25.0);
+        let gap = (interval - hold).max(10.0);
+        (
+            Duration::from_secs_f64(hold / 1000.0),
+            Duration::from_secs_f64(gap / 1000.0),
+        )
     }
 
     /// A wrong character to type and correct, at Slow only and only in
@@ -563,7 +584,7 @@ mod tests {
     fn a_motion_follows_fitts_law_and_ends_on_the_target() {
         let ticks = |end: f64, target: f64| {
             HumanSpeed::Normal
-                .motion((0.0, 0.0), (end, 0.0), Some((target, target)), false)
+                .motion((0.0, 0.0), (end, 0.0), Some((target, target)), None)
                 .iter()
                 .map(|(_, wait)| *wait)
                 .sum::<u32>()
@@ -572,15 +593,14 @@ mod tests {
         assert_eq!(ticks(100.0, 40.0), 50);
         assert!(ticks(100.0, 40.0) < ticks(480.0, 40.0));
         assert!(ticks(480.0, 40.0) < ticks(480.0, 10.0));
-        let fast = HumanSpeed::Fast.motion((0.0, 0.0), (480.0, 0.0), None, false);
-        let normal = HumanSpeed::Normal.motion((0.0, 0.0), (480.0, 0.0), None, false);
+        let fast = HumanSpeed::Fast.motion((0.0, 0.0), (480.0, 0.0), None, None);
+        let normal = HumanSpeed::Normal.motion((0.0, 0.0), (480.0, 0.0), None, None);
         let total = |m: &[(Point, u32)]| m.iter().map(|(_, wait)| *wait).sum::<u32>();
         assert!(total(&fast) < total(&normal));
         // Fitts's width is the extent along the approach: a wide, short
         // button is easier to reach horizontally than vertically.
-        let across =
-            HumanSpeed::Normal.motion((0.0, 0.0), (400.0, 0.0), Some((120.0, 20.0)), false);
-        let down = HumanSpeed::Normal.motion((0.0, 0.0), (0.0, 400.0), Some((120.0, 20.0)), false);
+        let across = HumanSpeed::Normal.motion((0.0, 0.0), (400.0, 0.0), Some((120.0, 20.0)), None);
+        let down = HumanSpeed::Normal.motion((0.0, 0.0), (0.0, 400.0), Some((120.0, 20.0)), None);
         assert!(total(&across) < total(&down));
     }
 
@@ -590,7 +610,7 @@ mod tests {
         for _ in 0..200 {
             let end = (fastrand::f64() * 900.0, fastrand::f64() * 700.0);
             let start = (fastrand::f64() * 900.0, fastrand::f64() * 700.0);
-            let motion = HumanSpeed::Normal.motion(start, end, None, true);
+            let motion = HumanSpeed::Normal.motion(start, end, None, Some((1280.0, 720.0)));
             let (last, rest) = motion.split_last().unwrap();
             assert_eq!(last.0, end);
             let mut previous = (start.0.floor(), start.1.floor());
@@ -604,7 +624,7 @@ mod tests {
         }
         // Already there: nothing to send.
         assert!(HumanSpeed::Normal
-            .motion((5.0, 5.0), (5.2, 5.1), None, true)
+            .motion((5.0, 5.0), (5.2, 5.1), None, Some((1280.0, 720.0)))
             .is_empty());
     }
 
@@ -612,7 +632,7 @@ mod tests {
     // last ticks and most in the middle.
     #[test]
     fn a_motion_speeds_up_then_slows_down() {
-        let points = HumanSpeed::Normal.raw_motion((0.0, 0.0), (400.0, 0.0), 400.0, false);
+        let points = HumanSpeed::Normal.raw_motion((0.0, 0.0), (400.0, 0.0), 400.0, None);
         let step = |i: usize| {
             let (a, b) = (points[i], points[i + 1]);
             ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
@@ -624,12 +644,14 @@ mod tests {
     #[test]
     fn long_motions_overshoot_and_come_back() {
         for _ in 0..50 {
-            let points = HumanSpeed::Normal.motion((0.0, 0.0), (800.0, 0.0), None, true);
+            let points =
+                HumanSpeed::Normal.motion((0.0, 0.0), (800.0, 0.0), None, Some((1280.0, 720.0)));
             let furthest = points.iter().map(|p| p.0 .0).fold(0.0, f64::max);
             assert!((810.0..=841.0).contains(&furthest), "{furthest}");
             let end = points.last().unwrap().0;
             assert!((end.0 - 800.0).abs() < 0.001 && end.1.abs() < 0.001);
-            let short = HumanSpeed::Normal.motion((0.0, 0.0), (400.0, 0.0), None, true);
+            let short =
+                HumanSpeed::Normal.motion((0.0, 0.0), (400.0, 0.0), None, Some((1280.0, 720.0)));
             assert!(short.iter().all(|p| p.0 .0 <= 400.0 + 50.0));
         }
     }
@@ -639,7 +661,7 @@ mod tests {
     // position is always sent.
     #[tokio::test]
     async fn a_pacer_keeps_the_motion_on_the_clock_when_sending_is_slow() {
-        let motion = HumanSpeed::Normal.motion((0.0, 0.0), (480.0, 0.0), Some((40.0, 40.0)), false);
+        let motion = HumanSpeed::Normal.motion((0.0, 0.0), (480.0, 0.0), Some((40.0, 40.0)), None);
         let ticks: u32 = motion.iter().map(|(_, wait)| *wait).sum();
         let end = motion.last().unwrap().0;
         let started = std::time::Instant::now();
@@ -660,25 +682,55 @@ mod tests {
         assert!(sent.windows(2).all(|w| w[0] != w[1]));
     }
 
+    // The point past the target stays inside the viewport.
+    #[test]
+    fn an_overshoot_stays_inside_the_viewport() {
+        for _ in 0..200 {
+            let motion = HumanSpeed::Normal.motion(
+                (0.0, 300.0),
+                (1270.0, 300.0),
+                None,
+                Some((1280.0, 720.0)),
+            );
+            assert!(motion.iter().all(|(p, _)| p.0 <= 1279.0), "{motion:?}");
+            assert_eq!(motion.last().unwrap().0, (1270.0, 300.0));
+        }
+    }
+
     #[test]
     fn key_timing_follows_the_published_distributions() {
         let holds: Vec<f64> = (0..5000).map(|_| KEY_HOLD.sample()).collect();
         let mean = holds.iter().sum::<f64>() / holds.len() as f64;
         assert!((110.0..122.0).contains(&mean), "{mean}");
         assert!(holds.iter().all(|h| (50.0..=250.0).contains(h)));
-        let gaps: Vec<f64> = (0..5000)
-            .map(|_| HumanSpeed::Normal.key_gap().as_secs_f64() * 1000.0)
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let strokes: Vec<(f64, f64)> = (0..5000)
+            .map(|_| {
+                let (hold, gap) = HumanSpeed::Normal.keystroke();
+                (ms(hold), ms(gap))
+            })
             .collect();
-        let gap = gaps.iter().sum::<f64>() / gaps.len() as f64;
-        // Press-to-press about 239ms, minus the 116ms hold.
-        assert!((110.0..145.0).contains(&gap), "{gap}");
-        assert!(gaps.iter().all(|g| *g >= 15.0));
-        let fast = (0..2000)
-            .map(|_| HumanSpeed::Fast.key_gap().as_secs_f64())
-            .sum::<f64>();
-        let slow = (0..2000)
-            .map(|_| HumanSpeed::Slow.key_gap().as_secs_f64())
-            .sum::<f64>();
+        let press_to_press =
+            strokes.iter().map(|(hold, gap)| hold + gap).sum::<f64>() / strokes.len() as f64;
+        // Dhakal et al.: 238.66ms press to press (clamped below at 80ms).
+        assert!((230.0..260.0).contains(&press_to_press), "{press_to_press}");
+        let mean_hold = strokes.iter().map(|s| s.0).sum::<f64>() / strokes.len() as f64;
+        assert!((95.0..122.0).contains(&mean_hold), "{mean_hold}");
+        // No floor spike: no 1ms bin holds more than 3% of the gaps.
+        let mut bins = std::collections::HashMap::new();
+        for (_, gap) in &strokes {
+            *bins.entry(format!("{:.0}", gap.floor())).or_insert(0) += 1;
+        }
+        assert!(bins.values().all(|n| *n < 150), "{:?}", bins.values().max());
+        let total = |speed: HumanSpeed| {
+            (0..2000)
+                .map(|_| {
+                    let (hold, gap) = speed.keystroke();
+                    (hold + gap).as_secs_f64()
+                })
+                .sum::<f64>()
+        };
+        let (fast, slow) = (total(HumanSpeed::Fast), total(HumanSpeed::Slow));
         assert!(fast < slow);
     }
 

@@ -424,8 +424,9 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     .await
     .unwrap();
     let moves: Vec<(f64, f64, f64, f64)> = page.eval("moves").await.unwrap();
-    // About 750px from (5,5): the Normal profile uses its 50-point maximum.
-    assert!(moves.len() >= 40, "{} moves", moves.len());
+    // A path, not a jump: Chrome delivers the moves at its frame rate, so
+    // the count depends on it; a long move still takes many.
+    assert!(moves.len() >= 10, "{} moves", moves.len());
     let first = moves[0];
     assert!(
         first.0 < 60.0 && first.1 < 60.0,
@@ -545,5 +546,44 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
         1
     );
     assert_eq!(count.primary.load(std::sync::atomic::Ordering::SeqCst), 2);
+    browser.close().await.unwrap();
+}
+
+// A human click aims off-centre; a target that grows on hover keeps its
+// centre, so the pre-press check (which compares centres) still passes, for
+// locators and for pinned Element handles, which cannot retry preparation.
+#[tokio::test]
+#[ignore = "requires Chrome; local action fixture"]
+async fn human_clicks_land_on_targets_that_grow_on_hover() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML=\"<style>#go{margin:200px;width:160px;height:60px;transition:transform .1s}#go:hover{transform:scale(1.15)}</style><button id=go onclick='window.hits++'>Go</button>\";window.hits=0").discard().await.unwrap();
+    let options = || ActionOptions {
+        timeout_ms: 10_000,
+        ..ActionOptions::default()
+    };
+    for _ in 0..4 {
+        page.explore(
+            Action::Click {
+                target: LocatorSpec::css("#go"),
+                human: true,
+                double: false,
+            },
+            options(),
+        )
+        .await
+        .unwrap();
+        page.mouse_move(5.0, 5.0).await.unwrap();
+    }
+    let element = page.find("#go").await.unwrap();
+    for _ in 0..4 {
+        element
+            .human_click()
+            .timeout(Duration::from_secs(10))
+            .await
+            .unwrap();
+        page.mouse_move(5.0, 5.0).await.unwrap();
+    }
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 8);
     browser.close().await.unwrap();
 }
