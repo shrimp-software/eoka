@@ -138,17 +138,40 @@ pub(super) async fn prepare(
     }
 }
 
-pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
+/// Where a human pointer aims inside its target, as fractions of the visible
+/// half-size: chosen once per action, biased towards the centre and inside
+/// the inner 60%, so repeated clicks do not all land on one pixel.
+pub(super) fn human_aim() -> (f64, f64) {
+    let fraction = || (fastrand::f64() + fastrand::f64() - 1.0) * 0.6;
+    (fraction(), fraction())
+}
+
+/// The viewport point input goes to: the target's centre, or with `aim` the
+/// aimed point when it still hits the target (the centre otherwise).
+pub(super) async fn point(
+    page: &Page,
+    node: &Node,
+    require_enabled: bool,
+    aim: Option<(f64, f64)>,
+) -> Result<(f64, f64)> {
     let props = node.properties().await?;
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
         return Err(actionability_changed("target no longer receives input"));
     }
-    let x = props["x"]
+    let mut x = props["x"]
         .as_f64()
         .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
-    let y = props["y"]
+    let mut y = props["y"]
         .as_f64()
         .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
+    if let Some((fx, fy)) = aim {
+        let aimed = node
+            .call(include_str!("aim.js"), vec![json!(fx), json!(fy)])
+            .await?;
+        if let (Some(ax), Some(ay)) = (aimed[0].as_f64(), aimed[1].as_f64()) {
+            (x, y) = (ax, ay);
+        }
+    }
     if let Some(frame) = &node.frame_id {
         page.frame_point_for_input(frame, x, y).await
     } else {
@@ -265,7 +288,7 @@ pub(super) async fn perform(
             if !dx.is_finite() || !dy.is_finite() {
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
-            let (x, y) = point(page, required()?, true).await?;
+            let (x, y) = point(page, required()?, true, None).await?;
             input.drag(dispatch, x, y, *dx, *dy).await?;
             Ok(Verification::Explicit)
         }
@@ -275,14 +298,15 @@ pub(super) async fn perform(
         }
         Action::Click { human, double, .. } => {
             let node = required()?;
-            let (x, y) = point(page, node, true).await?;
+            let aim = human.then(human_aim);
+            let (x, y) = point(page, node, true, aim).await?;
             if *human {
-                input.human_move(dispatch, x, y).await?;
+                input.human_move(dispatch, x, y, false).await?;
                 crate::stealth::human::profile::pre_press().await;
             } else {
                 input.move_to(dispatch, x, y).await?;
             }
-            let (checked_x, checked_y) = point(page, node, true).await?;
+            let (checked_x, checked_y) = point(page, node, true, aim).await?;
             if (x - checked_x).abs() > 0.5 || (y - checked_y).abs() > 0.5 {
                 return Err(actionability_changed("target moved before input"));
             }
@@ -327,9 +351,11 @@ pub(super) async fn perform(
             Ok(property("focused", json!(true)))
         }
         Action::Hover { human, .. } => {
-            let (x, y) = point(page, required()?, false).await?;
+            let (x, y) = point(page, required()?, false, human.then(human_aim)).await?;
             if *human {
-                input.human_move(dispatch, x, y).await?;
+                // The path stops one point short: the hover itself is the
+                // last move, so the pointer never "moves" without moving.
+                input.human_move(dispatch, x, y, true).await?;
             }
             input.hover(dispatch, x, y).await?;
             Ok(property("hovered", json!(true)))

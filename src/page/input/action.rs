@@ -1,6 +1,6 @@
 use super::{
-    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, typed_key,
-    HeldInputState, MouseButton, MouseEventType, Session, Sink,
+    held_key_from_combo, key_event, mouse_event, release_held, type_char, HeldInputState,
+    MouseButton, MouseEventType, Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
@@ -101,23 +101,31 @@ impl ActionInput {
     /// Follow the human profile's path from the real pointer. An untouched
     /// page has no pointer, and then the path comes in from a random point
     /// in the viewport, as `Human::move_to` does.
-    pub(crate) async fn human_move(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
+    /// With `stop_short` the last point is left for the caller to send.
+    pub(crate) async fn human_move(
+        &mut self,
+        dispatch: &Dispatch,
+        x: f64,
+        y: f64,
+        stop_short: bool,
+    ) -> Result<()> {
         let start = match self.state.pointer {
             Some(pointer) => pointer,
             None => {
-                let metrics = dispatch
-                    .send(
-                        &self.session,
-                        "Page.getLayoutMetrics",
-                        serde_json::json!({}),
-                        true,
-                    )
+                // A read, not input: sent directly, outside the action's dispatch record.
+                let metrics = self
+                    .session
+                    .send::<_, serde_json::Value>("Page.getLayoutMetrics", &serde_json::json!({}))
                     .await
                     .ok();
                 profile::approach_start(None, profile::viewport_size(metrics.as_ref()))
             }
         };
-        for (px, py) in HUMAN_SPEED.path(start, (x, y)) {
+        let mut path = HUMAN_SPEED.path(start, (x, y));
+        if stop_short {
+            path.pop();
+        }
+        for (px, py) in path {
             self.move_to(dispatch, px, py).await?;
             HUMAN_SPEED.move_pause().await;
         }
@@ -205,16 +213,7 @@ impl ActionInput {
         if mode == crate::InputMode::Human && !text.is_empty() {
             for ch in text.chars() {
                 before_insert().await?;
-                let (down, up) = char_key_events(ch, self.state.active_key_modifiers());
-                // Reserved so cleanup releases a key whose up was never sent.
-                let (id, held) = typed_key(&down);
-                self.state
-                    .reserve_key_down(id.clone(), held)
-                    .map_err(crate::Error::input_state)?;
-                self.send_key(dispatch, down).await?;
-                profile::key_hold().await;
-                self.send_key(dispatch, up).await?;
-                self.state.finish_key_up(&id);
+                type_char(&self.session, &mut self.state, Sink::Tracked(dispatch), ch).await?;
                 tokio::time::sleep(HUMAN_SPEED.key_gap(ch)).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {

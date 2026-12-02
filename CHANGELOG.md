@@ -19,7 +19,22 @@ one mouse and keyboard.
   character into a shortcut instead of inserting it. Each typed key is
   recorded as held until its keyup is sent, so a cancelled `type_text` or
   human `Fill`/`Type` leaves no key down after `release_all_inputs` (or
-  the action's own cleanup).
+  the action's own cleanup). Like a held mouse button, a key left down by a
+  cancelled `type_text` blocks the next high-level action until
+  `release_all_inputs`. A `"\n"` in `type_text` is now the Enter key, so in
+  an `<input>` it can submit the form, as a keyboard would.
+- Capitals and shifted symbols typed by `Human::type_text` or
+  `InputMode::Human` press Shift before the key and release it after, unless
+  the caller already holds Shift. Before, they arrived with `shiftKey` set
+  and no Shift key event, which no keyboard sends.
+- Human clicks and hovers aim at a point inside the target, biased towards
+  the centre and within its inner 60% (the centre if that point would miss
+  the target), chosen once per action. Before, every click landed on the
+  exact centre pixel. Non-human clicks still use the centre.
+- Human paths no longer start with a mouse move to where the pointer already
+  is, and a human hover no longer repeats its last point; a mouse never
+  reports a move without movement. `drag_by` and `drag_horizontal_by`
+  approach their start point on the same path.
 
 ### Changed
 

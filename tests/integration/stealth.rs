@@ -494,7 +494,7 @@ async fn user_feature_flags_merge_with_stealth_flags() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn human_paths_start_at_the_pointer() {
-    let fixture = HttpFixture::html("<!doctype html><body style='height:5000px;margin:0'><script>window.events = []; addEventListener('mousemove', e => events.push(['move', e.clientX, e.clientY])); addEventListener('wheel', e => events.push(['wheel', e.clientX, e.clientY]));</script>").await;
+    let fixture = HttpFixture::html("<!doctype html><body style='height:5000px;margin:0'><script>window.events = []; addEventListener('mousemove', e => events.push(['move', e.clientX, e.clientY, e.movementX, e.movementY])); addEventListener('wheel', e => events.push(['wheel', e.clientX, e.clientY]));</script>").await;
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let human = page.human().with_speed(eoka::HumanSpeed::Fast);
@@ -508,14 +508,25 @@ async fn human_paths_start_at_the_pointer() {
     browser.close().await.unwrap();
 
     let second = second.as_array().unwrap();
-    assert_eq!(
-        second.first().unwrap(),
-        &serde_json::json!(["move", 100, 120]),
+    // The first move leaves the pointer's position (the path does not repeat
+    // it as a move without movement): its origin is where the last path ended.
+    let first = second.first().unwrap();
+    let origin = (
+        first[1].as_f64().unwrap() - first[3].as_f64().unwrap(),
+        first[2].as_f64().unwrap() - first[4].as_f64().unwrap(),
+    );
+    assert!(
+        (origin.0 - 100.0).abs() <= 1.0 && (origin.1 - 120.0).abs() <= 1.0,
         "{second:?}"
     );
+    assert_ne!(
+        first[3].as_f64().unwrap().abs() + first[4].as_f64().unwrap().abs(),
+        0.0
+    );
+    let last = second.last().unwrap();
     assert_eq!(
-        second.last().unwrap(),
-        &serde_json::json!(["move", 500, 400]),
+        (&last[1], &last[2]),
+        (&serde_json::json!(500), &serde_json::json!(400)),
         "{second:?}"
     );
     let wheel = wheel.as_array().unwrap();

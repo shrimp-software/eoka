@@ -27,6 +27,9 @@ const CLICK_HOLD: (u64, u64) = (50, 120);
 const AFTER_CLICK: (u64, u64) = (30, 100);
 /// How long a typed character's key stays down.
 const KEY_HOLD: (u64, u64) = (15, 45);
+/// Between Shift and the key it modifies, and between that key's release
+/// and Shift's.
+const SHIFT_LEAD: (u64, u64) = (30, 80);
 /// How long a named key press (Enter, Tab, ...) stays down.
 const PRESS_HOLD: (u64, u64) = (50, 100);
 
@@ -60,11 +63,15 @@ impl HumanSpeed {
         }
     }
 
-    /// A Bezier path from `start` to `end` with as many points as this
-    /// speed gives the distance.
+    /// The points of a Bezier path from `start` to `end`, as many as this
+    /// speed gives the distance. `start` itself is left out: the pointer is
+    /// already there, and a move without movement is not something a mouse
+    /// sends.
     pub(crate) fn path(self, start: Point, end: Point) -> Vec<Point> {
         let distance = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
-        bezier_curve(start, end, self.mouse_points(distance))
+        let mut points = bezier_curve(start, end, self.mouse_points(distance) + 1);
+        points.remove(0);
+        points
     }
 
     /// Pause between two points of a path.
@@ -123,6 +130,11 @@ pub(crate) async fn after_click() {
 /// How long a typed character's key stays down.
 pub(crate) async fn key_hold() {
     pause(KEY_HOLD.0, KEY_HOLD.1).await;
+}
+
+/// Between Shift and the key it modifies.
+pub(crate) async fn shift_lead() {
+    pause(SHIFT_LEAD.0, SHIFT_LEAD.1).await;
 }
 
 /// How long a named key press stays down.
@@ -284,6 +296,8 @@ mod tests {
         let long = HumanSpeed::Normal.path((0.0, 0.0), (600.0, 0.0));
         assert_eq!(short.len(), 10);
         assert_eq!(long.len(), 50);
+        // The pointer is already at the start; a path never repeats it.
+        assert!(long.iter().all(|point| *point != (0.0, 0.0)));
         let end = long.last().unwrap();
         assert!((end.0 - 600.0).abs() < 0.001 && end.1.abs() < 0.001);
     }

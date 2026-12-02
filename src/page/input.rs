@@ -3,15 +3,15 @@ mod coordinated;
 mod drag;
 mod held;
 pub(crate) use action::ActionInput;
-use coordinated::{char_key_events, key_event, mouse_event, release_held};
 pub(crate) use coordinated::{
     coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
     coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, held_mouse_down,
     held_mouse_move, held_mouse_up, Sink,
 };
+use coordinated::{key_event, mouse_event, release_held, type_char};
 pub(crate) use drag::DragInput;
+use held::held_key_from_combo;
 pub(crate) use held::HeldInputState;
-use held::{held_key_from_combo, typed_key};
 
 use super::{MouseButton, Page};
 use crate::action::ActionCall;

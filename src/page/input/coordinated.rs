@@ -184,21 +184,69 @@ pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<(
 /// modifiers, holding the input lock so other input cannot interleave.
 pub(crate) async fn coordinated_type_char(session: &Session, ch: char) -> Result<()> {
     let mut state = session.held_input().lock().await;
+    type_char(session, &mut state, Sink::Direct, ch).await
+}
+
+/// Type `ch` as a keyboard does: a capital or shifted symbol presses Shift
+/// first and releases it after, unless the caller already holds Shift. Each
+/// key is reserved in `state` before its keydown, so a future cancelled
+/// between down and up leaves the release to cleanup.
+pub(super) async fn type_char(
+    session: &Session,
+    state: &mut HeldInputState,
+    sink: Sink<'_>,
+    ch: char,
+) -> Result<()> {
+    use crate::cdp::{modifiers::SHIFT, KeyEventType};
+    use crate::stealth::human::profile;
+    let shift = crate::keyboard::char_key(ch).2 && state.active_key_modifiers() & SHIFT == 0;
+    let shift_key = if shift {
+        let (id, held) = held_key_from_combo("Shift");
+        let modifiers = state
+            .reserve_key_down(id.clone(), held.clone())
+            .map_err(crate::Error::input_state)?;
+        let down = key_event(&held, KeyEventType::KeyDown, modifiers);
+        if let Err(error) = sink
+            .send(session, "Input.dispatchKeyEvent", down, false)
+            .await
+        {
+            state.cancel_key_down(&id);
+            return Err(error);
+        }
+        profile::shift_lead().await;
+        Some(id)
+    } else {
+        None
+    };
     let (down, up) = char_key_events(ch, state.active_key_modifiers());
-    // Reserved before dispatch: if this future is cancelled between down and
-    // up, release_all_inputs still sends the up.
     let (id, held) = typed_key(&down);
     state
         .reserve_key_down(id.clone(), held)
         .map_err(crate::Error::input_state)?;
-    if let Err(error) = session.dispatch_key_event_full(down).await {
+    if let Err(error) = sink
+        .send(session, "Input.dispatchKeyEvent", down, false)
+        .await
+    {
         state.cancel_key_down(&id);
         return Err(error);
     }
-    crate::stealth::human::profile::key_hold().await;
-    let result = session.dispatch_key_event_full(up).await;
+    profile::key_hold().await;
+    let result = sink
+        .send(session, "Input.dispatchKeyEvent", up, false)
+        .await;
     state.finish_key_up(&id);
-    result
+    result?;
+    if let Some(id) = shift_key {
+        profile::shift_lead().await;
+        let (held, modifiers) = state.key_up_event(&id).map_err(crate::Error::input_state)?;
+        let up = key_event(&held, KeyEventType::KeyUp, modifiers);
+        let result = sink
+            .send(session, "Input.dispatchKeyEvent", up, false)
+            .await;
+        state.finish_key_up(&id);
+        result?;
+    }
+    Ok(())
 }
 
 /// The keydown/keyup pair a keyboard sends for `ch`. A newline is Enter
