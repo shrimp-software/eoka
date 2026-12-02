@@ -238,9 +238,11 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .expect("Failed to hold right mouse button");
     // This is the source-compatible public constructor. Its moves must share
     // the same target state as Page rather than bypassing the held right mask.
+    // A move to where the pointer already is sends nothing, so move within
+    // the 160px target.
     Human::new(page.session())
         .with_speed(HumanSpeed::Fast)
-        .move_to(x, y)
+        .move_to(x + 40.0, y + 30.0)
         .await
         .expect("Session Human failed to move");
     let pointer_events: Vec<String> = page

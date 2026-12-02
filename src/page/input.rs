@@ -4,11 +4,11 @@ mod drag;
 mod held;
 pub(crate) use action::ActionInput;
 pub(crate) use coordinated::{
-    coordinated_key_char, coordinated_key_down, coordinated_key_up, coordinated_mouse_down,
-    coordinated_mouse_move, coordinated_mouse_up, coordinated_mouse_wheel, held_mouse_down,
-    held_mouse_move, held_mouse_up,
+    coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
+    coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, held_mouse_down,
+    held_mouse_move, held_mouse_up, Sink,
 };
-use coordinated::{dispatch_coordinated_key_event, dispatch_coordinated_mouse_event, key_event};
+use coordinated::{key_event, mouse_event, release_held, type_char};
 pub(crate) use drag::DragInput;
 use held::held_key_from_combo;
 pub(crate) use held::HeldInputState;
@@ -82,66 +82,14 @@ impl Page {
     /// inputs remain recorded so a later call can retry their releases.
     pub async fn release_all_inputs(&self) -> Result<()> {
         let mut state = self.session.held_input().lock().await;
-        let mut first_error = None;
-
         // Inputs are removed only after their release command completes. A
         // cancelled cleanup therefore retains the remaining inputs for retry.
-        let key_ids = state.keys.keys().cloned().collect::<Vec<_>>();
-        for id in key_ids {
-            let Ok((key, modifiers)) = state.key_up_event(&id) else {
-                continue;
-            };
-            if let Err(error) = dispatch_coordinated_key_event(
-                &self.session,
-                &key,
-                crate::cdp::KeyEventType::KeyUp,
-                modifiers,
-            )
-            .await
-            {
-                first_error.get_or_insert(error);
-                continue;
-            }
-            state.finish_key_up(&id);
-        }
-
-        let mouse_buttons = state
-            .mouse_buttons
-            .iter()
-            .map(|(button, position)| (*button, *position))
-            .collect::<Vec<_>>();
-        for (button, (x, y)) in mouse_buttons {
-            let Ok(buttons) = state.mouse_up_mask(button) else {
-                continue;
-            };
-            if let Err(error) = dispatch_coordinated_mouse_event(
-                &self.session,
-                MouseEventType::MouseReleased,
-                x,
-                y,
-                Some(button),
-                Some(1),
-                buttons,
-            )
-            .await
-            {
-                first_error.get_or_insert(error);
-                continue;
-            }
-            state.finish_mouse_up(button);
-            state.pointer = Some((x, y));
-        }
-
-        match first_error {
-            Some(error) => Err(error),
-            None => {
-                self.session
-                    .action_state()
-                    .cleanup_failed
-                    .store(false, std::sync::atomic::Ordering::Release);
-                Ok(())
-            }
-        }
+        release_held(&self.session, &mut state, Sink::Direct, true).await?;
+        self.session
+            .action_state()
+            .cleanup_failed
+            .store(false, std::sync::atomic::Ordering::Release);
+        Ok(())
     }
 
     /// Type text into the focused element. Awaiting proves dispatch only; see [`ActionCall`].

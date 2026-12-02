@@ -11,14 +11,13 @@ use crate::cdp::ObjectGroup;
 use crate::cdp::Session;
 use crate::error::classify::{frame_discovery_raced, node_left_document};
 use crate::error::{Error, ErrorCode, Result};
-use crate::stealth::human::Human;
+use crate::stealth::human::{profile, Human};
 use crate::MouseButton;
 
 /// Default deadline for resolving a shadow-root target.
 const SHADOW_CLICK_TIMEOUT: Duration = Duration::from_secs(10);
 const SHADOW_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const SHADOW_SELECTOR_LIMIT: usize = 4096;
-const SHADOW_CLICK_HOLD: Duration = Duration::from_millis(60);
 
 struct ShadowFrame {
     frame_id: String,
@@ -156,9 +155,10 @@ impl Page {
                     Ok(Some((x, y))) => {
                         // Movement is button-free; the guard covers the press.
                         Human::new(&self.session).move_to(x, y).await?;
+                        profile::pre_press().await;
                         let guard = HeldInputGuard::new(self.clone());
                         self.mouse_down(x, y, MouseButton::Left).await?;
-                        tokio::time::sleep(SHADOW_CLICK_HOLD).await;
+                        profile::click_hold().await;
                         self.mouse_up(x, y, MouseButton::Left).await?;
                         guard.disarm();
                         return Ok(ShadowClickReceipt {

@@ -518,7 +518,7 @@ fn random_noise_seed() -> u32 {
     fastrand::u32(1..=u32::MAX)
 }
 
-fn native_platform() -> Platform {
+pub(crate) fn native_platform() -> Platform {
     #[cfg(target_os = "macos")]
     {
         Platform::MacOS

@@ -138,6 +138,32 @@ pub(super) async fn prepare(
     }
 }
 
+/// Where a human pointer aims inside its target, as a pixel offset from the
+/// centre: biased towards the centre and inside the inner 60% of the visible
+/// box, so repeated clicks do not all land on one pixel. Chosen once per
+/// action, so the pre-press check still compares centres: a target that grows
+/// on hover keeps its centre. No offset when the aimed point would miss.
+pub(super) async fn aim_offset(node: &Node) -> Result<(f64, f64)> {
+    let fraction = || (fastrand::f64() + fastrand::f64() - 1.0) * 0.6;
+    let offset = node
+        .call(
+            include_str!("aim.js"),
+            vec![json!(fraction()), json!(fraction())],
+        )
+        .await?;
+    Ok(offset[0]
+        .as_f64()
+        .zip(offset[1].as_f64())
+        .unwrap_or((0.0, 0.0)))
+}
+
+/// The target's width and height, the size Fitts's law aims at.
+pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
+    let rect = &node.properties().await?["rect"];
+    Ok(rect[2].as_f64().zip(rect[3].as_f64()))
+}
+
+/// The viewport point of the target's centre, where non-human input goes.
 pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
     let props = node.properties().await?;
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
@@ -275,15 +301,22 @@ pub(super) async fn perform(
         }
         Action::Click { human, double, .. } => {
             let node = required()?;
-            let (x, y) = point(page, node, true).await?;
+            let (cx, cy) = point(page, node, true).await?;
+            let (ox, oy) = if *human {
+                aim_offset(node).await?
+            } else {
+                (0.0, 0.0)
+            };
+            let (x, y) = (cx + ox, cy + oy);
             if *human {
-                input.human_move(dispatch, x, y).await?;
-                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                let size = target_size(node).await?;
+                input.human_move(dispatch, x, y, size, false).await?;
+                crate::stealth::human::profile::pre_press().await;
             } else {
                 input.move_to(dispatch, x, y).await?;
             }
             let (checked_x, checked_y) = point(page, node, true).await?;
-            if (x - checked_x).abs() > 0.5 || (y - checked_y).abs() > 0.5 {
+            if (cx - checked_x).abs() > 0.5 || (cy - checked_y).abs() > 0.5 {
                 return Err(actionability_changed("target moved before input"));
             }
             input.click(dispatch, x, y, 1, *human).await?;
@@ -327,19 +360,21 @@ pub(super) async fn perform(
             Ok(property("focused", json!(true)))
         }
         Action::Hover { human, .. } => {
-            let (x, y) = point(page, required()?, false).await?;
+            let node = required()?;
+            let (cx, cy) = point(page, node, false).await?;
+            let (ox, oy) = if *human {
+                aim_offset(node).await?
+            } else {
+                (0.0, 0.0)
+            };
+            let (x, y) = (cx + ox, cy + oy);
             if *human {
-                input.human_move(dispatch, x, y).await?;
+                // The path stops one point short: the hover itself is the
+                // last move, so the pointer never "moves" without moving.
+                let size = target_size(node).await?;
+                input.human_move(dispatch, x, y, size, true).await?;
             }
-            dispatch
-                .send(
-                    page.session(),
-                    "Input.dispatchMouseEvent",
-                    json!({"type":"mouseMoved","x":x,"y":y,"buttons":0,"force":0.0}),
-                    false,
-                )
-                .await?;
-            input.record_pointer(x, y);
+            input.hover(dispatch, x, y).await?;
             Ok(property("hovered", json!(true)))
         }
         Action::ScrollIntoView { .. } => {

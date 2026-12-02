@@ -4,6 +4,97 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-01
+
+One input layer: every human-like path shares one profile, and every input
+event is built in one place, as Puppeteer and Playwright build all actions on
+one mouse and keyboard.
+
+### Fixed
+
+- `Human::type_text` sent only CDP `char` events, so a page saw `keypress`
+  and `input` with an empty `code` and no `keydown` or `keyup`, which no
+  keyboard produces. It now sends a trusted keydown/keyup pair per character,
+  like `InputMode::Human`. A held Control, Alt or Meta now turns a typed
+  character into a shortcut instead of inserting it. Each typed key is
+  recorded as held until its keyup is sent, so a cancelled `type_text` or
+  human `Fill`/`Type` leaves no key down after `release_all_inputs` (or
+  the action's own cleanup). Like a held mouse button, a key left down by a
+  cancelled `type_text` blocks the next high-level action until
+  `release_all_inputs`. A `"\n"` in `type_text` is now the Enter key, so in
+  an `<input>` it can submit the form, as a keyboard would.
+- Capitals and shifted symbols typed by `Human::type_text` or
+  `InputMode::Human` press Shift before the key and release it after, unless
+  the caller already holds Shift. Before, they arrived with `shiftKey` set
+  and no Shift key event, which no keyboard sends.
+- Human clicks and hovers aim at a point inside the target, biased towards
+  the centre and within its inner 60% (the centre if that point would miss
+  the target), chosen once per action as an offset from the centre; the
+  pre-press check still compares centres, so a target that grows on hover
+  is clicked. Before, every click landed on the exact centre pixel.
+  Non-human clicks still use the centre.
+- Human paths no longer start with a mouse move to where the pointer already
+  is, and a human hover no longer repeats its last point; a mouse never
+  reports a move without movement. `drag_by` and `drag_horizontal_by`
+  approach their start point on the same path.
+
+### Changed
+
+- Human input follows published human timing where a figure exists. All of
+  it lives in `src/stealth/human/profile.rs`, shared by `page.human()`,
+  `Action { human: true }` and `InputMode::Human` (both at
+  `HumanSpeed::Normal`), and shadow clicks:
+  - **Keys:** 239ms from one press to the next (SD 112ms) and 116ms held
+    (SD 24ms), from 136M keystrokes in Dhakal et al., CHI 2018, which Camoufox
+    also uses. Those SDs are across the study's typists; eoka draws every
+    keystroke from them. A hold never leaves less than a 20–50ms gap before
+    the next press. Before, keys stayed down 15–45ms. Shift leads its key by
+    about 60ms and trails it by about 40ms (Camoufox's timing).
+  - **Moves:** Fitts's law at 220ms per bit, i.e. a throughput of about
+    4.5 bits/s (Soukoreff & MacKenzie 2004 report 3.7–4.9 for the mouse), for
+    the distance and the target's extent along the approach. Speed rises and
+    falls in a bell, with minimum-jerk timing (Flash & Hogan 1985).
+    Positions are scheduled every ~8ms like a 125 Hz mouse, against the
+    clock: Chrome acknowledges a mouse event only after its next frame, so
+    positions that fall behind are skipped and the page sees moves at its
+    frame rate. Positions are whole pixels and never repeat, and the curve's
+    spread shrinks for short moves.
+  - **Long moves** (over 500px, ghost-cursor's threshold) pass the target by
+    2–5% of the distance (10–40px), inside the viewport, and come back. No
+    published overshoot rate was found, so this part is a heuristic.
+  - **`Human::scroll`** sends whole wheel notches of the size Chromium's
+    source gives for the identity's platform: 120px on Linux
+    (`kWheelScrollAmount`), 100 on Windows (three lines), 40 per slow notch
+    on macOS (not checked on a Mac). It scrolls the nearest whole number of
+    notches, at least one; before, it sent 3–8 random fractional amounts.
+  - **Choices, not published figures:** click pre-press (50–150ms) and hold
+    (50–120ms), the gap between wheel notches, the `Fast`/`Slow` factors
+    (0.6 and 1.5), the Shift SDs, the 40px target assumed by `Human::move_to`
+    and the aim inside the inner 60% of a target.
+  - **Cost:** in local runs a human click took about 0.9s to a 120×40 button
+    800px away and about 1.7s to a small 30×20 button across the viewport
+    (before 0.18.0, roughly 0.3s), and human typing averaged about 220–300ms
+    per character plus about 100ms per Shift, about twice as long as before. A
+    100-character human fill takes about 25s, close to the 30s default action
+    timeout, so raise `timeout_ms` for long human input.
+  - `drag_by` and `drag_horizontal_by` approach their start point the same
+    way; the held-button part of the drag is unchanged.
+- On a page with no pointer position yet, engine human moves start at a random
+  point in the viewport, as `Human::move_to` does, instead of near the
+  target.
+- Input events from every path carry an explicit `buttons` field (`0` when
+  none are held); the action engine no longer builds them as JSON literals.
+
+- A `DispatchObserver` is called once per action before its first
+  preparation command, and before every primary command as before. Human
+  moves send a command per mouse tick, and a durable observer that wrote a
+  record for each made a human click take several seconds.
+
+### Internal
+
+- `ActionInput::cleanup` and `Page::release_all_inputs` share one release
+  loop; the random-pause helpers are one.
+
 ## [0.17.1] - 2026-12-01
 
 Failure injection: Chrome dying, a renderer crashing or swapping, the

@@ -101,7 +101,7 @@ src/
     ├── evasions.rs     # Script selection and fingerprint substitution
     ├── evasions/scripts/ # JavaScript assets, embedded at compile time
     ├── patcher.rs      # Opt-in binary patching; patcher/{sections,cache,macos}.rs
-    ├── human.rs        # Bezier curves, typing simulation
+    ├── human.rs        # Human facade (moves, clicks, typing, drags); human/profile.rs is the one timing profile
     ├── fingerprint.rs  # Fingerprint generation and persistence
     └── fingerprint/catalog.rs # Platform defaults and lookup tables
 ```
@@ -116,7 +116,15 @@ cleanup. Without intrinsic or explicit completion evidence, `Ok(receipt)` has
 Text fill/type use `InputMode::Sequential` by default and check the original
 input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
-keydown/keyup pairs at irregular intervals. Fill fails with `ValueMismatch`
+keydown/keyup pairs at irregular intervals. Human input has one profile
+(`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
+`Action { human: true }` (at `Normal`), `InputMode::Human` and shadow clicks
+take their paths, click timing and key rhythm from it, and every input event
+is built by `page/input/coordinated.rs`. Key timing (Dhakal et al. 2018), Fitts's
+law at 220ms/bit, 125 Hz pacing and Chromium's wheel notches are published or
+sourced; click timing, overshoot and the speed factors are choices (the
+CHANGELOG lists which). Human clicks aim inside the target, typed
+capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
 Locators, finders (`find`, `find_all`, `find_by_text`), waits and `Element`
 reads all resolve in one cached isolated world per frame

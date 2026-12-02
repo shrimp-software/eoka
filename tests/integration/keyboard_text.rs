@@ -210,8 +210,14 @@ async fn human_typing_sends_key_events_and_verifies_the_value() {
         "Hi 2!"
     );
     let keys: Vec<(String, String, String, bool, bool)> = page.eval("keys").await.unwrap();
-    assert_eq!(keys.iter().filter(|k| k.0 == "keydown").count(), 5);
-    assert_eq!(keys.iter().filter(|k| k.0 == "keyup").count(), 5);
+    // Five characters, and Shift pressed around each of "H" and "!".
+    let count = |event: &str, shift: bool| {
+        keys.iter()
+            .filter(|k| k.0 == event && (k.1 == "Shift") == shift)
+            .count()
+    };
+    assert_eq!((count("keydown", false), count("keyup", false)), (5, 5));
+    assert_eq!((count("keydown", true), count("keyup", true)), (2, 2));
     assert!(keys.iter().all(|k| k.4), "events must be trusted");
     assert!(keys.contains(&("keydown".into(), "H".into(), "KeyH".into(), true, true)));
     assert!(keys.contains(&("keydown".into(), "!".into(), "Digit1".into(), true, true)));
@@ -242,5 +248,136 @@ async fn human_typing_handles_newlines_and_non_ascii() {
 async fn an_invalid_timezone_fails_instead_of_leaking_the_host_zone() {
     let browser = support::launch(|c| c.timezone = Some("Not/AZone".into())).await;
     assert!(browser.new_blank_page().await.is_err());
+    browser.close().await.unwrap();
+}
+
+// Regression: Human::type_text sent only `char` events, so pages saw keypress
+// and input without keydown/keyup, unlike a real keyboard and InputMode::Human.
+#[tokio::test]
+#[ignore = "requires Chrome; disposable local document"]
+async fn human_typing_sends_full_key_events_on_every_path() {
+    let (browser, page) = fixture().await;
+    let types = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|event| event["trusted"] == true)
+            .map(|event| {
+                format!(
+                    "{}:{}",
+                    event["type"].as_str().unwrap(),
+                    event["code"].as_str().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let per_char = |code: &str| {
+        ["keydown", "keypress", "beforeinput", "input", "keyup"]
+            .iter()
+            .map(|t| format!("{t}:{}", if t.contains("input") { "" } else { code }))
+            .collect::<Vec<_>>()
+    };
+    let expected = [per_char("KeyA"), per_char("KeyB")].concat();
+
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+    page.human().type_text("ab").await.unwrap();
+    let human: Vec<Value> = page.eval("events").no_await().await.unwrap();
+    assert_eq!(types(&human), expected, "page.human().type_text");
+
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+    page.act(
+        Action::Type {
+            target: LocatorSpec::css("#field"),
+            text: "ab".into(),
+            input_mode: InputMode::Human,
+        },
+        eoka::ActionOptions::expecting(value("#field", "ab")),
+    )
+    .await
+    .unwrap();
+    let action: Vec<Value> = page.eval("events").no_await().await.unwrap();
+    assert_eq!(
+        types(&action),
+        expected,
+        "Action::Type with InputMode::Human"
+    );
+    browser.close().await.unwrap();
+}
+
+// Capitals used to arrive with shiftKey set but no Shift key ever pressed.
+#[tokio::test]
+#[ignore = "requires Chrome; disposable local document"]
+async fn human_capitals_press_shift_around_the_key() {
+    let (browser, page) = fixture().await;
+    let keys = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|e| matches!(e["type"].as_str(), Some("keydown" | "keyup")))
+            .map(|e| {
+                format!(
+                    "{}:{}",
+                    e["type"].as_str().unwrap(),
+                    e["key"].as_str().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        "keydown:Shift",
+        "keydown:A",
+        "keyup:A",
+        "keyup:Shift",
+        "keydown:b",
+        "keyup:b",
+    ];
+
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+    page.human().type_text("Ab").await.unwrap();
+    let human: Vec<Value> = page.eval("events").no_await().await.unwrap();
+    assert_eq!(keys(&human), expected, "page.human().type_text");
+
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+    page.act(
+        Action::Type {
+            target: LocatorSpec::css("#field"),
+            text: "Ab".into(),
+            input_mode: InputMode::Human,
+        },
+        eoka::ActionOptions::expecting(value("#field", "Ab")),
+    )
+    .await
+    .unwrap();
+    let action: Vec<Value> = page.eval("events").no_await().await.unwrap();
+    assert_eq!(keys(&action), expected, "InputMode::Human");
+
+    // A caller already holding Shift keeps it; typing does not press it again.
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+    page.key_down("Shift").await.unwrap();
+    page.human().type_text("A").await.unwrap();
+    page.key_up("Shift").await.unwrap();
+    let held: Vec<Value> = page.eval("events").no_await().await.unwrap();
+    assert_eq!(
+        keys(&held),
+        ["keydown:Shift", "keydown:A", "keyup:A", "keyup:Shift"]
+    );
     browser.close().await.unwrap();
 }

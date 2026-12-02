@@ -15,6 +15,8 @@ pub(crate) struct Dispatch {
     observer: Option<Arc<dyn DispatchObserver>>,
     tokens: Mutex<Vec<(Arc<CommandDispatch>, Arc<AtomicBool>)>>,
     preparation: AtomicBool,
+    /// Whether the observer has accepted this action's preparation intent.
+    preparation_announced: AtomicBool,
     context: Mutex<&'static str>,
 }
 
@@ -24,6 +26,7 @@ impl Dispatch {
             observer,
             tokens: Mutex::new(Vec::new()),
             preparation: AtomicBool::new(false),
+            preparation_announced: AtomicBool::new(false),
             context: Mutex::new("queue admission"),
         }
     }
@@ -61,8 +64,16 @@ impl Dispatch {
         params: Value,
         preparation: bool,
     ) -> Result<Value> {
+        // Preparation intent is one fact per action: announce it before the
+        // first preparation command only (a human move sends one per mouse
+        // tick). Every primary command is announced.
         if let Some(observer) = &self.observer {
-            observer.before_dispatch(preparation).await?;
+            if !preparation || !self.preparation_announced.load(Ordering::Acquire) {
+                observer.before_dispatch(preparation).await?;
+                if preparation {
+                    self.preparation_announced.store(true, Ordering::Release);
+                }
+            }
         }
         let token = Arc::new(CommandDispatch::new());
         let acknowledged = Arc::new(AtomicBool::new(false));

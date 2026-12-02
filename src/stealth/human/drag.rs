@@ -1,6 +1,6 @@
 use std::{future::Future, pin::Pin, sync::Mutex, task::Poll, time::Duration};
 
-use super::{approach_start, bezier_curve, pause, Human};
+use super::{approach_start, Human};
 use crate::error::{Error, Result};
 use crate::page::DragInput;
 use crate::util::LockExt;
@@ -155,12 +155,9 @@ impl Human<'_> {
             y,
             armed: false,
         };
-        let distance = ((x - start.0).powi(2) + (y - start.1).powi(2)).sqrt();
-        let path = bezier_curve(start, (x, y), self.speed.mouse_points(distance));
-        let (min, max) = self.speed.move_delay_ms();
-        for (px, py) in path {
+        let mut pacer = super::profile::Pacer::new(self.speed.motion(start, (x, y), None, None));
+        while let Some((px, py)) = pacer.next().await {
             release.move_to(px, py).await?;
-            pause(min, max).await;
         }
         release.x = x;
         release.y = y;

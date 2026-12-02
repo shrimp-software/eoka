@@ -167,6 +167,7 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
 async fn abort_after_mouse_down_releases_input_before_the_next_action() {
+    // A human click takes as long as Fitts's law gives the move.
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<button id=go>Go</button><input id=field><p id=result>pending</p>';window.down=0;window.up=0;document.addEventListener('mousedown',()=>window.down++);document.addEventListener('mouseup',()=>window.up++)").discard().await.unwrap();
@@ -179,11 +180,14 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
                     human: true,
                     double: false,
                 },
-                expected_text("#result", "done"),
+                ActionOptions {
+                    timeout_ms: 10_000,
+                    ..expected_text("#result", "done")
+                },
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(8), async {
         while page.eval::<u32>("window.down").await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -302,5 +306,284 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     );
     page.fill("#field", "next").await.unwrap();
     assert_eq!(page.eval::<u32>("window.inputEvents").await.unwrap(), 0);
+    browser.close().await.unwrap();
+}
+
+// Typed keys are reserved before their keydown; a refused keydown must not
+// leave a reservation that a later cleanup turns into a stray keyup.
+#[tokio::test]
+#[ignore = "requires Chrome; durable intent refusal must emit no input"]
+async fn refused_human_typing_sends_no_cleanup_key_up() {
+    struct RefuseAfter(std::sync::atomic::AtomicUsize);
+    impl eoka::DispatchObserver for RefuseAfter {
+        fn before_dispatch(
+            &self,
+            preparation: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
+        {
+            Box::pin(async move {
+                if preparation || self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                    Ok(())
+                } else {
+                    Err(Error::transport("intent storage unavailable"))
+                }
+            })
+        }
+    }
+    struct RefusePrimary;
+    impl eoka::DispatchObserver for RefusePrimary {
+        fn before_dispatch(
+            &self,
+            preparation: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
+        {
+            Box::pin(async move {
+                if preparation {
+                    Ok(())
+                } else {
+                    Err(Error::transport("intent storage unavailable"))
+                }
+            })
+        }
+    }
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=field>';window.keys=0;for(const type of ['keydown','keyup'])document.addEventListener(type,()=>window.keys++)").discard().await.unwrap();
+    for text in ["a", "A"] {
+        let mut options = ActionOptions::expecting(Expectation::Value {
+            target: LocatorSpec::css("#field"),
+            value: text.into(),
+        });
+        options.observer = Some(std::sync::Arc::new(RefusePrimary));
+        let error = page
+            .act(
+                Action::Type {
+                    target: LocatorSpec::css("#field"),
+                    text: text.into(),
+                    input_mode: eoka::InputMode::Human,
+                },
+                options,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending),
+            "{error:?}"
+        );
+    }
+    page.fill("#field", "next").await.unwrap();
+    page.release_all_inputs().await.unwrap();
+    assert_eq!(page.eval::<u32>("window.keys").await.unwrap(), 0);
+
+    // Refused mid-action: "a" goes down and up, then the keydown of "b" is
+    // refused. Cleanup must not send a keyup for the "b" that never went down.
+    page.eval("document.querySelector('#field').value='';window.log=[];for(const type of ['keydown','keyup'])document.addEventListener(type,e=>log.push(type+':'+e.key))").discard().await.unwrap();
+    let mut options = ActionOptions::expecting(Expectation::Value {
+        target: LocatorSpec::css("#field"),
+        value: "ab".into(),
+    });
+    options.observer = Some(std::sync::Arc::new(RefuseAfter(0.into())));
+    page.act(
+        Action::Type {
+            target: LocatorSpec::css("#field"),
+            text: "ab".into(),
+            input_mode: eoka::InputMode::Human,
+        },
+        options,
+    )
+    .await
+    .unwrap_err();
+    page.release_all_inputs().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log: Vec<String> = page.eval("log").await.unwrap();
+    assert_eq!(log, ["keydown:a", "keyup:a"]);
+    browser.close().await.unwrap();
+}
+
+// Engine human clicks followed a fixed 24-point path; they now follow the
+// shared HumanSpeed::Normal profile, which scales with distance.
+#[tokio::test]
+#[ignore = "requires Chrome; local action fixture"]
+async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
+    let server = support::HttpFixture::html("<div style='height:500px'></div><button id=go style='margin-left:600px' onclick=\"document.querySelector('#result').textContent='done'\">Go</button><p id=result>pending</p><script>window.moves=[];addEventListener('mousemove',e=>{if(e.isTrusted)moves.push([e.clientX,e.clientY,e.movementX,e.movementY])});window.downs=[];addEventListener('mousedown',e=>downs.push([e.offsetX,e.offsetY]))</script>").await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.mouse_move(5.0, 5.0).await.unwrap();
+    page.eval::<serde_json::Value>("moves=[]").await.unwrap();
+    page.act(
+        Action::Click {
+            target: LocatorSpec::css("#go"),
+            human: true,
+            double: false,
+        },
+        ActionOptions {
+            timeout_ms: 10_000,
+            ..expected_text("#result", "done")
+        },
+    )
+    .await
+    .unwrap();
+    let moves: Vec<(f64, f64, f64, f64)> = page.eval("moves").await.unwrap();
+    // A path, not a jump: Chrome delivers the moves at its frame rate, so
+    // the count depends on it; a long move still takes many.
+    assert!(moves.len() >= 10, "{} moves", moves.len());
+    let first = moves[0];
+    assert!(
+        first.0 < 60.0 && first.1 < 60.0,
+        "path did not start at the pointer: {first:?}"
+    );
+    // A mouse never reports a move without movement; paths used to repeat
+    // their starting point.
+    assert!(
+        moves.iter().all(|m| m.2 != 0.0 || m.3 != 0.0),
+        "zero-movement mousemove: {moves:?}"
+    );
+
+    // Repeated human clicks aim at varying points inside the target instead
+    // of its exact centre every time.
+    for _ in 0..5 {
+        page.explore(
+            Action::Click {
+                target: LocatorSpec::css("#go"),
+                human: true,
+                double: false,
+            },
+            ActionOptions {
+                timeout_ms: 10_000,
+                ..ActionOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let (width, height): (f64, f64) = page
+        .eval("(()=>{const r=document.querySelector('#go').getBoundingClientRect();return [r.width,r.height]})()")
+        .await
+        .unwrap();
+    let downs: Vec<(f64, f64)> = page.eval("downs").await.unwrap();
+    assert_eq!(downs.len(), 6);
+    assert!(
+        downs
+            .iter()
+            .all(|(x, y)| (0.0..width).contains(x) && (0.0..height).contains(y)),
+        "{downs:?}"
+    );
+    let distinct = downs
+        .iter()
+        .map(|(x, y)| format!("{x:.0},{y:.0}"))
+        .collect::<std::collections::HashSet<_>>();
+    assert!(distinct.len() >= 3, "human clicks landed on {distinct:?}");
+
+    // A human hover ends on its own move: the path stops one point short.
+    page.eval::<serde_json::Value>("moves=[]").await.unwrap();
+    page.act(
+        Action::Hover {
+            target: LocatorSpec::css("#result"),
+            human: true,
+        },
+        ActionOptions {
+            timeout_ms: 10_000,
+            ..ActionOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let moves: Vec<(f64, f64, f64, f64)> = page.eval("moves").await.unwrap();
+    assert!(
+        moves.iter().all(|m| m.2 != 0.0 || m.3 != 0.0),
+        "zero-movement mousemove on hover: {moves:?}"
+    );
+    browser.close().await.unwrap();
+}
+
+// Durable observers write a record per call; a human move sends a command per
+// mouse tick, so preparation intent is announced once per action.
+#[tokio::test]
+#[ignore = "requires Chrome; local action fixture"]
+async fn a_human_click_announces_preparation_once_and_each_primary_command() {
+    #[derive(Default)]
+    struct Count {
+        preparation: std::sync::atomic::AtomicUsize,
+        primary: std::sync::atomic::AtomicUsize,
+    }
+    impl eoka::DispatchObserver for Count {
+        fn before_dispatch(
+            &self,
+            preparation: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
+        {
+            let counter = if preparation {
+                &self.preparation
+            } else {
+                &self.primary
+            };
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML=\"<button id=go style='margin:400px' onclick=\\\"document.querySelector('#result').textContent='done'\\\">Go</button><p id=result>pending</p>\"").discard().await.unwrap();
+    page.mouse_move(5.0, 5.0).await.unwrap();
+    let count = std::sync::Arc::new(Count::default());
+    let mut options = ActionOptions {
+        timeout_ms: 10_000,
+        ..expected_text("#result", "done")
+    };
+    options.observer = Some(count.clone());
+    page.act(
+        Action::Click {
+            target: LocatorSpec::css("#go"),
+            human: true,
+            double: false,
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        count.preparation.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(count.primary.load(std::sync::atomic::Ordering::SeqCst), 2);
+    browser.close().await.unwrap();
+}
+
+// A human click aims off-centre; a target that grows on hover keeps its
+// centre, so the pre-press check (which compares centres) still passes, for
+// locators and for pinned Element handles, which cannot retry preparation.
+#[tokio::test]
+#[ignore = "requires Chrome; local action fixture"]
+async fn human_clicks_land_on_targets_that_grow_on_hover() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML=\"<style>#go{margin:200px;width:160px;height:60px;transition:transform .1s}#go:hover{transform:scale(1.15)}</style><button id=go onclick='window.hits++'>Go</button>\";window.hits=0").discard().await.unwrap();
+    let options = || ActionOptions {
+        timeout_ms: 10_000,
+        ..ActionOptions::default()
+    };
+    for _ in 0..4 {
+        page.explore(
+            Action::Click {
+                target: LocatorSpec::css("#go"),
+                human: true,
+                double: false,
+            },
+            options(),
+        )
+        .await
+        .unwrap();
+        page.mouse_move(5.0, 5.0).await.unwrap();
+    }
+    let element = page.find("#go").await.unwrap();
+    for _ in 0..4 {
+        element
+            .human_click()
+            .timeout(Duration::from_secs(10))
+            .await
+            .unwrap();
+        page.mouse_move(5.0, 5.0).await.unwrap();
+    }
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 8);
     browser.close().await.unwrap();
 }

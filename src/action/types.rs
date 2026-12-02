@@ -438,7 +438,9 @@ impl Action {
 /// Persist dispatch intent before allowing any potentially mutating command.
 /// Implementations must return an error when intent cannot be made durable.
 pub trait DispatchObserver: Send + Sync {
-    /// Persist intent before a command can execute; preparation is tracked separately.
+    /// Persist intent before a command can execute; preparation is tracked
+    /// separately. Called before every primary command, and once per action
+    /// before its first preparation command (a human move sends many).
     fn before_dispatch(
         &self,
         preparation: bool,
