@@ -126,8 +126,8 @@ impl ActionInput {
         if stop_short {
             path.pop();
         }
-        for ((px, py), wait) in path {
-            profile::move_ticks(wait).await;
+        let mut pacer = profile::Pacer::new(path);
+        while let Some((px, py)) = pacer.next().await {
             self.move_to(dispatch, px, py).await?;
         }
         Ok(())

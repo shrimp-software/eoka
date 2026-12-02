@@ -50,9 +50,10 @@ one mouse and keyboard.
     40ms after it.
   - **Moves** last as long as Fitts's law gives them for the distance and the
     target's extent along the approach, at 220ms per bit (mouse throughput of
-    about 4.5 bits/s, Soukoreff & MacKenzie 2004). They are sent about every
-    8ms, like a 125 Hz mouse; Chrome delivers them to the page at its frame
-    rate. Speed rises and falls in a bell, with minimum-jerk timing (Flash &
+    about 4.5 bits/s, Soukoreff & MacKenzie 2004). They are scheduled about
+    every 8ms, like a 125 Hz mouse, against the clock: Chrome acknowledges a
+    mouse event only after its next frame, so positions that fall behind are
+    skipped and the page sees moves at its frame rate. Speed rises and falls in a bell, with minimum-jerk timing (Flash &
     Hogan 1985). Positions are whole pixels and never repeat, and the curve's
     spread shrinks for short moves.
   - **Long moves** (over 500px, ghost-cursor's threshold) pass the target by
@@ -62,11 +63,12 @@ one mouse and keyboard.
     the identity's platform: 120px on Linux, 100 on Windows (three lines),
     and 40 on macOS (a slow notch). It scrolls the nearest whole number of
     notches, at least one; before, it sent 3–8 random fractional amounts.
-  - **Cost:** a human click about 800px away took about 1.7s in local runs
-    (before 0.18.0 it was roughly 0.3s), and human typing averages about
-    280ms per character including Shift, about twice as long as before. A
-    100-character human fill takes about 30s, the default action timeout, so
-    raise `timeout_ms` for long human input.
+  - **Cost:** in local runs a human click took about 0.9s to a 120×40 button
+    800px away and about 1.5–1.8s to a small 30×20 button across the
+    viewport (before 0.18.0, roughly 0.3s), and human typing averaged about
+    230–290ms per character including Shift, about twice as long as before.
+    A 100-character human fill takes about 25–30s, close to the default
+    action timeout, so raise `timeout_ms` for long human input.
   - `drag_by` and `drag_horizontal_by` approach their start point the same
     way; the held-button part of the drag is unchanged.
 - On a page with no pointer position yet, engine human moves start at a random
@@ -74,6 +76,11 @@ one mouse and keyboard.
   target.
 - Input events from every path carry an explicit `buttons` field (`0` when
   none are held); the action engine no longer builds them as JSON literals.
+
+- A `DispatchObserver` is called once per action before its first
+  preparation command, and before every primary command as before. Human
+  moves send a command per mouse tick, and a durable observer that wrote a
+  record for each made a human click take several seconds.
 
 ### Internal
 

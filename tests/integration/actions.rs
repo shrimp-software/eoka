@@ -494,3 +494,56 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     );
     browser.close().await.unwrap();
 }
+
+// Durable observers write a record per call; a human move sends a command per
+// mouse tick, so preparation intent is announced once per action.
+#[tokio::test]
+#[ignore = "requires Chrome; local action fixture"]
+async fn a_human_click_announces_preparation_once_and_each_primary_command() {
+    #[derive(Default)]
+    struct Count {
+        preparation: std::sync::atomic::AtomicUsize,
+        primary: std::sync::atomic::AtomicUsize,
+    }
+    impl eoka::DispatchObserver for Count {
+        fn before_dispatch(
+            &self,
+            preparation: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
+        {
+            let counter = if preparation {
+                &self.preparation
+            } else {
+                &self.primary
+            };
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML=\"<button id=go style='margin:400px' onclick=\\\"document.querySelector('#result').textContent='done'\\\">Go</button><p id=result>pending</p>\"").discard().await.unwrap();
+    page.mouse_move(5.0, 5.0).await.unwrap();
+    let count = std::sync::Arc::new(Count::default());
+    let mut options = ActionOptions {
+        timeout_ms: 10_000,
+        ..expected_text("#result", "done")
+    };
+    options.observer = Some(count.clone());
+    page.act(
+        Action::Click {
+            target: LocatorSpec::css("#go"),
+            human: true,
+            double: false,
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        count.preparation.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(count.primary.load(std::sync::atomic::Ordering::SeqCst), 2);
+    browser.close().await.unwrap();
+}

@@ -77,8 +77,9 @@ impl<'a> Human<'a> {
     /// from the last dispatched pointer position.
     pub async fn move_to(&self, target_x: f64, target_y: f64) -> Result<()> {
         let start = self.pointer_point(approach_start).await;
-        for ((x, y), wait) in self.speed.motion(start, (target_x, target_y), None, true) {
-            profile::move_ticks(wait).await;
+        let mut pacer =
+            profile::Pacer::new(self.speed.motion(start, (target_x, target_y), None, true));
+        while let Some((x, y)) = pacer.next().await {
             self.mouse_move(x, y).await?;
         }
         Ok(())

@@ -268,10 +268,53 @@ pub(crate) async fn shift_trail() {
     sleep(SHIFT_TRAIL.duration()).await;
 }
 
-/// Wait `ticks` mouse ticks (about 8ms each) before the next move.
-pub(crate) async fn move_ticks(ticks: u32) {
-    let total: f64 = (0..ticks).map(|_| MOVE_TICK.sample()).sum();
-    sleep(Duration::from_secs_f64(total / 1000.0)).await;
+/// Plays a [`HumanSpeed::motion`] on the clock: each position is due after
+/// its ticks (about 8ms each) counted from the start, so the move takes the
+/// time Fitts's law gives it even though Chrome acknowledges a mouse event
+/// only after its next frame. A position that is already more than a tick
+/// late is skipped, as a mouse whose reports were coalesced; the last one is
+/// always sent, and no position repeats the one sent before it.
+pub(crate) struct Pacer {
+    motion: std::vec::IntoIter<(Point, u32)>,
+    started: tokio::time::Instant,
+    due_ms: f64,
+    sent: Option<Point>,
+}
+
+impl Pacer {
+    pub(crate) fn new(motion: Vec<(Point, u32)>) -> Self {
+        Self {
+            motion: motion.into_iter(),
+            started: tokio::time::Instant::now(),
+            due_ms: 0.0,
+            sent: None,
+        }
+    }
+
+    /// The next position to send, once it is due.
+    pub(crate) async fn next(&mut self) -> Option<Point> {
+        loop {
+            let (point, ticks) = self.motion.next()?;
+            self.due_ms += (0..ticks).map(|_| MOVE_TICK.sample()).sum::<f64>();
+            let due = self.started + Duration::from_secs_f64(self.due_ms / 1000.0);
+            let last = self.motion.len() == 0;
+            let late = tokio::time::Instant::now()
+                > due + Duration::from_secs_f64(MOVE_TICK.mean / 1000.0);
+            let pixel = |p: Point| (p.0.floor(), p.1.floor());
+            let repeat = self.sent.is_some_and(|sent| pixel(sent) == pixel(point));
+            if (late && !last) || (repeat && !last) {
+                continue;
+            }
+            if repeat {
+                // The end lands in the pixel already reported: a mouse would
+                // not report it again.
+                return None;
+            }
+            tokio::time::sleep_until(due).await;
+            self.sent = Some(point);
+            return Some(point);
+        }
+    }
 }
 
 /// Pixels one wheel notch scrolls in Chrome on each platform (Chromium:
@@ -589,6 +632,32 @@ mod tests {
             let short = HumanSpeed::Normal.motion((0.0, 0.0), (400.0, 0.0), None, true);
             assert!(short.iter().all(|p| p.0 .0 <= 400.0 + 50.0));
         }
+    }
+
+    // Chrome acknowledges a mouse event after its next frame; a move still
+    // takes its Fitts time because late positions are skipped, and the last
+    // position is always sent.
+    #[tokio::test]
+    async fn a_pacer_keeps_the_motion_on_the_clock_when_sending_is_slow() {
+        let motion = HumanSpeed::Normal.motion((0.0, 0.0), (480.0, 0.0), Some((40.0, 40.0)), false);
+        let ticks: u32 = motion.iter().map(|(_, wait)| *wait).sum();
+        let end = motion.last().unwrap().0;
+        let started = std::time::Instant::now();
+        let mut pacer = Pacer::new(motion);
+        let mut sent = Vec::new();
+        while let Some(point) = pacer.next().await {
+            sent.push(point);
+            tokio::time::sleep(Duration::from_millis(16)).await;
+        }
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let planned = f64::from(ticks) * MOVE_TICK.mean;
+        assert!(
+            elapsed < planned * 1.25 + 40.0,
+            "{elapsed}ms for {planned}ms"
+        );
+        assert_eq!(*sent.last().unwrap(), end);
+        assert!(sent.len() < ticks as usize);
+        assert!(sent.windows(2).all(|w| w[0] != w[1]));
     }
 
     #[test]
