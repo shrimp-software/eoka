@@ -442,7 +442,6 @@ at compile time, so no runtime file reads are needed.
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |
 | `MEDIA_DEVICES_EVASION` | mediaDevices.enumerateDevices() |
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |
-| `FONTS_EVASION` | document.fonts.check for system fonts (page fonts stay native) |
 | `KEYBOARD_EVASION` | navigator.keyboard.getLayoutMap() |
 
 `FINGERPRINT_EVASION` is WebGL + canvas + audio.

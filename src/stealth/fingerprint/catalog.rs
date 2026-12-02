@@ -143,9 +143,9 @@ pub(super) fn default_voices_for(platform: Platform) -> Vec<SpeechVoice> {
         .collect()
 }
 
-/// Base system font set for a claimed platform, as seen by
-/// `document.fonts.check` probing. Order-insensitive; generics are always
-/// allowed on top of these.
+/// Base system font set for a claimed platform. Order-insensitive. The Linux
+/// set is the one eoka's own engine bundles, so what it claims is what text
+/// measurement shows there.
 pub(super) fn base_fonts_for(platform: Platform) -> &'static [&'static str] {
     match platform {
         Platform::Windows => &[
@@ -187,39 +187,23 @@ pub(super) fn base_fonts_for(platform: Platform) -> &'static [&'static str] {
             "American Typewriter",
         ],
         Platform::Linux => &[
-            "DejaVu Sans",
-            "DejaVu Serif",
-            "DejaVu Sans Mono",
             "Liberation Sans",
             "Liberation Serif",
             "Liberation Mono",
-            "Ubuntu",
-            "Cantarell",
-            "FreeSans",
-            "FreeSerif",
+            "DejaVu Sans",
             "Noto Sans",
             "Noto Serif",
-            "Noto Mono",
+            "Noto Sans Mono",
+            "Noto Sans Arabic",
+            "Noto Color Emoji",
+            "Cantarell",
+            "Carlito",
+            "Caladea",
+            "Droid Sans Fallback",
+            "Droid Sans Thai",
         ],
     }
 }
-
-/// Font families every real Chrome resolves regardless of installed fonts.
-pub(crate) const GENERIC_FONTS: &[&str] = &[
-    "serif",
-    "sans-serif",
-    "monospace",
-    "cursive",
-    "fantasy",
-    "system-ui",
-    "ui-sans-serif",
-    "ui-serif",
-    "ui-monospace",
-    "ui-rounded",
-    "math",
-    "emoji",
-    "none",
-];
 
 /// US ANSI layout: `KeyboardLayoutMap.get(code)` entries for the punctuation
 /// and space keys. Letters and digits are generated programmatically.
