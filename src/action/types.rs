@@ -32,10 +32,25 @@ pub enum LocatorQuery {
         /// Text to match or insert.
         text: String,
     },
-    /// Match an explicit ARIA role.
+    /// Match an ARIA role, explicit or implicit (a `<button>` is a button),
+    /// among elements exposed to assistive technology.
     Role {
-        /// Explicit ARIA role to match.
+        /// ARIA role to match, such as `button`, `link` or `textbox`.
         role: String,
+        #[serde(default)]
+        /// Accessible name to match, case-insensitively as a substring unless `exact`.
+        name: Option<String>,
+        #[serde(default)]
+        /// Require the whole accessible name, with case.
+        exact: bool,
+    },
+    /// Match a form control by its `<label>`, `aria-label` or `aria-labelledby` text.
+    Label {
+        /// Label text to match, case-insensitively as a substring unless `exact`.
+        text: String,
+        #[serde(default)]
+        /// Require the whole label text, with case.
+        exact: bool,
     },
     /// Resolve a pinned node without retargeting a replacement.
     BackendNode {
@@ -77,6 +92,41 @@ impl LocatorSpec {
                 text: text.into(),
                 exact: false,
             },
+            frame_id: None,
+            index: None,
+        }
+    }
+
+    /// Create a strict ARIA role locator specification, any accessible name.
+    pub fn role(role: impl Into<String>) -> Self {
+        Self::query(LocatorQuery::Role {
+            role: role.into(),
+            name: None,
+            exact: false,
+        })
+    }
+
+    /// Create a strict ARIA role locator whose accessible name contains
+    /// `name`, case-insensitively.
+    pub fn role_named(role: impl Into<String>, name: impl Into<String>) -> Self {
+        Self::query(LocatorQuery::Role {
+            role: role.into(),
+            name: Some(name.into()),
+            exact: false,
+        })
+    }
+
+    /// Create a strict label locator specification (case-insensitive substring).
+    pub fn label(text: impl Into<String>) -> Self {
+        Self::query(LocatorQuery::Label {
+            text: text.into(),
+            exact: false,
+        })
+    }
+
+    fn query(query: LocatorQuery) -> Self {
+        Self {
+            query,
             frame_id: None,
             index: None,
         }
@@ -674,6 +724,33 @@ impl Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_and_label_queries_default_to_any_name_and_substring_matching() {
+        let role: LocatorQuery =
+            serde_json::from_str(r#"{"kind":"role","role":"button"}"#).unwrap();
+        assert_eq!(
+            role,
+            LocatorQuery::Role {
+                role: "button".into(),
+                name: None,
+                exact: false
+            }
+        );
+        let label: LocatorQuery =
+            serde_json::from_str(r#"{"kind":"label","text":"Email"}"#).unwrap();
+        assert_eq!(label, LocatorSpec::label("Email").query);
+        assert_eq!(
+            LocatorSpec::role_named("link", "Docs").query,
+            LocatorQuery::Role {
+                role: "link".into(),
+                name: Some("Docs".into()),
+                exact: false
+            }
+        );
+        let spec = LocatorSpec::role("textbox");
+        assert_eq!((spec.frame_id, spec.index), (None, None));
+    }
 
     #[test]
     fn action_timeouts_round_sub_millisecond_up_and_saturate() {

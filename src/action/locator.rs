@@ -27,6 +27,17 @@ pub struct Locator {
 }
 
 impl Locator {
+    /// Every current match, in composed document order, as pinned handles.
+    /// Ignores the index; never ambiguous.
+    pub async fn all(&self) -> Result<Vec<Element>> {
+        all_elements(&self.page, &self.spec).await
+    }
+
+    /// How many elements match right now.
+    pub async fn count(&self) -> Result<usize> {
+        Ok(self.all().await?.len())
+    }
+
     /// Inspect the current match without dispatching input or generating a selector.
     pub async fn state(&self) -> Result<Option<ControlState>> {
         let Some(node) = resolve(&self.page, &self.spec).await? else {
@@ -163,6 +174,20 @@ impl Page {
     /// Create a lazy, case-insensitive text locator.
     pub fn locator_text(&self, text: &str) -> Locator {
         self.locator_spec(LocatorSpec::text(text))
+    }
+    /// Create a lazy ARIA role locator: explicit or implicit roles, any name.
+    pub fn locator_role(&self, role: &str) -> Locator {
+        self.locator_spec(LocatorSpec::role(role))
+    }
+    /// Create a lazy ARIA role locator whose accessible name contains `name`,
+    /// case-insensitively.
+    pub fn locator_role_named(&self, role: &str, name: &str) -> Locator {
+        self.locator_spec(LocatorSpec::role_named(role, name))
+    }
+    /// Create a lazy locator for the form control labelled `text`
+    /// (case-insensitive substring of its label).
+    pub fn locator_label(&self, text: &str) -> Locator {
+        self.locator_spec(LocatorSpec::label(text))
     }
     /// Bind a serializable locator to this page.
     pub fn locator_spec(&self, spec: LocatorSpec) -> Locator {
@@ -509,7 +534,8 @@ fn pinned(spec: &LocatorSpec) -> Option<Value> {
         LocatorQuery::Css { .. }
         | LocatorQuery::Text { .. }
         | LocatorQuery::Placeholder { .. }
-        | LocatorQuery::Role { .. } => None,
+        | LocatorQuery::Role { .. }
+        | LocatorQuery::Label { .. } => None,
     }
 }
 
@@ -950,6 +976,12 @@ mod tests {
             LocatorQuery::Placeholder { text: "a".into() },
             LocatorQuery::Role {
                 role: "button".into(),
+                name: None,
+                exact: false,
+            },
+            LocatorQuery::Label {
+                text: "a".into(),
+                exact: false,
             },
         ] {
             let spec = spec(query);
