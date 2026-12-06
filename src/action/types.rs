@@ -214,7 +214,7 @@ pub enum InputMode {
     /// The whole fill shares the action's one deadline (30s by default), which
     /// runs out at roughly 100 characters. A fill that runs out partway fails
     /// with `OutcomeUnknown` and leaves part of the value typed, so raise
-    /// [`ActionOptions::timeout_ms`] for long text.
+    /// `timeout_ms` for long text.
     Human,
 }
 
