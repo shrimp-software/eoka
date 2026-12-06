@@ -363,7 +363,6 @@ fn test_overrides_use_prototype_helpers() {
         "speechSynthesis.getVoices =",
         "navigator.mediaDevices.enumerateDevices =",
         "navigator.keyboard.getLayoutMap =",
-        "document.fonts.check =",
         "navigator.userAgentData.getHighEntropyValues =",
         "Object.defineProperty(navigator.connection",
         ".prototype.getParameter =",
@@ -423,20 +422,18 @@ fn test_escape_js_string_all_special_chars() {
     assert_eq!(escape_js_string("\u{2029}"), "\\u2029");
 }
 
-// Regression: the fonts and keyboard hooks must be present and driven by
-// fingerprint data, with Linux keyboard passing through untouched.
+// Regression: the keyboard hook must be present and driven by fingerprint
+// data, with Linux keyboard passing through untouched. Stock
+// `document.fonts.check` reports every unregistered family as available, so
+// no identity hooks it (a hook answering false was itself the tell).
 #[test]
-fn fonts_and_keyboard_hooks_are_fingerprint_driven() {
+fn keyboard_hook_is_fingerprint_driven_and_fonts_check_stays_native() {
     let windows_fp = Fingerprint::resolve(
         Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
         None,
     );
     let windows_script = build_evasion_script_for(&StealthConfig::default(), &windows_fp);
-    assert!(windows_script.contains("FontFaceSet.prototype, 'check'"));
-    assert!(
-        windows_script.contains(&serde_json::to_string(&windows_fp.fonts).unwrap()),
-        "claimed font set must flow into the script"
-    );
+    assert!(!windows_script.contains("FontFaceSet"));
     assert!(windows_script.contains("getLayoutMap"));
 
     let linux_fp = Fingerprint::resolve(

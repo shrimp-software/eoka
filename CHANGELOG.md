@@ -14,6 +14,32 @@ All notable changes to this project will be documented in this file.
 - `InputMode::Human` documents its real pace (about 240ms a character) and
   that a long human fill can outrun the default 30s action deadline.
 
+## [0.19.0] - 2026-12-01
+
+`document.fonts.check` is native again: eoka's answers contradicted text
+measurement.
+
+### Removed
+
+- **Breaking:** `FONTS_EVASION`. Stock Chrome's `FontFaceSet.check` skips
+  platform fonts (Blink's `IsPlatformFamilyMatchAvailable`, Chrome 154
+  through main) and answers true for every family the page did not register,
+  installed or not. The hook answered from the identity's list instead, so
+  it was a tell on every platform: false for an invented name, false for
+  installed fonts the identity did not claim (Cantarell, Noto Sans Mono on a
+  Linux host, which measure as present) and true for claimed fonts the host
+  lacked (Ubuntu, FreeSerif, DejaVu Serif, DejaVu Sans Mono and Noto Mono
+  measure as Liberation Serif here). Families a page registers report their
+  load state, as before.
+
+### Changed
+
+- The Linux identity's `Fingerprint::fonts` is the set eoka's own engine
+  bundles (Liberation Sans/Serif/Mono, DejaVu Sans, Noto Sans, Noto Serif,
+  Noto Sans Mono, Noto Sans Arabic, Noto Color Emoji, Cantarell, Carlito,
+  Caladea, Droid Sans Fallback, Droid Sans Thai), no longer rotated or
+  trimmed per identity. No evasion reads the list.
+
 ## [0.18.0] - 2026-12-01
 
 One input layer: every human-like path shares one profile, and every input

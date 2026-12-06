@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 mod catalog;
-pub(crate) use catalog::GENERIC_FONTS;
 use catalog::{
     base_fonts_for, default_voices_for, platform_screen, platform_version, platform_webgl,
     CHROME_VERSIONS, US_LAYOUT_ENTRIES,
@@ -149,9 +148,9 @@ pub struct Fingerprint {
     /// Fake `mediaDevices.enumerateDevices()` hardware counts when the real
     /// list is empty.
     pub media_devices: MediaDevicesSpec,
-    /// System fonts claimed installed for this identity (drives the
-    /// `document.fonts.check` spoof). Generic families are always allowed on
-    /// top of this set.
+    /// System fonts this identity claims. No evasion reads them: stock
+    /// `document.fonts.check` reports every family the page did not register
+    /// as available, and text measurement shows the host's real fonts.
     pub fonts: Vec<String>,
 }
 
@@ -205,21 +204,10 @@ impl Fingerprint {
             noise_seed: random_noise_seed(),
             voices: default_voices_for(platform),
             media_devices: MediaDevicesSpec::for_platform(platform),
-            fonts: {
-                let mut fonts: Vec<String> = base_fonts_for(platform)
-                    .iter()
-                    .map(|f| (*f).to_string())
-                    .collect();
-                // Linux font sets differ the most between machines; rotate and
-                // trim a random tail so identities don't all look identical.
-                if platform == Platform::Linux {
-                    let rotate = fastrand::usize(..fonts.len());
-                    fonts.rotate_left(rotate);
-                    let drop = choose(&[1usize, 1, 2, 3]);
-                    fonts.truncate(fonts.len() - drop);
-                }
-                fonts
-            },
+            fonts: base_fonts_for(platform)
+                .iter()
+                .map(|f| (*f).to_string())
+                .collect(),
         }
     }
 

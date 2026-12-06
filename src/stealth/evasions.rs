@@ -3,7 +3,7 @@
 //! These scripts are injected before any page content loads to patch
 //! detectable browser properties.
 
-use crate::stealth::fingerprint::{Fingerprint, GENERIC_FONTS};
+use crate::stealth::fingerprint::Fingerprint;
 use crate::StealthConfig;
 
 /// Prelude: native-function masking (`_eoka_mark`), the shared prototype patch
@@ -51,13 +51,6 @@ pub const MEDIA_DEVICES_EVASION: &str = include_str!("evasions/scripts/media_dev
 /// Linux identity is a platform tell; the script leaves that platform untouched.
 pub const BLUETOOTH_EVASION: &str = include_str!("evasions/scripts/bluetooth.js");
 
-/// System-font probing via `document.fonts.check(font, text)`: stock Chrome
-/// resolves installed system fonts, so detectors enumerate font names through
-/// it. Only the identity's claimed fonts (plus CSS generic families) resolve;
-/// everything else reports missing. The claimed set is fingerprint data
-/// (`__EOKA_FONTS__`, JSON array).
-pub const FONTS_EVASION: &str = include_str!("evasions/scripts/fonts.js");
-
 /// `navigator.keyboard.getLayoutMap()` — stock Chrome exposes the Keyboard
 /// API on Windows/macOS/ChromeOS but not Linux, so Linux passes through.
 /// The map is fingerprint data (`__EOKA_KEYBOARD_MAP__`, JSON or null):
@@ -72,7 +65,6 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
         BATTERY_EVASION,
         SPEECH_EVASION,
         MEDIA_DEVICES_EVASION,
-        FONTS_EVASION,
         KEYBOARD_EVASION,
         BLUETOOTH_EVASION,
     ];
@@ -151,14 +143,6 @@ fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
             serde_json::to_string(&fp.voices).unwrap_or_else(|_| "[]".to_string()),
         ),
         ("__EOKA_MEDIA_DEVICES__", fp.media_devices_json()),
-        (
-            "__EOKA_FONTS__",
-            serde_json::to_string(&fp.fonts).unwrap_or_else(|_| "[]".to_string()),
-        ),
-        (
-            "__EOKA_GENERIC_FONTS__",
-            serde_json::to_string(GENERIC_FONTS).unwrap_or_else(|_| "[]".to_string()),
-        ),
         ("__EOKA_KEYBOARD_MAP__", fp.keyboard_map_json()),
     ];
     placeholders
