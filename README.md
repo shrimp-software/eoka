@@ -15,7 +15,7 @@ the browser via CDP.
 
 ```toml
 [dependencies]
-eoka = "0.16"
+eoka = "0.18"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -336,6 +336,14 @@ page.act(Action::Fill {
     input_mode: InputMode::Human,
 }, page.action_options()).await?;
 ```
+
+`InputMode::Human` types about four characters a second (Dhakal et al.
+press-to-press timing, plus Shift for capitals), and the whole fill shares the
+action's one deadline, 30s by default. Text past roughly 100 characters runs
+out of time partway: the action fails with `timeout` and `OutcomeUnknown`, the
+field holds part of the value, and `with_retry` will not replay it. Give long
+human fills a larger deadline, for example
+`ActionOptions { timeout_ms: 120_000, ..page.action_options() }`.
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields. It verifies the value as Chrome
@@ -808,10 +816,12 @@ cargo clippy --all-features --all-targets --locked -- -D warnings
 cargo test --all-features --locked
 cargo build --examples --locked
 cargo +1.85.0 check --lib --all-features --locked
+cargo semver-checks check-release --all-features
 xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignored --test-threads=1
 ```
 
-The last command requires Chrome and Xvfb and runs every ignored browser test.
+The semver check needs `cargo install cargo-semver-checks --locked`. The last
+command requires Chrome and Xvfb and runs every ignored browser test.
 Set `EOKA_TEST_CHROME_PATH` to test a specific Chrome. All browser tests build
 into one binary, `tests/integration.rs`; run one file with
 `cargo test --test integration -- --ignored page_coverage::`. CI pins Chrome for

@@ -209,7 +209,12 @@ pub enum InputMode {
     /// Insert the whole string in one native input event.
     Bulk,
     /// Type like a person: a `keydown`/`keyup` pair per character (US layout
-    /// codes where one exists) at irregular 50–150ms intervals.
+    /// codes where one exists), about 240ms apart on average.
+    ///
+    /// The whole fill shares the action's one deadline (30s by default), which
+    /// runs out at roughly 100 characters. A fill that runs out partway fails
+    /// with `OutcomeUnknown` and leaves part of the value typed, so raise
+    /// [`ActionOptions::timeout_ms`] for long text.
     Human,
 }
 

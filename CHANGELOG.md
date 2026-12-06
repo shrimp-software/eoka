@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- CI checks the public API with `cargo-semver-checks` against the newest
+  release on crates.io; a breaking change without a minor version bump fails.
+
+### Documentation
+
+- `InputMode::Human` documents its real pace (about 240ms a character) and
+  that a long human fill can outrun the default 30s action deadline.
+
 ## [0.18.0] - 2026-12-01
 
 One input layer: every human-like path shares one profile, and every input
