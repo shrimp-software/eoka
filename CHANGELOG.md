@@ -4,7 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.20.0 (breaking).
+Next release: 0.20.1.
+
+### Added
+
+- `Page::frame_sessions()` returns every frame of a page, in tree order, with
+  the CDP session that owns its document (`FrameSession`). Out-of-process
+  iframes stay attached while a returned value of theirs is alive. Callers
+  can read each frame's accessibility tree and pin its nodes with
+  `LocatorSpec { frame_id, .. }`, which agent tools need for cookie banners,
+  logins and payment forms inside cross-site iframes.
+
+## [0.20.0] - 2026-12-06
 
 ### Removed
 
