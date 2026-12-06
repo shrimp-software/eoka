@@ -340,7 +340,7 @@ at compile time, so no runtime file reads are needed.
 | Script | Purpose |
 |--------|---------|
 | `NATIVE_TOSTRING_EVASION` | Prelude: patch helpers and native `toString` |
-| `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, hardware |
+| `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, device memory; pages and workers |
 | `BATTERY_EVASION` | navigator.getBattery() |
 | `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated together by `fingerprint_spoofing`; WebGL and canvas (HTML and `OffscreenCanvas`) also run in workers |
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |

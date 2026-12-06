@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Next release: 0.20.0 (breaking).
+
+### Removed
+
+- **Breaking:** `Fingerprint::fonts`, `screen_width`, `screen_height` and
+  `color_depth`, and the platform font and screen-resolution tables behind
+  them. Nothing read them: no evasion uses the font list since 0.19.0, the
+  screen a page sees comes from the viewport, and Chrome reports its own
+  color depth. Stored `.eoka-fingerprint.json` identities still load (the
+  extra keys are ignored); eoka 0.19 cannot read an identity 0.20 writes.
+
+### Changed
+
+- Pages and dedicated workers run one navigator script, so the worker's
+  `languages`, `language`, `platform` and `deviceMemory` come from the same
+  code as the page's. `navigator.vendor` is no longer overridden: Chrome
+  reports "Google Inc." natively, so the override changed nothing.
+- `navigator.languages` is filled as JSON, like the other list placeholders.
+- The patcher builds its marker matcher once with `LazyLock`.
+
 ### Added
 
 - CI checks the public API with `cargo-semver-checks` against the newest
