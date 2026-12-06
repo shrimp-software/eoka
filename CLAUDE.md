@@ -289,6 +289,10 @@ updates it. macOS identities claim Apple-silicon renderers and `arm`.
 and text locators, in the isolated world:
 1. Interactive elements: `a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]`
 2. Otherwise the innermost static match among `div, span, p, label, h1-h6, li, td, th`
+Locator queries (`src/action/resolve.js`) search the document and every open
+shadow root in composed order; role and label queries compute implicit ARIA
+roles and a simplified accessible name there, skipping elements hidden from
+assistive technology.
 Arguments reach page scripts as JSON, never spliced into source.
 
 ### Error Handling

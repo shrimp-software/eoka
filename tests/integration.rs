@@ -44,6 +44,8 @@ mod input;
 mod keyboard_text;
 #[path = "integration/lifecycle.rs"]
 mod lifecycle;
+#[path = "integration/locators.rs"]
+mod locators;
 #[path = "integration/native_debug_port.rs"]
 mod native_debug_port;
 #[path = "integration/nested_frames.rs"]

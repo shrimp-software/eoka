@@ -165,87 +165,47 @@ impl Page {
             } else {
                 Vec::new()
             };
-            let (main_frame, previous_loader) = match self.session().get_frame_tree().await {
-                Ok(tree) => (tree.frame.id, tree.frame.loader_id),
+            let main_frame = match self.session().get_frame_tree().await {
+                Ok(tree) => MainFrame {
+                    id: tree.frame.id,
+                    loader: tree.frame.loader_id,
+                },
                 // A crashed renderer cannot answer, but navigation loads a new
                 // one. A page target's main frame id is its target id.
                 Err(error)
                     if error.code() == ErrorCode::TargetCrashed && action.is_navigation() =>
                 {
-                    (self.target_id().to_owned(), None)
+                    MainFrame {
+                        id: self.target_id().to_owned(),
+                        loader: None,
+                    }
                 }
                 Err(error) => return Err(error),
             };
             let mut events = self.session().transport().subscribe();
-            let (node, verification) = loop {
-                let attempt = async {
-                    let mut node = perform::prepare(
-                        self,
-                        &action,
-                        &dispatch,
-                        options.wait_for_target,
-                        document,
-                    )
-                    .await?;
-                    if matches!(action, Action::Hover { .. }) {
-                        if let Some(node) = node.as_mut() {
-                            node.arm_hover().await?;
-                        }
-                    }
-                    let verification =
-                        perform::perform(self, &action, node.as_ref(), cleanup.input()?, &dispatch)
-                            .await?;
-
-                    Ok((node, verification))
-                }
-                .await;
-                match attempt {
-                    Ok(result) => break result,
-                    Err(error)
-                        if options.wait_for_target
-                            && dispatch.state() == DispatchState::NotSent
-                            && perform::retryable_preparation(&action, &error) =>
-                    {
-                        perform::pause().await;
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
+            let (node, verification) = self
+                .prepare_and_perform(
+                    &action,
+                    options.wait_for_target,
+                    &dispatch,
+                    document,
+                    &mut cleanup,
+                )
+                .await?;
 
             receipt.already_satisfied = matches!(verification, Verification::Noop);
             dispatch.note("verification");
-            match verification {
-                Verification::Properties { field, expected } => {
-                    verify_properties(&action, node.as_ref(), field, expected).await?;
-                    receipt.verification = Some(field.into());
-                }
-                Verification::Navigation { .. } | Verification::NavigationAborted { .. }
-                    if matches!(options.expect, Some(Expectation::DownloadStarted)) => {}
-                Verification::NavigationAborted { download } => {
-                    return Err(Error::coded(
-                        ErrorCode::NavigationAborted,
-                        if download {
-                            "the navigation became a download; expect DownloadStarted to wait for it"
-                        } else {
-                            "Chrome aborted the navigation before it committed"
-                        },
-                    ));
-                }
-                Verification::Navigation { loader } => {
-                    self.await_navigation(
-                        &mut events,
-                        loader.as_deref(),
-                        previous_loader.as_deref(),
-                        &main_frame,
-                    )
-                    .await?;
-                    receipt.verification = Some("document_ready".into());
-                }
-                Verification::Noop => {
-                    receipt.verification = Some("already_satisfied".into());
-                }
-                Verification::Explicit => {}
-            }
+            receipt.verification = self
+                .verify_intrinsic(
+                    &action,
+                    node.as_ref(),
+                    verification,
+                    matches!(options.expect, Some(Expectation::DownloadStarted)),
+                    &mut events,
+                    &main_frame,
+                )
+                .await?
+                .map(Into::into);
             if let Some(Expectation::DownloadStarted) = &options.expect {
                 receipt.download_guid = await_download(&mut events, &download_frames).await?;
                 receipt.verification = Some("download_started".into());
@@ -297,6 +257,94 @@ impl Page {
                 Err(Error::action(code, receipt, source))
             }
         }
+    }
+
+    /// Prepares the target and performs the action. While nothing has been
+    /// sent and `wait_for_target` holds, a preparation that raced a document
+    /// change or lost actionability starts over.
+    async fn prepare_and_perform(
+        &self,
+        action: &Action,
+        wait_for_target: bool,
+        dispatch: &Dispatch,
+        document: Option<u64>,
+        cleanup: &mut Cleanup,
+    ) -> Result<(Option<Node>, Verification)> {
+        loop {
+            let attempt = async {
+                let mut node =
+                    perform::prepare(self, action, dispatch, wait_for_target, document).await?;
+                if matches!(action, Action::Hover { .. }) {
+                    if let Some(node) = node.as_mut() {
+                        node.arm_hover().await?;
+                    }
+                }
+                let verification =
+                    perform::perform(self, action, node.as_ref(), cleanup.input()?, dispatch)
+                        .await?;
+
+                Ok((node, verification))
+            }
+            .await;
+            match attempt {
+                Ok(result) => return Ok(result),
+                Err(error)
+                    if wait_for_target
+                        && dispatch.state() == DispatchState::NotSent
+                        && perform::retryable_preparation(action, &error) =>
+                {
+                    perform::pause().await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Waits for the action's intrinsic result and returns the receipt's
+    /// evidence for it, if any. With `download_expected` (a
+    /// `DownloadStarted` expectation) a navigation is not awaited: the download is the evidence.
+    async fn verify_intrinsic(
+        &self,
+        action: &Action,
+        node: Option<&Node>,
+        verification: Verification,
+        download_expected: bool,
+        events: &mut Events,
+        main_frame: &MainFrame,
+    ) -> Result<Option<&'static str>> {
+        Ok(match verification {
+            Verification::Properties { field, expected } => {
+                verify_properties(action, node, field, expected).await?;
+                Some(field)
+            }
+            Verification::Navigation { .. } | Verification::NavigationAborted { .. }
+                if download_expected =>
+            {
+                None
+            }
+            Verification::NavigationAborted { download } => {
+                return Err(Error::coded(
+                    ErrorCode::NavigationAborted,
+                    if download {
+                        "the navigation became a download; expect DownloadStarted to wait for it"
+                    } else {
+                        "Chrome aborted the navigation before it committed"
+                    },
+                ));
+            }
+            Verification::Navigation { loader } => {
+                self.await_navigation(
+                    events,
+                    loader.as_deref(),
+                    main_frame.loader.as_deref(),
+                    &main_frame.id,
+                )
+                .await?;
+                Some("document_ready")
+            }
+            Verification::Noop => Some("already_satisfied"),
+            Verification::Explicit => None,
+        })
     }
 
     /// Waits for the main frame to commit the navigation that `loader` (or,
@@ -425,12 +473,12 @@ impl Page {
             Expectation::Checked { target, checked } => {
                 (target, "checked", Value::Bool(*checked), false)
             }
-            Expectation::Selected { target, values } => {
-                let mut values = values.clone();
-                values.sort();
-                values.dedup();
-                (target, "selected", serde_json::json!(values), false)
-            }
+            Expectation::Selected { target, values } => (
+                target,
+                "selected",
+                serde_json::json!(perform::normalized_values(values)),
+                false,
+            ),
         };
         let Some(node) = resolve(self, target).await? else {
             return Ok(matches!(expect, Expectation::Hidden { .. }));
@@ -439,7 +487,7 @@ impl Page {
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
             return Ok(false);
         }
-        let actual = super::locator::Node::property(&properties, field);
+        let actual = Node::property(&properties, field);
         Ok(if contains {
             actual
                 .as_str()
@@ -495,6 +543,13 @@ impl Page {
 }
 
 type Events = broadcast::Receiver<Arc<CdpMessage>>;
+
+/// The main frame before dispatch, which a navigation's commit replaces.
+struct MainFrame {
+    id: String,
+    /// Its loader, when the renderer could report one.
+    loader: Option<String>,
+}
 
 /// Waits until the target's `field` reads `expected`. A control that settles
 /// on another value (input masks, maxlength, trimming) will never match;
@@ -652,10 +707,45 @@ fn committed_after_lag(
     }
 }
 
+/// Wait until the page reports loading progress on this session (DOM
+/// content, load or a lifecycle event) or the usual pause elapses, so a
+/// readiness check runs right after the state it waits for.
+async fn pause_for_progress(events: &mut Events, session: &str) {
+    let progress = async {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if let CdpMessage::Event {
+                        method,
+                        session_id: Some(source),
+                        ..
+                    } = &*event
+                    {
+                        if source == session
+                            && matches!(
+                                method.as_str(),
+                                "Page.domContentEventFired"
+                                    | "Page.loadEventFired"
+                                    | "Page.lifecycleEvent"
+                                    | "Page.frameStoppedLoading"
+                            )
+                        {
+                            return;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => return,
+                // Nothing more will arrive; let the pause run out.
+                Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(perform::PAUSE, progress).await;
+}
+
 #[cfg(test)]
-mod code_tests {
-    use super::action_code;
-    use crate::{Error, ErrorCode};
+mod tests {
+    use super::*;
 
     #[test]
     fn action_codes_keep_their_pre_coded_mapping() {
@@ -698,50 +788,6 @@ mod code_tests {
             assert_eq!(action_code(&error), expected, "{error}");
         }
     }
-}
-
-/// Wait until the page reports loading progress on this session (DOM
-/// content, load or a lifecycle event) or the usual pause elapses, so a
-/// readiness check runs right after the state it waits for.
-async fn pause_for_progress(
-    events: &mut broadcast::Receiver<std::sync::Arc<CdpMessage>>,
-    session: &str,
-) {
-    let progress = async {
-        loop {
-            match events.recv().await {
-                Ok(event) => {
-                    if let CdpMessage::Event {
-                        method,
-                        session_id: Some(source),
-                        ..
-                    } = &*event
-                    {
-                        if source == session
-                            && matches!(
-                                method.as_str(),
-                                "Page.domContentEventFired"
-                                    | "Page.loadEventFired"
-                                    | "Page.lifecycleEvent"
-                                    | "Page.frameStoppedLoading"
-                            )
-                        {
-                            return;
-                        }
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => return,
-                // Nothing more will arrive; let the pause run out.
-                Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
-            }
-        }
-    };
-    let _ = tokio::time::timeout(perform::PAUSE, progress).await;
-}
-
-#[cfg(test)]
-mod lag_tests {
-    use super::committed_after_lag;
 
     #[test]
     fn lagged_navigation_commit_follows_the_main_frame_loader() {
@@ -766,5 +812,107 @@ mod lag_tests {
         // Same loader: same-document entry or not yet committed; unknown.
         assert_eq!(committed_after_lag(None, Some("old"), Some("old")), None);
         assert_eq!(committed_after_lag(None, Some("old"), None), None);
+    }
+
+    fn css(selector: &str) -> LocatorSpec {
+        LocatorSpec::css(selector)
+    }
+
+    fn invalid(expectation: &Expectation) -> bool {
+        validate_expectation(expectation, 0)
+            .is_err_and(|error| error.code() == ErrorCode::InvalidExpectation)
+    }
+
+    #[test]
+    fn expectations_nest_at_most_eight_deep() {
+        let mut expectation = Expectation::DocumentReady;
+        // Eight `All` levels put the innermost condition at depth 8.
+        for _ in 0..8 {
+            expectation = Expectation::All {
+                conditions: vec![expectation],
+            };
+        }
+        assert!(validate_expectation(&expectation, 0).is_ok());
+        let deeper = Expectation::All {
+            conditions: vec![expectation],
+        };
+        assert!(invalid(&deeper));
+    }
+
+    #[test]
+    fn all_takes_one_through_sixteen_conditions() {
+        let all = |n| Expectation::All {
+            conditions: vec![Expectation::DocumentReady; n],
+        };
+        assert!(invalid(&all(0)));
+        assert!(validate_expectation(&all(1), 0).is_ok());
+        assert!(validate_expectation(&all(16), 0).is_ok());
+        assert!(invalid(&all(17)));
+        // A nested invalid `All` fails the whole expectation.
+        assert!(invalid(&Expectation::All {
+            conditions: vec![Expectation::DocumentReady, all(0)],
+        }));
+    }
+
+    #[test]
+    fn download_started_is_only_valid_on_its_own() {
+        assert!(validate_expectation(&Expectation::DownloadStarted, 0).is_ok());
+        assert!(invalid(&Expectation::All {
+            conditions: vec![Expectation::DownloadStarted],
+        }));
+        assert!(invalid(&Expectation::All {
+            conditions: vec![
+                Expectation::Visible { target: css("a") },
+                Expectation::DownloadStarted,
+            ],
+        }));
+    }
+
+    #[test]
+    fn timeouts_must_be_one_millisecond_through_a_day() {
+        for timeout in [0, MAX_ACTION_TIMEOUT_MS + 1, u64::MAX] {
+            let error = validate_timeout_ms(timeout, "action").unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidTimeout);
+            assert!(error.to_string().contains("action timeout"), "{error}");
+        }
+        for timeout in [1, 30_000, MAX_ACTION_TIMEOUT_MS] {
+            assert!(validate_timeout_ms(timeout, "action").is_ok());
+        }
+    }
+
+    #[test]
+    fn value_mismatch_counts_characters_not_bytes() {
+        let fill = Action::fill(css("#name"), "x");
+        let error = value_mismatch(
+            &fill,
+            &serde_json::json!("h\u{e9}llo"),
+            &serde_json::json!("\u{1f600}"),
+        );
+        assert_eq!(error.code(), ErrorCode::ValueMismatch);
+        match error.detail() {
+            crate::Detail::ValueMismatch {
+                selector,
+                expected_chars,
+                actual_chars,
+            } => {
+                assert!(selector.contains("#name"), "{selector}");
+                assert_eq!((*expected_chars, *actual_chars), (5, 1));
+            }
+            detail => panic!("unexpected detail {detail:?}"),
+        }
+        // No target names the focused control; a non-string counts as empty.
+        let insert = Action::InsertText { text: "x".into() };
+        let error = value_mismatch(&insert, &serde_json::json!(null), &serde_json::json!("ab"));
+        match error.detail() {
+            crate::Detail::ValueMismatch {
+                selector,
+                expected_chars,
+                actual_chars,
+            } => {
+                assert_eq!(selector, "the focused control");
+                assert_eq!((*expected_chars, *actual_chars), (0, 2));
+            }
+            detail => panic!("unexpected detail {detail:?}"),
+        }
     }
 }

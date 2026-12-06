@@ -1,10 +1,143 @@
 function(query, pick) {
+    // Every element matching `selector` in the document and its open shadow
+    // roots, in composed order: a host's shadow matches follow the host.
+    const deepAll = selector => {
+        const everything = document.querySelectorAll('*');
+        if (!Array.prototype.some.call(everything, el => el.shadowRoot)) {
+            return Array.from(document.querySelectorAll(selector));
+        }
+        const out = [];
+        const walk = root => {
+            for (const el of root.querySelectorAll('*')) {
+                if (el.matches(selector)) out.push(el);
+                if (el.shadowRoot) walk(el.shadowRoot);
+            }
+        };
+        walk(document);
+        return out;
+    };
+    const squash = s => (s || '').replace(/\s+/g, ' ').trim();
+    const textOf = el => squash(el.innerText || el.textContent);
+    const same = (value, needle, exact) => {
+        value = squash(value);
+        needle = squash(needle);
+        return exact ? value === needle : value.toLowerCase().includes(needle.toLowerCase());
+    };
+    // Hidden from assistive technology: aria-hidden, or not rendered.
+    // Options of a closed <select> have no box but are still exposed.
+    const hidden = el => {
+        for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
+            if (node.getAttribute?.('aria-hidden') === 'true') return true;
+        }
+        return el.localName !== 'option' && el.localName !== 'optgroup'
+            && !el.checkVisibility({ visibilityProperty: true });
+    };
+    const referenced = (el, attribute) => {
+        const ids = (el.getAttribute(attribute) || '').split(/\s+/).filter(Boolean);
+        const root = el.getRootNode();
+        return squash(ids.map(id => {
+            const target = root.getElementById?.(id) || document.getElementById(id);
+            return target ? textOf(target) : '';
+        }).join(' '));
+    };
+    const labelsOf = el => squash(Array.from(el.labels || []).map(textOf).join(' '));
+    // The implicit ARIA role (HTML-AAM), or the first explicit token.
+    const roleOf = el => {
+        const explicit = (el.getAttribute('role') || '').trim().split(/\s+/)[0];
+        if (explicit) return explicit.toLowerCase();
+        const tag = el.localName;
+        const within = selector => el.parentElement?.closest(selector);
+        switch (tag) {
+            case 'a': case 'area': return el.hasAttribute('href') ? 'link' : null;
+            case 'button': return 'button';
+            case 'input': {
+                const type = (el.getAttribute('type') || 'text').toLowerCase();
+                if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button';
+                if (type === 'checkbox' || type === 'radio') return type;
+                if (type === 'range') return 'slider';
+                if (type === 'number') return 'spinbutton';
+                if (!['text', 'search', 'email', 'tel', 'url', 'password'].includes(type)) return null;
+                if (el.hasAttribute('list')) return 'combobox';
+                return type === 'search' ? 'searchbox' : 'textbox';
+            }
+            case 'textarea': return 'textbox';
+            case 'select': return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
+            case 'option': return 'option';
+            case 'optgroup': case 'fieldset': case 'details': return 'group';
+            case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': return 'heading';
+            case 'img': return el.getAttribute('alt') === '' ? 'presentation' : 'img';
+            case 'ul': case 'ol': case 'menu': return 'list';
+            case 'li': return 'listitem';
+            case 'nav': return 'navigation';
+            case 'main': return 'main';
+            case 'aside': return 'complementary';
+            case 'header': return within('article,aside,main,nav,section') ? null : 'banner';
+            case 'footer': return within('article,aside,main,nav,section') ? null : 'contentinfo';
+            case 'form': return 'form';
+            case 'section': return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'region' : null;
+            case 'article': return 'article';
+            case 'dialog': return 'dialog';
+            case 'table': return 'table';
+            case 'thead': case 'tbody': case 'tfoot': return 'rowgroup';
+            case 'tr': return 'row';
+            case 'td': return 'cell';
+            case 'th': return el.getAttribute('scope') === 'row' ? 'rowheader' : 'columnheader';
+            case 'p': return 'paragraph';
+            case 'progress': return 'progressbar';
+            case 'meter': return 'meter';
+            case 'hr': return 'separator';
+            case 'output': return 'status';
+            default: return null;
+        }
+    };
+    const fromContent = new Set(['button', 'link', 'heading', 'cell', 'columnheader', 'rowheader', 'gridcell', 'row',
+        'option', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'treeitem', 'tooltip']);
+    // A simplified accessible name: labelledby, aria-label, <label>s, the
+    // element's own alternatives, its text for name-from-content roles, title.
+    const nameOf = (el, role) => {
+        const labelledby = referenced(el, 'aria-labelledby');
+        if (labelledby) return labelledby;
+        const label = squash(el.getAttribute('aria-label'));
+        if (label) return label;
+        const labels = labelsOf(el);
+        if (labels) return labels;
+        const tag = el.localName;
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        if (tag === 'input' && ['button', 'submit', 'reset'].includes(type)) {
+            return squash(el.value) || (type === 'submit' ? 'Submit' : type === 'reset' ? 'Reset' : '');
+        }
+        if (tag === 'img' || tag === 'area' || (tag === 'input' && type === 'image')) {
+            const alt = squash(el.getAttribute('alt'));
+            if (alt) return alt;
+        }
+        const caption = { fieldset: 'legend', table: 'caption', figure: 'figcaption' }[tag];
+        if (caption) {
+            const child = Array.from(el.children).find(c => c.localName === caption);
+            if (child) return textOf(child);
+        }
+        if (fromContent.has(role)) {
+            const text = textOf(el);
+            if (text) return text;
+        }
+        return squash(el.getAttribute('title')) || (role === 'textbox' || role === 'searchbox' ? squash(el.getAttribute('placeholder')) : '');
+    };
     const all = (() => {
-        if (query.kind === 'css') return Array.from(document.querySelectorAll(query.selector));
-        if (query.kind === 'placeholder') return Array.from(document.querySelectorAll('[placeholder]')).filter(el => el.getAttribute('placeholder') === query.text);
-        if (query.kind === 'role') return Array.from(document.querySelectorAll('[role]')).filter(el => el.getAttribute('role') === query.role);
-        if (query.kind !== 'text') throw new Error('Unsupported locator');
-        return (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains');
+        switch (query.kind) {
+            case 'css': return deepAll(query.selector);
+            case 'placeholder': return deepAll('[placeholder]').filter(el => el.getAttribute('placeholder') === query.text);
+            case 'role': {
+                const role = query.role.trim().toLowerCase();
+                return deepAll('*').filter(el => roleOf(el) === role && !hidden(el)
+                    && (query.name == null || same(nameOf(el, role), query.name, query.exact)));
+            }
+            case 'label':
+                return deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
+                    .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el))
+                    .filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
+                        .some(name => squash(name) && same(name, query.text, query.exact)));
+            case 'text': return (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains');
+            default: throw new Error('Unsupported locator');
+        }
     })();
     // No pick: every match. Otherwise one element or null; without an index,
     // more than one match is ambiguous.
