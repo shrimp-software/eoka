@@ -551,7 +551,7 @@ impl Default for ActionOptions {
     fn default() -> Self {
         Self {
             destination: Destination::default(),
-            wait_for_target: true,
+            wait_for_target: wait_for_target(),
             timeout_ms: default_timeout(),
             expect: None,
             observer: None,
@@ -672,7 +672,7 @@ impl Action {
 }
 
 #[cfg(test)]
-mod duration_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -693,5 +693,155 @@ mod duration_tests {
         };
         assert_eq!(defaults.options().timeout_ms, 1);
         assert_eq!(ActionDefaults::default().timeout, Duration::from_secs(30));
+    }
+
+    /// One action of every variant, with its expected kind, whether it has a
+    /// target, requires an expectation and navigates.
+    fn every_action() -> Vec<(Action, &'static str, bool, bool, bool)> {
+        let t = || LocatorSpec::css("a");
+        vec![
+            (Action::History { delta: -1 }, "history", false, false, true),
+            (
+                Action::SelectOption {
+                    target: t(),
+                    value: "v".into(),
+                },
+                "select_option",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::NavigateWithHeaders {
+                    url: "u".into(),
+                    headers: Default::default(),
+                },
+                "navigate",
+                false,
+                false,
+                true,
+            ),
+            (
+                Action::Drag {
+                    target: t(),
+                    dx: 1.0,
+                    dy: 1.0,
+                },
+                "drag",
+                true,
+                true,
+                false,
+            ),
+            (
+                Action::InsertText { text: "x".into() },
+                "insert_text",
+                false,
+                true,
+                false,
+            ),
+            (
+                Action::SelectText {
+                    target: t(),
+                    text: "x".into(),
+                },
+                "select_text",
+                true,
+                false,
+                false,
+            ),
+            (Action::click(t(), false), "click", true, true, false),
+            (
+                Action::Click {
+                    target: t(),
+                    human: true,
+                    double: true,
+                },
+                "double_click",
+                true,
+                true,
+                false,
+            ),
+            (Action::fill(t(), "x"), "fill", true, false, false),
+            (Action::type_text(t(), "x"), "type", true, true, false),
+            (
+                Action::Select {
+                    target: t(),
+                    values: vec![],
+                },
+                "select",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::Upload {
+                    target: t(),
+                    files: vec![],
+                },
+                "upload",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::PressKey {
+                    key: "Enter".into(),
+                },
+                "press_key",
+                false,
+                true,
+                false,
+            ),
+            (Action::Submit { target: t() }, "submit", true, true, false),
+            (Action::hover(t()), "hover", true, false, false),
+            (Action::Focus { target: t() }, "focus", true, false, false),
+            (
+                Action::ScrollIntoView { target: t() },
+                "scroll_into_view",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::Navigate {
+                    url: "u".into(),
+                    referrer: None,
+                },
+                "navigate",
+                false,
+                false,
+                true,
+            ),
+            (Action::Reload, "reload", false, false, true),
+            (Action::Back, "back", false, false, true),
+            (Action::Forward, "forward", false, false, true),
+        ]
+    }
+
+    #[test]
+    fn action_kind_target_expectation_and_navigation() {
+        for (action, kind, targeted, requires, navigates) in every_action() {
+            assert_eq!(action.kind(), kind);
+            assert_eq!(
+                action.target(),
+                targeted.then(|| LocatorSpec::css("a")).as_ref(),
+                "{kind}"
+            );
+            assert_eq!(action.requires_expectation(), requires, "{kind}");
+            assert_eq!(action.is_navigation(), navigates, "{kind}");
+        }
+    }
+
+    #[test]
+    fn default_options_wait_for_the_target_for_thirty_seconds() {
+        let options = ActionOptions::default();
+        assert!(options.wait_for_target);
+        assert_eq!(options.timeout_ms, 30_000);
+        assert_eq!(options.destination, Destination::CurrentOrNew);
+        assert!(options.expect.is_none() && options.observer.is_none());
+        // Deserialized defaults agree with `Default`.
+        let parsed: ActionOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.wait_for_target, options.wait_for_target);
+        assert_eq!(parsed.timeout_ms, options.timeout_ms);
     }
 }

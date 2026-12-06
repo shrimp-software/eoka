@@ -1,6 +1,6 @@
 use super::{
     dispatch::Dispatch,
-    locator::{resolve, Node},
+    locator::{is_pinned, resolve, Node},
     Action,
 };
 use crate::{
@@ -15,6 +15,20 @@ const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
 /// Assign `value` and dispatch bubbling `input` and `change` events.
 const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
+/// Whether the target's box is unchanged one animation frame later.
+const STABLE_BOX: &str = "function(){const a=this.getBoundingClientRect();return new Promise(resolve=>requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))}))}";
+/// The values of enabled options matching `t` by value (with `byValue`),
+/// else by exact trimmed label.
+const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}";
+/// Whether a select can take every value in `v`, each an enabled option.
+const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}";
+/// Select exactly the options in `v` and dispatch bubbling `input` and `change` events.
+const SELECT_VALUES: &str = "function(v){for(const o of this.options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
+/// Focus the target and select all of its content, so typing replaces it.
+const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
+/// Whether the target is a file input that accepts `n` files.
+const UPLOAD_VALID: &str =
+    "function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}";
 
 pub(super) enum Verification {
     Properties {
@@ -118,7 +132,7 @@ pub(super) async fn prepare(
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
             // One frame apart: animations advance before rAF callbacks, so a moving
             // target reports a different box in the next frame's callback.
-            let stable = node.call("function(){const a=this.getBoundingClientRect();return new Promise(resolve=>requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))}))}",vec![]).await?;
+            let stable = node.call(STABLE_BOX, vec![]).await?;
             let current = node.properties().await?;
             if stable != true || (pointer && current["receives"] != true) {
                 dispatch.note(if stable == true {
@@ -169,17 +183,41 @@ pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Re
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
         return Err(actionability_changed("target no longer receives input"));
     }
-    let x = props["x"]
+    let (x, y) = props["x"]
         .as_f64()
-        .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
-    let y = props["y"]
-        .as_f64()
+        .zip(props["y"].as_f64())
         .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
     if let Some(frame) = &node.frame_id {
         page.frame_point_for_input(frame, x, y).await
     } else {
         Ok((x, y))
     }
+}
+
+/// The target's centre (see [`point`]) and the point the pointer goes to:
+/// the centre itself, or with `human` the centre plus an [`aim_offset`].
+async fn aimed_point(
+    page: &Page,
+    node: &Node,
+    require_enabled: bool,
+    human: bool,
+) -> Result<((f64, f64), (f64, f64))> {
+    let (cx, cy) = point(page, node, require_enabled).await?;
+    let (ox, oy) = if human {
+        aim_offset(node).await?
+    } else {
+        (0.0, 0.0)
+    };
+    Ok(((cx, cy), (cx + ox, cy + oy)))
+}
+
+/// `values` sorted and deduplicated, the form a select's `selected`
+/// property is compared in.
+pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
+    let mut values = values.to_vec();
+    values.sort();
+    values.dedup();
+    values
 }
 
 fn actionability_changed(message: &str) -> Error {
@@ -190,10 +228,7 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
     let Some(target) = action.target() else {
         return false;
     };
-    if matches!(
-        target.query,
-        super::LocatorQuery::Node { .. } | super::LocatorQuery::BackendNode { .. }
-    ) {
+    if is_pinned(target) {
         return false;
     }
     if error.code() == ErrorCode::ActionabilityChanged && error.receipt().is_none() {
@@ -301,13 +336,7 @@ pub(super) async fn perform(
         }
         Action::Click { human, double, .. } => {
             let node = required()?;
-            let (cx, cy) = point(page, node, true).await?;
-            let (ox, oy) = if *human {
-                aim_offset(node).await?
-            } else {
-                (0.0, 0.0)
-            };
-            let (x, y) = (cx + ox, cy + oy);
+            let ((cx, cy), (x, y)) = aimed_point(page, node, true, *human).await?;
             if *human {
                 let size = target_size(node).await?;
                 input.human_move(dispatch, x, y, size, false).await?;
@@ -361,13 +390,7 @@ pub(super) async fn perform(
         }
         Action::Hover { human, .. } => {
             let node = required()?;
-            let (cx, cy) = point(page, node, false).await?;
-            let (ox, oy) = if *human {
-                aim_offset(node).await?
-            } else {
-                (0.0, 0.0)
-            };
-            let (x, y) = (cx + ox, cy + oy);
+            let (_, (x, y)) = aimed_point(page, node, false, *human).await?;
             if *human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.
@@ -434,7 +457,9 @@ async fn select_option(
     text: &str,
     by_value: bool,
 ) -> Result<Verification> {
-    let values = node.call("function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}", vec![json!(text),json!(by_value)]).await?;
+    let values = node
+        .call(SELECT_LOOKUP, vec![json!(text), json!(by_value)])
+        .await?;
     let values = values.as_array().filter(|v| v.len() == 1).ok_or_else(|| {
         Error::coded(
             ErrorCode::TargetUnavailable,
@@ -457,23 +482,21 @@ async fn select_values(
     dispatch: &Dispatch,
     values: &[String],
 ) -> Result<Verification> {
-    let valid = node.call("function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}",vec![json!(values)]).await?;
+    let valid = node.call(SELECT_VALID, vec![json!(values)]).await?;
     if valid != true {
         return Err(Error::coded(
             ErrorCode::TargetUnavailable,
             "requested select options are unavailable",
         ));
     }
-    let mut expected = values.to_vec();
-    expected.sort();
-    expected.dedup();
+    let expected = normalized_values(values);
     let mut existing: Vec<String> =
         serde_json::from_value(node.properties().await?["selected"].clone())?;
     existing.sort();
     if existing == expected {
         return Ok(Verification::Noop);
     }
-    mutation(node,dispatch,"function(v){for(const o of this.options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}",vec![json!(values)],false).await?;
+    mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
     Ok(Verification::Properties {
         field: "selected",
         expected: json!(expected),
@@ -508,7 +531,7 @@ async fn fill(
     if props["fillMode"] == "native" {
         mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
     } else {
-        mutation(node,dispatch,"function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}",vec![],true).await?;
+        mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
         type_into(node, input, dispatch, value, mode).await?;
     }
     Ok(Verification::Properties {
@@ -518,7 +541,7 @@ async fn fill(
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {
-    let valid = node.call("function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}",vec![json!(files.len())]).await?;
+    let valid = node.call(UPLOAD_VALID, vec![json!(files.len())]).await?;
     if valid != true {
         return Err(Error::coded(
             ErrorCode::UnsupportedInput,
@@ -553,22 +576,24 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
 fn inspect_upload_files(paths: Vec<String>) -> Result<(Vec<String>, Value)> {
     let mut paths_out = Vec::new();
     let mut evidence = Vec::new();
+    let not_utf8 = || Error::invalid_argument("upload path is not UTF-8");
     for path in paths {
         let path = std::fs::canonicalize(path)?;
         let metadata = path.metadata()?;
         if !metadata.is_file() {
             return Err(Error::invalid_argument("upload requires regular files"));
         }
-        let name = path
+        let path = path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| not_utf8())?;
+        // A component of a UTF-8 path is UTF-8 too.
+        let name = std::path::Path::new(&path)
             .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?;
+            .ok_or_else(not_utf8)?
+            .to_string_lossy();
         evidence.push(json!({"name":name,"size":metadata.len()}));
-        paths_out.push(
-            path.to_str()
-                .ok_or_else(|| Error::invalid_argument("upload path is not UTF-8"))?
-                .into(),
-        );
+        paths_out.push(path);
     }
     Ok((paths_out, json!(evidence)))
 }
@@ -628,8 +653,92 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::inspect_upload_files;
+    use super::{inspect_upload_files, normalized_values, retryable_preparation};
+    use crate::{Action, Error, ErrorCode, LocatorQuery, LocatorSpec};
     use serde_json::json;
+
+    #[test]
+    fn normalized_values_sort_and_drop_duplicates() {
+        let values = ["b", "a", "b", "", "a"].map(String::from);
+        assert_eq!(normalized_values(&values), ["", "a", "b"]);
+        assert!(normalized_values(&[]).is_empty());
+    }
+
+    fn focus(query: LocatorQuery) -> Action {
+        Action::Focus {
+            target: LocatorSpec {
+                query,
+                frame_id: None,
+                index: None,
+            },
+        }
+    }
+
+    #[test]
+    fn only_unpinned_targets_retry_lost_context_or_changed_actionability() {
+        let css = focus(LocatorQuery::Css {
+            selector: "a".into(),
+        });
+        let changed = || Error::coded(ErrorCode::ActionabilityChanged, "x");
+        let lost = |method| Error::cdp(method, -32000, "Execution context was destroyed.");
+        let gone = Error::cdp(
+            "DOM.resolveNode",
+            -32000,
+            "Could not find node with given id",
+        );
+        assert!(retryable_preparation(&css, &changed()));
+        assert!(retryable_preparation(&css, &lost("Runtime.evaluate")));
+        assert!(retryable_preparation(&css, &lost("Runtime.callFunctionOn")));
+        assert!(retryable_preparation(&css, &gone));
+        // Another method, another code, or an unclassified message.
+        assert!(!retryable_preparation(&css, &lost("DOM.getBoxModel")));
+        assert!(!retryable_preparation(
+            &css,
+            &Error::cdp(
+                "Runtime.evaluate",
+                -32001,
+                "Execution context was destroyed."
+            )
+        ));
+        assert!(!retryable_preparation(
+            &css,
+            &Error::cdp(
+                "Runtime.evaluate",
+                -32000,
+                "Object reference chain is too long"
+            )
+        ));
+        assert!(!retryable_preparation(&css, &Error::timeout("x")));
+        // An action error, which carries a receipt, is never retried.
+        let receipt = crate::ActionReceipt {
+            destination_target_id: None,
+            started_at_ms: 0,
+            finished_at_ms: 0,
+            download_guid: None,
+            action: "focus".into(),
+            target_id: "t".into(),
+            outcome: crate::ActionOutcome::NotDispatched,
+            dispatch: crate::DispatchState::NotSent,
+            preparation_may_have_executed: false,
+            verification: None,
+            elapsed_ms: 0,
+            already_satisfied: false,
+            cleanup_pending: false,
+        };
+        assert!(!retryable_preparation(
+            &css,
+            &Error::action(ErrorCode::ActionabilityChanged, receipt, changed())
+        ));
+        // Pinned targets are never retargeted, and targetless actions have
+        // nothing to prepare.
+        for pinned in [
+            LocatorQuery::Node { id: 1 },
+            LocatorQuery::BackendNode { id: 1 },
+        ] {
+            assert!(!retryable_preparation(&focus(pinned), &changed()));
+        }
+        assert!(!retryable_preparation(&Action::Reload, &changed()));
+    }
 
     #[test]
     fn upload_inspection_canonicalizes_regular_files_only() {
