@@ -11,8 +11,9 @@ All notable changes to this project will be documented in this file.
 
 ### Documentation
 
-- `InputMode::Human` documents its real pace (about 240ms a character) and
-  that a long human fill can outrun the default 30s action deadline.
+- README and CLAUDE.md document `InputMode::Human`'s real pace (about 240ms
+  a character) and that a long human fill can outrun the default 30s action
+  deadline.
 
 ## [0.19.0] - 2026-12-01
 
