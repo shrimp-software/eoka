@@ -14,6 +14,8 @@ mod binary_post;
 mod canvas_consistency;
 #[path = "integration/cdp_lifecycle.rs"]
 mod cdp_lifecycle;
+#[path = "integration/contexts.rs"]
+mod contexts;
 #[path = "integration/convenience_actions.rs"]
 mod convenience_actions;
 #[path = "integration/cookie_state.rs"]

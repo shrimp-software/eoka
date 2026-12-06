@@ -4,9 +4,14 @@
 //! Chrome discovery lives in `discovery`, launch preparation in `launch`
 //! (binary patching in `crate::stealth`), and IP geo alignment in `geo`.
 
+mod context;
 pub(crate) mod discovery;
 mod geo;
 mod launch;
+mod pool;
+
+pub use context::BrowserContext;
+pub use pool::BrowserPool;
 
 use launch::{prepare_browser_launch, LaunchCancellation};
 
@@ -242,6 +247,40 @@ async fn discover_browser_ws(port: u16) -> Result<String> {
     .map_err(|error| Error::transport(format!("Browser discovery worker failed: {error}")))?
 }
 
+/// Open an about:blank page (in `browser_context` when given) and give it
+/// `setup`'s identity. When setup fails, the new tab is closed before the
+/// error is returned.
+async fn open_blank_page(
+    connection: &Connection,
+    setup: &SessionSetup,
+    browser_context: Option<&str>,
+) -> Result<Page> {
+    let target_id = connection
+        .create_target("about:blank", browser_context)
+        .await?;
+    let opened = async {
+        let session = connection.attach_to_target(&target_id).await?;
+        setup.apply(&session, true).await?;
+        Ok::<_, Error>(session)
+    }
+    .await;
+    match opened {
+        Ok(session) => Ok(Page::new(session, Arc::clone(&setup.config))),
+        Err(error) => {
+            discard_target(connection, &target_id).await;
+            Err(error)
+        }
+    }
+}
+
+/// Best-effort close of a tab eoka just created for its own use (a failed
+/// open, or geo alignment); the caller's result is unaffected.
+async fn discard_target(connection: &Connection, target_id: &str) {
+    if let Err(error) = connection.close_target(target_id).await {
+        tracing::warn!("Failed to close temporary tab {target_id}: {error}");
+    }
+}
+
 /// The main stealth browser
 pub struct Browser {
     connection: Connection,
@@ -457,29 +496,26 @@ impl Browser {
     /// Create a new page without navigation (at about:blank). When setup
     /// fails, the new tab is closed before the error is returned.
     pub async fn new_blank_page(&self) -> Result<Page> {
-        let target_id = self.connection.create_target("about:blank").await?;
+        open_blank_page(&self.connection, &self.setup, None).await
+    }
 
-        let setup = async {
-            let session = self.connection.attach_to_target(&target_id).await?;
-            self.setup.apply(&session, true).await?;
-            Ok::<_, Error>(session)
-        }
-        .await;
-        match setup {
-            Ok(session) => Ok(Page::new(session, Arc::clone(&self.setup.config))),
-            Err(error) => {
-                self.discard_target(&target_id).await;
-                Err(error)
-            }
-        }
+    /// Create an isolated [`BrowserContext`] in this browser: its own
+    /// cookies, storage and cache, like a separate profile, but opened in
+    /// about 0.1s and without another Chrome process. Its pages get the same
+    /// identity (fingerprint, user agent, timezone, proxy) as the browser's.
+    pub async fn new_context(&self) -> Result<BrowserContext> {
+        let id = self.connection.create_browser_context().await?;
+        Ok(BrowserContext::new(
+            id,
+            self.connection.clone(),
+            self.setup.clone(),
+        ))
     }
 
     /// Best-effort close of a tab this browser just created for its own use
     /// (a failed open, or geo alignment); the caller's result is unaffected.
     async fn discard_target(&self, target_id: &str) {
-        if let Err(error) = self.connection.close_target(target_id).await {
-            tracing::warn!("Failed to close temporary tab {target_id}: {error}");
-        }
+        discard_target(&self.connection, target_id).await;
     }
 
     /// Get the browser version

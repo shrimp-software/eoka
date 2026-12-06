@@ -95,12 +95,14 @@ mod util;
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<browser::Browser>();
+    assert_send_sync::<browser::BrowserContext>();
+    assert_send_sync::<browser::BrowserPool>();
     assert_send_sync::<page::Page>();
     assert_send_sync::<ActionCall>();
 };
 
 // Re-exports
-pub use browser::{Browser, TabInfo};
+pub use browser::{Browser, BrowserContext, BrowserPool, TabInfo};
 pub use config::{Mode, Proxy, StealthConfig};
 pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,

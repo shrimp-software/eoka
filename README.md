@@ -113,6 +113,34 @@ browser.close_tab(id).await?;
 browser.close().await?;
 ```
 
+### Many sessions: browser contexts and a warm pool
+
+```rust
+// Isolated cookies, storage and cache inside one Chrome (~0.1s to open).
+let context = browser.new_context().await?;
+let page = context.new_page("https://example.com").await?;
+context.close().await?; // closes its pages and discards its storage
+
+// Browsers launched ahead of time; acquire() hands one over at once.
+let pool = eoka::BrowserPool::new(config, 4).await?;
+let browser = pool.acquire().await?; // a replacement launches in the background
+pool.close().await?;
+```
+
+A `BrowserContext` shares its browser's identity (fingerprint, user agent,
+timezone, proxy and proxy credentials) and Chrome process; only stored state is
+separate. Contexts live in memory like an incognito window, but in probes on
+Chrome 158 pages could not tell: the storage quota, IndexedDB, service workers
+and third-party cookies behave as in the default context. Five contexts used
+about two thirds of the memory of five browsers. `watch_downloads` covers only the
+default context.
+
+Use `BrowserPool` when sessions need separate fingerprints or Chrome
+processes. Each acquired browser belongs to the caller and is never reused.
+The pool needs a fresh profile (`user_data_dir` unset). It saves Chrome's
+startup and geo alignment's lookup on every acquire. If the pool is empty,
+`acquire` launches a browser itself.
+
 ### Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
 
 ```rust
