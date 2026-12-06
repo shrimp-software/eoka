@@ -31,6 +31,8 @@ mod writer;
 use super::network_idle::{self, IdleRoutes, IdleState};
 use crate::error::{Error, Result};
 use crate::util::LockExt;
+#[cfg(test)]
+use connect::TransportParts;
 pub use interception::RequestPause;
 use interception::{
     request_interception_command, FetchInterceptor, RequestRoute, RequestRoutes, ResponseRoute,
@@ -104,10 +106,10 @@ pub(super) fn take_wrapping_id(counter: &AtomicU64, min: u64, max: u64) -> u64 {
 }
 
 #[derive(Serialize)]
-struct CdpCommand<'a> {
+struct CdpCommand<'a, P: Serialize> {
     id: u64,
     method: &'a str,
-    params: &'a Value,
+    params: &'a P,
     #[serde(rename = "sessionId", skip_serializing_if = "Option::is_none")]
     session_id: Option<&'a str>,
 }
@@ -236,11 +238,8 @@ impl Transport {
     pub(crate) async fn ensure_target_discovery(&self) -> Result<()> {
         self.target_discovery
             .get_or_try_init(|| async {
-                self.send::<_, Value>(
-                    "Target.setDiscoverTargets",
-                    &serde_json::json!({"discover":true}),
-                )
-                .await?;
+                self.send::<_, Value>("Target.setDiscoverTargets", &json!({"discover":true}))
+                    .await?;
                 Ok::<_, Error>(())
             })
             .await?;
@@ -371,7 +370,6 @@ impl Transport {
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
         }
-        let params = serde_json::to_value(params)?;
         let mut pending = self.pending.lock_unpoisoned();
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
@@ -409,6 +407,7 @@ impl Transport {
             },
         );
         drop(pending);
+        // Dropping `response` on a serialization error withdraws the registration.
         let response = CommandResponse {
             registration: PendingRegistration {
                 pending: Arc::clone(&self.pending),
@@ -421,7 +420,7 @@ impl Transport {
         let data = serde_json::to_string(&CdpCommand {
             id,
             method,
-            params: &params,
+            params,
             session_id: session.map(AsRef::as_ref),
         })?;
         Ok((data, response))

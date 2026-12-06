@@ -2,14 +2,17 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Fields are in alphabetical order, the order `json!` maps serialize in.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RuntimeEvaluate {
-    pub expression: String,
+pub(crate) struct RuntimeEvaluate<'a> {
+    pub await_promise: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub return_by_value: Option<bool>,
+    pub context_id: Option<i64>,
+    pub expression: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub await_promise: Option<bool>,
+    pub object_group: Option<&'a str>,
+    pub return_by_value: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

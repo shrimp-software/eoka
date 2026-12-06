@@ -9,6 +9,22 @@ All notable changes to this project will be documented in this file.
 - CI checks the public API with `cargo-semver-checks` against the newest
   release on crates.io; a breaking change without a minor version bump fails.
 
+### Fixed
+
+- DevTools HTTP discovery rejects a `Content-Length` that would overflow
+  instead of panicking.
+- Removing a runtime directory retries only on "directory not empty" (by
+  `ErrorKind`), no longer on Linux's unrelated `EREMOTE`.
+
+### Changed
+
+- Internal cleanup of the transport, CDP session and launch code with no
+  public API change: command params are serialized once, iframe/worker setup
+  is built once per browser instead of per page, a durable profile's
+  `SingletonLock` is read once, and the viewport/screenshot commands share
+  one task path. A failed close of the temporary geo-alignment tab now logs a
+  warning.
+
 ### Documentation
 
 - README and CLAUDE.md document `InputMode::Human`'s real pace (about 240ms

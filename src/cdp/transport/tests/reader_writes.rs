@@ -96,7 +96,14 @@ async fn automatic_reply_socket_backpressure_cannot_strand_native_completion() {
         tokio_tungstenite::client_async(format!("ws://{address}"), MaybeTlsStream::Plain(socket))
             .await
             .unwrap();
-    let transport = Transport::build(None, stream, None, Duration::from_secs(1), false).unwrap();
+    let transport = Transport::build(
+        TransportParts::default(),
+        stream,
+        None,
+        Duration::from_secs(1),
+        false,
+    )
+    .unwrap();
     let mut peer = server.await.unwrap();
     let session: Arc<str> = "backpressure".into();
     let dispatch = CommandDispatch::new();
