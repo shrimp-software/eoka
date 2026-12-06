@@ -610,6 +610,10 @@ mod tests {
         for _ in 0..200 {
             let end = (fastrand::f64() * 900.0, fastrand::f64() * 700.0);
             let start = (fastrand::f64() * 900.0, fastrand::f64() * 700.0);
+            if (start.0.floor(), start.1.floor()) == (end.0.floor(), end.1.floor()) {
+                // Same pixel: nothing to send (covered below).
+                continue;
+            }
             let motion = HumanSpeed::Normal.motion(start, end, None, Some((1280.0, 720.0)));
             let (last, rest) = motion.split_last().unwrap();
             assert_eq!(last.0, end);

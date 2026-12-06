@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.20.1.
+Next release: 0.21.1.
 
 ### Added
 
@@ -21,6 +21,52 @@ Next release: 0.20.1.
   with "target covered": the hit test descends into the closed roots that hold
   the target (the target can reach them from inside), as it already did for
   open roots. Applies to actions, human aim and iframe owner checks.
+
+## [0.21.0] - 2026-12-06
+
+### Added
+
+- **Breaking:** `LocatorQuery::Role` gains `name: Option<String>` and
+  `exact: bool` (both default in JSON, so `{"kind":"role","role":"button"}`
+  still parses). Role locators match implicit HTML roles (`a[href]` is a link,
+  `button` and submit inputs are buttons, text inputs textboxes, `select` a
+  combobox, `h1`..`h6` headings, ...) as well as the `role` attribute, filter
+  by accessible name, and skip elements hidden from assistive technology, so a
+  hidden duplicate no longer makes a match ambiguous.
+- **Breaking:** `LocatorQuery::Label { text, exact }` finds a form control by
+  its `<label>`, `aria-label` or `aria-labelledby` text.
+- `LocatorSpec::role`, `role_named` and `label`; `Page::locator_role`,
+  `locator_role_named` and `locator_label`; `Locator::all` and
+  `Locator::count`.
+
+### Changed
+
+- **Breaking (behavior):** locators, `find`, `find_all`, `find_by_text`,
+  waits and expectations search open shadow roots too, in composed order (a
+  host's shadow matches follow the host). A selector that matched one element
+  in the light DOM can now be ambiguous when a component's shadow tree holds
+  another match; use `.first()`, `.nth(i)` or a narrower selector.
+  Selectors still match within one root, so a combinator cannot cross a
+  shadow boundary; closed roots stay out of reach.
+- Internal cleanup of the action engine with no public API change:
+  `run_action` is split into its retry loop and its intrinsic verification,
+  click and hover share one aiming helper, inline page scripts became named
+  constants, and the engine's pure logic gained unit tests.
+- Internal cleanup of the transport, CDP session and launch code with no
+  public API change: command params are serialized once, iframe/worker setup
+  is built once per browser instead of per page, a durable profile's
+  `SingletonLock` is read once, and the viewport/screenshot commands share
+  one task path. A failed close of the temporary geo-alignment tab now logs a
+  warning.
+
+### Fixed
+
+- DevTools HTTP discovery rejects a `Content-Length` that would overflow
+  instead of panicking.
+- Removing a runtime directory retries only on "directory not empty" (by
+  `ErrorKind`), no longer on Linux's unrelated `EREMOTE`.
+- `a_motion_moves_whole_pixels_and_never_repeats_a_position` no longer fails
+  when its random start and end share a pixel.
 
 ## [0.20.0] - 2026-12-06
 
@@ -41,24 +87,11 @@ Next release: 0.20.1.
   reports "Google Inc." natively, so the override changed nothing.
 - `navigator.languages` is filled as JSON, like the other list placeholders.
 - The patcher builds its marker matcher once with `LazyLock`.
-- Internal cleanup of the transport, CDP session and launch code with no
-  public API change: command params are serialized once, iframe/worker setup
-  is built once per browser instead of per page, a durable profile's
-  `SingletonLock` is read once, and the viewport/screenshot commands share
-  one task path. A failed close of the temporary geo-alignment tab now logs a
-  warning.
 
 ### Added
 
 - CI checks the public API with `cargo-semver-checks` against the newest
   release on crates.io; a breaking change without a minor version bump fails.
-
-### Fixed
-
-- DevTools HTTP discovery rejects a `Content-Length` that would overflow
-  instead of panicking.
-- Removing a runtime directory retries only on "directory not empty" (by
-  `ErrorKind`), no longer on Linux's unrelated `EREMOTE`.
 
 ### Documentation
 
