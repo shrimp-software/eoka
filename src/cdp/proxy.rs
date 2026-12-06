@@ -376,7 +376,7 @@ async fn handle(stream: TcpStream, shared: &Arc<Shared>) -> Result<()> {
         }
         return proxy_ws(stream, shared, &upstream_path).await;
     }
-    let path = path.unwrap_or(request.path.clone());
+    let path = path.unwrap_or_else(|| request.path.clone());
     let route = path.trim_end_matches('/');
     let body = match route.split('?').next().unwrap_or_default() {
         "/json/version" => rewrite_json(shared, "/json/version").await?,

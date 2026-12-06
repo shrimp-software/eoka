@@ -310,6 +310,8 @@ page.click("#button")
 page.click_shadow("#consent").await?;                       // top frame
 page.click_shadow_in_frame(&frame_id, "input[type='checkbox']").await?;
 
+page.click_at(120.0, 80.0).await?;                          // raw click at viewport coordinates
+
 // Native held pointer input for drags. Call release_all_inputs before close
 // if an operation is interrupted.
 page.mouse_move(100.0, 100.0).await?;
@@ -380,11 +382,13 @@ let elem = page.find("#btn").await?;
 elem.click().await?;
 elem.human_click().await?;          // human-like mouse movement
 elem.is_visible().await?;           // Result<bool>
-elem.bounding_box().await;          // Option<BoundingBox>
+elem.bounding_box().await;          // Option<BoundingBox>; handles rotated elements
+elem.center().await?;               // (x, y) viewport coordinates
 elem.get_attribute("href").await?;  // Option<String>
 elem.tag_name().await?;
 elem.value().await?;
 elem.text().await?;
+elem.outer_html().await?;
 elem.is_enabled().await?;
 elem.is_checked().await?;
 elem.css("color").await?;
@@ -421,6 +425,7 @@ page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, page.
 
 page.select("#country", "US").await?;
 page.select_by_text("#country", "United States").await?;
+page.select_multiple("#tags", &["rust", "cdp"]).await?;
 
 page.upload_file("input[type='file']", "/path/to/file.pdf").await?;
 page.upload_files("input[type='file']", &["/a.pdf", "/b.pdf"]).await?;
@@ -622,6 +627,11 @@ page.restore_state(&state).await?;
 page.set_cookie("name", "value", Some("example.com"), None).await?;
 page.delete_cookie("name", None).await?;
 page.clear_all_cookies().await?;
+page.set_cookies_bulk(saved_cookies).await?;
+
+// Persistent extra headers for every request from this tab.
+page.set_extra_headers(headers).await?;
+page.clear_extra_headers().await?;
 
 // Page-scoped, bounded capture; oldest requests are evicted first.
 let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
@@ -634,8 +644,19 @@ let body = capture.response_body(&first.request_id).await?;
 let retained = capture.stop().await;
 ```
 
-The Network domain stays enabled after a capture stops (disabling it would also
+`page.get_response_body(request_id)` reads a body by CDP request id without a
+capture. The Network domain stays enabled after a capture stops (disabling it would also
 drop extra headers).
+
+A saved `BrowserSession` scopes cookies to a URL by RFC 6265 rules, with exact
+values. An ambiguous URL fails with `invalid_url`; `save` writes the file `0600`
+atomically.
+
+```rust
+let session = eoka::BrowserSession::load("session.json")?;
+let header = session.cookie_header_for("https://example.com/account")?;
+let cookies = session.cookies_for_url("https://example.com/account")?;
+```
 
 For bounded text inspection with the page's credentials:
 

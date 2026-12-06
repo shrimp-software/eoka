@@ -180,119 +180,10 @@ native values and unsupported input actions fail before dispatch.
 `properties.js` rule in the same world and do not imply enabled state or hit testing. Browser regressions for these cases
 live in `tests/integration/page_coverage.rs`.
 
-## Public API Overview
+## Public API
 
-### Browser
-- `Browser::launch()` / `Browser::launch_with_config(config)`
-- `Browser::launch_with(|config| { ... })` - Inline tweaks to default stealth config
-- `browser.new_page(url)` - Create page and navigate
-- `browser.tabs()` - List all open tabs (returns `Vec<TabInfo>`)
-- `browser.activate_tab(id)` - Focus a tab
-- `browser.close_tab(id)` - Close a specific tab
-- `browser.close()`
-- `browser.serve_cdp(CdpProxyOptions)` - Experimental loopback CDP endpoint for Playwright/Puppeteer/Browser Use; client pages get eoka's identity (`RuntimeMode::Emulate` keeps `Runtime.enable` off Chrome)
-
-### Page - Finding Elements
-- `page.find(selector)` / `page.find_all(selector)` - By CSS selector (first match / all, document order)
-- `page.find_by_text(text)` - By visible text, case-insensitive contains (interactive first, then the innermost static match)
-- `page.exists(selector)` - Check existence
-- No text form of `find_all`: `page.locator_text(text).nth(i)` reaches the i-th match, but only interactive matches when any exist (static ones are then unreachable); `Locator` has no count (`nth(i).state()` is `None` past the end). Exact text needs `LocatorQuery::Text { exact: true }` built directly; starts-with/ends-with matching is gone
-
-### Page - Navigation
-- `page.goto(url)` - Navigate to URL
-- `page.goto_with_referrer(url, referrer)` - Navigate with custom Referer
-- `page.goto_with_headers(url, headers)` - Target-serialized temporary headers; clears to empty after success/error/cancellation. Cleanup survives cancellation for up to five seconds. Later commands wait and retain failures until successful `clear_extra_headers()` recovery on the original session. Raw transport calls bypass this coordination.
-- `page.reload()` - Reload the page
-- `page.back()` / `page.forward()` - History navigation; no entry fails before dispatch with `history_unavailable`
-
-### Page - Clicking
-- `page.click(selector)` - Returns `ActionCall`: `.await` proves dispatch only, `.expecting(..)` proves the result
-- `page.click_at(x, y)` - Click at coordinates
-- Human or by-text clicks, fills and hovers: `page.act(Action::Click { human: true, .. })`, `page.locator_text(text)`, `InputMode::Human`
-- `page.click_shadow(selector)` / `page.click_shadow_in_frame(frame_id, selector)` - Click through closed shadow roots (top frame or any child frame); maps frame-local coordinates and uses human-like movement
-
-### Page - Form Filling
-- `page.fill(selector, value)` - Clear and type
-- `page.type_text(text)` - Type into focused element (`ActionCall`)
-- `page.type_into(selector, text)` - Type without clearing (`ActionCall`)
-
-### Page - Waiting
-- `page.wait_for(selector, timeout)` - Wait for element in DOM; every wait/retry timing is a `std::time::Duration`
-- `page.wait_for_visible(selector, timeout)` - Wait for a rendered element with visible CSS and a nonzero box
-- `page.wait_for_hidden(selector, timeout)` - Wait for element to disappear
-- `page.wait_for_text(text, timeout)` - Wait for text to appear
-- `page.wait_for_url_contains(pattern, timeout)` - Wait for URL pattern
-- `page.wait_for_network_idle(idle, timeout)` - Private CDP tracking of the loaded top document's fetch/XHR requests through body completion, including preexisting requests. Excludes workers/subframes/WebSockets. Previously untracked attached tabs need full navigation/reload; same-document navigation is insufficient. Tracking failures/disconnection return errors; the entire wait obeys the timeout.
-- `page.wait(duration)` - Fixed delay
-
-### Page - Info & Debug
-- `page.url()` / `page.title()` / `page.content()` / `page.text()`
-- `page.target_id()` - Get tab identifier (for multi-tab)
-- `page.screenshot()` / `page.screenshot_jpeg(quality)`
-- `page.screenshot_with_options(&ScreenshotOptions)` - Typed PNG/JPEG/WebP, document-relative CSS crop or full page; PNG rejects quality, JPEG/WebP accept 0–100. Crop and full page conflict; viewport DPR is the single render scale.
-- `page.start_recording(NativeRecordingOptions)` - Native Chrome MP4 handle; stop, read chunks up to 64 KiB through EOF, close; explicit cancel and bounded best-effort Drop cleanup. Active/ready page and one recorder per target; unsupported fails without fallback.
-- `page.set_viewport(width, height, device_scale_factor)` - CSS viewport dimensions and finite positive DPR; `640, 360, 2.0` captures 1280×720 physical pixels. Non-live sessions apply configured viewport/DPR at setup; live attachment preserves existing metrics.
-- `page.reset_viewport()` - Clear emulation and restore native window content dimensions/DPR, not the launch override. Overrides and resets affect all handles to the same tab and persist across navigation.
-- `page.debug_state()` - Returns `PageState` with element counts
-- `page.debug_screenshot(prefix)` - Timestamped screenshot
-
-### Page - JavaScript & Frames
-- `page.eval::<T>(js)` / `page.eval_fn::<T>(f, &args)` - Run JavaScript; returns an `Eval` builder, awaited
-- `.no_await()` - Don't await promises; `.discard()` - discard the result (`Eval<()>`); `.json(max_bytes)` - strict JSON with an in-browser byte limit
-- `.frame(Frame::Selector(css))` / `.frame(Frame::Id(id))` - JS in an iframe (runs in an isolated world, CSP-safe)
-- `page.frames()` - List all frames
-
-### Page - File Uploads
-- `page.upload_file(selector, path)` - Upload single file
-- `page.upload_files(selector, &[paths])` - Upload multiple files
-
-### Page - Select/Dropdowns
-- `page.select(selector, value)` - Select by value
-- `page.select_by_text(selector, text)` - Select by visible text
-- `page.select_multiple(selector, &[values])` - Multi-select
-
-### Page - Hover
-- `page.hover(selector)` - Move mouse to element (reveal menus)
-
-### Page - Keyboard
-- `page.press_key(key)` - Press key with modifiers (`Enter`, `Ctrl+A`, `Cmd+C`); returns `ActionCall`
-- `page.select_all()` / `page.copy()` / `page.paste()` - Platform-aware clipboard (`ActionCall`)
-
-### Page - Network & Cookies
-- `page.fetch_bounded(&BoundedFetchRequest)` - Credentialed streaming text inspection, default 8192 raw bytes, maximum 16 MiB; binary MIME bodies skipped, zero means headers only. Original `Page::fetch` is unchanged.
-- `browser.watch_downloads(staging_directory)` - Owned-browser exclusive native GUID events, popup ancestry and cancellation. Subscribe before triggering, await `stop()` to restore download settings while keeping shared target discovery active; failed restoration blocks reuse. File/job policy belongs to eoka-tools. `page.navigate_for_download(url, referrer)` tolerates attachment navigation, but completion requires native events and file verification. Regression: `cargo test --lib download::`.
-- `page.capture_state()` / `page.restore_state(state)` - Like `storageState`: all sites' cookies in the page's browser context, current origin's storage; restore replaces the jar except on live sessions, which merge
-- `page.cookies()` (current URL) / `page.all_cookies()` (all sites in the page's browser context) / `page.set_cookie(name, value, domain, path)` / `page.delete_cookie(name, domain)`
-- `BrowserSession::cookies_for_url(url)` / `cookie_header_for(url)` - RFC 6265 scoped, exact values, `invalid_url` on ambiguous URLs; `save` writes `0600` atomically
-- `page.clear_all_cookies()` / `page.set_cookies_bulk(cookies)` - Bulk operations
-- `page.set_extra_headers(headers)` / `page.clear_extra_headers()` - Custom HTTP headers
-- `page.capture_requests(RequestCaptureOptions)` - Page-scoped bounded `RequestCapture`: `requests`, `get`, `drain_completed`, `wait_for`, `stats`, `response_body`, `stop`. Never sends `Network.disable` (that drops extra headers)
-- `page.get_response_body(request_id)` - Get captured response body
-
-### Page - Configuration
-- `page.set_bypass_csp(enabled)` - Disable CSP enforcement
-- `page.set_javascript_enabled(enabled)` - Enable/disable JS execution (must be called before navigation)
-- `page.set_user_agent(ua)` - Override User-Agent
-- `page.ignore_cert_errors(ignore)` - Skip TLS verification
-
-### Page - Dialogs
-- `page.accept_dialog(prompt_text)` - Accept alert/confirm/prompt
-- `page.dismiss_dialog()` - Dismiss dialog
-
-### Page - Utilities
-- `page.with_retry(attempts, delay, operation)` - Retry flaky operations
-
-### Element
-- `elem.click()` / `elem.human_click()` - Click (`ActionCall`)
-- `elem.center()` - Get center coordinates
-- `elem.type_text(text)` (`ActionCall`) / `elem.focus()` - Input
-- `elem.is_visible()` - Check if rendered (returns `Result<bool>`)
-- `elem.bounding_box()` - Get position/size (handles rotated elements)
-- `elem.get_attribute(name)` - Get attribute (reads run in eoka's isolated world)
-- `elem.tag_name()` / `elem.value()` / `elem.text()` / `elem.outer_html()`
-- `elem.is_enabled()` / `elem.is_checked()` - State
-- `elem.css(property)` - Computed style
-- `elem.scroll_into_view()` - Scroll into viewport
+README's `## API` section is the reference, and the `pub use` block in
+`src/lib.rs` is the whole surface. Document a new public method in README.
 
 ## Key Design Decisions
 
@@ -475,7 +366,6 @@ at compile time, so no runtime file reads are needed.
 1. Add method to `impl Page` in `src/page.rs` or the matching `src/page/` module
 2. Pass values to page scripts as `callFunctionOn` arguments or JSON literals; no DOM mutation
 3. Update README.md API reference
-4. Update this file
 
 ### Test detection bypass
 ```bash
