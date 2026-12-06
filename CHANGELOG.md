@@ -15,6 +15,13 @@ Next release: 0.20.1.
   `LocatorSpec { frame_id, .. }`, which agent tools need for cookie banners,
   logins and payment forms inside cross-site iframes.
 
+### Fixed
+
+- Pointer actions on a pinned node inside a closed shadow root no longer fail
+  with "target covered": the hit test descends into the closed roots that hold
+  the target (the target can reach them from inside), as it already did for
+  open roots. Applies to actions, human aim and iframe owner checks.
+
 ## [0.20.0] - 2026-12-06
 
 ### Removed

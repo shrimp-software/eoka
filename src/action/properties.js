@@ -11,9 +11,11 @@ function() {
     const x = (Math.max(0,rect.left) + Math.min(innerWidth,rect.right))/2;
     const y = (Math.max(0,rect.top) + Math.min(innerHeight,rect.bottom))/2;
     let hit = this.ownerDocument.elementFromPoint(x,y);
-    for(let depth=0; hit?.shadowRoot && depth<64; depth++) {
-        const inner = hit.shadowRoot.elementFromPoint(x,y);
-        if(inner === hit) break;
+    const roots = [];
+    for(let root=this.getRootNode(); root instanceof ShadowRoot && roots.length<64; root=root.host.getRootNode()) roots.push(root);
+    for(let depth=0; hit && depth<64; depth++) {
+        const inner = (hit.shadowRoot || roots.find(r => r.host === hit))?.elementFromPoint(x,y);
+        if(!inner || inner === hit) break;
         hit = inner;
     }
     const receives = visible && x>=0 && y>=0 && x<innerWidth && y<innerHeight && (hit === this || this.contains(hit));

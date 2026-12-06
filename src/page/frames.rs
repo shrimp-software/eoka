@@ -198,9 +198,11 @@ const OWNER_GEOMETRY: &str = r#"function() {
 
 const OWNER_HIT_TEST: &str = r#"function(x, y) {
     let hit = this.ownerDocument.elementFromPoint(x, y);
-    for (let depth = 0; hit?.shadowRoot && depth < 64; depth++) {
-        const inner = hit.shadowRoot.elementFromPoint(x, y);
-        if (inner === hit) break;
+    const roots = [];
+    for (let root = this.getRootNode(); root instanceof ShadowRoot && roots.length < 64; root = root.host.getRootNode()) roots.push(root);
+    for (let depth = 0; hit && depth < 64; depth++) {
+        const inner = (hit.shadowRoot || roots.find(r => r.host === hit))?.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
         hit = inner;
     }
     return hit === this;
