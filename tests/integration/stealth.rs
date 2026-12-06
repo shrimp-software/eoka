@@ -354,6 +354,46 @@ async fn patched_apis_keep_native_shape() {
     assert_eq!(v["crossRealmExport"], true);
 }
 
+// Pages and dedicated workers run one navigator script, so a worker reports
+// the page's identity and its getters keep the native shape.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn worker_navigator_matches_the_page() {
+    const PROBE: &str = r#"(async () => {
+  const read = () => {
+    const proto = typeof WorkerNavigator === 'undefined' ? Navigator.prototype : WorkerNavigator.prototype;
+    const d = Object.getOwnPropertyDescriptor(proto, 'platform');
+    return {
+      languages: navigator.languages, language: navigator.language,
+      platform: navigator.platform, deviceMemory: navigator.deviceMemory,
+      frozen: Object.isFrozen(navigator.languages),
+      getter: Function.prototype.toString.call(d.get),
+    };
+  };
+  const source = 'postMessage((' + read + ')())';
+  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+  const fromWorker = await new Promise(resolve => { worker.onmessage = e => resolve(e.data); });
+  worker.terminate();
+  return { page: read(), worker: fromWorker };
+})()"#;
+    let fixture = blank_fixture().await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval(PROBE).await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    assert_eq!(v["page"]["platform"], "Win32", "{v}");
+    assert_eq!(v["page"]["frozen"], true, "{v}");
+    assert_eq!(
+        v["page"]["getter"], "function get platform() { [native code] }",
+        "{v}"
+    );
+    assert_eq!(v["worker"], v["page"], "{v}");
+}
+
 // Regression: the fonts.check hook reported families the page registered
 // with @font-face as missing. check() is native: page fonts report their load
 // state and other families report true, as in stock Chrome.

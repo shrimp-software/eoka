@@ -76,26 +76,6 @@ pub(super) const WEBGL_RENDERERS_LINUX: &[&str] = &[
     "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.5.0)",
 ];
 
-/// Platform-specific screen resolutions.
-pub(super) const SCREEN_RESOLUTIONS_MAC: &[(u32, u32)] = &[
-    (1440, 900),
-    (1680, 1050),
-    (2560, 1600),
-    (1920, 1080),
-    (3024, 1964), // MacBook Pro 14"
-    (3456, 2234), // MacBook Pro 16"
-];
-pub(super) const SCREEN_RESOLUTIONS_WINDOWS: &[(u32, u32)] = &[
-    (1920, 1080),
-    (2560, 1440),
-    (3840, 2160),
-    (1366, 768),
-    (1536, 864),
-    (1600, 900),
-];
-pub(super) const SCREEN_RESOLUTIONS_LINUX: &[(u32, u32)] =
-    &[(1920, 1080), (2560, 1440), (1366, 768), (1600, 900)];
-
 /// Platform-typical fallback voices for `speechSynthesis.getVoices()`. Stock
 /// Linux Chrome has none (empty list = pass-through); Alex/Samantha are
 /// macOS-only, David/Zira are Windows-only.
@@ -143,68 +123,6 @@ pub(super) fn default_voices_for(platform: Platform) -> Vec<SpeechVoice> {
         .collect()
 }
 
-/// Base system font set for a claimed platform. Order-insensitive. The Linux
-/// set is a common desktop install; eoka installs no fonts, so a host missing
-/// one measures it as its fallback.
-pub(super) fn base_fonts_for(platform: Platform) -> &'static [&'static str] {
-    match platform {
-        Platform::Windows => &[
-            "Segoe UI",
-            "Arial",
-            "Calibri",
-            "Cambria",
-            "Consolas",
-            "Courier New",
-            "Georgia",
-            "Impact",
-            "Tahoma",
-            "Times New Roman",
-            "Trebuchet MS",
-            "Verdana",
-            "Microsoft Sans Serif",
-            "Comic Sans MS",
-            "Candara",
-            "Franklin Gothic Medium",
-            "Rockwell",
-        ],
-        Platform::MacOS => &[
-            "Helvetica",
-            "Helvetica Neue",
-            "Arial",
-            "Menlo",
-            "Monaco",
-            "Courier New",
-            "Georgia",
-            "Times New Roman",
-            "Palatino",
-            "Avenir",
-            "Avenir Next",
-            "Futura",
-            "Geneva",
-            "Lucida Grande",
-            "Optima",
-            "Baskerville",
-            "American Typewriter",
-        ],
-        Platform::Linux => &[
-            "Liberation Sans",
-            "Liberation Serif",
-            "Liberation Mono",
-            "DejaVu Sans",
-            "Noto Sans",
-            "Noto Serif",
-            "Noto Sans Mono",
-            "Noto Sans Arabic",
-            "Noto Color Emoji",
-            "Cantarell",
-            "Carlito",
-            "Caladea",
-            "Droid Sans Fallback",
-            "Droid Sans Thai",
-        ],
-    }
-}
-
 /// US ANSI layout: `KeyboardLayoutMap.get(code)` entries for the punctuation
 /// and space keys. Letters and digits are generated programmatically.
 pub(super) const US_LAYOUT_ENTRIES: &[(&str, &str)] = &[
@@ -250,13 +168,4 @@ pub(super) fn platform_version(platform: Platform) -> String {
         Platform::Linux => LINUX_CH_VERSIONS,
     })
     .to_string()
-}
-
-/// A plausible screen resolution for the platform.
-pub(super) fn platform_screen(platform: Platform) -> (u32, u32) {
-    match platform {
-        Platform::MacOS => *choose(SCREEN_RESOLUTIONS_MAC),
-        Platform::Windows => *choose(SCREEN_RESOLUTIONS_WINDOWS),
-        Platform::Linux => *choose(SCREEN_RESOLUTIONS_LINUX),
-    }
 }
