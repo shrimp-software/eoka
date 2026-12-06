@@ -56,6 +56,10 @@ crates.io: a breaking public API change needs a minor bump (0.x) in
 `Cargo.toml` in the same PR, and the `downstream-breaking` label does not
 waive it.
 
+Pull requests run only the fast checks (fmt, clippy, Linux unit tests, semver,
+examples, MSRV, cargo-deny); the merge queue and pushes to main also run the
+browser suites, downstream eoka-tools and macOS/Windows unit tests. A
+`downstream-breaking` label on the PR lets the queue merge with downstream red.
 CI pins Chrome for Testing in `.github/chrome-version` (156.0.8078.80), runs
 every ignored browser test with nextest in four shards (`.config/nextest.toml`
 retries a failure once and reports it as FLAKY) and uploads a JUnit report. CI
