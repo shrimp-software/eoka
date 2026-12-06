@@ -382,7 +382,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
     );
     for ancestor in page.frame_ancestor_ids(frame_id).await.unwrap() {
         for tag in ["div", "iframe"] {
-            page.eval::<bool>(&format!("(() => {{const cover=document.createElement('{tag}');cover.id='input-cover';cover.style='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';document.body.appendChild(cover);return true}})()")).frame(Frame::Id(ancestor.to_string())).await.unwrap();
+            page.eval::<bool>(&format!("(() => {{const cover=document.createElement('{tag}');cover.id='input-cover';cover.style='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';document.body.appendChild(cover);return true}})()")).frame(Frame::Id(ancestor.clone())).await.unwrap();
             assert!(
                 page.frame_point_for_input(frame_id, 60.0, 60.0)
                     .await
@@ -396,7 +396,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
                 (x, y)
             );
             page.eval::<bool>("(document.querySelector('#input-cover').remove(),true)")
-                .frame(Frame::Id(ancestor.to_string()))
+                .frame(Frame::Id(ancestor.clone()))
                 .await
                 .unwrap();
         }

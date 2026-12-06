@@ -209,7 +209,9 @@ pub enum InputMode {
     /// Insert the whole string in one native input event.
     Bulk,
     /// Type like a person: a `keydown`/`keyup` pair per character (US layout
-    /// codes where one exists) at irregular 50–150ms intervals.
+    /// codes where one exists) at irregular intervals averaging about 240ms,
+    /// so text past roughly 100 characters needs more than the 30s default
+    /// `timeout_ms`.
     Human,
 }
 

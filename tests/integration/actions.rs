@@ -138,13 +138,15 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
     let first = page.clone();
     let task = tokio::spawn(async move {
         let mut options = expected_text("#result", "done");
-        options.timeout_ms = 4000;
+        options.timeout_ms = 10_000;
         first.locator("#go").click(options).await
     });
     page.wait_for_text("Go", Duration::from_millis(1000))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    // A fresh browser's first frame can take seconds on a loaded runner, and
+    // the first click waits for one; the holder keeps the queue for 10s.
+    tokio::time::timeout(Duration::from_secs(8), async {
         while page.eval::<u32>("window.hits").await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -159,7 +161,11 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched)
     );
-    assert!(task.await.unwrap().is_err());
+    page.eval("document.querySelector('#result').textContent='done'")
+        .discard()
+        .await
+        .unwrap();
+    task.await.unwrap().unwrap();
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
@@ -268,7 +274,7 @@ async fn framed_actions_wait_for_parent_interception() {
     locator.click(options).await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('button').textContent")
-            .frame(Frame::Id(frame.to_string()))
+            .frame(Frame::Id(frame.clone()))
             .await
             .unwrap(),
         "1"

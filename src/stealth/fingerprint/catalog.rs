@@ -144,8 +144,8 @@ pub(super) fn default_voices_for(platform: Platform) -> Vec<SpeechVoice> {
 }
 
 /// Base system font set for a claimed platform. Order-insensitive. The Linux
-/// set is the one eoka's own engine bundles, so what it claims is what text
-/// measurement shows there.
+/// set is a common desktop install; eoka installs no fonts, so a host missing
+/// one measures it as its fallback.
 pub(super) fn base_fonts_for(platform: Platform) -> &'static [&'static str] {
     match platform {
         Platform::Windows => &[

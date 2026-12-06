@@ -166,7 +166,7 @@ pub(crate) fn launch_chrome_with_profile_dir(
     let stderr = child
         .stderr
         .take()
-        .ok_or(Error::launch("No stderr from Chrome"))?;
+        .ok_or_else(|| Error::launch("No stderr from Chrome"))?;
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || drain_chrome_stderr(BufReader::new(stderr), tx));

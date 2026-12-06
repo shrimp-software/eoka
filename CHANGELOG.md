@@ -14,6 +14,11 @@ All notable changes to this project will be documented in this file.
 - README and CLAUDE.md document `InputMode::Human`'s real pace (about 240ms
   a character) and that a long human fill can outrun the default 30s action
   deadline.
+- The 0.19.0 notes and `base_fonts_for` no longer say eoka bundles the Linux
+  identity's fonts; eoka installs none, so a host without one measures it as
+  its fallback.
+- CLAUDE.md's API list defers to README, which gained the methods only the
+  list had.
 
 ## [0.19.0] - 2026-12-01
 
@@ -35,8 +40,8 @@ measurement.
 
 ### Changed
 
-- The Linux identity's `Fingerprint::fonts` is the set eoka's own engine
-  bundles (Liberation Sans/Serif/Mono, DejaVu Sans, Noto Sans, Noto Serif,
+- The Linux identity's `Fingerprint::fonts` is one fixed desktop set
+  (Liberation Sans/Serif/Mono, DejaVu Sans, Noto Sans, Noto Serif,
   Noto Sans Mono, Noto Sans Arabic, Noto Color Emoji, Cantarell, Carlito,
   Caladea, Droid Sans Fallback, Droid Sans Thai), no longer rotated or
   trimmed per identity. No evasion reads the list.

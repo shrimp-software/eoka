@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Each integration binary uses a different fixture subset.
-
 use std::time::Duration;
 use std::{collections::HashMap, future::Future, sync::Arc};
 use tokio::{
