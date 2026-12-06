@@ -57,7 +57,7 @@ crates.io: a breaking public API change needs a minor bump (0.x) in
 waive it.
 
 CI pins Chrome for Testing in `.github/chrome-version` (156.0.8078.80), runs
-every ignored browser test with nextest in two shards (`.config/nextest.toml`
+every ignored browser test with nextest in four shards (`.config/nextest.toml`
 retries a failure once and reports it as FLAKY) and uploads a JUnit report. CI
 also runs on pushes to main, and Publish runs only after CI passes on the commit
 it publishes. Cookie and lifecycle regressions use local HTTP fixtures. Chrome
