@@ -113,7 +113,7 @@ pub(crate) mod fixtures {
 #[cfg(test)]
 mod engine {
     use super::super::random_string;
-    use super::super::sections::{apply_patches, pattern_matcher};
+    use super::super::sections::{apply_patches, PATTERN_MATCHER};
     use super::fixtures::{contains, elf, macho, pe};
     use crate::browser::discovery::FileIdentity;
     use std::path::PathBuf;
@@ -127,7 +127,7 @@ mod engine {
 
     #[test]
     fn only_chromedriver_markers_are_rewrite_patterns() {
-        let ac = pattern_matcher().unwrap();
+        let ac = &*PATTERN_MATCHER;
         for marker in [&b"$cdc_"[..], b"$wdc_", b"$chromeDriver"] {
             assert!(ac.is_match(marker), "{:?}", String::from_utf8_lossy(marker));
         }

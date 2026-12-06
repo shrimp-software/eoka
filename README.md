@@ -15,7 +15,7 @@ the browser via CDP.
 
 ```toml
 [dependencies]
-eoka = "0.19"
+eoka = "0.20"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
