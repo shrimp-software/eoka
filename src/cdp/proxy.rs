@@ -348,11 +348,16 @@ async fn respond(mut stream: TcpStream, head_len: usize, status: &str, body: &st
     Ok(())
 }
 
+/// Refuse a request (wrong host, token or origin) with an empty 403.
+async fn forbid(stream: TcpStream, head_len: usize) -> Result<()> {
+    respond(stream, head_len, "403 Forbidden", "{}").await
+}
+
 async fn handle(stream: TcpStream, shared: &Arc<Shared>) -> Result<()> {
     let request = read_head(&stream).await?;
     if !loopback_host(request.host.as_deref()) {
         shared.log(serde_json::json!({"kind":"refused","reason":"host","path":request.path}));
-        return respond(stream, request.head_len, "403 Forbidden", "{}").await;
+        return forbid(stream, request.head_len).await;
     }
     let token_prefix = format!("/{}", shared.token);
     let path = request.path.strip_prefix(&token_prefix).map(str::to_owned);
@@ -366,13 +371,13 @@ async fn handle(stream: TcpStream, shared: &Arc<Shared>) -> Result<()> {
         };
         let Some(upstream_path) = path.filter(|p| p.starts_with(allowed)) else {
             shared.log(serde_json::json!({"kind":"refused","reason":"token"}));
-            return respond(stream, request.head_len, "403 Forbidden", "{}").await;
+            return forbid(stream, request.head_len).await;
         };
         if request.origin.is_some() {
             shared.log(
                 serde_json::json!({"kind":"refused","reason":"origin","origin":request.origin}),
             );
-            return respond(stream, request.head_len, "403 Forbidden", "{}").await;
+            return forbid(stream, request.head_len).await;
         }
         return proxy_ws(stream, shared, &upstream_path).await;
     }
@@ -386,7 +391,7 @@ async fn handle(stream: TcpStream, shared: &Arc<Shared>) -> Result<()> {
     respond(stream, request.head_len, "200 OK", &body).await
 }
 
-async fn rewrite_json(shared: &Arc<Shared>, path: &'static str) -> Result<String> {
+async fn rewrite_json(shared: &Shared, path: &'static str) -> Result<String> {
     let (host, port) = (shared.upstream_host.clone(), shared.upstream_port);
     let text = tokio::task::spawn_blocking(move || super::discover::http_get(&host, port, path))
         .await
@@ -420,6 +425,10 @@ async fn rewrite_json(shared: &Arc<Shared>, path: &'static str) -> Result<String
 /// A session is held while it has an entry.
 type Held = Arc<std::sync::Mutex<HashMap<String, Vec<Message>>>>;
 
+/// Strings keyed by client command id: a command's method (for the log), or
+/// the target a client `Target.attachToTarget` names.
+type ByCommandId = Arc<std::sync::Mutex<HashMap<u64, String>>>;
+
 /// Chrome-to-client messages queued per connection; a slow client slows the
 /// upstream reader instead of growing the queue.
 const CLIENT_QUEUE: usize = 1024;
@@ -449,9 +458,9 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
     let own = runtime::Own::new(to_upstream.clone());
     let emulator = (shared.runtime == RuntimeMode::Emulate)
         .then(|| runtime::Emulator::new(Arc::clone(&own), to_client.clone()));
-    let methods: Methods = Arc::default();
+    let methods: ByCommandId = Arc::default();
     // Client `Target.attachToTarget` ids, to adopt the target its reply names.
-    let attaches: Arc<std::sync::Mutex<HashMap<u64, String>>> = Arc::default();
+    let attaches: ByCommandId = Arc::default();
     let held: Held = Arc::default();
     let mut writers = JoinSet::new();
     let log_shared = Arc::clone(shared);
@@ -688,9 +697,7 @@ fn strip_source_url(value: &Value, alias: &str) -> Option<String> {
     Some(value.to_string())
 }
 
-type Methods = Arc<std::sync::Mutex<HashMap<u64, String>>>;
-
-fn log_command(shared: &Shared, connection: u32, value: &Value, methods: &Methods) {
+fn log_command(shared: &Shared, connection: u32, value: &Value, methods: &ByCommandId) {
     if shared.log.is_none() {
         return;
     }
@@ -704,7 +711,7 @@ fn log_command(shared: &Shared, connection: u32, value: &Value, methods: &Method
     }));
 }
 
-fn log_upstream(shared: &Shared, connection: u32, value: &Value, methods: &Methods) {
+fn log_upstream(shared: &Shared, connection: u32, value: &Value, methods: &ByCommandId) {
     if shared.log.is_none() {
         return;
     }

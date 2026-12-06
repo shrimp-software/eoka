@@ -68,8 +68,7 @@ impl Transport {
     /// even if the deadline expires. Borrowed Chrome processes are not terminated.
     /// Reaping Chrome and removing its runtime directory run on a blocking thread.
     pub async fn close(&self) -> Result<()> {
-        self.closed.store(true, Ordering::Release);
-        interception::close_routes(&self.request_routes, &self.response_routes);
+        self.mark_closed();
         // If this future is cancelled during the graceful attempt, shutdown
         // must still happen without waiting for the writer or the reader task.
         let shutdown = SocketShutdownGuard(Arc::clone(&self.shutdown_socket));
@@ -91,6 +90,13 @@ impl Transport {
         drop(shutdown);
         self.stop_tasks("CDP transport closed");
         self.cleanup_owned_blocking().await
+    }
+
+    /// Refuse new commands and routes, then drop the installed routes. Closed
+    /// is set before taking the route locks, which installation checks under.
+    fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+        interception::close_routes(&self.request_routes, &self.response_routes);
     }
 
     fn stop_tasks(&self, context: &str) {
@@ -148,8 +154,7 @@ fn cleanup_parts(child: &mut Option<Child>, runtime: &mut Option<RuntimeDirector
 
 impl Drop for Transport {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
-        interception::close_routes(&self.request_routes, &self.response_routes);
+        self.mark_closed();
         let _ = self.shutdown_socket.shutdown(std::net::Shutdown::Both);
         self.stop_tasks("CDP transport dropped");
 

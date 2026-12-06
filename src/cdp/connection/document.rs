@@ -86,10 +86,34 @@ impl Session {
     ) -> Result<RuntimeEvaluateResult> {
         self.send(
             "Runtime.evaluate",
-            &serde_json::json!({
-                "expression":expression, "contextId":context_id,
-                "returnByValue":true, "awaitPromise":await_promise,
-            }),
+            &RuntimeEvaluate {
+                await_promise,
+                context_id: Some(context_id),
+                expression,
+                object_group: None,
+                return_by_value: true,
+            },
+        )
+        .await
+    }
+
+    /// Evaluate `expression` in `context_id` without awaiting, keeping the
+    /// result as a remote object in `object_group`.
+    pub(crate) async fn evaluate_object_in_context(
+        &self,
+        expression: &str,
+        context_id: i64,
+        object_group: &str,
+    ) -> Result<RuntimeEvaluateResult> {
+        self.send(
+            "Runtime.evaluate",
+            &RuntimeEvaluate {
+                await_promise: false,
+                context_id: Some(context_id),
+                expression,
+                object_group: Some(object_group),
+                return_by_value: false,
+            },
         )
         .await
     }
@@ -104,9 +128,11 @@ impl Session {
         self.send(
             "Runtime.evaluate",
             &RuntimeEvaluate {
-                expression: expression.to_string(),
-                return_by_value: Some(true),
-                await_promise: Some(await_promise),
+                await_promise,
+                context_id: None,
+                expression,
+                object_group: None,
+                return_by_value: true,
             },
         )
         .await

@@ -19,11 +19,17 @@ use std::{
     },
 };
 
-pub(super) struct LaunchCancellation(pub(super) Arc<AtomicBool>);
+/// Cancels a blocking launch when dropped (the launching future was dropped).
+pub(super) struct LaunchCancellation(Arc<AtomicBool>);
 
 impl LaunchCancellation {
     pub(super) fn new() -> Self {
         Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// The flag the blocking launch polls; set once this value drops.
+    pub(super) fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
     }
 }
 
@@ -33,38 +39,32 @@ impl Drop for LaunchCancellation {
     }
 }
 
-pub(super) async fn discover_browser_ws(port: u16) -> Result<String> {
-    tokio::task::spawn_blocking(move || {
-        crate::cdp::discover::discover_browser_ws("127.0.0.1", port)
-    })
-    .await
-    .map_err(|error| Error::transport(format!("Browser discovery worker failed: {error}")))?
-}
-
 /// Profile location; ephemeral profiles are owned by the runtime directory.
-pub(super) struct BrowserProfile {
+struct BrowserProfile {
     path: PathBuf,
     owned: bool,
 }
 
 impl BrowserProfile {
     fn create(config: &StealthConfig, runtime: &RuntimeDirectory) -> Result<Self> {
-        let (path, owned) = match config.user_data_dir.as_deref() {
-            Some(path) => (PathBuf::from(path), false),
-            None => (runtime.path().join("profile"), true),
-        };
-        if owned {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        match config.user_data_dir.as_deref() {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                std::fs::create_dir_all(&path)?;
+                Ok(Self { path, owned: false })
             }
-            #[cfg(not(unix))]
-            std::fs::create_dir(&path)?;
-        } else {
-            std::fs::create_dir_all(&path)?;
+            None => {
+                let path = runtime.path().join("profile");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+                }
+                #[cfg(not(unix))]
+                std::fs::create_dir(&path)?;
+                Ok(Self { path, owned: true })
+            }
         }
-        Ok(Self { path, owned })
     }
 }
 
@@ -98,12 +98,13 @@ impl Drop for PreparedBrowserLaunch {
 /// Returns `Ok(None)` when there's nothing to attach to (no lock, a stale
 /// lock that was just cleared, or a platform where reuse detection isn't
 /// implemented) — the caller should spawn normally. Returns `Err` when a
-/// live instance exists but can't safely be attached to (headless/headed
-/// mismatch, no debug port, or an unresponsive port).
+/// live instance exists but can't safely be attached to (reuse not allowed,
+/// headless/headed mismatch, no debug port, or an unresponsive port).
 fn try_attach_existing(
     profile_dir: &Path,
     want_headless: bool,
     require_sandbox: bool,
+    allow_reuse: bool,
 ) -> Result<Option<String>> {
     use crate::cdp::{discover, profile};
 
@@ -116,6 +117,12 @@ fn try_attach_existing(
         // normal spawn below can proceed, mirroring what Chrome itself does.
         let _ = std::fs::remove_file(profile_dir.join("SingletonLock"));
         return Ok(None);
+    }
+
+    if !allow_reuse {
+        return Err(Error::launch(
+            "A Chrome instance is already running on this profile; explicit executable or runtime policy requires a new process",
+        ));
     }
 
     let argv = profile::read_process_argv(pid);
@@ -204,15 +211,12 @@ pub(super) fn prepare_browser_launch(
     // Only a durable, user-owned profile can already have a live Chrome on
     // it — ephemeral profiles are freshly created above and can't collide.
     if !profile.owned {
-        if (config.chrome_path.is_some() || config.runtime_dir.is_some())
-            && crate::cdp::profile::read_singleton_lock(&profile.path)
-                .is_some_and(crate::cdp::profile::pid_is_alive)
+        // An explicit executable or runtime directory asks for a process
+        // eoka starts, so a running instance can't stand in for it.
+        let allow_reuse = config.chrome_path.is_none() && config.runtime_dir.is_none();
+        if let Some(ws_url) =
+            try_attach_existing(&profile.path, config.headless, config.sandbox, allow_reuse)?
         {
-            return Err(Error::launch(
-                "A Chrome instance is already running on this profile; explicit executable or runtime policy requires a new process",
-            ));
-        }
-        if let Some(ws_url) = try_attach_existing(&profile.path, config.headless, config.sandbox)? {
             tracing::info!("Reusing running Chrome on profile {:?}", profile.path);
             let fingerprint = Fingerprint::resolve_for_profile(
                 config.user_agent.as_deref(),

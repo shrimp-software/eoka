@@ -23,11 +23,24 @@ Next release: 0.20.0 (breaking).
   reports "Google Inc." natively, so the override changed nothing.
 - `navigator.languages` is filled as JSON, like the other list placeholders.
 - The patcher builds its marker matcher once with `LazyLock`.
+- Internal cleanup of the transport, CDP session and launch code with no
+  public API change: command params are serialized once, iframe/worker setup
+  is built once per browser instead of per page, a durable profile's
+  `SingletonLock` is read once, and the viewport/screenshot commands share
+  one task path. A failed close of the temporary geo-alignment tab now logs a
+  warning.
 
 ### Added
 
 - CI checks the public API with `cargo-semver-checks` against the newest
   release on crates.io; a breaking change without a minor version bump fails.
+
+### Fixed
+
+- DevTools HTTP discovery rejects a `Content-Length` that would overflow
+  instead of panicking.
+- Removing a runtime directory retries only on "directory not empty" (by
+  `ErrorKind`), no longer on Linux's unrelated `EREMOTE`.
 
 ### Documentation
 

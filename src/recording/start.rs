@@ -78,11 +78,12 @@ impl Page {
                 .command(
                     "Runtime.evaluate",
                     &RuntimeEvaluate {
+                        await_promise: false,
+                        context_id: None,
                         expression:
-                            "({ready:document.readyState==='complete',top:window===window.top})"
-                                .into(),
-                        return_by_value: Some(true),
-                        await_promise: Some(false),
+                            "({ready:document.readyState==='complete',top:window===window.top})",
+                        object_group: None,
+                        return_by_value: true,
                     },
                 )
                 .await;
