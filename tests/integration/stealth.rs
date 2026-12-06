@@ -35,6 +35,8 @@ const PROBE: &str = r#"(async () => {
   };
 })()"#;
 
+const LINUX_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
+
 async fn blank_fixture() -> HttpFixture {
     HttpFixture::html("<!doctype html><title>blank</title>").await
 }
@@ -353,7 +355,8 @@ async fn patched_apis_keep_native_shape() {
 }
 
 // Regression: the fonts.check hook reported families the page registered
-// with @font-face as missing. Page fonts fall through to the native check.
+// with @font-face as missing. check() is native: page fonts report their load
+// state and other families report true, as in stock Chrome.
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn fonts_check_reports_page_registered_fonts() {
@@ -397,7 +400,96 @@ async fn fonts_check_reports_page_registered_fonts() {
     browser.close().await.unwrap();
     assert_eq!(v["page"], true, "{v}");
     assert_eq!(v["pageWithGeneric"], true, "{v}");
-    assert_eq!(v["unclaimed"], false, "{v}");
+    assert_eq!(v["unclaimed"], true, "{v}");
+}
+
+// Regression: the fonts.check hook said a claimed font (Ubuntu, FreeSerif,
+// DejaVu Serif on a machine without them) was installed while text set in it
+// measured as the fallback, and said an unclaimed one was missing while it
+// measured as present. Stock Chrome's check() skips platform fonts and
+// answers true for every family the page did not register, so it can never
+// contradict measurement; eoka now leaves it native. Every name (the Linux
+// identity's fonts, the ones it used to claim, other installed fonts and an
+// invented one) must get the invented name's answer, whatever measurement
+// shows.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fonts_check_does_not_contradict_measurement() {
+    const FONTS: &[&str] = &[
+        "Liberation Sans",
+        "Liberation Serif",
+        "Liberation Mono",
+        "DejaVu Sans",
+        "Noto Sans",
+        "Noto Serif",
+        "Noto Sans Mono",
+        "Noto Sans Arabic",
+        "Noto Color Emoji",
+        "Cantarell",
+        "Carlito",
+        "Caladea",
+        "Droid Sans Fallback",
+        "Droid Sans Thai",
+        // Claimed by Linux identities before 0.19.0.
+        "Ubuntu",
+        "DejaVu Serif",
+        "DejaVu Sans Mono",
+        "FreeSans",
+        "FreeSerif",
+        "Noto Mono",
+        // Claimed by Windows and macOS identities.
+        "Segoe UI",
+        "Helvetica Neue",
+        // Never claimed.
+        "Montserrat",
+        "Open Sans",
+        "Eoka Invented Font",
+    ];
+    let fixture = blank_fixture().await;
+    let browser = launch(|config| {
+        config.user_agent = Some(LINUX_UA.to_string());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page
+        .eval_fn(
+            r#"(fonts) => {
+            const samples = ['mmmmmmmmmmlli WW@ 0123', 'مرحبا بالعالم', 'สวัสดีครับ', '你好世界漢字', '😀🎉🚀'];
+            const span = document.createElement('span');
+            span.style.cssText = 'position:absolute;font-size:72px;white-space:nowrap';
+            document.body.append(span);
+            const width = (family, text) => {
+                span.style.fontFamily = family;
+                span.textContent = text;
+                return span.getBoundingClientRect().width;
+            };
+            const rows = fonts.map((font) => ({
+                font,
+                measured: ['serif', 'sans-serif', 'monospace'].some((base) =>
+                    samples.some((text) => width(JSON.stringify(font) + ', ' + base, text) !== width(base, text))),
+                check: document.fonts.check('16px ' + JSON.stringify(font)),
+            }));
+            span.remove();
+            return rows;
+        }"#,
+            &[serde_json::json!(FONTS)],
+        )
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+    let rows = v.as_array().unwrap();
+    assert_eq!(rows.len(), FONTS.len(), "{v}");
+    let invented = rows.last().unwrap();
+    assert_eq!(
+        invented["measured"], false,
+        "control must measure as absent: {v}"
+    );
+    assert_eq!(invented["check"], true, "stock check() answers true: {v}");
+    for row in rows {
+        assert_eq!(row["check"], invented["check"], "{row} vs {invented}");
+    }
+    // Measurement must see at least one installed font, or it proves nothing.
+    assert!(rows.iter().any(|row| row["measured"] == true), "{v}");
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

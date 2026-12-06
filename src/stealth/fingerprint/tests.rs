@@ -106,9 +106,8 @@ fn test_platform_surfaces_are_coherent() {
                 );
             }
 
-            // Linux deliberately varies its installed fonts; a particular family
-            // can be absent. Require a platform-appropriate family without requiring
-            // DejaVu specifically, and keep rejecting other platforms' signatures.
+            // Require a platform-appropriate family and keep rejecting other
+            // platforms' signatures.
             assert!(
                 fp.fonts.iter().any(|font| expected_font_prefixes
                     .iter()
