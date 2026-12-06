@@ -1,12 +1,14 @@
-//! Browser Launcher
+//! The `Browser` API: launching or connecting, tabs, and the session setup
+//! that gives each page eoka's identity.
 //!
-//! Handles Chrome discovery, launching with stealth flags, and binary patching.
+//! Chrome discovery lives in `discovery`, launch preparation in `launch`
+//! (binary patching in `crate::stealth`), and IP geo alignment in `geo`.
 
 pub(crate) mod discovery;
 mod geo;
 mod launch;
 
-use launch::{discover_browser_ws, prepare_browser_launch, LaunchCancellation};
+use launch::{prepare_browser_launch, LaunchCancellation};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -59,62 +61,84 @@ pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride
     }
 }
 
+/// The page's identity for its out-of-process iframes and workers.
+fn child_setup(
+    config: &StealthConfig,
+    fp: &Fingerprint,
+    evasion_script: &str,
+) -> crate::cdp::connection::ChildSetup {
+    let concurrency = (
+        "Emulation.setHardwareConcurrencyOverride",
+        serde_json::json!({ "hardwareConcurrency": fp.hardware_concurrency }),
+    );
+    let mut frame = vec![
+        (
+            "Emulation.setUserAgentOverride",
+            serde_json::to_value(ua_override_for(fp))
+                .expect("a user-agent override of plain strings serializes"),
+        ),
+        (
+            "Emulation.setTimezoneOverride",
+            serde_json::json!({ "timezoneId": fp.timezone }),
+        ),
+        concurrency.clone(),
+        // Init scripts are only injected on a session with Page enabled.
+        ("Page.enable", serde_json::json!({})),
+        (
+            "Page.addScriptToEvaluateOnNewDocument",
+            // The iframe's first document may already exist when it is
+            // attached; runImmediately covers it, later ones run at start.
+            serde_json::json!({ "source": evasion_script, "runImmediately": true }),
+        ),
+    ];
+    if config.proxy_credentials().is_some() {
+        frame.push((
+            "Fetch.enable",
+            serde_json::json!({ "handleAuthRequests": true }),
+        ));
+    }
+    let worker_script = crate::stealth::evasions::build_worker_evasion_script(config, fp);
+    crate::cdp::connection::ChildSetup {
+        frame,
+        worker: vec![
+            concurrency,
+            (
+                "Runtime.evaluate",
+                serde_json::json!({ "expression": worker_script }),
+            ),
+        ],
+    }
+}
+
 /// Everything needed to give a page session eoka's identity: shared by the
-/// browser's own pages and by pages a CDP-proxy client opens.
+/// browser's own pages and by pages a CDP-proxy client opens. Built once by
+/// [`SessionSetup::new`]; nothing in it changes afterwards.
 #[derive(Clone)]
 pub(crate) struct SessionSetup {
     config: Arc<StealthConfig>,
     fingerprint: Option<Fingerprint>,
     evasion_script: Arc<str>,
+    /// The page's identity for its out-of-process iframes and workers; `None`
+    /// without a fingerprint.
+    children: Option<Arc<crate::cdp::connection::ChildSetup>>,
 }
 
 impl SessionSetup {
-    /// The page's identity for its out-of-process iframes and workers.
-    fn child_setup(
-        &self,
-        fp: &Fingerprint,
-        proxy_auth: bool,
-    ) -> crate::cdp::connection::ChildSetup {
-        let concurrency = (
-            "Emulation.setHardwareConcurrencyOverride",
-            serde_json::json!({ "hardwareConcurrency": fp.hardware_concurrency }),
+    /// Build the evasion script and child setup for `fingerprint` (none
+    /// without one).
+    fn new(config: Arc<StealthConfig>, fingerprint: Option<Fingerprint>) -> Self {
+        let evasion_script: Arc<str> = fingerprint.as_ref().map_or_else(
+            || Arc::from(""),
+            |fp| build_evasion_script_for(&config, fp).into(),
         );
-        let mut frame = vec![
-            (
-                "Emulation.setUserAgentOverride",
-                serde_json::to_value(ua_override_for(fp))
-                    .expect("a user-agent override of plain strings serializes"),
-            ),
-            (
-                "Emulation.setTimezoneOverride",
-                serde_json::json!({ "timezoneId": fp.timezone }),
-            ),
-            concurrency.clone(),
-            // Init scripts are only injected on a session with Page enabled.
-            ("Page.enable", serde_json::json!({})),
-            (
-                "Page.addScriptToEvaluateOnNewDocument",
-                // The iframe's first document may already exist when it is
-                // attached; runImmediately covers it, later ones run at start.
-                serde_json::json!({ "source": &*self.evasion_script, "runImmediately": true }),
-            ),
-        ];
-        if proxy_auth {
-            frame.push((
-                "Fetch.enable",
-                serde_json::json!({ "handleAuthRequests": true }),
-            ));
-        }
-        let worker_script = crate::stealth::evasions::build_worker_evasion_script(&self.config, fp);
-        crate::cdp::connection::ChildSetup {
-            frame,
-            worker: vec![
-                concurrency,
-                (
-                    "Runtime.evaluate",
-                    serde_json::json!({ "expression": worker_script }),
-                ),
-            ],
+        let children = fingerprint
+            .as_ref()
+            .map(|fp| Arc::new(child_setup(&config, fp, &evasion_script)));
+        Self {
+            config,
+            fingerprint,
+            evasion_script,
+            children,
         }
     }
 
@@ -128,7 +152,7 @@ impl SessionSetup {
         // Intercept only to answer configured proxy auth challenges.
         let proxy_auth = self.config.proxy_credentials().is_some();
         if proxy_auth {
-            session.fetch_enable_interception(vec![], true).await?;
+            session.fetch_enable_auth().await?;
         }
 
         if self.config.ignore_cert_errors {
@@ -143,7 +167,7 @@ impl SessionSetup {
                     self.config.device_scale_factor,
                 )
                 .await?;
-            if let Some(ref fp) = self.fingerprint {
+            if let (Some(fp), Some(children)) = (&self.fingerprint, &self.children) {
                 session.set_user_agent_full(ua_override_for(fp)).await?;
                 session
                     .held_input()
@@ -159,9 +183,7 @@ impl SessionSetup {
                 session
                     .set_hardware_concurrency_override(fp.hardware_concurrency)
                     .await?;
-                session
-                    .set_up_children(Arc::new(self.child_setup(fp, proxy_auth)))
-                    .await?;
+                session.set_up_children(Arc::clone(children)).await?;
             }
             session
                 .add_script_to_evaluate_on_new_document(&self.evasion_script)
@@ -194,6 +216,30 @@ impl SessionSetup {
         }
         Ok(())
     }
+}
+
+/// Connect to an existing DevTools endpoint with `config`'s proxy
+/// credentials, CDP timeout and command filter. Without these credentials,
+/// [`SessionSetup::apply`] would enable auth interception that nothing
+/// answers, stalling proxied requests.
+async fn connect_transport(ws_url: &str, config: &StealthConfig) -> Result<Transport> {
+    Transport::connect_with_proxy_auth(
+        ws_url,
+        config.proxy_credentials(),
+        config.cdp_timeout,
+        config.filter_cdp(),
+    )
+    .await
+}
+
+/// Discover the browser's DevTools URL on `127.0.0.1:<port>` off the async
+/// runtime.
+async fn discover_browser_ws(port: u16) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        crate::cdp::discover::discover_browser_ws("127.0.0.1", port)
+    })
+    .await
+    .map_err(|error| Error::transport(format!("Browser discovery worker failed: {error}")))?
 }
 
 /// The main stealth browser
@@ -275,7 +321,7 @@ impl Browser {
         let mut config = Arc::new(config);
         let launch_config = Arc::clone(&config);
         let cancellation = LaunchCancellation::new();
-        let cancelled = Arc::clone(&cancellation.0);
+        let cancelled = cancellation.flag();
         let mut prepared =
             tokio::task::spawn_blocking(move || prepare_browser_launch(&launch_config, &cancelled))
                 .await
@@ -300,15 +346,7 @@ impl Browser {
                 )
                 .await?
             }
-            None => {
-                Transport::connect_with_proxy_auth(
-                    &prepared.ws_url,
-                    config.proxy_credentials(),
-                    config.cdp_timeout,
-                    config.filter_cdp(),
-                )
-                .await?
-            }
+            None => connect_transport(&prepared.ws_url, &config).await?,
         };
         let fingerprint = prepared.fingerprint.clone();
         let mut browser =
@@ -320,7 +358,7 @@ impl Browser {
     }
 
     /// Finish a launch or connect: log the Chrome version and build the
-    /// evasion script for `fingerprint` (none without one).
+    /// session setup for `fingerprint` (none without one).
     async fn from_transport(
         transport: Transport,
         config: Arc<StealthConfig>,
@@ -330,19 +368,11 @@ impl Browser {
         let connection = Connection::new(transport);
         let version = connection.version().await?;
         tracing::info!("Connected to Chrome: {}", version.product);
-        let evasion_script = fingerprint.as_ref().map_or_else(
-            || Arc::from(""),
-            |fp| build_evasion_script_for(&config, fp).into(),
-        );
         Ok(Self {
             connection,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reused,
-            setup: SessionSetup {
-                config,
-                fingerprint,
-                evasion_script,
-            },
+            setup: SessionSetup::new(config, fingerprint),
         })
     }
 
@@ -352,20 +382,19 @@ impl Browser {
         let outcome = async {
             let page = self.new_blank_page().await?;
             let result = geo::lookup(&page).await;
-            let _ = self.close_tab(page.target_id()).await;
+            self.discard_target(page.target_id()).await;
             result
         }
         .await;
 
         match outcome {
             Ok(geo) => {
-                let setup = &mut self.setup;
-                if let Some(fp) = setup.fingerprint.as_mut() {
+                if let Some(mut fp) = self.setup.fingerprint.take() {
                     if let Some(timezone) = geo.timezone {
                         fp.timezone = timezone;
                     }
                     fp.languages = geo::languages_for_country(&geo.country);
-                    setup.evasion_script = build_evasion_script_for(&setup.config, fp).into();
+                    self.setup = SessionSetup::new(Arc::clone(&self.setup.config), Some(fp));
                 }
                 tracing::info!(
                     "Geo-aligned languages/timezone (IP country {})",
@@ -392,15 +421,7 @@ impl Browser {
     /// Allows customizing CDP timeout, evasion scripts, proxy auth, etc.
     pub async fn connect_with_config(ws_url: &str, config: StealthConfig) -> Result<Self> {
         let config = Arc::new(config);
-        // Without these credentials, setup_session would enable auth
-        // interception that nothing answers, stalling proxied requests.
-        let transport = crate::cdp::transport::Transport::connect_with_proxy_auth(
-            ws_url,
-            config.proxy_credentials(),
-            config.cdp_timeout,
-            config.filter_cdp(),
-        )
-        .await?;
+        let transport = connect_transport(ws_url, &config).await?;
         // Skip the evasion script and fingerprint for live sessions.
         let fingerprint = (!config.live_session()).then(|| {
             Fingerprint::resolve(config.user_agent.as_deref(), config.timezone.as_deref())
@@ -453,11 +474,11 @@ impl Browser {
         }
     }
 
-    /// Best-effort close of a tab this browser just created for a call that
-    /// failed; the original error is what the caller sees.
+    /// Best-effort close of a tab this browser just created for its own use
+    /// (a failed open, or geo alignment); the caller's result is unaffected.
     async fn discard_target(&self, target_id: &str) {
         if let Err(error) = self.connection.close_target(target_id).await {
-            tracing::warn!("Failed to close tab {target_id} after a failed open: {error}");
+            tracing::warn!("Failed to close temporary tab {target_id}: {error}");
         }
     }
 

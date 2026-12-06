@@ -162,9 +162,10 @@ async fn clear_after_crash(transport: &Transport, session: &str) -> Result<()> {
         .send_to_session::<_, Value>(session, "Page.navigate", &json!({"url":"about:blank"}))
         .await?;
     // The caller's deadline bounds this; Chrome reports the new renderer first.
-    while transport.is_crashed(session) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    super::poll::poll_async(None, Duration::from_millis(10), || {
+        (!transport.is_crashed(session)).then_some(())
+    })
+    .await;
     set_headers(transport, session, HashMap::new()).await
 }
 

@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// What a transport takes over besides its socket. Fields drop in order, so a
+/// failed connection kills an owned child before removing its runtime directory.
+#[derive(Default)]
+pub(super) struct TransportParts {
+    pub(super) child: Option<ChildCleanupGuard>,
+    pub(super) runtime: Option<RuntimeDirectory>,
+    pub(super) browser_endpoint: Option<String>,
+}
+
 impl Transport {
     /// Create a new transport connecting to Chrome via WebSocket, with a
     /// 30-second command timeout.
@@ -28,14 +37,19 @@ impl Transport {
     }
 
     /// Spawn the reader task and build the Transport from a connected stream.
+    /// The child guard still kills an owned child if this fails.
     pub(super) fn build(
-        child: Option<Child>,
+        parts: TransportParts,
         stream: WsStream,
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
         filter_cdp: bool,
     ) -> Result<Self> {
-        let mut child = child.map(ChildCleanupGuard::new);
+        let TransportParts {
+            mut child,
+            runtime,
+            browser_endpoint,
+        } = parts;
         let shutdown_socket = duplicate_socket(&stream)?;
         let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
         tracing::debug!("CDP timeout set to {:?}", cdp_timeout);
@@ -106,8 +120,8 @@ impl Transport {
         Ok(Self {
             target_discovery: tokio::sync::OnceCell::new(),
             child: std::sync::Mutex::new(child),
-            runtime: std::sync::Mutex::new(None),
-            browser_endpoint: None,
+            runtime: std::sync::Mutex::new(runtime),
+            browser_endpoint,
             closed,
             writer,
             commands,
@@ -147,14 +161,12 @@ impl Transport {
         filter_cdp: bool,
         runtime: Option<RuntimeDirectory>,
     ) -> Result<Self> {
-        let child = ChildCleanupGuard::new(child);
-        let mut transport =
-            Self::open(Some(child), ws_url, proxy_auth, cdp_timeout, filter_cdp).await?;
-        *transport
-            .runtime
-            .get_mut()
-            .expect("new runtime mutex is unpoisoned") = runtime;
-        Ok(transport)
+        let parts = TransportParts {
+            child: Some(ChildCleanupGuard::new(child)),
+            runtime,
+            browser_endpoint: None,
+        };
+        Self::open(parts, ws_url, proxy_auth, cdp_timeout, filter_cdp).await
     }
 
     /// Connect to an existing Chrome instance at the given WebSocket URL.
@@ -183,22 +195,27 @@ impl Transport {
         cdp_timeout: Duration,
         filter_cdp: bool,
     ) -> Result<Self> {
-        Self::open(None, ws_url, proxy_auth, cdp_timeout, filter_cdp).await
+        Self::open(
+            TransportParts::default(),
+            ws_url,
+            proxy_auth,
+            cdp_timeout,
+            filter_cdp,
+        )
+        .await
     }
 
     /// Connect to `ws_url` and build the transport. The guard kills an owned
     /// child if connecting fails or is cancelled.
     async fn open(
-        mut child: Option<ChildCleanupGuard>,
+        mut parts: TransportParts,
         ws_url: &str,
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
         filter_cdp: bool,
     ) -> Result<Self> {
         let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
-        let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
-        let mut transport = Self::build(child, stream, proxy_auth, cdp_timeout, filter_cdp)?;
-        transport.browser_endpoint = Some(ws_url.to_owned());
-        Ok(transport)
+        parts.browser_endpoint = Some(ws_url.to_owned());
+        Self::build(parts, stream, proxy_auth, cdp_timeout, filter_cdp)
     }
 }

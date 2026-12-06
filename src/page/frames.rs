@@ -410,15 +410,9 @@ impl Page {
         let objects = ObjectGroup::new(&self.session);
         let selector = serde_json::to_string(frame_selector)?;
         let selection = format!("(() => {{ const matches=document.querySelectorAll({selector}); if(matches.length!==1 || !['iframe','frame'].includes(matches[0].localName)) throw new Error('Frame selector must match exactly one iframe or frame element'); return matches[0]; }})()");
-        let remote: RuntimeEvaluateResult = self
+        let remote = self
             .session
-            .send(
-                "Runtime.evaluate",
-                &json!({
-                    "expression":selection, "contextId":context, "objectGroup":objects.name,
-                    "returnByValue":false, "awaitPromise":false,
-                }),
-            )
+            .evaluate_object_in_context(&selection, context, &objects.name)
             .await?;
         let object_id = check_js_result(remote)?
             .object_id
@@ -486,15 +480,9 @@ impl Page {
         let objects = ObjectGroup::new(&entry.session);
         let selector = serde_json::to_string(selector)?;
         let expression = format!("(() => {{ const matches=document.querySelectorAll({selector}); if(matches.length>64 || !matches[{index}] || matches[{index}].getClientRects().length!==1) throw new Error('Unsupported frame quad selection'); return matches[{index}]; }})()");
-        let remote: RuntimeEvaluateResult = entry
+        let remote = entry
             .session
-            .send(
-                "Runtime.evaluate",
-                &json!({
-                    "expression":expression, "contextId":context, "objectGroup":objects.name,
-                    "returnByValue":false, "awaitPromise":false,
-                }),
-            )
+            .evaluate_object_in_context(&expression, context, &objects.name)
             .await?;
         let object_id = check_js_result(remote)?
             .object_id
