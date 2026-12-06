@@ -47,8 +47,14 @@ cargo clippy --all-features --all-targets --locked -- -D warnings
 cargo test --all-features --locked
 cargo build --examples --locked
 cargo +1.85.0 check --lib --all-features --locked
+cargo semver-checks check-release --all-features   # needs cargo-semver-checks
 xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignored --test-threads=1
 ```
+
+CI's Semver job runs `cargo semver-checks` against the newest eoka on
+crates.io: a breaking public API change needs a minor bump (0.x) in
+`Cargo.toml` in the same PR, and the `downstream-breaking` label does not
+waive it.
 
 CI pins Chrome for Testing in `.github/chrome-version` (156.0.8078.80), runs
 every ignored browser test with nextest in two shards (`.config/nextest.toml`
@@ -120,7 +126,10 @@ keydown/keyup pairs at irregular intervals. Human input has one profile
 (`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
 `Action { human: true }` (at `Normal`), `InputMode::Human` and shadow clicks
 take their paths, click timing and key rhythm from it, and every input event
-is built by `page/input/coordinated.rs`. Key timing (Dhakal et al. 2018), Fitts's
+is built by `page/input/coordinated.rs`. Human typing averages ~240ms a
+character inside the action's one deadline (30s default), so a human fill past
+~100 characters times out partway with `OutcomeUnknown` and a partial value;
+callers must raise `timeout_ms` for long text. Key timing (Dhakal et al. 2018), Fitts's
 law at 220ms/bit, 125 Hz pacing and Chromium's wheel notches are published or
 sourced; click timing, overshoot and the speed factors are choices (the
 CHANGELOG lists which). Human clicks aim inside the target, typed
@@ -165,7 +174,7 @@ supports native date/time/month/week values with browser normalization; invalid
 native values and unsupported input actions fail before dispatch.
 `Element::is_visible`, visibility waits and `Expectation::Visible` read the same
 `properties.js` rule in the same world and do not imply enabled state or hit testing. Browser regressions for these cases
-live in `tests/page_coverage.rs`.
+live in `tests/integration/page_coverage.rs`.
 
 ## Public API Overview
 

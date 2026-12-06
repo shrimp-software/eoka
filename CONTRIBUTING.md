@@ -25,5 +25,9 @@ cargo build --examples
 Keep changes focused and include tests for behavior changes. If a change affects
 the public API, update `README.md` and `CHANGELOG.md`.
 
+CI runs `cargo semver-checks check-release --all-features` against the newest
+release on crates.io. A breaking change to the public API needs a minor version
+bump in `Cargo.toml` (eoka is 0.x, so 0.18 to 0.19) in the same pull request.
+
 For stealth or CDP changes, include the detector or regression case you used to
 validate the behavior.
