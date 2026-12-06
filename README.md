@@ -15,7 +15,7 @@ the browser via CDP.
 
 ```toml
 [dependencies]
-eoka = "0.20"
+eoka = "0.21"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -265,12 +265,36 @@ page.find_all(".item").await?;                  // all matches
 page.find_by_text("Sign In").await?;            // by visible text, interactive first
 page.locator_text("Apple").nth(1);              // 2nd match (interactive ones first, see below)
 page.exists("#popup").await;                    // bool
+
+// What a person or screen reader sees: implicit ARIA roles and accessible names.
+page.locator_role_named("button", "save")         // <button>Save draft</button>
+    .click(ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#saved") }))
+    .await?;
+page.locator_role("link").count().await?;                        // every exposed link
+page.locator_label("email").fill("a@b.c", ActionOptions::default()).await?; // <label>, aria-label(ledby)
+page.locator("button").all().await?;            // every match as Element handles
 ```
+
+Locators and finders see into open shadow roots: CSS, text, role, label and
+placeholder queries search the document and every open shadow root, in
+composed order (a host's shadow matches follow the host). A CSS selector is
+matched within one root at a time, so a combinator cannot cross a shadow
+boundary. Closed shadow roots stay out of reach.
+
+Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
+element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
+a combobox, `h1`..`h6` headings, ...) and skip elements hidden from assistive
+technology (`aria-hidden`, `display:none`, `visibility:hidden`), so a hidden
+duplicate does not make the match ambiguous. The accessible name comes from
+`aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
+alternatives, the text of name-from-content roles (buttons, links, headings,
+cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
+text match case-insensitively as substrings; set `exact: true` for a whole,
+case-sensitive match.
 
 There is no `find_all` for text. `locator_text(text).nth(i)` only sees the
 interactive matches when any element like a button or link matches, so static
-matches are then unreachable, and `Locator` has no count (`nth(i).state()`
-returns `None` past the end). Exact text needs a `LocatorSpec` built with
+matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
 were removed.
 
