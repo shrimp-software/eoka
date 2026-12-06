@@ -8,6 +8,11 @@ Next release: 0.21.0 (breaking).
 
 ### Added
 
+- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
+  storage and cache in the same Chrome, with the browser's identity and proxy
+  credentials. Opening one takes about 0.1s and needs no new process.
+- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
+  `acquire` returns at once and a replacement launches in the background.
 - **Breaking:** `LocatorQuery::Role` gains `name: Option<String>` and
   `exact: bool` (both default in JSON, so `{"kind":"role","role":"button"}`
   still parses). Role locators match implicit HTML roles (`a[href]` is a link,
@@ -72,11 +77,6 @@ Next release: 0.21.0 (breaking).
 
 ### Added
 
-- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
-  storage and cache in the same Chrome, with the browser's identity and proxy
-  credentials. Opening one takes about 0.1s and needs no new process.
-- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
-  `acquire` returns at once and a replacement launches in the background.
 - CI checks the public API with `cargo-semver-checks` against the newest
   release on crates.io; a breaking change without a minor version bump fails.
 
