@@ -115,6 +115,25 @@ impl SessionState {
     }
 }
 
+/// A session's target type, as far as Runtime emulation cares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    Page,
+    Iframe,
+    /// Workers and anything else: they keep the real Runtime domain.
+    Other,
+}
+
+impl SessionKind {
+    fn parse(kind: &str) -> Self {
+        match kind {
+            "page" => Self::Page,
+            "iframe" => Self::Iframe,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// Per client connection.
 pub(super) struct Emulator {
     own: Arc<Own>,
@@ -123,7 +142,7 @@ pub(super) struct Emulator {
     tasks: Mutex<JoinSet<()>>,
     sessions: Mutex<HashMap<String, SessionState>>,
     /// Session types from `Target.attachedToTarget`, so workers keep the real domain.
-    kinds: Mutex<HashMap<String, String>>,
+    kinds: Mutex<HashMap<String, SessionKind>>,
     /// Client `Page.createIsolatedWorld` ids: (session, frame, world).
     worlds_pending: Mutex<HashMap<u64, (String, String, String)>>,
 }
@@ -185,7 +204,7 @@ impl Emulator {
         self.kinds
             .lock_unpoisoned()
             .get(session)
-            .is_none_or(|kind| kind == "page" || kind == "iframe")
+            .is_none_or(|kind| *kind != SessionKind::Other)
     }
 
     /// Inspect a client command before it is forwarded.
@@ -272,7 +291,7 @@ impl Emulator {
                 ) {
                     self.kinds
                         .lock_unpoisoned()
-                        .insert(session.to_owned(), kind.to_owned());
+                        .insert(session.to_owned(), SessionKind::parse(kind));
                 }
             }
             Some("Page.frameNavigated") => {
@@ -291,7 +310,7 @@ impl Emulator {
                     .kinds
                     .lock_unpoisoned()
                     .get(session)
-                    .is_some_and(|kind| kind == "iframe");
+                    .is_some_and(|kind| *kind == SessionKind::Iframe);
                 let top;
                 let mut destroyed = Vec::new();
                 {
@@ -537,7 +556,7 @@ fn collect_frames(tree: &Value, top: bool, out: &mut Vec<(String, bool, String)>
 }
 
 /// An empty success reply to a client command.
-pub(super) fn empty_reply(command: &Value) -> String {
+fn empty_reply(command: &Value) -> String {
     let mut reply = json!({ "id": command["id"], "result": {} });
     if let Some(session) = command.get("sessionId") {
         reply["sessionId"] = session.clone();

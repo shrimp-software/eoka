@@ -2,11 +2,11 @@
 
 use super::interception::{EventAction, FetchInterceptor};
 use super::*;
-use crate::util::LockExt;
 
 impl Transport {
     /// Deliver command replies, route private monitoring and Fetch events, then
-    /// broadcast remaining events. A failed write closes every pending command.
+    /// broadcast remaining events. When the socket ends, or the writer gives up,
+    /// mark the transport closed and fail every pending command.
     pub(super) async fn reader_loop(
         mut source: WsSource,
         pending: Arc<PendingMap>,
@@ -24,12 +24,11 @@ impl Transport {
             sessions,
             writer_failed,
         } = completion_state;
-        let mut exit_reason;
         // Automatic replies use their own id range, disjoint from commands and
         // within int32: DevTools silently drops commands with ids outside it.
         let mut auto_id: u64 = AUTO_ID_MAX;
 
-        loop {
+        let exit_reason = loop {
             // `next()` is cancel-safe: a partly read frame stays buffered.
             let next = match futures_util::future::select(
                 std::pin::pin!(source.next()),
@@ -40,8 +39,7 @@ impl Transport {
                 futures_util::future::Either::Left((next, _)) => next,
                 // The writer recorded its reason; it replaces this after the loop.
                 futures_util::future::Either::Right(((), _)) => {
-                    exit_reason = "CDP writer stopped".to_string();
-                    break;
+                    break "CDP writer stopped".to_string();
                 }
             };
             let message = match next {
@@ -49,43 +47,26 @@ impl Transport {
                 Some(Ok(Message::Ping(payload))) => {
                     // Split streams don't auto-pong; the writer sends it first.
                     if !queue_automatic(&replies, Message::Pong(payload)) {
-                        exit_reason = "CDP writer stopped before a pong".to_string();
-                        break;
+                        break "CDP writer stopped before a pong".to_string();
                     }
                     continue;
                 }
                 Some(Ok(Message::Pong(_) | Message::Frame(_))) => continue,
-                Some(Ok(Message::Close(_))) => {
-                    exit_reason = "WebSocket closed by server".to_string();
-                    tracing::debug!("{}", exit_reason);
-                    break;
-                }
+                Some(Ok(Message::Close(_))) => break "WebSocket closed by server".to_string(),
                 Some(Err(tokio_tungstenite::tungstenite::Error::Capacity(e))) => {
-                    exit_reason = format!(
-                        "CDP message exceeded the {} MiB limit ({e})",
-                        MAX_CDP_MESSAGE_BYTES / (1024 * 1024)
-                    );
-                    tracing::error!("{}", exit_reason);
-                    break;
+                    let limit_mib = MAX_CDP_MESSAGE_BYTES / (1024 * 1024);
+                    tracing::error!(limit_mib, error = %e, "CDP message exceeded the size limit");
+                    break format!("CDP message exceeded the {limit_mib} MiB limit ({e})");
                 }
-                Some(Err(e)) => {
-                    exit_reason = format!("WebSocket read error: {e}");
-                    tracing::debug!("{}", exit_reason);
-                    break;
-                }
-                None => {
-                    exit_reason = "WebSocket stream ended".to_string();
-                    tracing::debug!("{}", exit_reason);
-                    break;
-                }
+                Some(Err(e)) => break format!("WebSocket read error: {e}"),
+                None => break "WebSocket stream ended".to_string(),
             };
             let Ok(text) = message.to_text() else {
-                exit_reason = "Invalid UTF-8 in CDP message".to_string();
                 tracing::warn!(
                     bytes = message.len(),
                     "Invalid UTF-8 in CDP message; payload omitted"
                 );
-                break;
+                break "Invalid UTF-8 in CDP message".to_string();
             };
 
             let mut msg = match parse_message(text) {
@@ -99,12 +80,11 @@ impl Transport {
                     );
                     // An unreadable frame may own a paused request or a native
                     // completion. Dropping it would silently lose that progress.
-                    exit_reason = format!(
+                    break format!(
                         "Invalid CDP JSON at line {}, column {}",
                         e.line(),
                         e.column()
                     );
-                    break;
                 }
             };
 
@@ -168,8 +148,7 @@ impl Transport {
                         })
                         .expect("CDP automatic reply contains only serializable JSON values");
                         if !queue_automatic(&replies, Message::Text(response.into())) {
-                            exit_reason = format!("CDP writer stopped before automatic {method}");
-                            break;
+                            break format!("CDP writer stopped before automatic {method}");
                         }
                         continue;
                     }
@@ -182,12 +161,10 @@ impl Transport {
                     session_id,
                 })));
             }
-        }
+        };
         closed.store(true, Ordering::Release);
         // A stalled writer shuts the socket down; report its reason, not EOF.
-        if let Some(writer_reason) = reason.lock_unpoisoned().clone() {
-            exit_reason = writer_reason;
-        }
+        let exit_reason = reason.lock_unpoisoned().clone().unwrap_or(exit_reason);
         // Do not acquire the writer or flush frames on terminal failure: either
         // can be indefinitely blocked while the retained sink owns the socket.
         drop(shutdown);
@@ -254,8 +231,7 @@ fn session_lifecycle(
     match method {
         "Target.detachedFromTarget" => {
             if let Some(detached) = params["sessionId"].as_str() {
-                fail_session_pending(pending, detached);
-                sessions.lock_unpoisoned().forget(detached);
+                forget_session(pending, sessions, detached);
             }
             if let Some(target_id) = params["targetId"].as_str() {
                 notify(TargetLifecycle::Detached {
@@ -272,8 +248,7 @@ fn session_lifecycle(
         }
         "Inspector.detached" => {
             if let Some(session) = session {
-                fail_session_pending(pending, session);
-                sessions.lock_unpoisoned().forget(session);
+                forget_session(pending, sessions, session);
             }
         }
         // The target and session survive a crash, but the renderer that
@@ -298,6 +273,13 @@ fn session_lifecycle(
         }
         _ => {}
     }
+}
+
+/// A detached session answers nothing more: fail its commands, then drop
+/// what the reader knew about its renderer.
+fn forget_session(pending: &PendingMap, sessions: &Sessions, session: &str) {
+    fail_session_pending(pending, session);
+    sessions.lock_unpoisoned().forget(session);
 }
 
 /// Chrome can serialize binary postData as ill-formed UTF-16 escapes. Repair

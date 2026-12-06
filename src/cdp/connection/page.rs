@@ -1,6 +1,6 @@
 //! Page commands on a CDP session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::Session;
@@ -102,6 +102,15 @@ async fn complete_command<C: serde::Serialize>(
     completed
 }
 
+async fn layout_metrics(
+    transport: &Transport,
+    session_id: &str,
+) -> Result<PageGetLayoutMetricsResult> {
+    transport
+        .send_to_session(session_id, "Page.getLayoutMetrics", &Empty {})
+        .await
+}
+
 impl Session {
     async fn viewport_guard(&self) -> Result<tokio::sync::OwnedMutexGuard<ViewportState>> {
         tokio::time::timeout(
@@ -110,6 +119,31 @@ impl Session {
         )
         .await
         .map_err(|_| Error::timeout("Viewport is awaiting native command completion"))
+    }
+
+    /// Run `operation` on its own task with this tab's viewport controller,
+    /// bounded by the command timeout. The task owns the guard, so a local
+    /// timeout leaves native completion, not the caller, to release it.
+    async fn with_viewport<T, F, Fut>(
+        &self,
+        deadline_message: &'static str,
+        task_name: &'static str,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(tokio::sync::OwnedMutexGuard<ViewportState>, Arc<Transport>, Arc<str>) -> Fut,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        self.target.headers.wait().await?;
+        let mut viewport = self.viewport_guard().await?;
+        let (transport, session_id) = viewport.connection(self).await?;
+        let timeout = transport.command_timeout();
+        let task = tokio::spawn(operation(viewport, transport, session_id));
+        tokio::time::timeout(timeout, task)
+            .await
+            .map_err(|_| Error::timeout(deadline_message))?
+            .map_err(|error| Error::transport(format!("{task_name} failed: {error}")))?
     }
 
     /// Enable page events
@@ -158,111 +192,94 @@ impl Session {
         device_scale_factor: f64,
     ) -> Result<()> {
         let metrics = EmulationSetDeviceMetricsOverride::new(width, height, device_scale_factor)?;
-        self.target.headers.wait().await?;
-        let mut viewport = self.viewport_guard().await?;
-        let (transport, session_id) = viewport.connection(self).await?;
-        let timeout = transport.command_timeout();
-        let task = tokio::spawn(async move {
-            complete_command(
-                transport,
-                &session_id,
-                "Emulation.setDeviceMetricsOverride",
-                &metrics,
-            )
-            .await?;
-            viewport.metrics = Some(metrics);
-            Ok(())
-        });
-        tokio::time::timeout(timeout, task)
-            .await
-            .map_err(|_| Error::timeout("Viewport command exceeded its deadline"))?
-            .map_err(|error| Error::transport(format!("Viewport task failed: {error}")))?
+        self.with_viewport(
+            "Viewport command exceeded its deadline",
+            "Viewport task",
+            move |mut viewport, transport, session_id| async move {
+                complete_command(
+                    transport,
+                    &session_id,
+                    "Emulation.setDeviceMetricsOverride",
+                    &metrics,
+                )
+                .await?;
+                viewport.metrics = Some(metrics);
+                Ok(())
+            },
+        )
+        .await
     }
 
     pub(crate) async fn reset_viewport(&self) -> Result<()> {
-        self.target.headers.wait().await?;
-        let mut viewport = self.viewport_guard().await?;
-        let (transport, session_id) = viewport.connection(self).await?;
-        let timeout = transport.command_timeout();
-        let task = tokio::spawn(async move {
-            let weak_transport = Arc::downgrade(&transport);
-            // Clearing an untouched handler is a no-op, even if another session
-            // emulated this tab. Prime this handler before restoring native metrics.
-            complete_command(
-                transport,
-                &session_id,
-                "Emulation.setDeviceMetricsOverride",
-                &EmulationSetDeviceMetricsOverride {
-                    width: 0,
-                    height: 0,
-                    device_scale_factor: 0.0,
-                    mobile: false,
-                },
-            )
-            .await?;
-            let transport = weak_transport
-                .upgrade()
-                .ok_or_else(|| Error::transport("Viewport controller disconnected during reset"))?;
-            complete_command(
-                transport,
-                &session_id,
-                "Emulation.clearDeviceMetricsOverride",
-                &Empty {},
-            )
-            .await?;
-            // Native visual properties can lag the emulation-disable reply.
-            // A tiny native surface capture forces renderer work, including on
-            // background tabs where animation-frame callbacks are suspended.
-            viewport.metrics = None;
-            let transport = weak_transport
-                .upgrade()
-                .ok_or_else(|| Error::transport("Viewport controller disconnected during reset"))?;
-            let layout: PageGetLayoutMetricsResult = transport
-                .send_to_session(&session_id, "Page.getLayoutMetrics", &Empty {})
+        self.with_viewport(
+            "Viewport reset exceeded its deadline",
+            "Viewport reset task",
+            |mut viewport, transport, session_id| async move {
+                let weak_transport = Arc::downgrade(&transport);
+                let upgrade = || {
+                    weak_transport.upgrade().ok_or_else(|| {
+                        Error::transport("Viewport controller disconnected during reset")
+                    })
+                };
+                // Clearing an untouched handler is a no-op, even if another session
+                // emulated this tab. Prime this handler before restoring native metrics.
+                complete_command(
+                    transport,
+                    &session_id,
+                    "Emulation.setDeviceMetricsOverride",
+                    &EmulationSetDeviceMetricsOverride {
+                        width: 0,
+                        height: 0,
+                        device_scale_factor: 0.0,
+                        mobile: false,
+                    },
+                )
                 .await?;
-            complete_command(
-                transport,
-                &session_id,
-                "Page.captureScreenshot",
-                &PageCaptureScreenshot {
-                    format: None,
-                    quality: None,
-                    clip: Some(PageViewport {
-                        x: layout.css_visual_viewport.page_x,
-                        y: layout.css_visual_viewport.page_y,
-                        width: 1.0,
-                        height: 1.0,
-                        scale: 1.0,
-                    }),
-                    capture_beyond_viewport: Some(false),
-                },
-            )
-            .await?;
-            let transport = weak_transport
-                .upgrade()
-                .ok_or_else(|| Error::transport("Viewport controller disconnected during reset"))?;
-            let _: PageGetLayoutMetricsResult = transport
-                .send_to_session(&session_id, "Page.getLayoutMetrics", &Empty {})
+                complete_command(
+                    upgrade()?,
+                    &session_id,
+                    "Emulation.clearDeviceMetricsOverride",
+                    &Empty {},
+                )
                 .await?;
-            Ok(())
-        });
-        tokio::time::timeout(timeout, task)
-            .await
-            .map_err(|_| Error::timeout("Viewport reset exceeded its deadline"))?
-            .map_err(|error| Error::transport(format!("Viewport reset task failed: {error}")))?
+                // Native visual properties can lag the emulation-disable reply.
+                // A tiny native surface capture forces renderer work, including on
+                // background tabs where animation-frame callbacks are suspended.
+                viewport.metrics = None;
+                let transport = upgrade()?;
+                let layout = layout_metrics(&transport, &session_id).await?;
+                complete_command(
+                    transport,
+                    &session_id,
+                    "Page.captureScreenshot",
+                    &PageCaptureScreenshot {
+                        format: None,
+                        quality: None,
+                        clip: Some(PageViewport {
+                            x: layout.css_visual_viewport.page_x,
+                            y: layout.css_visual_viewport.page_y,
+                            width: 1.0,
+                            height: 1.0,
+                            scale: 1.0,
+                        }),
+                        capture_beyond_viewport: Some(false),
+                    },
+                )
+                .await?;
+                layout_metrics(&*upgrade()?, &session_id).await?;
+                Ok(())
+            },
+        )
+        .await
     }
 
-    /// Override the User-Agent string (and optionally Accept-Language).
-    pub(crate) async fn set_user_agent(
-        &self,
-        user_agent: &str,
-        accept_language: Option<&str>,
-    ) -> Result<()> {
+    /// Override the User-Agent string.
+    pub(crate) async fn set_user_agent(&self, user_agent: &str) -> Result<()> {
         self.send_void(
             "Emulation.setUserAgentOverride",
             &EmulationSetUserAgentOverride {
                 user_agent: user_agent.to_string(),
-                accept_language: accept_language.map(String::from),
+                accept_language: None,
                 platform: None,
                 user_agent_metadata: None,
             },
@@ -353,8 +370,6 @@ impl Session {
                 "Page.addScriptToEvaluateOnNewDocument",
                 &PageAddScriptToEvaluateOnNewDocument {
                     source: source.to_string(),
-                    world_name: None,
-                    include_command_line_api: None,
                 },
             )
             .await?;
@@ -367,72 +382,63 @@ impl Session {
         options: &crate::ScreenshotOptions,
     ) -> Result<Vec<u8>> {
         options.validate()?;
-        self.target.headers.wait().await?;
-        let mut viewport = self.viewport_guard().await?;
-        let (transport, session_id) = viewport.connection(self).await?;
         let options = *options;
-        let timeout = transport.command_timeout();
-        let task = tokio::spawn(async move {
-            use base64::Engine;
-            let clip = if let Some(clip) = options.clip {
-                Some(PageViewport {
-                    x: clip.x,
-                    y: clip.y,
-                    width: clip.width,
-                    height: clip.height,
-                    scale: 1.0,
-                })
-            } else if options.full_page {
-                let layout: PageGetLayoutMetricsResult = transport
-                    .send_to_session(&session_id, "Page.getLayoutMetrics", &Empty {})
-                    .await?;
-                Some(PageViewport {
-                    x: layout.css_content_size.x,
-                    y: layout.css_content_size.y,
-                    width: layout.css_content_size.width,
-                    height: layout.css_content_size.height,
-                    scale: 1.0,
-                })
-            } else if let Some(metrics) = &viewport.metrics {
-                let layout: PageGetLayoutMetricsResult = transport
-                    .send_to_session(&session_id, "Page.getLayoutMetrics", &Empty {})
-                    .await?;
-                Some(PageViewport {
-                    x: layout.css_visual_viewport.page_x,
-                    y: layout.css_visual_viewport.page_y,
-                    width: f64::from(metrics.width),
-                    height: f64::from(metrics.height),
-                    scale: 1.0,
-                })
-            } else {
-                None
-            };
-            let value = complete_command(
-                transport,
-                &session_id,
-                "Page.captureScreenshot",
-                &PageCaptureScreenshot {
-                    format: Some(options.format),
-                    quality: options.quality,
-                    clip,
-                    capture_beyond_viewport: Some(options.full_page || options.clip.is_some()),
-                },
-            )
-            .await?;
-            // Chrome's actual reply or session/transport teardown, not a local
-            // timeout, releases the coordinator after native capture restoration.
-            drop(viewport);
-            let result: PageCaptureScreenshotResult = serde_json::from_value(value)?;
-            base64::engine::general_purpose::STANDARD
-                .decode(&result.data)
-                .map_err(|error| Error::decode(error.to_string()))
-        });
-        tokio::time::timeout(timeout, task)
-            .await
-            .map_err(|_| {
-                Error::timeout("Screenshot exceeded its deadline; native completion is pending")
-            })?
-            .map_err(|error| Error::transport(format!("Screenshot task failed: {error}")))?
+        self.with_viewport(
+            "Screenshot exceeded its deadline; native completion is pending",
+            "Screenshot task",
+            move |viewport, transport, session_id| async move {
+                use base64::Engine;
+                let clip = if let Some(clip) = options.clip {
+                    Some(PageViewport {
+                        x: clip.x,
+                        y: clip.y,
+                        width: clip.width,
+                        height: clip.height,
+                        scale: 1.0,
+                    })
+                } else if options.full_page {
+                    let layout = layout_metrics(&transport, &session_id).await?;
+                    Some(PageViewport {
+                        x: layout.css_content_size.x,
+                        y: layout.css_content_size.y,
+                        width: layout.css_content_size.width,
+                        height: layout.css_content_size.height,
+                        scale: 1.0,
+                    })
+                } else if let Some(metrics) = &viewport.metrics {
+                    let layout = layout_metrics(&transport, &session_id).await?;
+                    Some(PageViewport {
+                        x: layout.css_visual_viewport.page_x,
+                        y: layout.css_visual_viewport.page_y,
+                        width: f64::from(metrics.width),
+                        height: f64::from(metrics.height),
+                        scale: 1.0,
+                    })
+                } else {
+                    None
+                };
+                let value = complete_command(
+                    transport,
+                    &session_id,
+                    "Page.captureScreenshot",
+                    &PageCaptureScreenshot {
+                        format: Some(options.format),
+                        quality: options.quality,
+                        clip,
+                        capture_beyond_viewport: Some(options.full_page || options.clip.is_some()),
+                    },
+                )
+                .await?;
+                // Chrome's actual reply or session/transport teardown, not a local
+                // timeout, releases the coordinator after native capture restoration.
+                drop(viewport);
+                let result: PageCaptureScreenshotResult = serde_json::from_value(value)?;
+                base64::engine::general_purpose::STANDARD
+                    .decode(&result.data)
+                    .map_err(|error| Error::decode(error.to_string()))
+            },
+        )
+        .await
     }
 
     /// Get the frame tree
@@ -460,21 +466,46 @@ fn auto_attach(enabled: bool) -> serde_json::Value {
     })
 }
 
-type Parents = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+type Parents = Arc<Mutex<HashSet<String>>>;
+
+/// The auto-attached child kinds that get setup; anything else is resumed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChildKind {
+    Worker,
+    Iframe,
+    Other,
+}
+
+impl ChildKind {
+    fn parse(kind: &str) -> Self {
+        match kind {
+            "worker" => Self::Worker,
+            "iframe" => Self::Iframe,
+            _ => Self::Other,
+        }
+    }
+
+    /// The CDP target type, for logs. Other kinds run no setup commands.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Iframe => "iframe",
+            Self::Other => "other",
+        }
+    }
+}
 
 /// Set up each child that attaches to the root session or one of its
 /// iframes, until the root detaches.
 pub(super) async fn child_listener(
     mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpMessage>>,
-    transport: std::sync::Weak<Transport>,
+    transport: Weak<Transport>,
     root: String,
     setup: Arc<ChildSetup>,
 ) {
     use crate::cdp::CdpMessage;
     use tokio::sync::broadcast::error::RecvError;
-    let parents: Parents = Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
-        root.clone(),
-    ])));
+    let parents: Parents = Arc::new(Mutex::new(HashSet::from([root.clone()])));
     loop {
         match events.recv().await.as_deref() {
             Ok(CdpMessage::Event {
@@ -487,10 +518,8 @@ pub(super) async fn child_listener(
                 let Some(child) = params["sessionId"].as_str().map(str::to_owned) else {
                     continue;
                 };
-                let kind = params["targetInfo"]["type"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
+                let kind =
+                    ChildKind::parse(params["targetInfo"]["type"].as_str().unwrap_or_default());
                 let Some(transport) = transport.upgrade() else {
                     break;
                 };
@@ -547,27 +576,27 @@ async fn reattach_children(transport: Arc<Transport>, parents: Parents) {
 async fn set_up_child(
     transport: Arc<Transport>,
     child: String,
-    kind: String,
+    kind: ChildKind,
     setup: Arc<ChildSetup>,
     parents: Parents,
 ) {
-    let commands: &[(&'static str, serde_json::Value)] = match kind.as_str() {
-        "worker" => &setup.worker,
-        "iframe" => {
+    let commands: &[(&'static str, serde_json::Value)] = match kind {
+        ChildKind::Worker => &setup.worker,
+        ChildKind::Iframe => {
             parents.lock_unpoisoned().insert(child.clone());
             &setup.frame
         }
-        _ => &[],
+        ChildKind::Other => &[],
     };
     for (method, params) in commands {
         if let Err(error) = transport
             .send_to_session::<_, serde_json::Value>(&child, method, params)
             .await
         {
-            tracing::debug!("{kind} setup {method} failed: {error}");
+            tracing::debug!("{} setup {method} failed: {error}", kind.name());
         }
     }
-    if kind == "iframe" {
+    if kind == ChildKind::Iframe {
         let _ = transport
             .send_to_session::<_, serde_json::Value>(
                 &child,

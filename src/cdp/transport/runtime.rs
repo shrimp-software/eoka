@@ -63,15 +63,17 @@ impl Drop for RuntimeDirectory {
 }
 
 fn remove_dir_if_exists(path: &Path) -> std::io::Result<()> {
-    for attempt in 0..10 {
+    // A process that is still exiting can add files while the tree is removed.
+    let mut retries = 9;
+    loop {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if matches!(error.raw_os_error(), Some(39 | 66 | 145)) && attempt < 9 => {
+            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty && retries > 0 => {
+                retries -= 1;
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(error) => return Err(error),
         }
     }
-    Ok(())
 }

@@ -111,7 +111,7 @@ impl Page {
 
     /// Override the User-Agent string for this page.
     pub async fn set_user_agent(&self, user_agent: &str) -> Result<()> {
-        self.session.set_user_agent(user_agent, None).await
+        self.session.set_user_agent(user_agent).await
     }
 
     /// Ignore TLS certificate errors for this session.

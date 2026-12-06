@@ -51,7 +51,9 @@ fn sandbox_switches_match_every_chromium_prefix_and_case() {
 #[test]
 fn no_lock_returns_none() {
     let dir = temp_profile_dir("no-lock");
-    assert!(try_attach_existing(&dir, true, false).unwrap().is_none());
+    assert!(try_attach_existing(&dir, true, false, true)
+        .unwrap()
+        .is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -61,7 +63,9 @@ fn stale_lock_is_cleared_and_returns_none() {
     // A pid this large is never a real live process.
     symlink("some-host-2147483647", dir.join("SingletonLock")).unwrap();
 
-    assert!(try_attach_existing(&dir, true, false).unwrap().is_none());
+    assert!(try_attach_existing(&dir, true, false, true)
+        .unwrap()
+        .is_none());
     assert!(
         !dir.join("SingletonLock").exists(),
         "stale lock should have been removed"
@@ -75,7 +79,7 @@ fn headless_mismatch_errors_before_touching_the_network() {
     lock_self(&dir);
     // No DevToolsActivePort written — if the headless check didn't run
     // first, this would produce the "no debug port" error instead.
-    let error = try_attach_existing(&dir, true, false)
+    let error = try_attach_existing(&dir, true, false, true)
         .unwrap_err()
         .to_string();
     assert!(
@@ -86,13 +90,41 @@ fn headless_mismatch_errors_before_touching_the_network() {
 }
 
 #[test]
+fn reuse_not_allowed_errors_before_other_checks() {
+    let dir = temp_profile_dir("no-reuse");
+    lock_self(&dir);
+    // Headless mismatch, sandbox unverifiable and no debug port: the policy
+    // error must still be the one reported.
+    let error = try_attach_existing(&dir, true, true, false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("explicit executable or runtime policy requires a new process"),
+        "expected the reuse-policy error, got: {error}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn stale_lock_is_cleared_even_when_reuse_is_not_allowed() {
+    let dir = temp_profile_dir("stale-lock-no-reuse");
+    symlink("some-host-2147483647", dir.join("SingletonLock")).unwrap();
+
+    assert!(try_attach_existing(&dir, true, false, false)
+        .unwrap()
+        .is_none());
+    assert!(!dir.join("SingletonLock").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn live_lock_without_debug_port_errors() {
     let dir = temp_profile_dir("no-port");
     lock_self(&dir);
 
     // Matches our own (non-headless) argv, so the headless check passes
     // and the missing-port error is what should surface.
-    let error = try_attach_existing(&dir, false, false)
+    let error = try_attach_existing(&dir, false, false, true)
         .unwrap_err()
         .to_string();
     assert!(
@@ -109,7 +141,7 @@ fn unresponsive_port_errors() {
     // Port 0 is never a connectable listener.
     std::fs::write(dir.join("DevToolsActivePort"), "0\n/devtools/browser/x\n").unwrap();
 
-    let error = try_attach_existing(&dir, false, false)
+    let error = try_attach_existing(&dir, false, false, true)
         .unwrap_err()
         .to_string();
     assert!(

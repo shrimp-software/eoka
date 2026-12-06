@@ -92,11 +92,18 @@ impl Drop for ChildCleanupGuard {
     }
 }
 
+/// The last `--remote-debugging-port` switch in `args`, which Chrome honours.
+fn last_debugging_port_switch(args: &[String]) -> Option<&str> {
+    args.iter()
+        .rev()
+        .find(|arg| {
+            arg.as_str() == "--remote-debugging-port" || arg.starts_with("--remote-debugging-port=")
+        })
+        .map(String::as_str)
+}
+
 fn debugging_port_argument(args: &[String], live_session: bool) -> Result<Option<String>> {
-    if args
-        .iter()
-        .any(|arg| arg == "--remote-debugging-port" || arg.starts_with("--remote-debugging-port="))
-    {
+    if last_debugging_port_switch(args).is_some() {
         return Ok(None);
     }
     let port = if live_session {
@@ -126,15 +133,9 @@ pub(crate) fn launch_chrome_with_profile_dir(
     if let Some(argument) = &debugging_argument {
         cmd.arg(argument);
     }
-    let effective_port = debugging_argument.as_deref().or_else(|| {
-        args.iter()
-            .rev()
-            .find(|arg| {
-                arg.as_str() == "--remote-debugging-port"
-                    || arg.starts_with("--remote-debugging-port=")
-            })
-            .map(String::as_str)
-    });
+    let effective_port = debugging_argument
+        .as_deref()
+        .or_else(|| last_debugging_port_switch(args));
     let fallback_profile_dir =
         (effective_port == Some("--remote-debugging-port=0")).then_some(profile_dir);
     cmd.stdin(Stdio::null())
@@ -196,7 +197,7 @@ fn drain_chrome_stderr(
     sender: std::sync::mpsc::Sender<std::result::Result<String, String>>,
 ) {
     let mut sender = Some(sender);
-    let mut stderr_tail = Vec::new();
+    let mut stderr_tail = std::collections::VecDeque::new();
     for line in reader.lines() {
         let line = match line {
             Ok(line) => line,
@@ -218,11 +219,11 @@ fn drain_chrome_stderr(
                 .take()
                 .unwrap()
                 .send(Ok(format!("ws://{}", endpoint.trim())));
-            stderr_tail = Vec::new();
+            stderr_tail.clear();
         } else {
-            stderr_tail.push(line);
+            stderr_tail.push_back(line);
             if stderr_tail.len() > 20 {
-                stderr_tail.remove(0);
+                stderr_tail.pop_front();
             }
         }
     }
@@ -232,7 +233,7 @@ fn drain_chrome_stderr(
         } else {
             format!(
                 "Chrome exited before printing DevTools URL. stderr:\n{}",
-                stderr_tail.join("\n")
+                Vec::from(stderr_tail).join("\n")
             )
         };
         let _ = sender.send(Err(message));

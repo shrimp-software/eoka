@@ -2,21 +2,40 @@ use super::*;
 
 #[test]
 fn test_build_full_script() {
-    let config = StealthConfig::default();
-    let script = build_evasion_script(&config);
-    // Chrome 154+ already reports these natively; no repair script ships.
+    let script = build_evasion_script(&StealthConfig::default());
+    assert!(script.contains("WebGLRenderingContext"));
+    assert!(script.contains("HTMLCanvasElement"));
+    assert!(script.contains("AudioBuffer"));
+}
+
+// Removed evasions must not come back. Chrome 154+ reports webdriver,
+// window.chrome, performance entry types and Notification.permission
+// natively. matchMedia was wrapped to report an impossible
+// prefers-reduced-motion pair. Timezone is native
+// (Emulation.setTimezoneOverride) and WebRTC is a launch flag. The document
+// proxy and request beacon were themselves tells, and stock
+// `document.fonts.check` answers true for every unregistered family, so a
+// hook answering false was the tell.
+#[test]
+fn removed_evasions_stay_removed() {
+    let script = build_evasion_script(&StealthConfig::default());
     for gone in [
         "navigator.webdriver",
         "window.chrome",
         "supportedEntryTypes",
         "Notification.permission",
+        "originalMatchMedia",
+        "getTimezoneOffset",
+        "Intl.DateTimeFormat",
+        "RTCPeerConnection",
+        "iceServers",
+        "const documentProxy",
+        "__eoka_pending_requests",
+        "FontFaceSet",
+        "vendor:",
     ] {
-        assert!(!script.contains(gone), "{gone}");
+        assert!(!script.contains(gone), "{gone} must not be patched");
     }
-    assert!(script.contains("WebGLRenderingContext"));
-    assert!(script.contains("HTMLCanvasElement"));
-    assert!(script.contains("AudioBuffer"));
-    assert!(!script.contains("const documentProxy"));
 }
 
 #[test]
@@ -38,6 +57,20 @@ fn worker_script_placeholders_are_filled() {
         "unresolved placeholder in worker script"
     );
     assert!(script.contains("WorkerNavigator"));
+}
+
+// Pages and workers run the same navigator script with the same values, so a
+// worker cannot contradict its page.
+#[test]
+fn worker_and_page_share_navigator_values() {
+    let fp = Fingerprint::random();
+    let config = StealthConfig::default();
+    let page = build_evasion_script_for(&config, &fp);
+    let worker = build_worker_evasion_script(&config, &fp);
+    let navigator = assemble(&[NAVIGATOR_PROPS_EVASION], &fp);
+    let body = &navigator["(function(){".len()..navigator.len() - "})();".len()];
+    assert!(page.contains(body));
+    assert!(worker.contains(body));
 }
 
 #[test]
@@ -105,28 +138,24 @@ fn test_build_script_for_known_windows_fp() {
     assert!(script.contains("_eoka_mark"));
     assert!(script.contains("[native code]"));
 
-    // No leftover placeholders, and the removed beacon must be gone.
     assert!(
         !script.contains("__EOKA_"),
         "script must not contain unresolved placeholders"
     );
-    assert!(
-        !script.contains("__eoka_pending_requests"),
-        "removed request-beacon must not reappear"
-    );
 }
 
-// Escaping regression: fingerprint values with a single quote must be routed
-// through escape_js_string, producing an escaped `\'` in the output.
+// Escaping regression: a single quote must be escaped inside the
+// single-quoted `language` literal and stay valid JSON in `languages`.
 #[test]
 fn test_config_values_are_js_escaped() {
     let mut fp = Fingerprint::random();
     fp.languages = vec!["Foo'Bar".into()];
     let script = build_evasion_script_for(&StealthConfig::default(), &fp);
     assert!(
-        script.contains(r"Foo\'Bar"),
+        script.contains(r"language: () => 'Foo\'Bar'"),
         "language single quote must be escaped via escape_js_string"
     );
+    assert!(script.contains(r#"Object.freeze(["Foo'Bar"])"#));
     assert!(
         !script.contains("'Foo'Bar'"),
         "unescaped single quote must not appear"
@@ -156,7 +185,7 @@ fn test_platform_gated_navigator_apis() {
         "Linux Chrome exposes deviceMemory, so the fingerprint value must replace the host's"
     );
     assert!(
-        script.contains("if (!('deviceMemory' in Navigator.prototype))"),
+        script.contains("if (prop in _eoka_Navigator.prototype)"),
         "deviceMemory must only be spoofed where the native [SecureContext] attribute exists"
     );
 
@@ -174,18 +203,6 @@ fn test_platform_gated_navigator_apis() {
     assert!(
         windows_script.contains("deviceMemory: () => "),
         "Windows script must keep the deviceMemory claim"
-    );
-}
-
-// Audit regression: the old matchMedia wrapper reported matches:false for
-// BOTH prefers-reduced-motion variants — an impossible state (one always
-// matches in real Chrome) — and returned a non-MediaQueryList object.
-#[test]
-fn test_match_media_is_not_wrapped() {
-    let script = build_evasion_script(&StealthConfig::default());
-    assert!(
-        !script.contains("originalMatchMedia"),
-        "matchMedia must not be wrapped: stock headless/new reports the correct pair"
     );
 }
 
@@ -336,22 +353,6 @@ fn test_fingerprint_spoofing_gates_webgl_canvas_and_audio() {
     assert_eq!(has(&build(false)), (false, false, false));
 }
 
-// Regression: the timezone shim (month-based DST guess, Intl.DateTimeFormat
-// replacement) and the RTCPeerConnection wrapper are gone. Timezone is native
-// (Emulation.setTimezoneOverride) and WebRTC is a launch flag.
-#[test]
-fn test_no_timezone_or_webrtc_shims() {
-    let script = build_evasion_script(&StealthConfig::default());
-    for needle in [
-        "getTimezoneOffset",
-        "Intl.DateTimeFormat",
-        "RTCPeerConnection",
-        "iceServers",
-    ] {
-        assert!(!script.contains(needle), "{needle} must not be patched");
-    }
-}
-
 // Regression: overrides used to be assigned on instances
 // (`navigator.permissions.query = ...`) with constructible function
 // expressions. Every patch must go through the prototype helpers.
@@ -383,57 +384,38 @@ fn test_overrides_use_prototype_helpers() {
     );
 }
 
+// '\0' becomes the hex escape \x00, never octal \0, which a following digit
+// would turn into a different octal escape.
 #[test]
 fn test_escape_js_string() {
-    assert_eq!(escape_js_string("hello"), "hello");
-    assert_eq!(escape_js_string("it's"), "it\\'s");
-    assert_eq!(escape_js_string("line1\nline2"), "line1\\nline2");
-    assert_eq!(escape_js_string("back\\slash"), "back\\\\slash");
-    assert_eq!(escape_js_string("${var}"), "\\${var}");
-    // Null byte escaped as \x00
-    assert_eq!(escape_js_string("a\0b"), "a\\x00b");
-    assert_eq!(escape_js_string("a\0"), "a\\x00");
-    assert_eq!(escape_js_string("a\u{0}1"), "a\\x001");
-    assert_eq!(escape_js_string("a\u{2028}b"), "a\\u2028b");
-    assert_eq!(escape_js_string("a\u{2029}b"), "a\\u2029b");
-}
-
-#[test]
-fn test_escape_js_string_null_is_hex_not_octal() {
-    // '\0' must become the hex escape \x00, never the octal \0 (which
-    // would be ambiguous when followed by a digit and could be parsed
-    // as an octal escape by a JS engine).
-    assert_eq!(escape_js_string("\0"), "\\x00");
-    assert_ne!(escape_js_string("\0"), "\\0");
-    // Followed by a digit: must stay "\x001", not "\01".
-    assert_eq!(escape_js_string("a\u{0}1"), "a\\x001");
-}
-
-#[test]
-fn test_escape_js_string_all_special_chars() {
-    assert_eq!(escape_js_string("'"), "\\'");
-    assert_eq!(escape_js_string("\""), "\\\"");
-    assert_eq!(escape_js_string("`"), "\\`");
-    assert_eq!(escape_js_string("\\"), "\\\\");
-    assert_eq!(escape_js_string("\n"), "\\n");
-    assert_eq!(escape_js_string("\r"), "\\r");
-    assert_eq!(escape_js_string("${"), "\\${");
-    assert_eq!(escape_js_string("\u{2028}"), "\\u2028");
-    assert_eq!(escape_js_string("\u{2029}"), "\\u2029");
+    for (input, escaped) in [
+        ("hello", "hello"),
+        ("it's", "it\\'s"),
+        ("\"", "\\\""),
+        ("`", "\\`"),
+        ("back\\slash", "back\\\\slash"),
+        ("line1\nline2", "line1\\nline2"),
+        ("\r", "\\r"),
+        ("${var}", "\\${var}"),
+        ("$ {", "$ {"),
+        ("a\0b", "a\\x00b"),
+        ("a\u{0}1", "a\\x001"),
+        ("a\u{2028}b", "a\\u2028b"),
+        ("a\u{2029}b", "a\\u2029b"),
+    ] {
+        assert_eq!(escape_js_string(input), escaped, "{input:?}");
+    }
 }
 
 // Regression: the keyboard hook must be present and driven by fingerprint
-// data, with Linux keyboard passing through untouched. Stock
-// `document.fonts.check` reports every unregistered family as available, so
-// no identity hooks it (a hook answering false was itself the tell).
+// data, with Linux keyboard passing through untouched.
 #[test]
-fn keyboard_hook_is_fingerprint_driven_and_fonts_check_stays_native() {
+fn keyboard_hook_is_fingerprint_driven() {
     let windows_fp = Fingerprint::resolve(
         Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
         None,
     );
     let windows_script = build_evasion_script_for(&StealthConfig::default(), &windows_fp);
-    assert!(!windows_script.contains("FontFaceSet"));
     assert!(windows_script.contains("getLayoutMap"));
 
     let linux_fp = Fingerprint::resolve(

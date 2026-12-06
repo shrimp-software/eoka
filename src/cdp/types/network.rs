@@ -4,11 +4,7 @@ use super::Empty;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Default, Serialize)]
-pub(crate) struct NetworkGetCookies {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub urls: Option<Vec<String>>,
-}
+pub(crate) type NetworkGetCookies = Empty;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct NetworkGetCookiesResult {
@@ -133,8 +129,6 @@ pub(crate) struct NetworkDeleteCookies {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -225,27 +219,9 @@ pub(crate) struct NetworkSetCookies {
     pub cookies: Vec<NetworkSetCookie>,
 }
 
-/// A URL pattern used to filter which requests Fetch.enable intercepts
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RequestPattern {
-    /// Glob URL pattern, e.g. "*/api/*" (matches all if omitted)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url_pattern: Option<String>,
-    /// Resource type, e.g. "Document", "XHR", "Fetch", "Script"
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resource_type: Option<String>,
-    /// "Request" or "HeadersReceived"
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_stage: Option<String>,
-}
-
-/// Fetch.enable — optionally with URL patterns for request interception
-#[derive(Debug, Clone, Default, Serialize)]
+/// Fetch.enable for every request, pausing on authentication challenges
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FetchEnable {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub patterns: Option<Vec<RequestPattern>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub handle_auth_requests: Option<bool>,
+    pub handle_auth_requests: bool,
 }

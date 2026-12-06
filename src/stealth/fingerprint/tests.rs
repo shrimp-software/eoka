@@ -31,7 +31,6 @@ fn test_fingerprint_random_is_consistent() {
     for _ in 0..50 {
         let fp = Fingerprint::random();
         assert!(!fp.user_agent.is_empty());
-        assert!(fp.screen_width > 0 && fp.screen_height > 0);
         assert!([4, 8, 10, 12, 16].contains(&fp.hardware_concurrency));
         // Chrome caps the reported value at 8 (spec bucket maximum).
         assert!([4, 8].contains(&fp.device_memory));
@@ -68,7 +67,7 @@ fn test_resolve_respects_pinned_ua() {
 }
 
 // Coherence matrix: whatever the claimed platform, every platform-derived
-// surface must agree — architecture, voices, devices, fonts, keyboard.
+// surface must agree: architecture, voices, devices, keyboard.
 #[test]
 fn test_platform_surfaces_are_coherent() {
     let cases = [
@@ -76,24 +75,21 @@ fn test_platform_surfaces_are_coherent() {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36",
             "x86",
             "Microsoft David",
-            &["Segoe UI"][..],
         ),
         (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36",
             "arm",
             "Alex",
-            &["Helvetica"][..],
         ),
         (
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36",
             "x86",
             "",
-            &["DejaVu", "Liberation", "Noto"][..],
         ),
     ];
     for seed in 0..64 {
         fastrand::seed(seed);
-        for (ua, architecture, expected_voice, expected_font_prefixes) in cases {
+        for (ua, architecture, expected_voice) in cases {
             let fp = Fingerprint::resolve(Some(ua), None);
             assert_eq!(fp.ch_architecture(), architecture);
 
@@ -103,27 +99,6 @@ fn test_platform_surfaces_are_coherent() {
                 assert!(
                     fp.voices.iter().any(|v| v.name.starts_with(expected_voice)),
                     "voices must match the claimed platform (expected {expected_voice})"
-                );
-            }
-
-            // Require a platform-appropriate family and keep rejecting other
-            // platforms' signatures.
-            assert!(
-                fp.fonts.iter().any(|font| expected_font_prefixes
-                    .iter()
-                    .any(|prefix| font.starts_with(prefix))),
-                "fonts must match {expected_font_prefixes:?} (seed {seed}): {:?}",
-                fp.fonts
-            );
-            let disallowed: &[&str] = match fp.platform {
-                Platform::Windows => &["Helvetica Neue", "Cantarell", "DejaVu Sans"],
-                Platform::MacOS => &["Segoe UI", "Cantarell", "DejaVu Sans"],
-                Platform::Linux => &["Segoe UI", "Helvetica Neue"],
-            };
-            for other_font in disallowed {
-                assert!(
-                    !fp.fonts.iter().any(|f| f.starts_with(other_font)),
-                    "cross-platform font {other_font} must not be claimed here"
                 );
             }
 
@@ -247,55 +222,6 @@ fn test_random_is_internally_coherent_over_samples() {
             fp.chrome_full_version,
             fp.chrome_major
         );
-    }
-}
-
-// Regression: screen resolutions must be partitioned by platform. A Windows
-// fingerprint must never surface a Mac-only resolution, and vice versa.
-#[test]
-fn test_screen_resolution_partitioned_by_platform() {
-    // Resolutions unique to each platform's list.
-    let mac_only = [(3024u32, 1964u32), (3456, 2234)];
-    let windows_only = [(1366u32, 768u32), (1536, 864)];
-
-    // Sanity-check the assumptions against the actual consts.
-    for res in &mac_only {
-        assert!(SCREEN_RESOLUTIONS_MAC.contains(res));
-        assert!(!SCREEN_RESOLUTIONS_WINDOWS.contains(res));
-    }
-    for res in &windows_only {
-        assert!(SCREEN_RESOLUTIONS_WINDOWS.contains(res));
-        assert!(!SCREEN_RESOLUTIONS_MAC.contains(res));
-    }
-
-    for _ in 0..300 {
-        let fp = Fingerprint::random();
-        let res = (fp.screen_width, fp.screen_height);
-        match fp.platform {
-            Platform::Windows => {
-                assert!(
-                    !mac_only.contains(&res),
-                    "windows fingerprint reported mac-only resolution {res:?}"
-                );
-                assert!(
-                    SCREEN_RESOLUTIONS_WINDOWS.contains(&res),
-                    "windows resolution {res:?} not in windows list"
-                );
-            }
-            Platform::MacOS => {
-                assert!(
-                    !windows_only.contains(&res),
-                    "mac fingerprint reported windows-only resolution {res:?}"
-                );
-                assert!(
-                    SCREEN_RESOLUTIONS_MAC.contains(&res),
-                    "mac resolution {res:?} not in mac list"
-                );
-            }
-            Platform::Linux => {
-                unreachable!("random profiles currently target macOS or Windows")
-            }
-        }
     }
 }
 
@@ -440,6 +366,31 @@ fn test_webgl_vendor_matches_renderer() {
             );
         }
     }
+}
+
+// Identities written before 0.20 carry fonts, screen size and color depth.
+// Those keys are ignored, and the rest of the identity is kept.
+#[test]
+fn test_identity_from_0_19_still_loads() {
+    let dir = temp_profile();
+    let stored = Fingerprint::random();
+    let mut old = serde_json::to_value(&stored).unwrap();
+    let fields = old.as_object_mut().unwrap();
+    fields.insert("screen_width".into(), 1920.into());
+    fields.insert("screen_height".into(), 1080.into());
+    fields.insert("color_depth".into(), 24.into());
+    fields.insert("fonts".into(), serde_json::json!(["Arial"]));
+    std::fs::write(
+        dir.join(PERSISTED_FINGERPRINT_FILE),
+        serde_json::to_vec(&old).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = Fingerprint::resolve_for_profile(None, None, Some(&dir)).unwrap();
+    assert_eq!(loaded.user_agent, stored.user_agent);
+    assert_eq!(loaded.noise_seed, stored.noise_seed);
+    assert_eq!(loaded.webgl_renderer, stored.webgl_renderer);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -178,8 +178,6 @@ impl Connection {
                 "Target.createTarget",
                 &TargetCreateTarget {
                     url: url.to_string(),
-                    width: None,
-                    height: None,
                 },
             )
             .await?;
@@ -209,21 +207,16 @@ impl Connection {
                 },
             )
             .await;
-        match result {
+        let closed = match result {
             Ok(result) => {
                 if result.success {
                     remove_target_state(&self.targets, target_id).await;
                 }
-                cleanup?;
                 Ok(result.success)
             }
-            Err(primary) => Err(match cleanup {
-                Ok(()) => primary,
-                Err(cleanup) => crate::Error::cdp_msg(format!(
-                    "Target close: {primary}; recording cleanup: {cleanup}"
-                )),
-            }),
-        }
+            Err(primary) => Err(primary),
+        };
+        combine_teardown("Target close", closed, cleanup)
     }
 
     /// Get all targets (tabs)
@@ -424,7 +417,7 @@ impl Session {
             monitor.wait(idle, timeout).await
         })
         .await
-        .map_err(|_| crate::Error::timeout("Network did not become idle before the deadline"))?
+        .map_err(|_| crate::Error::timeout(super::network_idle::NOT_IDLE))?
     }
 
     pub(crate) async fn attach_frame_target(&self, target_id: &str) -> Result<Session> {
@@ -466,9 +459,11 @@ impl Session {
     }
 }
 
-fn combine_teardown(context: &str, primary: Result<()>, cleanup: Result<()>) -> Result<()> {
+/// The primary result, unless cleanup failed; both errors when both failed.
+fn combine_teardown<T>(context: &str, primary: Result<T>, cleanup: Result<()>) -> Result<T> {
     match (primary, cleanup) {
-        (Ok(()), result) | (result, Ok(())) => result,
+        (primary, Ok(())) => primary,
+        (Ok(_), Err(cleanup)) => Err(cleanup),
         (Err(primary), Err(cleanup)) => Err(crate::Error::cdp_msg(format!(
             "{context}: {primary}; recording cleanup: {cleanup}"
         ))),

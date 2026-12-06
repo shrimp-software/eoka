@@ -1,3 +1,5 @@
+//! Timezone and language alignment with the browser's apparent public IP.
+
 use serde_json::Value;
 
 use crate::error::{Error, Result};
