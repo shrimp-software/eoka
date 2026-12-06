@@ -22,6 +22,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
+  # Backtraces keep file and line; full debuginfo only bloated the caches
+  # (4 GB for downstream) and the test archive.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   lint:
@@ -108,9 +111,13 @@ jobs:
       - name: Install Chrome for Testing and Xvfb
         run: |
           set -euo pipefail
-          apt=(sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30)
-          "${apt[@]}" update
-          "${apt[@]}" install -y xvfb xauth libnss3 libatk-bridge2.0-0 libgbm1 libasound2t64 fonts-dejavu-core
+          # The runner image already ships these; apt update alone took up to a minute.
+          packages=(xvfb xauth libnss3 libatk-bridge2.0-0t64 libgbm1 libasound2t64 fonts-dejavu-core)
+          if ! dpkg-query -W "${packages[@]}" >/dev/null 2>&1; then
+            apt=(sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+            "${apt[@]}" update
+            "${apt[@]}" install -y "${packages[@]}"
+          fi
           dir="$RUNNER_TEMP/eoka-chrome"
           if [ ! -x "$dir/chrome-linux64/chrome" ]; then
             mkdir -p "$dir"
@@ -164,7 +171,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          components: clippy
           workspaces: downstream
       - run: .github/scripts/downstream.sh downstream
 

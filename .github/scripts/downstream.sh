@@ -32,5 +32,4 @@ if [[ "$resolved" != *"(${eoka_dir})"* ]]; then
   exit 1
 fi
 
-cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo test --workspace --all-features
