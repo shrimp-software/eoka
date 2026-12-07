@@ -211,11 +211,28 @@ pub(super) struct Node {
     pub frame_id: Option<String>,
     group: String,
     attached: bool,
+    /// Keeps an out-of-process frame's session attached while the node lives.
+    frame: Option<crate::FrameSession>,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
 }
 
 impl Node {
+    /// A node, not yet holding an object, with its own object group.
+    fn new(session: Session, frame_id: Option<String>, frame: Option<crate::FrameSession>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            session,
+            object: String::new(),
+            frame_id,
+            group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            attached: false,
+            frame,
+            hover_observer: None,
+            effect_probe: None,
+        }
+    }
+
     pub(super) fn call_params(&self, body: &str, args: Vec<Value>) -> Value {
         json!({
             "objectId":self.object, "functionDeclaration":body,
@@ -306,6 +323,8 @@ impl Drop for Node {
         let group = std::mem::take(&mut self.group);
         let attached = self.attached;
         let observers = [self.hover_observer.take(), self.effect_probe.take()];
+        // Detaches an out-of-process frame's session only after the release.
+        let frame = self.frame.take();
         crate::util::spawn_detached(async move {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 for observer in observers.into_iter().flatten() {
@@ -322,6 +341,7 @@ impl Drop for Node {
                 }
             })
             .await;
+            drop(frame);
         });
     }
 }
@@ -428,7 +448,7 @@ pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<
 
 async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Result<Vec<Element>> {
     let Some(node) = query(page, spec, Pick::All).await? else {
-        return Err(Error::cdp_msg("Locator did not return an array"));
+        return Ok(Vec::new());
     };
     // Indexed properties of the isolated-world array, in its object group so
     // dropping `node` releases them too. An empty array has none.
@@ -453,19 +473,20 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
     let elements = futures_util::future::try_join_all(
         indexed
             .into_iter()
-            .map(|(_, object)| element(page, &node.session, object, document)),
+            .map(|(_, object)| element(page, &node, object, document)),
     )
     .await?;
     drop(node);
     Ok(elements)
 }
 
-/// A handle pinned to the backend id of `object`, in the page document
-/// `document` counted before the object was found.
-async fn element(page: &Page, session: &Session, object: &str, document: u64) -> Result<Element> {
+/// A handle pinned to the backend id of `object`, held by `node`'s frame,
+/// in the page document `document` counted before the object was found.
+async fn element(page: &Page, node: &Node, object: &str, document: u64) -> Result<Element> {
     Ok(Element {
         page: page.clone(),
-        backend_node_id: describe(session, object).await?,
+        backend_node_id: describe(&node.session, object).await?,
+        frame_id: node.frame_id.clone(),
         document,
     })
 }
@@ -482,25 +503,16 @@ async fn describe(session: &Session, object: &str) -> Result<i64> {
 
 impl Node {
     /// A handle pinned to this node's backend id, in the page document
-    /// `document` counted before the node was found. Top frame only.
+    /// `document` counted before the node was found.
     async fn element(&self, page: &Page, document: u64) -> Result<Element> {
-        element(page, &self.session, &self.object, document).await
+        element(page, self, &self.object, document).await
     }
 }
 
 /// A fresh node with its own object group, on the session that owns
 /// `spec`'s frame, and that frame's id.
 async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let mut node = Node {
-        session: page.session().clone(),
-        object: String::new(),
-        frame_id: spec.frame_id.clone(),
-        group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
-        attached: false,
-        hover_observer: None,
-        effect_probe: None,
-    };
+    let mut node = Node::new(page.session().clone(), spec.frame_id.clone(), None);
     // Locators always run in an isolated world, so page scripts can neither
     // observe them nor patch the DOM APIs they use. A page target's main
     // frame id is its target id.
@@ -803,79 +815,198 @@ pub(super) enum Pick {
     Index(usize),
 }
 
-/// Runs a non-pinned query in the frame's isolated world in one
-/// `Runtime.evaluate`. Returns the node holding the picked element, or the
-/// array of every match for [`Pick::All`]; `None` when nothing is picked.
+/// Runs a non-pinned query. Returns the node holding the picked element,
+/// or the array of every match for [`Pick::All`]; `None` when nothing
+/// matches.
+///
+/// The search widens only on a miss, so a page whose top document matches
+/// pays for nothing more: first the frame's document and its open shadow
+/// roots, then the same with its closed shadow roots, which only CDP can
+/// hand to the isolated world. Without a `frame_id` the page's other frames
+/// follow in tree order, same-process and out-of-process alike, and the
+/// first frame with a match answers alone: a strict query is ambiguous only
+/// within that frame.
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
-    let (mut node, frame_id) = start(page, spec).await?;
-    let requested = pick;
-    let query = serde_json::to_string(&spec.query)?;
+    let (node, frame_id) = start(page, spec).await?;
+    match query_frame(node, &frame_id, spec, pick).await {
+        Err(error) if error.code() == ErrorCode::InvalidArgument => {
+            // A string that is not CSS but is a one-line locator
+            // (`page.click("text:Log in")`) means that locator.
+            match one_line_form(spec) {
+                Some(meant) => Box::pin(query(page, &meant, pick)).await,
+                None => Err(error),
+            }
+        }
+        Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
+        result => result,
+    }
+}
+
+/// The first of the page's child frames, in tree order, where `spec` matches.
+async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
+    for frame in page.frame_sessions().await?.into_iter().skip(1) {
+        let frame_id = frame.info.id.clone();
+        let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
+        match query_frame(node, &frame_id, spec, pick).await {
+            Ok(None) => {}
+            // A frame that went away or navigated while it was searched.
+            Err(error) if error.cdp_context().is_some() => {
+                tracing::debug!("locator search skipped frame {frame_id}: {error}");
+            }
+            result => return result,
+        }
+    }
+    Ok(None)
+}
+
+/// Runs the query in one frame: its open DOM, then with its closed shadow
+/// roots when the open DOM has no match.
+async fn query_frame(
+    mut node: Node,
+    frame_id: &str,
+    spec: &LocatorSpec,
+    pick: Pick,
+) -> Result<Option<Node>> {
+    let query = serde_json::to_value(&spec.query)?;
     let pick = match pick {
         Pick::All => Value::Null,
         Pick::Strict => json!({ "index": null }),
         Pick::Index(index) => json!({ "index": index }),
     };
-    let result = evaluate_query(&node, &frame_id, &query, &pick, false).await?;
-    if let Some(exception) = result.get("exceptionDetails") {
-        if exception["exception"]["description"]
-            .as_str()
-            .is_some_and(|text| text.contains(AMBIGUOUS))
-        {
-            return Err(Error::coded(
-                ErrorCode::AmbiguousTarget,
-                "locator matched multiple elements; select first/nth explicitly",
-            ));
+    for closed in [false, true] {
+        let Some(result) = in_world(&node, frame_id, |world| {
+            run_query(&node, world, &query, &pick, closed, false)
+        })
+        .await?
+        else {
+            // No closed shadow roots: the open search was the whole search.
+            return Ok(None);
+        };
+        if let Some(exception) = result.get("exceptionDetails") {
+            if exception["exception"]["description"]
+                .as_str()
+                .is_some_and(|text| text.contains(AMBIGUOUS))
+            {
+                return Err(Error::coded(
+                    ErrorCode::AmbiguousTarget,
+                    "locator matched multiple elements; select first/nth explicitly",
+                ));
+            }
+            // Any other exception means the query itself is invalid, such
+            // as a CSS selector that does not parse.
+            return Err(Error::invalid_argument(invalid_query(spec)));
         }
-        // Any other exception means the query itself is invalid, such as a
-        // CSS selector that does not parse. A string that is not CSS but is
-        // a one-line locator (`page.click("text:Log in")`) means that locator.
-        if let Some(meant) = one_line_form(spec) {
-            return Box::pin(self::query(page, &meant, requested)).await;
+        // A miss is `null`, which has no object id.
+        if let Some(object) = result["result"]["objectId"].as_str() {
+            node.object = object.into();
+            return Ok(Some(node));
         }
-        return Err(Error::invalid_argument(invalid_query(spec)));
     }
-    // A miss is `null`, which has no object id.
-    let Some(object) = result["result"]["objectId"].as_str() else {
-        return Ok(None);
-    };
-    node.object = object.into();
-    Ok(Some(node))
+    Ok(None)
 }
 
-/// Evaluates resolve.js for `query` (JSON) and `pick` (JSON) in the frame's
-/// isolated world, returning Chrome's `Runtime.evaluate` reply.
-async fn evaluate_query(
+/// One `Runtime.callFunctionOn` of `resolve.js` in `world`. With `closed`,
+/// the document's closed shadow roots are resolved into the world first and
+/// passed in; `None` when it has none, so the query need not run again.
+async fn run_query(
     node: &Node,
-    frame_id: &str,
-    query: &str,
+    world: World,
+    query: &Value,
     pick: &Value,
+    closed: bool,
     by_value: bool,
-) -> Result<Value> {
-    let expression = format!(
-        "({})({query},{pick})",
+) -> Result<Attempt<Option<Value>>> {
+    static FUNCTION: OnceLock<String> = OnceLock::new();
+    let function = FUNCTION.get_or_init(|| {
         include_str!("resolve.js")
             .replace(
                 "TEXT_CANDIDATES",
-                include_str!("../page/text_candidates.js")
+                include_str!("../page/text_candidates.js"),
             )
             .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
-    );
-    in_world(node, frame_id, |world| {
-        let guarded = format!(
-            "(()=>{{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return {expression}}})()",
-            world.token
-        );
-        let params = json!({"expression":guarded,"objectGroup":node.group,"returnByValue":by_value,"contextId":world.context});
-        let session = node.session.clone();
-        async move {
-            match session.send::<_, Value>("Runtime.evaluate", &params).await {
-                Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
-                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
-                result => result.map(Attempt::Done),
+    });
+    let roots = if closed {
+        match closed_shadow_roots(node, world).await {
+            Ok(roots) if roots.is_empty() => return Ok(Attempt::Done(None)),
+            Ok(roots) => roots,
+            Err(error) if classify::is_stale_world(&error) => {
+                return Ok(Attempt::Stale(Some(error)))
             }
+            Err(error) => return Err(error),
         }
-    })
-    .await
+    } else {
+        Vec::new()
+    };
+    let mut arguments = vec![json!({"value":query}), json!({"value":pick})];
+    arguments.extend(roots.iter().map(|root| json!({"objectId":root})));
+    let params = json!({
+        "functionDeclaration":format!(
+            "function(query,pick,...closed){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return ({function})(query,pick,closed)}}",
+            world.token
+        ),
+        "arguments":arguments,
+        "executionContextId":world.context,
+        "objectGroup":node.group,
+        "returnByValue":by_value,
+    });
+    match node
+        .session
+        .send::<_, Value>("Runtime.callFunctionOn", &params)
+        .await
+    {
+        Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
+        Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
+        result => result.map(|reply| Attempt::Done(Some(reply))),
+    }
+}
+
+/// The closed shadow roots of the world's document, nested ones included,
+/// as objects in the world (and the node's object group). Child frames'
+/// documents are left to their own worlds.
+async fn closed_shadow_roots(node: &Node, world: World) -> Result<Vec<String>> {
+    fn collect(tree: &Value, roots: &mut Vec<i64>) {
+        for root in tree["shadowRoots"].as_array().into_iter().flatten() {
+            if root["shadowRootType"] == "closed" {
+                roots.extend(root["backendNodeId"].as_i64());
+            }
+            collect(root, roots);
+        }
+        for child in tree["children"].as_array().into_iter().flatten() {
+            collect(child, roots);
+        }
+        // `contentDocument` is another frame's: not followed.
+    }
+    let document: Value = node
+        .session
+        .send(
+            "Runtime.evaluate",
+            &json!({"expression":"document","contextId":world.context,"objectGroup":node.group}),
+        )
+        .await?;
+    let Some(document) = document["result"]["objectId"].as_str() else {
+        return Ok(Vec::new());
+    };
+    let tree: Value = node
+        .session
+        .send(
+            "DOM.describeNode",
+            &json!({"objectId":document,"depth":-1,"pierce":true}),
+        )
+        .await?;
+    let mut ids = Vec::new();
+    collect(&tree["node"], &mut ids);
+    let mut roots = Vec::with_capacity(ids.len());
+    for id in ids {
+        let resolved: Value = node
+            .session
+            .send(
+                "DOM.resolveNode",
+                &json!({"backendNodeId":id,"executionContextId":world.context,"objectGroup":node.group}),
+            )
+            .await?;
+        roots.extend(resolved["object"]["objectId"].as_str().map(str::to_owned));
+    }
+    Ok(roots)
 }
 
 /// What the page holds when a locator matches nothing.
@@ -891,8 +1022,13 @@ pub(super) struct Miss {
 /// loaded, and which elements of the same kind look like what was meant.
 pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
     let (node, frame_id) = start(page, spec).await?;
-    let query = serde_json::to_string(&spec.query)?;
-    let reply = evaluate_query(&node, &frame_id, &query, &json!({ "similar": true }), true).await?;
+    let query = serde_json::to_value(&spec.query)?;
+    let pick = json!({ "similar": true });
+    let reply = in_world(&node, &frame_id, |world| {
+        run_query(&node, world, &query, &pick, false, true)
+    })
+    .await?
+    .unwrap_or_default();
     let value = &reply["result"]["value"];
     let similar = value["similar"]
         .as_array()
@@ -1148,6 +1284,7 @@ mod tests {
         let new = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(&page, "p").await,
+            frame_id: None,
             document: page.document(),
         };
         assert_eq!(new.text().await.unwrap(), "new");
@@ -1237,11 +1374,13 @@ mod tests {
         let button = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(page, "go").await,
+            frame_id: None,
             document: page.document(),
         };
         let field = Element {
             page: page.clone(),
             backend_node_id: backend_id_in_frames(page, "field").await,
+            frame_id: None,
             document: page.document(),
         };
         assert!(button.is_visible().await.unwrap());

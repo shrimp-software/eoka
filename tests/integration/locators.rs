@@ -206,3 +206,97 @@ async fn missing_target_fails_fast_with_similar_locators_but_late_ones_resolve()
         .await
         .unwrap();
 }
+
+/// A page with a same-origin iframe, a cross-site (out-of-process) iframe and
+/// a closed shadow root, each holding a control only it has.
+async fn reach_fixture() -> support::HttpFixture {
+    support::HttpFixture::start(|request| async move {
+        support::Response::html(match request.target.as_str() {
+            "/same" => r#"<button onclick="this.textContent='Claimed!'">Claim coupon</button><label>Promo <input id="promo"></label>"#,
+            "/remote" => r#"<button onclick="this.textContent='Subscribed!'">Subscribe now</button>"#,
+            _ => r#"<p id="out">pending</p><x-shop></x-shop>
+<iframe id="same" src="/same"></iframe>
+<iframe id="remote"></iframe>
+<script>
+document.querySelector('#remote').src = location.href.replace('a.test', 'b.test') + 'remote';
+customElements.define('x-shop', class extends HTMLElement { connectedCallback() {
+  const root = this.attachShadow({mode: 'closed'});
+  root.innerHTML = '<button>Shadow buy</button>';
+  root.querySelector('button').onclick = () => { document.querySelector('#out').textContent = 'bought'; };
+}});
+</script>"#,
+        })
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
+    let server = reach_fixture().await;
+    let browser = support::browser_with(|config| {
+        config.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+            "--site-per-process".into(),
+        ]);
+    })
+    .await;
+    let url = format!("http://a.test:{}/", server.port());
+    let page = browser.new_page(&url).await.unwrap();
+    let visible = |spec: &str| {
+        ActionOptions::expecting(Expectation::Visible {
+            target: spec.parse().unwrap(),
+        })
+        .with_timeout_ms(5000)
+    };
+
+    // Inside the closed shadow root of the top document.
+    page.locator_text("Shadow buy")
+        .click(expect_text("#out", "bought"))
+        .await
+        .unwrap();
+    assert_eq!(
+        page.locator_role_named("button", "shadow buy")
+            .count()
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Inside the same-origin frame, verified by a text expectation that
+    // also has to look in the frame.
+    page.locator_text("Claim coupon")
+        .click(visible("text:Claimed!"))
+        .await
+        .unwrap();
+    page.locator_label("Promo")
+        .fill("SAVE10", ActionOptions::default())
+        .await
+        .unwrap();
+    let promo = page.find_all("#promo").await.unwrap();
+    assert_eq!(promo.len(), 1);
+    assert_eq!(promo[0].value().await.unwrap(), "SAVE10");
+
+    // Inside the out-of-process frame.
+    page.locator_role_named("button", "Subscribe")
+        .click(visible("text:Subscribed!"))
+        .await
+        .unwrap();
+    let subscribed = page.find_by_text("Subscribed!").await.unwrap();
+    assert!(subscribed.is_visible().await.unwrap());
+    assert!(subscribed.bounding_box().await.is_some());
+    assert!(subscribed
+        .outer_html()
+        .await
+        .unwrap()
+        .contains("Subscribed!"));
+
+    // A match in the top document still wins, and a miss everywhere is a miss.
+    assert_eq!(page.locator_text("bought").count().await.unwrap(), 1);
+    assert_eq!(
+        page.locator_text("nowhere at all").count().await.unwrap(),
+        0
+    );
+    browser.close().await.unwrap();
+}

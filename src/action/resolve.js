@@ -1,16 +1,21 @@
-function(query, pick) {
-    // Every element matching `selector` in the document and its open shadow
+function(query, pick, closed) {
+    // Closed shadow roots, which this world cannot reach from their hosts,
+    // come in from CDP; open roots are read from their hosts.
+    const closedOf = new Map(closed.map(root => [root.host, root]));
+    const shadowOf = el => el.shadowRoot || closedOf.get(el);
+    // Every element matching `selector` in the document and its shadow
     // roots, in composed order: a host's shadow matches follow the host.
     const deepAll = selector => {
         const everything = document.querySelectorAll('*');
-        if (!Array.prototype.some.call(everything, el => el.shadowRoot)) {
+        if (!closed.length && !Array.prototype.some.call(everything, el => el.shadowRoot)) {
             return Array.from(document.querySelectorAll(selector));
         }
         const out = [];
         const walk = root => {
             for (const el of root.querySelectorAll('*')) {
                 if (el.matches(selector)) out.push(el);
-                if (el.shadowRoot) walk(el.shadowRoot);
+                const shadow = shadowOf(el);
+                if (shadow) walk(shadow);
             }
         };
         walk(document);
@@ -194,9 +199,9 @@ function(query, pick) {
             default: throw new Error('Unsupported locator');
         }
     })();
-    // No pick: every match. Otherwise one element or null; without an index,
-    // more than one match is ambiguous.
-    if (pick === null) return all;
+    // No pick: every match, or null for none. Otherwise one element or
+    // null; without an index, more than one match is ambiguous.
+    if (pick === null) return all.length ? all : null;
     if (pick.index === null && all.length > 1) throw new Error(AMBIGUOUS);
     return all[pick.index ?? 0] ?? null;
 }

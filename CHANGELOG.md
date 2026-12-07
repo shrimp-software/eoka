@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.25.0.
+Next release: 0.26.0.
 
 ### Changed
 
@@ -16,6 +16,23 @@ Next release: 0.25.0.
   resolve. `ActionOptions::missing_target_ms` (`with_missing_target_ms`)
   sets it; targets that exist but are hidden, disabled or covered still wait
   for the deadline.
+
+## [0.25.0] - 2026-12-07
+
+### Changed
+
+- Locators, finders and expectations reach closed shadow roots and child
+  frames, the places `Accessibility.getFullAXTree` (and eoka-tools' `view`)
+  already showed. A query that finds nothing in the top document's open DOM
+  searches its closed shadow roots, then each child frame in tree order
+  (same-process and out-of-process), and the first frame with a match
+  answers. `page.locator_text("Claim coupon")` clicks a button in an iframe,
+  and `Expectation::Visible` with `text:Claimed!` verifies it, instead of
+  both waiting out the deadline. A query that matches in the top document
+  behaves as before; `in_frame` still searches one frame only. `count()` and
+  `all()` follow the same rule, and an `Element` found in a frame keeps its
+  frame (its `center`, `bounding_box` and `outer_html` work in
+  out-of-process frames too).
 
 ## [0.24.2] - 2026-12-07
 
