@@ -107,6 +107,7 @@ impl Page {
     ) -> Result<ActionReceipt> {
         let started = tokio::time::Instant::now();
         let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
+        let target = action.target().map(ToString::to_string);
         let mut receipt = ActionReceipt {
             destination_target_id: None,
             started_at_ms: timestamp(),
@@ -248,10 +249,13 @@ impl Page {
         )
         .await
         .unwrap_or_else(|_| {
-            Err(Error::timeout(format!(
-                "Action deadline exceeded during {}",
-                dispatch.context()
-            )))
+            let context = dispatch.context();
+            Err(Error::timeout(match &target {
+                Some(target) if context.starts_with("preparation: target") => {
+                    format!("Action deadline exceeded during {context} ({target})")
+                }
+                _ => format!("Action deadline exceeded during {context}"),
+            }))
         });
         receipt.finished_at_ms = timestamp();
         receipt.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

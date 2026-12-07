@@ -2,10 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.23.2] - 2026-12-07
+
+### Added
+
+- `LocatorSpec` has a one-line form: `css:#save`, `text:Save`,
+  `role:button:Save`, `label:Email`, `placeholder:Search`, `id:login`.
+  `str::parse` reads it, `Display` writes it, and deserialization accepts it
+  wherever a locator object goes, so an expectation can be
+  `{"kind":"text","target":"css:#status","value":"Saved"}`. Serialization is
+  unchanged (always the object), and the JSON schema lists both forms. A
+  string without a known prefix is refused with the list of forms.
+
+### Changed
+
+- An action that runs out of time waiting for its target names it:
+  `Action deadline exceeded during preparation: target not found (css:#save)`.
+- Chrome refusing to start as root without `--no-sandbox` now says to run as
+  a non-root user or set `sandbox = false`.
 
 ### Documentation
 
+- The README's examples compile as doctests, and a unit test keeps its
+  install line on the current minor version.
 - README is now a short landing page; the API reference moved into topic
   guides under `docs/` (actions, pages, network, browser, configuration).
   Version-labelled sections were folded into the topics they describe, and
