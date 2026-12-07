@@ -4,7 +4,9 @@ use futures_util::future::{select, Either};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
+use super::runner::Seen;
 use crate::error::classify::{cdp_failure, CdpFailure};
+use crate::util::LockExt;
 use crate::{cdp::transport::CdpEvent, Destination, Error, ErrorCode, Expectation, Page, Result};
 
 pub(super) struct DestinationWatch {
@@ -72,7 +74,11 @@ impl DestinationWatch {
         Ok(())
     }
 
-    pub(super) async fn check(&mut self, expect: &Expectation) -> Result<Option<String>> {
+    pub(super) async fn check(
+        &mut self,
+        expect: &Expectation,
+        seen: &Seen,
+    ) -> Result<Option<String>> {
         loop {
             match self.events.try_recv().as_deref() {
                 Ok(CdpEvent { method, params, .. })
@@ -110,7 +116,7 @@ impl DestinationWatch {
         }
         let mut matches = Vec::new();
         if self.scope != Destination::NewTab && !self.origin_closed {
-            match observe(&self.origin, expect).await? {
+            match observe(&self.origin, expect, Some(seen)).await? {
                 Observation::Matches => matches.push(self.origin.target_id().to_owned()),
                 Observation::Closed => self.origin_closed = true,
                 Observation::Pending => {}
@@ -130,7 +136,7 @@ impl DestinationWatch {
                 *page = Some(Page::new(session, self.origin.config.clone()));
             }
             if let Some(page) = page {
-                match observe(page, expect).await? {
+                match observe(page, expect, None).await? {
                     Observation::Matches => matches.push(id.clone()),
                     Observation::Closed => closed.push(id.clone()),
                     Observation::Pending => {}
@@ -175,7 +181,7 @@ enum Observation {
     Closed,
 }
 
-async fn observe(page: &Page, expect: &Expectation) -> Result<Observation> {
+async fn observe(page: &Page, expect: &Expectation, seen: Option<&Seen>) -> Result<Observation> {
     let mut events = page.session().transport().subscribe();
     let destroyed = async {
         loop {
@@ -191,13 +197,21 @@ async fn observe(page: &Page, expect: &Expectation) -> Result<Observation> {
             }
         }
     };
-    let observation = std::pin::pin!(page.check_expectation(expect));
+    let observation = std::pin::pin!(page.observe_expectation(expect));
     let destroyed = std::pin::pin!(destroyed);
     let result = select(observation, destroyed).await;
     match result {
         Either::Left((result, _)) => match result {
-            Ok(true) => Ok(Observation::Matches),
-            Ok(false) => Ok(Observation::Pending),
+            Ok(observed) => {
+                if let Some(seen) = seen {
+                    *seen.lock_unpoisoned() = observed.seen;
+                }
+                Ok(if observed.holds {
+                    Observation::Matches
+                } else {
+                    Observation::Pending
+                })
+            }
             Err(error) => lifecycle_error(&error).ok_or(error),
         },
         Either::Right((result, _)) => result,
@@ -262,7 +276,7 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_millis(500),
-            observe(&page, &Expectation::DocumentReady),
+            observe(&page, &Expectation::DocumentReady, None),
         )
         .await;
         connection.transport().close().await.unwrap();

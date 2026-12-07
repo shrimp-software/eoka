@@ -770,6 +770,21 @@ async fn owner_frame(session: &Session, object: &str, group: &str) -> Result<Opt
     Ok(described["node"]["frameId"].as_str().map(str::to_owned))
 }
 
+/// Names the locator that did not parse. A CSS selector that is itself a
+/// one-line locator (`page.click("text:Log in")`) gets the call that takes it.
+fn invalid_query(spec: &LocatorSpec) -> String {
+    match &spec.query {
+        LocatorQuery::Css { selector } => match selector.parse::<LocatorSpec>() {
+            Ok(meant) if !matches!(meant.query, LocatorQuery::Css { .. }) => format!(
+                "invalid CSS selector {selector:?}: this method takes CSS; for the \
+                 locator {meant} use page.locator_spec(\"{selector}\".parse()?)"
+            ),
+            _ => format!("invalid CSS selector {selector:?}"),
+        },
+        _ => format!("invalid locator {spec}"),
+    }
+}
+
 /// What a non-pinned query returns.
 #[derive(Clone, Copy)]
 pub(super) enum Pick {
@@ -829,7 +844,7 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
         }
         // Any other exception means the query itself is invalid, such as a
         // CSS selector that does not parse.
-        return Err(Error::invalid_argument("invalid locator query"));
+        return Err(Error::invalid_argument(invalid_query(spec)));
     }
     // A miss is `null`, which has no object id.
     let Some(object) = result["result"]["objectId"].as_str() else {
@@ -917,6 +932,15 @@ fn forget_isolated_world(session: &Session, frame_id: &str) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn an_invalid_query_names_the_selector_and_the_call_a_locator_needs() {
+        let meant = invalid_query(&LocatorSpec::css("text:Log in"));
+        assert!(meant.contains("\"text:Log in\""), "{meant}");
+        assert!(meant.contains("locator_spec"), "{meant}");
+        let broken = invalid_query(&LocatorSpec::css("a[["));
+        assert_eq!(broken, "invalid CSS selector \"a[[\"");
+    }
 
     /// A local HTTP server answering every GET with `page(path)` as HTML.
     async fn serve(page: fn(&str) -> String) -> String {

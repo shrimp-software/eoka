@@ -602,3 +602,63 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 2);
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; failed login fixture"]
+async fn a_verification_timeout_names_what_the_page_showed_and_an_invalid_selector() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval(
+        "document.body.innerHTML='<button id=login onclick=\"document.getElementById(`flash`).textContent=`Invalid credentials`\">Log in</button><p id=flash></p>'",
+    )
+    .discard()
+    .await
+    .unwrap();
+    let error = page
+        .act(
+            Action::Click {
+                target: LocatorSpec::css("#login"),
+                human: false,
+                double: false,
+            },
+            ActionOptions::expecting(Expectation::Text {
+                target: LocatorSpec::css("#flash"),
+                value: "secure area".into(),
+                contains: true,
+            })
+            .with_timeout_ms(1500),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("last seen: css:#flash text was \"Invalid credentials\""),
+        "{error}"
+    );
+    let waited = page
+        .wait_for_expectation(
+            &Expectation::Url {
+                value: "/secure".into(),
+                contains: true,
+            },
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        waited.to_string().contains("last seen: the URL was"),
+        "{waited}"
+    );
+    let invalid = page.click("text:Log in").await.unwrap_err();
+    let text = invalid.to_string();
+    assert!(
+        text.contains("\"text:Log in\"") && text.contains("locator_spec"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("invalid_argument: invalid_argument"),
+        "{text}"
+    );
+    browser.close().await.unwrap();
+}

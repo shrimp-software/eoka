@@ -4,7 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.24.0.
+Next release: 0.24.1.
+
+### Changed
+
+- A verification timeout says what the page showed: `Action deadline
+  exceeded during verification; last seen: css:#flash text was "Invalid
+  credentials"`. `wait_for_expectation` timeouts do the same. Text is
+  trimmed to 120 characters, and a form value is reported only by its
+  length.
+- An action error whose cause has the same code no longer repeats it
+  (`Action invalid_argument: invalid_argument: …` is now
+  `Action invalid_argument: …`).
+- A selector that does not parse is named in the error. When a CSS-only
+  method such as `page.click` gets a one-line locator (`text:Log in`), the
+  error names `page.locator_spec` as the call that takes it.
+
+## [0.24.0] - 2026-12-07
 
 ### Changed (breaking)
 

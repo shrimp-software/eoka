@@ -18,7 +18,8 @@ use crate::{
     cdp::transport::CdpEvent,
     error::classify::{cdp_failure, CdpFailure},
     page::ActionInput,
-    Error, ErrorCode, Page, Result,
+    util::LockExt,
+    Error, ErrorCode, LocatorSpec, Page, Result,
 };
 
 /// How long a filled value must stay unchanged and wrong before fill reports
@@ -136,6 +137,7 @@ impl Page {
             state: state.clone(),
             dispatch: dispatch.clone(),
         };
+        let seen = Seen::default();
         let execution = async {
             validate_timeout_ms(options.timeout_ms, "action")?;
             if action.requires_expectation() && options.expect.is_none() && !exploratory {
@@ -227,7 +229,7 @@ impl Page {
                 receipt.verification = Some("download_started".into());
             } else if let Some(expect) = &options.expect {
                 let target = self
-                    .await_expectation(expect, destination_watch.as_mut())
+                    .await_expectation(expect, destination_watch.as_mut(), &seen)
                     .await?;
                 receipt.destination_target_id = Some(target);
                 receipt.verification = Some(expect.kind().into());
@@ -255,9 +257,13 @@ impl Page {
         .await
         .unwrap_or_else(|_| {
             let context = dispatch.context();
-            Err(Error::timeout(match &target {
-                Some(target) if context.starts_with("preparation: target") => {
+            let seen = seen.lock_unpoisoned().take();
+            Err(Error::timeout(match (&target, seen) {
+                (Some(target), _) if context.starts_with("preparation: target") => {
                     format!("Action deadline exceeded during {context} ({target})")
+                }
+                (_, Some(seen)) if context == "verification" => {
+                    format!("Action deadline exceeded during {context}; last seen: {seen}")
                 }
                 _ => format!("Action deadline exceeded during {context}"),
             }))
@@ -497,11 +503,12 @@ impl Page {
         &self,
         expect: &Expectation,
         mut watch: Option<&mut DestinationWatch>,
+        seen: &Seen,
     ) -> Result<String> {
         loop {
             let target = if let Some(watch) = watch.as_deref_mut() {
-                watch.check(expect).await?
-            } else if self.check_settling(expect).await? {
+                watch.check(expect, seen).await?
+            } else if self.settled(expect, seen).await? {
                 Some(self.target_id().into())
             } else {
                 None
@@ -514,32 +521,49 @@ impl Page {
     }
 
     pub(super) async fn check_expectation(&self, expect: &Expectation) -> Result<bool> {
+        Ok(self.observe_expectation(expect).await?.holds)
+    }
+
+    /// Checks an expectation and describes what the page showed, so a
+    /// verification timeout can say what was there instead. A form value is
+    /// described only by its length.
+    pub(super) async fn observe_expectation(&self, expect: &Expectation) -> Result<Observed> {
         let (target, field, expected, contains) = match expect {
-            Expectation::DocumentReady => return self
-                .eval("document.readyState === 'interactive' || document.readyState === 'complete'")
-                .no_await()
-                .await,
+            Expectation::DocumentReady => {
+                let holds = self
+                    .eval("document.readyState === 'interactive' || document.readyState === 'complete'")
+                    .no_await()
+                    .await?;
+                return Ok(Observed::new(holds, "the document was still loading"));
+            }
             // Callers validate first, so `conditions` is never empty.
             Expectation::All { conditions } => {
                 for condition in conditions {
-                    if !Box::pin(self.check_expectation(condition)).await? {
-                        return Ok(false);
+                    let observed = Box::pin(self.observe_expectation(condition)).await?;
+                    if !observed.holds {
+                        return Ok(observed);
                     }
                 }
-                return Ok(true);
+                return Ok(Observed {
+                    holds: true,
+                    seen: None,
+                });
             }
             Expectation::Enabled { target, enabled } => {
                 (target, "disabled", Value::Bool(!enabled), false)
             }
-            Expectation::DownloadStarted => return Ok(false),
+            Expectation::DownloadStarted => {
+                return Ok(Observed::new(false, "no download started"));
+            }
             Expectation::Focused { target } => (target, "focused", Value::Bool(true), false),
             Expectation::Url { value, contains } => {
                 let url = self.url().await?;
-                return Ok(if *contains {
+                let holds = if *contains {
                     url.contains(value)
                 } else {
                     url == *value
-                });
+                };
+                return Ok(Observed::new(holds, format!("the URL was {url}")));
             }
             Expectation::Visible { target } => (target, "visible", Value::Bool(true), false),
             Expectation::Hidden { target } => (target, "visible", Value::Bool(false), false),
@@ -562,20 +586,24 @@ impl Page {
             ),
         };
         let Some(node) = resolve(self, target).await? else {
-            return Ok(matches!(expect, Expectation::Hidden { .. }));
+            return Ok(Observed::new(
+                matches!(expect, Expectation::Hidden { .. }),
+                format!("{target} was not found"),
+            ));
         };
         let properties = node.properties().await?;
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
-            return Ok(false);
+            return Ok(Observed::new(false, format!("{target} was not visible")));
         }
         let actual = Node::property(&properties, field);
-        Ok(if contains {
+        let holds = if contains {
             actual
                 .as_str()
                 .is_some_and(|text| text.contains(expected.as_str().unwrap_or_default()))
         } else {
             actual == expected
-        })
+        };
+        Ok(Observed::new(holds, describe(target, field, &actual)))
     }
 
     /// Checks an expectation before dispatch. A fresh document can replace
@@ -604,7 +632,16 @@ impl Page {
     /// which destroys the context the check runs in; that means "not yet",
     /// not failure, because the next document may satisfy it.
     async fn check_settling(&self, expect: &Expectation) -> Result<bool> {
-        match self.check_expectation(expect).await {
+        self.settled(expect, &Seen::default()).await
+    }
+
+    /// [`Self::check_settling`], keeping what the check saw in `seen`.
+    async fn settled(&self, expect: &Expectation, seen: &Seen) -> Result<bool> {
+        match self.observe_expectation(expect).await.map(|observed| {
+            let holds = observed.holds;
+            *seen.lock_unpoisoned() = observed.seen;
+            holds
+        }) {
             Err(error)
                 if matches!(
                     cdp_failure(&error),
@@ -636,12 +673,24 @@ impl Page {
                 "download_started cannot be observed without an action",
             ));
         }
+        let seen = Seen::default();
         crate::page::poll(
             Duration::from_millis(timeout_ms),
             "Page expectation was not satisfied".into(),
-            || async { Ok(self.check_expectation(expectation).await?.then_some(())) },
+            || async {
+                let observed = self.observe_expectation(expectation).await?;
+                let holds = observed.holds;
+                *seen.lock_unpoisoned() = observed.seen;
+                Ok(holds.then_some(()))
+            },
         )
         .await
+        .map_err(|error| match seen.lock_unpoisoned().take() {
+            Some(seen) if error.code() == ErrorCode::Timeout => Error::timeout(format!(
+                "Page expectation was not satisfied; last seen: {seen}"
+            )),
+            _ => error,
+        })
     }
 }
 
@@ -842,9 +891,69 @@ async fn pause_for_progress(events: &mut Events, session: &str) {
     let _ = tokio::time::timeout(perform::PAUSE, progress).await;
 }
 
+/// What the last expectation check saw, kept for a verification timeout.
+pub(super) type Seen = std::sync::Mutex<Option<String>>;
+
+/// An expectation check: whether it held and, when it did not, what the page
+/// showed instead.
+pub(super) struct Observed {
+    pub(super) holds: bool,
+    pub(super) seen: Option<String>,
+}
+
+impl Observed {
+    fn new(holds: bool, seen: impl Into<String>) -> Self {
+        Self {
+            holds,
+            seen: (!holds).then(|| seen.into()),
+        }
+    }
+}
+
+const SEEN_TEXT_CHARS: usize = 120;
+
+fn describe(target: &LocatorSpec, field: &str, actual: &Value) -> String {
+    match (field, actual) {
+        ("value", Value::String(value)) => {
+            format!("{target} held {} characters", value.chars().count())
+        }
+        ("text", Value::String(text)) => {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let shown: String = text.chars().take(SEEN_TEXT_CHARS).collect();
+            let more = if shown.len() < text.len() { "…" } else { "" };
+            format!("{target} text was {shown:?}{more}")
+        }
+        (field, actual) => format!("{target} {field} was {actual}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_verification_timeout_describes_what_the_page_showed() {
+        let flash = LocatorSpec::css("#flash");
+        assert_eq!(
+            describe(
+                &flash,
+                "text",
+                &Value::String("  Invalid\n credentials ".into())
+            ),
+            "css:#flash text was \"Invalid credentials\""
+        );
+        assert_eq!(
+            describe(&flash, "value", &Value::String("hunter2".into())),
+            "css:#flash held 7 characters"
+        );
+        assert_eq!(
+            describe(&flash, "checked", &Value::Bool(false)),
+            "css:#flash checked was false"
+        );
+        let long = describe(&flash, "text", &Value::String("é".repeat(200)));
+        assert!(long.ends_with('…'), "{long}");
+        assert!(Observed::new(true, "unused").seen.is_none());
+    }
 
     #[test]
     fn action_codes_keep_their_pre_coded_mapping() {
