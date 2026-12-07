@@ -18,6 +18,10 @@ Next release: 0.23.1.
   window.close()`) no longer fails when the window's session ends before
   Chrome answers the mouse release: the press landed, so the click counts as
   dispatched and its expectation decides the outcome.
+- An action with an expectation no longer fails before dispatch when the
+  page's context is replaced while it checks whether the expectation already
+  holds (seen on a fresh page's first click). The check runs again within the
+  action's deadline; nothing was sent yet.
 
 ## [0.23.0] - 2026-12-07
 
@@ -46,10 +50,6 @@ as headless (it failed both WebGL rows headed).
 
 ### Fixed
 
-- An action with an expectation no longer fails before dispatch when the
-  page's context is replaced while it checks whether the expectation already
-  holds (seen on a fresh page's first click). The check runs again within the
-  action's deadline; nothing was sent yet.
 - Service workers get the page's identity. eoka set up only dedicated
   workers, so a service worker reported the host's platform, CPU count,
   memory, client hints and WebGL renderer; CreepJS reads its worker values
