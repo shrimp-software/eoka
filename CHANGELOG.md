@@ -4,9 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.21.2. CreepJS (a local copy of the live page, Chrome 158)
-now reports 0% headless and 0% stealth in both headless and headed launches,
-down from 33% and 40%.
+Next release: 0.21.2. CreepJS now reports 0% headless and 0% stealth in
+both headless and headed launches (was 33% and 20-40%), and Sannysoft passes
+every row headed as well as headless (it failed both WebGL rows headed).
 
 ### Added
 
@@ -31,6 +31,12 @@ down from 33% and 40%.
   "webdriver is on" verdict. Replacements are now proxies over the native
   functions, which every realm prints as native code; a cyclic prototype
   chain is still refused as for a real function.
+
+- Headed launches add `--enable-unsafe-swiftshader`. Headed Chrome on a host
+  without a usable GPU (Xvfb, a VM, a server) refused the software fallback
+  and had no WebGL at all, which no real desktop lacks; Sannysoft failed its
+  WebGL vendor and renderer rows. Headless already fell back, and a machine
+  with a GPU never takes the fallback.
 
 ## [0.21.1] - 2026-12-07
 

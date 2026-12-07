@@ -275,6 +275,8 @@ Background tabs run at full speed (`--disable-background-timer-throttling`,
 `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`):
 stock throttling fires a hidden tab's timers ~1/s, which stalls tabs driven side
 by side. A page could notice unthrottled timers in a hidden tab.
+Headed launches add `--enable-unsafe-swiftshader`: without a usable GPU
+(Xvfb, VMs) headed Chrome otherwise has no WebGL; headless already falls back.
 `--disable-dev-shm-usage` is added only when `/dev/shm` is under 512 MiB
 (containers); `--use-mock-keychain` only on macOS. A flag stays only if its
 switch exists in Chrome or a check shows its effect where it acts.

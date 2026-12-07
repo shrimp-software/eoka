@@ -394,6 +394,28 @@ async fn worker_navigator_matches_the_page() {
     assert_eq!(v["worker"], v["page"], "{v}");
 }
 
+// Regression: headed Chrome on a host without a usable GPU (Xvfb in CI)
+// refused the SwiftShader fallback and had no WebGL, so Sannysoft failed its
+// WebGL vendor and renderer rows. Real desktops always have WebGL.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn headed_launch_has_webgl() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|c| c.headless = false).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let renderer: Value = page
+        .eval(
+            "(() => { const gl = document.createElement('canvas').getContext('webgl'); \
+             const d = gl && gl.getExtension('WEBGL_debug_renderer_info'); \
+             return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : null; })()",
+        )
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+    let renderer = renderer.as_str().expect("headed WebGL context");
+    assert!(!renderer.contains("SwiftShader"), "{renderer}");
+}
+
 // Regression: CreepJS reads its worker values from a service worker. eoka set
 // up only dedicated workers, so a service worker reported the host's
 // platform, CPU count, memory, client hints and WebGL renderer, and the
