@@ -114,5 +114,5 @@ config.timezone = Some("Europe/Berlin".into());
 let browser = Browser::launch_with_config(config).await?;
 
 // Presets for advanced config composition
-StealthConfig::visible()   // headless: false
+let visible = StealthConfig::visible(); // headless: false
 ```

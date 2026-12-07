@@ -26,6 +26,18 @@ use crate::StealthConfig;
 ///
 /// Dropping the pool, or [`close`](Self::close), ends its idle browsers;
 /// browsers already acquired are unaffected.
+///
+/// # Examples
+///
+/// ```no_run
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let pool = eoka::BrowserPool::new(eoka::StealthConfig::default(), 4).await?;
+/// let browser = pool.acquire().await?; // ready at once while the pool is warm
+/// let page = browser.new_page("https://example.com").await?;
+/// browser.close().await?; // never returned to the pool
+/// pool.close().await?;
+/// # Ok(()) }
+/// ```
 pub struct BrowserPool {
     inner: Arc<Inner>,
 }

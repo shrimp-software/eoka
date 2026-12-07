@@ -19,9 +19,13 @@ let browser = Browser::launch_with(|config| {
 }).await?;
 let browser = Browser::launch_with_config(config).await?;
 let page = browser.new_page("https://example.com").await?;
-let tabs = browser.tabs().await?;
-browser.activate_tab(id).await?;
-browser.close_tab(id).await?;
+for tab in browser.tabs().await? {
+    if tab.url.contains("example.com") {
+        browser.activate_tab(&tab.id).await?;
+    } else {
+        browser.close_tab(&tab.id).await?;
+    }
+}
 browser.close().await?;
 ```
 
