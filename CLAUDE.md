@@ -263,9 +263,11 @@ and evasion script (`runImmediately`, after `Page.enable`), workers the CPU
 and user-agent overrides and `build_worker_evasion_script`. Every setup
 command is queued before `Runtime.runIfWaitingForDebugger`: a paused service
 worker answers nothing until it resumes, then runs the queue before its own
-script. Shared workers are not attached yet: a browser-level
-`Target.setAutoAttach` (even filtered to `shared_worker`, without pausing)
-stalls `window.open` from a page click. A lagging listener toggles
+script. Shared workers belong to no page: a browser-level auto-attach
+(`set_up_shared_workers`) gives them the same worker setup. While it is on,
+Chrome holds every new page, popups included, until an attached client
+resumes it (whatever `waitForDebuggerOnStart` says), so its filter includes
+pages and resumes each at once. A lagging listener toggles
 auto-attach to release paused children.
 
 ### Launch Flags

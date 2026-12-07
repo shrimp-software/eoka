@@ -4,6 +4,7 @@
 use crate::support;
 
 use serde_json::Value;
+use std::time::Duration;
 use support::{launch, HttpFixture, Response};
 
 const PROBE: &str = r#"(async () => {
@@ -478,6 +479,101 @@ window.result = (async () => {
     assert_eq!(v["page"]["uaPlatform"], "Windows", "{v}");
     assert_eq!(v["worker"], v["page"], "{v}");
     assert_eq!(v["early"], v["page"], "{v}");
+}
+
+// Regression: shared workers belong to no page, so page-level auto-attach
+// never reached them and they reported the host machine (CreepJS reads them
+// when no service worker answers).
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn shared_worker_matches_the_page() {
+    const INFO: &str = r#"const info = () => {
+  let gl = null;
+  try {
+    const c = new OffscreenCanvas(1, 1).getContext('webgl');
+    const d = c && c.getExtension('WEBGL_debug_renderer_info');
+    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
+  } catch (e) {}
+  return {
+    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
+    uaPlatform: navigator.userAgentData.platform,
+    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
+  };
+};"#;
+    const PAGE: &str = r#"<!doctype html><title>shared</title><script>
+window.result = new Promise(resolve => {
+  const worker = new SharedWorker('/shared.js');
+  worker.port.onmessage = e => resolve({ page: info(), worker: e.data.late, early: e.data.early });
+  worker.port.start();
+  worker.port.postMessage('go');
+});
+</script>"#;
+    let fixture = HttpFixture::start(|request| async move {
+        if request.target == "/shared.js" {
+            Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "text/javascript".into())],
+                body: format!(
+                    "{INFO} const early = info(); \
+                     onconnect = e => {{ const port = e.ports[0]; \
+                     port.onmessage = () => port.postMessage({{ early, late: info() }}); }};"
+                )
+                .into_bytes(),
+                body_gate: None,
+            }
+        } else {
+            Response::html(&PAGE.replace("<script>", &format!("<script>{INFO}")))
+        }
+    })
+    .await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval("window.result").await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    assert_eq!(v["page"]["platform"], "Win32", "{v}");
+    assert_eq!(v["worker"], v["page"], "{v}");
+    assert_eq!(v["early"], v["page"], "{v}");
+}
+
+// Regression: with browser-level auto-attach on (the shared-worker setup),
+// Chrome holds every new page until an attached client resumes it. Excluding
+// pages from the filter left a click-opened popup held forever, and the
+// opener's click never completed.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn click_opened_popups_open_with_shared_worker_setup() {
+    let fixture = HttpFixture::start(|request| async move {
+        Response::html(if request.target == "/popup" {
+            "<!doctype html><title>popup</title><p>popup</p>"
+        } else {
+            "<!doctype html><button id=open onclick=\"window.open('/popup')\">Open</button>"
+        })
+    })
+    .await;
+    let browser = launch(|_| {}).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), page.click("#open"))
+        .await
+        .expect("the click completes")
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let tabs = browser.tabs().await.unwrap();
+        if tabs.iter().any(|tab| tab.url.ends_with("/popup")) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "popup never loaded: {tabs:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    browser.close().await.unwrap();
 }
 
 // Regression: a fresh iframe's own (unpatched) Function.prototype.toString
