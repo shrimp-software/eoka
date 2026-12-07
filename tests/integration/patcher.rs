@@ -72,12 +72,12 @@ fn stock_chrome_needs_no_patching_and_is_not_copied() {
 #[ignore = "requires Chrome"]
 async fn opt_in_patching_launches_a_working_browser() {
     let config = {
-        let mut c = eoka::StealthConfig::default();
-        c.chrome_path = Some(chrome().to_string_lossy().into_owned());
-        c.patch_binary = true;
+        let mut c = eoka::BrowserConfig::default();
+        c.launch.chrome_path = Some(chrome());
+        c.stealth_mut().unwrap().patch_binary = true;
         c
     };
-    let browser = eoka::Browser::launch_with_config(config).await.unwrap();
+    let browser = eoka::Browser::launch().config(config).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
     assert_eq!(
         page.eval::<String>("'patched-launch-ok'").await.unwrap(),
@@ -130,12 +130,11 @@ async fn patched_copy_from_the_cache_launches() {
         .is_patched());
 
     let config = {
-        let mut c = eoka::StealthConfig::default();
-        c.chrome_path = Some(patched.to_string_lossy().into_owned());
-        c.patch_binary = false;
+        let mut c = eoka::BrowserConfig::default();
+        c.launch.chrome_path = Some(patched.clone());
         c
     };
-    let browser = eoka::Browser::launch_with_config(config).await.unwrap();
+    let browser = eoka::Browser::launch().config(config).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
     let user_agent = page.eval::<String>("navigator.userAgent").await.unwrap();
     assert!(user_agent.contains("Chrome/"), "{user_agent}");

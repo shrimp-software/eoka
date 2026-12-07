@@ -1,5 +1,5 @@
 
-// Audio noise (gated by `StealthConfig::fingerprint_noise`): deterministic, applied
+// Audio noise (gated by `Stealth::fingerprint_noise`): deterministic, applied
 // once per channel buffer.
 const _eoka_audioSeen = new WeakSet();
 _eoka_patchMethod(AudioBuffer.prototype, 'getChannelData', (original) => function(...args) {

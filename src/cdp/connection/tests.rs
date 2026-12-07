@@ -154,8 +154,7 @@ async fn failed_network_monitor_is_recreated_on_the_next_setup() {
 
 async fn chrome() -> crate::Browser {
     crate::Browser::launch_with(|config| {
-        config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
-        config.patch_binary = false;
+        config.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
         config.cdp_timeout = Duration::from_secs(5);
     })
     .await
