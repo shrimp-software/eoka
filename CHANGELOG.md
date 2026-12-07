@@ -50,6 +50,10 @@ Next release: 0.27.0.
     and `Hover { human }` is `Hover { pace }`.
   - Serialized actions leave default fields out. JSON and YAML written for
     0.26 (the old kinds, `human`, `double`) still deserialize.
+  - Receipts still name a history move of -1, 1 or 0 `back`, `forward` or
+    `reload`; a select receipt says `select` (was `select_option` or
+    `select_text`), and typing into the focused control says `type` (was
+    `insert_text`).
 
 ## [0.26.0] - 2026-12-07
 
