@@ -106,6 +106,7 @@ pub fn random_user_agent() -> String {
 }
 
 /// Browser fingerprint data — a single coherent identity.
+#[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fingerprint {
     /// Full User-Agent string.
@@ -142,6 +143,7 @@ pub struct Fingerprint {
 }
 
 /// Operating system platform for a fingerprint.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Platform {
     /// macOS.

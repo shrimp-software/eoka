@@ -8,7 +8,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
     for spoof in [true, false] {
         let browser = eoka::Browser::launch_with(|c| {
             c.patch_binary = false;
-            c.fingerprint_spoofing = spoof;
+            c.fingerprint_noise = spoof;
         })
         .await
         .unwrap();
@@ -137,7 +137,7 @@ async fn offscreen_and_worker_canvases_match_the_page_canvas() {
     for spoof in [true, false] {
         let browser = eoka::Browser::launch_with(|c| {
             c.patch_binary = false;
-            c.fingerprint_spoofing = spoof;
+            c.fingerprint_noise = spoof;
         })
         .await
         .unwrap();

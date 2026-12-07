@@ -4,12 +4,57 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Next release: 0.23.0 (breaking). CreepJS now reports 0% headless, 0%
+stealth and no lies in both headless and headed launches (was 33% and
+20-40%, with lies on 22 APIs), and Sannysoft passes every row headed as well
+as headless (it failed both WebGL rows headed).
+
+### Changed
+
+- **Breaking:** canvas and audio noise is off by default, behind the new
+  `StealthConfig::fingerprint_noise` field (a struct literal needs it, or
+  `..Default::default()`). CreepJS catches the noise (pixels that do not read
+  back as drawn, a zero-frequency oscillator that is not silent,
+  `getChannelData` and `copyFromChannel` disagreeing) and counts it as a lie,
+  while unnoised values are shared by every browser on the same hardware.
+  `fingerprint_spoofing` now gates only the WebGL vendor/renderer. Set
+  `fingerprint_noise = true` for the old behaviour.
+- **Breaking:** `StealthConfig`, `Proxy`, `Fingerprint` and `Platform` are
+  `#[non_exhaustive]`, so the next setting, identity field or platform is not
+  a breaking change. Struct literals no longer compile outside eoka: start
+  from `StealthConfig::default()` (or `minimal()`, `visible()`, `live()`) and
+  set fields, configure inside `Browser::launch_with`, and build a `Proxy`
+  with `Proxy::new(..).with_credentials(..)`. A `match` on `Platform` needs a
+  wildcard arm.
+
 ### Fixed
 
 - An action with an expectation no longer fails before dispatch when the
   page's context is replaced while it checks whether the expectation already
   holds (seen on a fresh page's first click). The check runs again within the
   action's deadline; nothing was sent yet.
+- Service workers get the page's identity. eoka set up only dedicated
+  workers, so a service worker reported the host's platform, CPU count,
+  memory, client hints and WebGL renderer; CreepJS reads its worker values
+  from a service worker and scored the mismatch as stealth (and, with
+  SwiftShader, as headless). The setup commands are queued before the paused
+  worker resumes, so they apply before the worker's own script runs.
+- Replaced members no longer show their JavaScript source to another realm.
+  A fresh iframe's own `Function.prototype.toString` printed the source of
+  every eoka replacement (`toString` itself included), which CreepJS counts
+  as a lie on each patched API and which turned `navigator.webdriver` into a
+  "webdriver is on" verdict. Replacements are now proxies over the native
+  functions, which every realm prints as native code; a cyclic prototype
+  chain is still refused as for a real function. `toString` called on an
+  object that inherits from a replacement throws from a frame named
+  `Function.toString`, as in Chrome (V8 stops at a Proxy and named it
+  `Object.toString`); CreepJS counted that as a lie on every patched API,
+  so its lie list drops from 22 APIs to canvas and audio noise.
+- Headed launches add `--enable-unsafe-swiftshader`. Headed Chrome on a host
+  without a usable GPU (Xvfb, a VM, a server) refused the software fallback
+  and had no WebGL at all, which no real desktop lacks; Sannysoft failed its
+  WebGL vendor and renderer rows. Headless already fell back, and a machine
+  with a GPU never takes the fallback.
 
 ## [0.22.0] - 2026-12-07
 

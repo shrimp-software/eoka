@@ -42,13 +42,14 @@ async fn failed_launch(root: &Path, sandbox: bool, caller_profile: bool) {
     let evidence = root.join("launch.txt");
     let body = format!("#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'Chrome 155.0.8059.39\\n'; exit 0; fi\nprintf '%s\\n' \"$TMPDIR\" \"$TMP\" \"$TEMP\" \"$@\" > '{}'\nprintf 'fixture launch failure\\n' >&2\nexit 23\n", evidence.display());
     executable(&source, &body);
-    let config = StealthConfig {
-        chrome_path: Some(source.to_string_lossy().into_owned()),
-        runtime_dir: Some(runtime.to_string_lossy().into_owned()),
-        sandbox,
-        patch_binary: false,
-        user_data_dir: caller_profile.then(|| profile.to_string_lossy().into_owned()),
-        ..Default::default()
+    let config = {
+        let mut c = StealthConfig::default();
+        c.chrome_path = Some(source.to_string_lossy().into_owned());
+        c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
+        c.sandbox = sandbox;
+        c.patch_binary = false;
+        c.user_data_dir = caller_profile.then(|| profile.to_string_lossy().into_owned());
+        c
     };
     let error = Browser::launch_with_config(config)
         .await
@@ -149,11 +150,12 @@ async fn invalid_explicit_executables_do_not_create_runtime_or_touch_active_prof
         PathBuf::from("relative-chrome"),
     ] {
         let runtime = root.0.join("runtime");
-        let error = Browser::launch_with_config(StealthConfig {
-            chrome_path: Some(path.to_string_lossy().into_owned()),
-            runtime_dir: Some(runtime.to_string_lossy().into_owned()),
-            user_data_dir: Some(profile.to_string_lossy().into_owned()),
-            ..Default::default()
+        let error = Browser::launch_with_config({
+            let mut c = StealthConfig::default();
+            c.chrome_path = Some(path.to_string_lossy().into_owned());
+            c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
+            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
+            c
         })
         .await
         .err()
@@ -174,10 +176,11 @@ async fn owned_close_and_drop_clean_runtime_with_live_page_handles() {
     let chrome = eoka::stealth::find_chrome().unwrap();
     let root = Directory::new();
     for close in [false, true] {
-        let browser = Browser::launch_with_config(StealthConfig {
-            chrome_path: Some(chrome.to_string_lossy().into_owned()),
-            runtime_dir: Some(root.0.to_string_lossy().into_owned()),
-            ..Default::default()
+        let browser = Browser::launch_with_config({
+            let mut c = StealthConfig::default();
+            c.chrome_path = Some(chrome.to_string_lossy().into_owned());
+            c.runtime_dir = Some(root.0.to_string_lossy().into_owned());
+            c
         })
         .await
         .unwrap();
@@ -215,12 +218,13 @@ async fn explicit_policy_rejects_active_profile_and_sandbox_extra_args() {
     let source = root.0.join("chrome");
     executable(&source, "#!/bin/sh\nexit 99\n");
     for policy in 0..2 {
-        let config = StealthConfig {
-            chrome_path: (policy == 0).then(|| source.to_string_lossy().into_owned()),
-            runtime_dir: (policy == 1)
-                .then(|| root.0.join("runtime").to_string_lossy().into_owned()),
-            user_data_dir: Some(profile.to_string_lossy().into_owned()),
-            ..Default::default()
+        let config = {
+            let mut c = StealthConfig::default();
+            c.chrome_path = (policy == 0).then(|| source.to_string_lossy().into_owned());
+            c.runtime_dir =
+                (policy == 1).then(|| root.0.join("runtime").to_string_lossy().into_owned());
+            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
+            c
         };
         let error = Browser::launch_with_config(config)
             .await
@@ -239,9 +243,10 @@ async fn sandboxed_default_borrows_only_verifiably_sandboxed_profiles() {
     let profile = root.0.join("profile");
     std::fs::create_dir(&profile).unwrap();
     let launch = || {
-        Browser::launch_with_config(StealthConfig {
-            user_data_dir: Some(profile.to_string_lossy().into_owned()),
-            ..Default::default()
+        Browser::launch_with_config({
+            let mut c = StealthConfig::default();
+            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
+            c
         })
     };
     let lock = |pid: u32| {
@@ -297,12 +302,13 @@ async fn sandbox_extra_args_are_rejected() {
     let source = root.0.join("chrome");
     executable(&source, "#!/bin/sh\nexit 99\n");
     for sandbox in [false, true] {
-        let error = Browser::launch_with_config(StealthConfig {
-            chrome_path: Some(source.to_string_lossy().into_owned()),
-            runtime_dir: Some(root.0.join("unused-runtime").to_string_lossy().into_owned()),
-            sandbox,
-            extra_args: vec!["--no-sandbox".into()],
-            ..Default::default()
+        let error = Browser::launch_with_config({
+            let mut c = StealthConfig::default();
+            c.chrome_path = Some(source.to_string_lossy().into_owned());
+            c.runtime_dir = Some(root.0.join("unused-runtime").to_string_lossy().into_owned());
+            c.sandbox = sandbox;
+            c.extra_args = vec!["--no-sandbox".into()];
+            c
         })
         .await
         .err()
@@ -342,11 +348,12 @@ async fn cancellation_cleans_process_and_runtime_before_and_during_websocket_han
             "#!/bin/sh\nif [ \"$1\" = --version ]; then {}; fi\nprintf '%s\\n' \"$$\" > '{}'\n{}exec /bin/sleep 30\n",
             version_command, pid_file.display(), endpoint,
         ));
-        let config = StealthConfig {
-            chrome_path: Some(source.to_string_lossy().into_owned()),
-            runtime_dir: Some(runtime.to_string_lossy().into_owned()),
-            patch_binary: false,
-            ..Default::default()
+        let config = {
+            let mut c = StealthConfig::default();
+            c.chrome_path = Some(source.to_string_lossy().into_owned());
+            c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
+            c.patch_binary = false;
+            c
         };
         let launch = tokio::spawn(Browser::launch_with_config(config));
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -392,10 +399,11 @@ async fn cancellation_cleans_process_and_runtime_before_and_during_websocket_han
 async fn concurrent_owned_launches_keep_independent_runtime_state() {
     let chrome = eoka::stealth::find_chrome().unwrap();
     let root = Directory::new();
-    let config = StealthConfig {
-        chrome_path: Some(chrome.to_string_lossy().into_owned()),
-        runtime_dir: Some(root.0.to_string_lossy().into_owned()),
-        ..Default::default()
+    let config = {
+        let mut c = StealthConfig::default();
+        c.chrome_path = Some(chrome.to_string_lossy().into_owned());
+        c.runtime_dir = Some(root.0.to_string_lossy().into_owned());
+        c
     };
     let (first, second) = tokio::join!(
         Browser::launch_with_config(config.clone()),
@@ -435,12 +443,13 @@ async fn persistent_profile_restarts_preserve_storage_and_caller_files() {
         )
         .unwrap();
         std::fs::write(&document, "<title>Persistent profile fixture</title>").unwrap();
-        let config = StealthConfig {
-            chrome_path: Some(chrome.to_string_lossy().into_owned()),
-            runtime_dir: Some(runtime.to_string_lossy().into_owned()),
-            user_data_dir: Some(profile.to_string_lossy().into_owned()),
-            headless,
-            ..Default::default()
+        let config = {
+            let mut c = StealthConfig::default();
+            c.chrome_path = Some(chrome.to_string_lossy().into_owned());
+            c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
+            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
+            c.headless = headless;
+            c
         };
         for launch in 0..2 {
             let browser = Browser::launch_with_config(config.clone()).await.unwrap();

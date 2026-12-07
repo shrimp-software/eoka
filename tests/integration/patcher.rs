@@ -71,10 +71,11 @@ fn stock_chrome_needs_no_patching_and_is_not_copied() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn opt_in_patching_launches_a_working_browser() {
-    let config = eoka::StealthConfig {
-        chrome_path: Some(chrome().to_string_lossy().into_owned()),
-        patch_binary: true,
-        ..Default::default()
+    let config = {
+        let mut c = eoka::StealthConfig::default();
+        c.chrome_path = Some(chrome().to_string_lossy().into_owned());
+        c.patch_binary = true;
+        c
     };
     let browser = eoka::Browser::launch_with_config(config).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
@@ -128,10 +129,11 @@ async fn patched_copy_from_the_cache_launches() {
         .unwrap()
         .is_patched());
 
-    let config = eoka::StealthConfig {
-        chrome_path: Some(patched.to_string_lossy().into_owned()),
-        patch_binary: false,
-        ..Default::default()
+    let config = {
+        let mut c = eoka::StealthConfig::default();
+        c.chrome_path = Some(patched.to_string_lossy().into_owned());
+        c.patch_binary = false;
+        c
     };
     let browser = eoka::Browser::launch_with_config(config).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
