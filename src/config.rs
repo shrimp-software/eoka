@@ -343,8 +343,9 @@ mod tests {
                 value: "value-secret".into(),
                 input_mode: crate::InputMode::default(),
             },
-            Action::NavigateWithHeaders {
+            Action::Navigate {
                 url: "https://x.test/?t=url-secret".into(),
+                referrer: None,
                 headers: headers.clone(),
             },
             Expectation::Value {

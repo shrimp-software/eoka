@@ -81,21 +81,7 @@ impl Page {
         self.run_action(action, options, true, None).await
     }
 
-    /// Run an element handle's action. It fails with `target_stale` if the
-    /// page left `document`, the count the element was found in, by the time
-    /// its target is resolved.
-    pub(crate) async fn run_pinned(
-        &self,
-        action: Action,
-        options: ActionOptions,
-        exploratory: bool,
-        document: u64,
-    ) -> Result<ActionReceipt> {
-        self.run_action(action, options, exploratory, Some(document))
-            .await
-    }
-
-    async fn run_action(
+    pub(crate) async fn run_action(
         &self,
         action: Action,
         options: ActionOptions,
@@ -1129,7 +1115,7 @@ mod tests {
             detail => panic!("unexpected detail {detail:?}"),
         }
         // No target names the focused control; a non-string counts as empty.
-        let insert = Action::InsertText { text: "x".into() };
+        let insert = Action::insert_text("x");
         let error = value_mismatch(&insert, &serde_json::json!(null), &serde_json::json!("ab"));
         match error.detail() {
             crate::Detail::ValueMismatch {

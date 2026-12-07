@@ -47,8 +47,8 @@ async fn click_now(
     page.explore(
         Action::Click {
             target: LocatorSpec::css(selector),
-            human: false,
-            double: false,
+            pace: eoka::Pace::Native,
+            count: eoka::ClickCount::Single,
         },
         page.action_options()
             .with_wait_for_target(false)
@@ -96,7 +96,7 @@ async fn plain_click_dispatches_and_reports_an_unknown_outcome() {
 #[ignore = "requires Chrome; local action fixture"]
 async fn expecting_proves_completion_for_page_and_element_calls() {
     let (_server, browser, page) = open().await;
-    let receipt = page.click("#go").expecting(done()).await.unwrap();
+    let receipt = page.click("#go").expect(done()).await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(receipt.verification.as_deref(), Some("text"));
 
@@ -113,7 +113,7 @@ async fn an_unmet_expectation_fails_without_replaying_the_click() {
     let (_server, browser, page) = open().await;
     let error = page
         .click("#noop")
-        .expecting(done())
+        .expect(done())
         .timeout(Duration::from_millis(400))
         .await
         .unwrap_err();
@@ -169,15 +169,12 @@ async fn explicit_option_apis_stay_strict() {
     let (_server, browser, page) = open().await;
     let click = Action::Click {
         target: LocatorSpec::css("#go"),
-        human: false,
-        double: false,
+        pace: eoka::Pace::Native,
+        count: eoka::ClickCount::Single,
     };
     for error in [
         page.act(click, ActionOptions::default()).await.unwrap_err(),
-        page.locator("#go")
-            .click(ActionOptions::default())
-            .await
-            .unwrap_err(),
+        page.locator("#go").click().strict().await.unwrap_err(),
     ] {
         assert!(error.receipt().is_some() && error.code() == "expectation_required");
     }

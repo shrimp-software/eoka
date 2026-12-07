@@ -77,7 +77,7 @@ async fn an_expected_click_keeps_its_verification() {
     let page = browser.new_page(&server.url).await.unwrap();
     let receipt = page
         .click("#add")
-        .expecting(Expectation::Visible {
+        .expect(Expectation::Visible {
             target: LocatorSpec::text("added"),
         })
         .await

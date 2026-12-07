@@ -97,7 +97,7 @@ async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
     support::set_network_domain(&page, false).await;
     page.clear_extra_headers().await.unwrap();
     let mut events = page.session().transport().subscribe();
-    page.goto(&format!("{}after-clear", fixture.url))
+    page.goto(format!("{}after-clear", fixture.url))
         .await
         .unwrap();
     assert_eq!(page.text().await.unwrap().trim(), "absent");
@@ -113,7 +113,7 @@ async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
     }
     // Setting headers still works: Chrome applies them only with Network enabled.
     page.goto_with_headers(
-        &format!("{}with-header", fixture.url),
+        format!("{}with-header", fixture.url),
         std::collections::HashMap::from([("X-Fixture-Secret".into(), "present".into())]),
     )
     .await
@@ -142,13 +142,13 @@ async fn headers_cleared_while_network_is_disabled_stay_cleared_after_re_enablin
     )]))
     .await
     .unwrap();
-    page.goto(&format!("{}set", fixture.url)).await.unwrap();
+    page.goto(format!("{}set", fixture.url)).await.unwrap();
     assert!(page.text().await.unwrap().contains("secret"));
     support::set_network_domain(&page, false).await;
     // Cleared without enabling Network; Chrome must still store the empty set.
     page.clear_extra_headers().await.unwrap();
     support::set_network_domain(&page, true).await;
-    page.goto(&format!("{}re-enabled", fixture.url))
+    page.goto(format!("{}re-enabled", fixture.url))
         .await
         .unwrap();
     assert_eq!(page.text().await.unwrap().trim(), "absent");

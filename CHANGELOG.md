@@ -4,6 +4,53 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Next release: 0.27.0.
+
+### Changed
+
+- **One action builder.** Every action method on `Page`, `Locator` and
+  `Element` returns `ActionCall`, awaited for an `ActionReceipt`:
+  `page.locator("role:button:Log in").click().human().expect(Expectation::visible("#home")).timeout(Duration::from_secs(10)).await?`.
+  - `ActionCall::expecting` is now `expect`; new `human()` (person-like
+    pointer or typing, refused for actions without one), `strict()`
+    (require an expectation, as `Page::act` does) and `options(..)`.
+  - `Locator::click`, `fill`, `select`, `hover`, `type_text`, `focus`,
+    `submit`, `scroll_into_view`, `upload` and `double_click` no longer take
+    `ActionOptions`; chain `.expect(..)`, `.timeout(..)` or `.options(..)`
+    (plus `.strict()` to keep the old expectation requirement). New
+    `Locator::select_by_label` and `Locator::drag`.
+  - `Page::fill`, `select`, `hover`, `upload`, `goto`, `goto_with_headers`,
+    `goto_with_referrer`, `reload`, `back` and `forward`, and `Element::focus`
+    and `scroll_into_view`, return the builder (and so the receipt) instead of
+    `Result<()>`.
+  - `Page::select` takes any number of values; `select_multiple` and
+    `select_by_text` are gone (`locator(..).select_by_label(..)`).
+    `upload_file`/`upload_files` are one `Page::upload(target, files)`.
+    `Element::human_click()` is `click().human()`.
+- **One locator entry.** `Page::locator`, `find`, `find_all`, `exists` and the
+  page action methods take `impl Into<LocatorSpec>`: a `LocatorSpec`, or a
+  selector string (CSS, or a one-line locator such as `text:Save` when it is
+  not valid CSS). `locator_text`, `locator_role`, `locator_role_named`,
+  `locator_label` and `locator_spec` are removed.
+- **Expectation constructors**: `Expectation::visible`, `hidden`, `focused`,
+  `enabled`, `disabled`, `url`, `url_contains`, `text`, `text_contains`,
+  `value`, `checked`, `selected` and `all`, taking selector strings.
+- **A smaller `Action` enum** (13 kinds), with public constructors
+  (`Action::click`, `double_click`, `hover`, `fill`, `type_text`,
+  `insert_text`, `select`, `press_key`, `navigate`, `reload`, `back`,
+  `forward`):
+  - `Back`, `Forward` and `Reload` are `History { delta }` (-1, 1, 0).
+  - `SelectOption` and `SelectText` are `Select { values, by }` with
+    `OptionMatch::{Value, Label, ValueOrLabel}`; every value must match
+    exactly one enabled option.
+  - `InsertText` is `Type { target: None, .. }`, which now honours
+    `input_mode`.
+  - `NavigateWithHeaders` is `Navigate { headers, .. }` (with a referrer too).
+  - `Click { human, double }` is `Click { pace: Pace, count: ClickCount }`,
+    and `Hover { human }` is `Hover { pace }`.
+  - Serialized actions leave default fields out. JSON and YAML written for
+    0.26 (the old kinds, `human`, `double`) still deserialize.
+
 ## [0.26.0] - 2026-12-07
 
 ### Changed

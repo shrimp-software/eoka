@@ -62,7 +62,7 @@ async fn printable_keys_emit_native_text_once() {
             .await
             .unwrap();
         page.press_key(key)
-            .expecting(value("#field", expected))
+            .expect(value("#field", expected))
             .await
             .unwrap();
         let value: String = page
@@ -90,7 +90,7 @@ async fn printable_keys_emit_native_text_once() {
         .await
         .unwrap();
     page.press_key("Enter")
-        .expecting(value("#area", "\n"))
+        .expect(value("#area", "\n"))
         .await
         .unwrap();
     assert_eq!(
@@ -106,7 +106,7 @@ async fn printable_keys_emit_native_text_once() {
         .await
         .unwrap();
     page.press_key("o")
-        .expecting(value("#editor", "o"))
+        .expect(value("#editor", "o"))
         .await
         .unwrap();
     assert_eq!(
@@ -294,7 +294,7 @@ async fn human_typing_sends_full_key_events_on_every_path() {
         .unwrap();
     page.act(
         Action::Type {
-            target: LocatorSpec::css("#field"),
+            target: Some(LocatorSpec::css("#field")),
             text: "ab".into(),
             input_mode: InputMode::Human,
         },
@@ -354,7 +354,7 @@ async fn human_capitals_press_shift_around_the_key() {
         .unwrap();
     page.act(
         Action::Type {
-            target: LocatorSpec::css("#field"),
+            target: Some(LocatorSpec::css("#field")),
             text: "Ab".into(),
             input_mode: InputMode::Human,
         },

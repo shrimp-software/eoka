@@ -20,7 +20,7 @@ async fn test_type_into_input() {
 
     // Type into the input
     page.type_into("#input", "Hello World")
-        .expecting(eoka::Expectation::Value {
+        .expect(eoka::Expectation::Value {
             target: eoka::LocatorSpec::css("#input"),
             value: "Hello World".into(),
         })
@@ -59,7 +59,7 @@ async fn test_select_dropdown() {
     .expect("Failed to navigate");
 
     // Select by value
-    page.select("#country", "uk")
+    page.select("#country", ["uk"])
         .await
         .expect("Failed to select");
 
@@ -70,7 +70,8 @@ async fn test_select_dropdown() {
     assert_eq!(value, "uk");
 
     // Select by text
-    page.select_by_text("#country", "Germany")
+    page.locator("#country")
+        .select_by_label(["Germany"])
         .await
         .expect("Failed to select by text");
 
@@ -103,7 +104,7 @@ async fn test_select_invalid_option() {
     .expect("Failed to navigate");
 
     // Try to select non-existent value - should error
-    let result = page.select("#country", "invalid").await;
+    let result = page.select("#country", ["invalid"]).await;
     assert!(result.is_err());
 
     browser.close().await.expect("Failed to close browser");
@@ -206,7 +207,7 @@ async fn test_upload_file() {
     std::fs::write(&temp_file, "test content").expect("Failed to write temp file");
 
     // Upload the file
-    page.upload_file("#upload", temp_file.to_str().unwrap())
+    page.upload("#upload", [temp_file.to_str().unwrap()])
         .await
         .expect("Failed to upload file");
 
@@ -245,7 +246,7 @@ async fn test_select_multiple() {
     .expect("Failed to navigate");
 
     // Select multiple options
-    page.select_multiple("#tags", &["rust", "web"])
+    page.select("#tags", ["rust", "web"])
         .await
         .expect("Failed to select multiple");
 

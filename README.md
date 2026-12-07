@@ -25,23 +25,24 @@ Rust 1.85 or newer, and Chrome or Chromium installed.
 
 ```toml
 [dependencies]
-eoka = "0.26"
+eoka = "0.27"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
 ## Quick start
 
 ```rust,no_run
-use eoka::{ActionOptions, Browser, Expectation, LocatorSpec, Result};
+use eoka::{Browser, Expectation, Result};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let browser = Browser::launch().await?;
     let page = browser.new_page("data:text/html,<input id=name><button onclick=\"document.body.dataset.done=1\">Save</button>").await?;
     page.fill("#name", "hello").await?;
-    let receipt = page.locator("button").click(ActionOptions::expecting(
-        Expectation::Visible { target: LocatorSpec::css("body[data-done]") },
-    )).await?;
+    let receipt = page
+        .click("button")
+        .expect(Expectation::visible("body[data-done]"))
+        .await?;
     assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
 
     let png = page.screenshot().await?;
@@ -52,10 +53,14 @@ async fn main() -> Result<()> {
 }
 ```
 
+Every action returns one builder: chain `.expect(..)` to prove the page
+reacted, `.human()` for person-like pointer and key input, and `.timeout(..)`
+for its one deadline, then `.await` it for a receipt.
+
 ## A login flow with human input
 
 ```rust,no_run
-use eoka::{Action, ActionOptions, Browser, Expectation, InputMode, LocatorSpec, Result};
+use eoka::{Browser, Expectation, Result};
 use std::time::Duration;
 
 #[tokio::main]
@@ -63,23 +68,17 @@ async fn main() -> Result<()> {
     let browser = Browser::launch().await?;
     let page = browser.new_page("https://example.com/login").await?;
 
-    // human: true and InputMode::Human pace pointer and key input like a person.
-    let human_click = |text: &str| Action::Click { target: LocatorSpec::text(text), human: true, double: false };
-    let human_fill = |selector: &str, value: &str| Action::Fill {
-        target: LocatorSpec::css(selector),
-        value: value.into(),
-        input_mode: InputMode::Human,
-    };
-
-    page.act(human_click("Sign In"), ActionOptions::expecting(
-        Expectation::Visible { target: LocatorSpec::css("#email") },
-    )).await?;
-    page.wait_for_visible("#email", Duration::from_secs(10)).await?;
-    page.act(human_fill("#email", "user@example.com"), page.action_options()).await?;
-    page.act(human_fill("#password", "secret123"), page.action_options()).await?;
-    page.act(human_click("Log In"), ActionOptions::expecting(
-        Expectation::Text { target: LocatorSpec::css("#welcome"), value: "Welcome back".into(), contains: true },
-    )).await?;
+    page.click("text:Sign In")
+        .human()
+        .expect(Expectation::visible("#email"))
+        .await?;
+    page.fill("#email", "user@example.com").human().await?;
+    page.fill("#password", "secret123").human().await?;
+    page.click("role:button:Log In")
+        .human()
+        .expect(Expectation::text_contains("#welcome", "Welcome back"))
+        .timeout(Duration::from_secs(15))
+        .await?;
 
     browser.close().await?;
     Ok(())

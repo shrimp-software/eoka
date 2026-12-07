@@ -216,7 +216,7 @@ impl Page {
             .eval(&format!("({RESTORE_STORAGE})(...{arguments})"))
             .await?;
         match landed {
-            StorageRestore { written: true, .. } => self.goto(&state.url).await,
+            StorageRestore { written: true, .. } => self.goto(&state.url).await.map(drop),
             StorageRestore { saved, actual, .. } if has_storage => Err(Error::navigation(format!(
                 "restore_state restored cookies, but the saved URL (origin {saved}) loaded on origin {actual}; storage was not written"
             ))),

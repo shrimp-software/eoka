@@ -174,7 +174,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .to_string()
         .contains("full navigation"));
     attached
-        .goto(&format!("{}#same-document", fixture.url))
+        .goto(format!("{}#same-document", fixture.url))
         .await
         .unwrap();
     assert!(attached

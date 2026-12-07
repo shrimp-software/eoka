@@ -175,7 +175,8 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     let headers = std::collections::HashMap::from([("x-fixture".to_owned(), "1".to_owned())]);
     let error = prompt(
         "goto_with_headers",
-        page.goto_with_headers(&fixture.url, headers.clone()),
+        page.goto_with_headers(&fixture.url, headers.clone())
+            .into_future(),
     )
     .await
     .unwrap_err();
@@ -408,7 +409,7 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
     page.eval::<Value>("flood(1000); null").await.unwrap();
     tokio::time::timeout(
         Duration::from_secs(20),
-        page.goto(&format!("{}slow", fixture.url)),
+        page.goto(format!("{}slow", fixture.url)),
     )
     .await
     .expect("navigation under an event flood hung")

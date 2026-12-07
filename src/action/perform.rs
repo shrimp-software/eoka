@@ -1,7 +1,7 @@
 use super::{
     dispatch::Dispatch,
     locator::{is_pinned, resolve, Node},
-    Action, LocatorQuery, LocatorSpec,
+    Action, ClickCount, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
     error::classify::{cdp_failure, CdpFailure},
@@ -325,28 +325,12 @@ pub(super) async fn perform(
 ) -> Result<Verification> {
     let required = || node.ok_or_else(|| Error::cdp_msg("Action target missing"));
     let property = |field, expected| Verification::Properties { field, expected };
-    let _navigation_guard = if matches!(
-        action,
-        Action::Navigate { .. }
-            | Action::Reload
-            | Action::Back
-            | Action::Forward
-            | Action::History { .. }
-    ) {
+    let _navigation_guard = if action.is_navigation() {
         Some(page.session().navigation_guard().await?)
     } else {
         None
     };
     match action {
-        Action::InsertText { text } => {
-            require_editable_focus(page).await?;
-            input
-                .text(dispatch, text, crate::InputMode::default(), || async {
-                    Ok(())
-                })
-                .await?;
-            Ok(Verification::Explicit)
-        }
         Action::Drag { dx, dy, .. } => {
             if !dx.is_finite() || !dy.is_finite() {
                 return Err(Error::invalid_argument("drag offset must be finite"));
@@ -355,14 +339,15 @@ pub(super) async fn perform(
             input.drag(dispatch, x, y, *dx, *dy).await?;
             Ok(Verification::Explicit)
         }
-        Action::SelectText { text, .. } | Action::SelectOption { value: text, .. } => {
-            let by_value = matches!(action, Action::SelectOption { .. });
-            select_option(required()?, dispatch, text, by_value).await
-        }
-        Action::Click { human, double, .. } => {
+        Action::Click {
+            pace,
+            count: clicks,
+            ..
+        } => {
+            let human = *pace == Pace::Human;
             let node = required()?;
-            let ((cx, cy), (x, y)) = aimed_point(page, node, true, *human).await?;
-            if *human {
+            let ((cx, cy), (x, y)) = aimed_point(page, node, true, human).await?;
+            if human {
                 let size = target_size(node).await?;
                 input.human_move(dispatch, x, y, size, false).await?;
                 crate::stealth::human::profile::pre_press().await;
@@ -373,9 +358,9 @@ pub(super) async fn perform(
             if (cx - checked_x).abs() > 0.5 || (cy - checked_y).abs() > 0.5 {
                 return Err(actionability_changed("target moved before input"));
             }
-            input.click(dispatch, x, y, 1, *human).await?;
-            if *double {
-                input.click(dispatch, x, y, 2, *human).await?;
+            input.click(dispatch, x, y, 1, human).await?;
+            if *clicks == ClickCount::Double {
+                input.click(dispatch, x, y, 2, human).await?;
             }
             Ok(Verification::Explicit)
         }
@@ -383,14 +368,29 @@ pub(super) async fn perform(
             value, input_mode, ..
         } => fill(required()?, input, dispatch, value, *input_mode).await,
         Action::Type {
-            text, input_mode, ..
+            target: Some(_),
+            text,
+            input_mode,
         } => {
             let node = required()?;
             mutation(node, dispatch, FOCUS, vec![], true).await?;
             type_into(node, input, dispatch, text, *input_mode).await?;
             Ok(Verification::Explicit)
         }
-        Action::Select { values, .. } => select_values(required()?, dispatch, values).await,
+        Action::Type {
+            target: None,
+            text,
+            input_mode,
+        } => {
+            require_editable_focus(page).await?;
+            input
+                .text(dispatch, text, *input_mode, || async { Ok(()) })
+                .await?;
+            Ok(Verification::Explicit)
+        }
+        Action::Select { values, by, .. } => {
+            select_values(required()?, dispatch, values, *by).await
+        }
         Action::Upload { files, .. } => upload(required()?, dispatch, files).await,
         Action::PressKey { key } => {
             input.key(dispatch, key).await?;
@@ -413,10 +413,11 @@ pub(super) async fn perform(
             mutation(required()?, dispatch, FOCUS, vec![], false).await?;
             Ok(property("focused", json!(true)))
         }
-        Action::Hover { human, .. } => {
+        Action::Hover { pace, .. } => {
+            let human = *pace == Pace::Human;
             let node = required()?;
-            let (_, (x, y)) = aimed_point(page, node, false, *human).await?;
-            if *human {
+            let (_, (x, y)) = aimed_point(page, node, false, human).await?;
+            if human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.
                 let size = target_size(node).await?;
@@ -429,7 +430,18 @@ pub(super) async fn perform(
             mutation(required()?, dispatch, SCROLL_CENTER, vec![], false).await?;
             Ok(property("inViewport", json!(true)))
         }
-        Action::NavigateWithHeaders { url, headers } => {
+        Action::Navigate {
+            url,
+            referrer,
+            headers,
+        } => {
+            let mut params = json!({"url":url});
+            if let Some(referrer) = referrer {
+                params["referrer"] = json!(referrer);
+            }
+            if headers.is_empty() {
+                return navigate(page, dispatch, params).await;
+            }
             let guard = page.session().temporary_headers().await?;
             let result = async {
                 dispatch
@@ -448,7 +460,7 @@ pub(super) async fn perform(
                         true,
                     )
                     .await?;
-                navigate(page, dispatch, json!({"url":url})).await
+                navigate(page, dispatch, params).await
             }
             .await;
             let cleanup = guard.finish().await;
@@ -457,56 +469,48 @@ pub(super) async fn perform(
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
         }
-        Action::Navigate { url, referrer } => {
-            let mut params = json!({"url":url});
-            if let Some(referrer) = referrer {
-                params["referrer"] = json!(referrer);
-            }
-            navigate(page, dispatch, params).await
-        }
-        Action::Reload | Action::History { delta: 0 } => {
+        Action::History { delta: 0 } => {
             dispatch
                 .send(page.session(), "Page.reload", json!({}), false)
                 .await?;
             Ok(Verification::Navigation { loader: None })
         }
-        Action::Back => navigate_history(page, dispatch, -1).await,
-        Action::Forward => navigate_history(page, dispatch, 1).await,
         Action::History { delta } => navigate_history(page, dispatch, i64::from(*delta)).await,
     }
 }
 
-async fn select_option(
-    node: &Node,
-    dispatch: &Dispatch,
-    text: &str,
-    by_value: bool,
-) -> Result<Verification> {
-    let values = node
-        .call(SELECT_LOOKUP, vec![json!(text), json!(by_value)])
-        .await?;
-    let values = values.as_array().filter(|v| v.len() == 1).ok_or_else(|| {
-        Error::coded(
-            ErrorCode::TargetUnavailable,
-            "select label must match exactly one enabled option",
-        )
-    })?;
-    let expected = json!([values[0]]);
-    if node.properties().await?["selected"] == expected {
-        return Ok(Verification::Noop);
-    }
-    mutation(node, dispatch, SET_VALUE, vec![values[0].clone()], false).await?;
-    Ok(Verification::Properties {
-        field: "selected",
-        expected,
-    })
-}
-
+/// Select the options `entries` name, matched as `by` says, and verify the
+/// control's selected values.
 async fn select_values(
     node: &Node,
     dispatch: &Dispatch,
-    values: &[String],
+    entries: &[String],
+    by: OptionMatch,
 ) -> Result<Verification> {
+    let values = match by {
+        OptionMatch::Value => entries.to_vec(),
+        OptionMatch::Label | OptionMatch::ValueOrLabel => {
+            let mut values = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let found = node
+                    .call(
+                        SELECT_LOOKUP,
+                        vec![json!(entry), json!(by == OptionMatch::ValueOrLabel)],
+                    )
+                    .await?;
+                match found.as_array().map(Vec::as_slice) {
+                    Some([Value::String(value)]) => values.push(value.clone()),
+                    _ => {
+                        return Err(Error::coded(
+                            ErrorCode::TargetUnavailable,
+                            "select label must match exactly one enabled option",
+                        ))
+                    }
+                }
+            }
+            values
+        }
+    };
     let valid = node.call(SELECT_VALID, vec![json!(values)]).await?;
     if valid != true {
         return Err(Error::coded(
@@ -514,7 +518,7 @@ async fn select_values(
             "requested select options are unavailable",
         ));
     }
-    let expected = normalized_values(values);
+    let expected = normalized_values(&values);
     let mut existing: Vec<String> =
         serde_json::from_value(node.properties().await?["selected"].clone())?;
     existing.sort();
@@ -829,7 +833,7 @@ mod tests {
         ] {
             assert!(!retryable_preparation(&focus(pinned), &changed()));
         }
-        assert!(!retryable_preparation(&Action::Reload, &changed()));
+        assert!(!retryable_preparation(&Action::reload(), &changed()));
     }
 
     #[test]

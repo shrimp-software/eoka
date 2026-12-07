@@ -53,7 +53,7 @@ async fn captures_requests_with_readable_bodies() {
         other => panic!("unexpected body {other:?}"),
     }
 
-    page.goto(&format!("{}next", server.url)).await.unwrap();
+    page.goto(format!("{}next", server.url)).await.unwrap();
     let document = capture
         .wait_for(|r| r.url.ends_with("/next") && r.complete, WAIT)
         .await
@@ -206,7 +206,7 @@ async fn stopping_a_capture_keeps_extra_headers() {
         .unwrap();
     capture.stop().await;
     seen.lock().unwrap().clear();
-    page.goto(&format!("{}after", server.url)).await.unwrap();
+    page.goto(format!("{}after", server.url)).await.unwrap();
     assert_eq!(
         seen.lock().unwrap().first().cloned().flatten().as_deref(),
         Some("1")
@@ -215,7 +215,7 @@ async fn stopping_a_capture_keeps_extra_headers() {
     // Documented: an explicit disable drops them.
     support::set_network_domain(&page, false).await;
     seen.lock().unwrap().clear();
-    page.goto(&format!("{}again", server.url)).await.unwrap();
+    page.goto(format!("{}again", server.url)).await.unwrap();
     assert_eq!(seen.lock().unwrap().first().cloned().flatten(), None);
     browser.close().await.unwrap();
 }
