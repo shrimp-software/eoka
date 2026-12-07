@@ -188,8 +188,10 @@ live in `tests/integration/page_coverage.rs`.
 
 ## Public API
 
-README's `## API` section is the reference, and the `pub use` block in
-`src/lib.rs` is the whole surface. Document a new public method in README.
+The guides in `docs/` (actions, pages, network, browser, configuration) are
+the reference; README is a short landing page that links them. The `pub use`
+block in `src/lib.rs` is the whole surface. Document a new public method in
+the matching guide.
 
 ## Key Design Decisions
 
@@ -386,7 +388,7 @@ at compile time, so no runtime file reads are needed.
 ### Add new Page method
 1. Add method to `impl Page` in `src/page.rs` or the matching `src/page/` module
 2. Pass values to page scripts as `callFunctionOn` arguments or JSON literals; no DOM mutation
-3. Update README.md API reference
+3. Update the matching guide in `docs/`
 
 ### Test detection bypass
 ```bash

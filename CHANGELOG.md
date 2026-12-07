@@ -4,7 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.23.1.
+### Documentation
+
+- README is now a short landing page; the API reference moved into topic
+  guides under `docs/` (actions, pages, network, browser, configuration).
+  Version-labelled sections were folded into the topics they describe, and
+  stale detection numbers and the old `eoka-agent` ecosystem entry were
+  replaced.
+
+## [0.23.1] - 2026-12-07
 
 ### Fixed
 

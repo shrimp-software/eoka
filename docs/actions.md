@@ -1,0 +1,286 @@
+# Actions and input
+
+Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an async context returning `eoka::Result`.
+
+- [How actions work](#how-actions-work)
+- [Finding elements](#finding-elements)
+- [Clicking](#clicking)
+- [Typing](#typing)
+- [Waiting](#waiting)
+- [Elements](#elements)
+- [Keyboard, hover, select and upload](#keyboard-hover-select-and-upload)
+- [Horizontal dragging and cleanup](#horizontal-dragging-and-cleanup)
+- [Retry](#retry)
+
+## How actions work
+
+Actions use strict locators, visibility/enabled checks, stable hit-tested pointer
+positions and one deadline. `Page::act` and `Locator` require an explicit expected
+result for click, typing, key and drag actions; shorthand methods such as
+`page.click` make it optional. Successful actions and action errors (`Error::receipt()`) carry
+receipts distinguishing not dispatched, unknown outcome and verified completion.
+No action is replayed after dispatch.
+Durable operation IDs and download recovery are provided by eoka-tools.
+
+For an agent exploring an unfamiliar page, `page.explore(action, options)` uses
+the same actionability checks, deadline and input cleanup while allowing actions
+without a predicted result. A dispatched click returns `Ok(receipt)` with
+`outcome_unknown` unless an explicit expectation proves completion. Intrinsic
+checks, such as verifying a filled value, still run. Always inspect the receipt;
+`Ok` alone does not establish that the website completed the task. `Page::act`
+retains its strict verification contract. Shorthand input methods such as
+`page.click` follow the same rules as `explore`; see [Clicking](#clicking).
+
+`ActionOptions::destination` selects the current page, a correlated new child tab, or either. Receipts retain origin and destination target IDs. Only a uniquely matching observed destination is accepted. `Locator::state` reads connected/visible/enabled state without converting backend references to CSS. Target discovery is shared for the transport lifetime, so stopping downloads does not disable popup observation.
+
+The action types (`Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
+`DispatchState`, `Destination`, `Expectation`, `InputMode`, `LocatorQuery`,
+`LocatorSpec`) are `#[non_exhaustive]`, so new fields and variants arrive in
+minor releases: build options with `ActionOptions::expecting`/`default` and the
+`with_*` methods, specs with `LocatorSpec::new`/`css`/`text`/`role`/`label`
+plus `in_frame` and `nth`, receipts with `ActionReceipt::new`, and give a
+`match` on these enums a wildcard arm.
+
+## Finding elements
+
+```rust
+page.find("#button").await?;                    // CSS selector, first match
+page.find("#email, [name='email']").await?;     // selector list: first match in the document
+page.find_all(".item").await?;                  // all matches
+page.find_by_text("Sign In").await?;            // by visible text, interactive first
+page.locator_text("Apple").nth(1);              // 2nd match (interactive ones first, see below)
+page.exists("#popup").await;                    // bool
+
+// What a person or screen reader sees: implicit ARIA roles and accessible names.
+page.locator_role_named("button", "save")         // <button>Save draft</button>
+    .click(ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#saved") }))
+    .await?;
+page.locator_role("link").count().await?;                        // every exposed link
+page.locator_label("email").fill("a@b.c", ActionOptions::default()).await?; // <label>, aria-label(ledby)
+page.locator("button").all().await?;            // every match as Element handles
+```
+
+Locators and finders see into open shadow roots: CSS, text, role, label and
+placeholder queries search the document and every open shadow root, in
+composed order (a host's shadow matches follow the host). A CSS selector is
+matched within one root at a time, so a combinator cannot cross a shadow
+boundary. Closed shadow roots stay out of reach.
+
+Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
+element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
+a combobox, `h1`..`h6` headings, ...) and skip elements hidden from assistive
+technology (`aria-hidden`, `display:none`, `visibility:hidden`), so a hidden
+duplicate does not make the match ambiguous. The accessible name comes from
+`aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
+alternatives, the text of name-from-content roles (buttons, links, headings,
+cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
+text match case-insensitively as substrings; set `exact: true` for a whole,
+case-sensitive match.
+
+There is no `find_all` for text. `locator_text(text).nth(i)` only sees the
+interactive matches when any element like a button or link matches, so static
+matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
+`LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
+were removed.
+
+Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
+run in eoka's isolated world, like locators: a page that patches DOM
+prototypes cannot change their results or see the calls.
+
+## Clicking
+
+A plain `.await` checks that the target is actionable and dispatches the input.
+**`Ok` proves dispatch, not that the page reacted**: the receipt's outcome is
+`OutcomeUnknown`. Add `.expecting(...)` to prove the result. Missing, covered or
+disabled targets are errors, and an action is never replayed after dispatch.
+
+A click without an expectation also watches the page for up to 250ms and names
+what it visibly did in `receipt.effect`: `navigation`, `new_tab`, `download`,
+`form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
+on a page that was quiet before the click) or `none`. It is a hint for
+choosing the next step, such as trying another target after `none`, not proof:
+the outcome stays `OutcomeUnknown`.
+
+```rust
+let receipt = page.click("#button").await?;     // dispatched; outcome unknown
+if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
+// By visible text and with human-like mouse movement (human: true; Action::Hover
+// takes it too). explore proves dispatch only; act requires an expectation.
+// page.action_options() is the handle's defaults (with_action_defaults) as options.
+let submit = LocatorSpec::text("Submit");
+page.explore(Action::Click { target: submit, human: true, double: false }, page.action_options()).await?;
+
+// Proven: VerifiedComplete, or Err with a receipt. Applies to this call only.
+page.click("#button")
+    .expecting(Expectation::Text {
+        target: LocatorSpec::css("#status"),
+        value: "Done".into(),
+        contains: false,
+    })
+    .timeout(Duration::from_secs(5))
+    .await?;
+
+// Closed shadow roots (including widgets inside cross-origin frames): the
+// selector is searched through the frame's light DOM and every shadow root.
+// The node's center is mapped to viewport coordinates and clicked with
+// human-like movement.
+page.click_shadow("#consent").await?;                       // top frame
+page.click_shadow_in_frame(&frame_id, "input[type='checkbox']").await?;
+
+page.click_at(120.0, 80.0).await?;                          // raw click at viewport coordinates
+
+// Native held pointer input for drags. Call release_all_inputs before close
+// if an operation is interrupted.
+page.mouse_move(100.0, 100.0).await?;
+page.mouse_down(100.0, 100.0, eoka::MouseButton::Left).await?;
+page.mouse_move(300.0, 100.0).await?;
+page.mouse_up(300.0, 100.0, eoka::MouseButton::Left).await?;
+```
+
+High-level clicks scroll a clipped target into view through its scroll
+containers before checking stability and interception. `is_visible` and
+`wait_for_visible` use the action engine's rendered-box and CSS visibility
+rules. Visible does not mean enabled or clickable.
+
+## Typing
+
+```rust
+page.fill("#email", "user@example.com").await?;     // clear + type + verify
+page.fill("#volume", "50").await?;                    // range: validates, sets, input/change
+page.type_into("#search", "query").await?;           // append; proves dispatch only
+// Key events at irregular pacing: InputMode::Human on Action::Fill or Action::Type.
+page.act(Action::Fill {
+    target: LocatorSpec::css("#email"),
+    value: "user@example.com".into(),
+    input_mode: InputMode::Human,
+}, page.action_options()).await?;
+```
+
+`InputMode::Human` types about four characters a second (Dhakal et al.
+press-to-press timing, plus Shift for capitals), and the whole fill shares the
+action's one deadline, 30s by default. Text past roughly 100 characters runs
+out of time partway: the action fails with `timeout` and `OutcomeUnknown`, the
+field holds part of the value, and `with_retry` will not replay it. Give long
+human fills a larger deadline, for example
+`page.action_options().with_timeout_ms(120_000)`.
+
+`fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
+inputs, including clearing required fields. It verifies the value as Chrome
+normalizes it and emits input and change events. An invalid native value fails
+with `invalid_input_value` before anything changes, and typing into a native
+date/time input fails with `unsupported_input`: use `fill` for those.
+
+Text fill/type deliver sequential native Unicode character input by default; `InputMode::Bulk` is explicit. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
+
+## Waiting
+
+```rust
+let t = Duration::from_secs(10);
+page.wait_for("#results", t).await?;                // in DOM
+page.wait_for_visible("#email", t).await?;          // visible CSS + nonzero box
+page.wait_for_hidden(".loading", Duration::from_secs(5)).await?;
+page.wait_for_text("Success", t).await?;
+page.wait_for_url_contains("dashboard", t).await?;
+page.wait_for_expectation(&Expectation::Url { value: "/done".into(), contains: true }, t).await?;
+page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
+```
+
+Network idle uses a private CDP session installed before a new page navigates.
+It waits for the top document to load and for its fetch/XHR requests, including
+response bodies, to remain idle for the requested interval. It includes requests
+already running when the wait starts and is independent of request capture.
+Workers, subframes, and WebSockets are outside this scope. A previously untracked
+tab attached with `attach_page` needs a full navigation or reload before this
+wait can succeed; changing only the URL fragment is insufficient. Disconnection
+or tracking failure returns an error, and the timeout bounds the entire wait.
+
+## Elements
+
+```rust
+let elem = page.find("#btn").await?;
+elem.click().await?;
+elem.human_click().await?;          // human-like mouse movement
+elem.is_visible().await?;           // Result<bool>
+elem.bounding_box().await;          // Option<BoundingBox>; handles rotated elements
+elem.center().await?;               // (x, y) viewport coordinates
+elem.get_attribute("href").await?;  // Option<String>
+elem.tag_name().await?;
+elem.value().await?;
+elem.text().await?;
+elem.outer_html().await?;
+elem.is_enabled().await?;
+elem.is_checked().await?;
+elem.css("color").await?;
+elem.scroll_into_view().await?;
+```
+
+A handle fails with `target_stale` once the page commits another document. If
+the page's renderer crashes, page calls fail with `target_crashed` until
+`goto` or `reload` loads a new one.
+
+## Keyboard, hover, select and upload
+
+Printable `press_key` / `key_down` events carry native text: `"o"` inserts `o`,
+`"O"` inserts `O`, and `"Shift+o"` inserts `O`. Shift uses US-keyboard ASCII
+mappings; single Unicode characters are literal. Ctrl/Alt/Meta shortcuts, key-up
+and input cleanup do not insert text. Browser focus, read-only fields and page
+`preventDefault()` handlers still determine whether an edit occurs. For whole
+strings or composed text, use `type_text`.
+
+```rust
+page.press_key("Enter").await?;
+page.dispatch_key("Ctrl+A").await?; // raw primitive for manual input sequences
+page.key_down("Shift").await?; // held across calls, with browser-native CDP input
+page.key_down("ArrowRight").await?;
+page.key_up("ArrowRight").await?;
+page.key_up("Shift").await?;
+page.release_all_inputs().await?; // cleanup interrupted held input
+page.select_all().await?;
+page.copy().await?;
+page.paste().await?;
+
+page.hover("#menu").await?;
+page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, page.action_options()).await?;
+
+page.select("#country", "US").await?;
+page.select_by_text("#country", "United States").await?;
+page.select_multiple("#tags", &["rust", "cdp"]).await?;
+
+page.upload_file("input[type='file']", "/path/to/file.pdf").await?;
+page.upload_files("input[type='file']", &["/a.pdf", "/b.pdf"]).await?;
+```
+
+## Horizontal dragging and cleanup
+
+`page.human_drag(selector, dx)`, `element.human_drag_by(dx)` and
+`Human::drag_by(x, y, dx)` drag with overshoot and settling.
+`Human::drag_horizontal_by(x, y, dx)` keeps Y fixed and X monotonic.
+Drags preserve other held buttons and reject an already-held left button.
+Retain the helper across cancellation to confirm release before further input:
+
+```rust
+let human = page.human();
+let result = tokio::time::timeout(
+    std::time::Duration::from_secs(5),
+    human.drag_horizontal_by(120.0, 120.0, 150.0),
+).await;
+human.finish_drag_cleanup().await?;
+result??;
+```
+
+Release has a separate three-second timeout. Cancelled cleanup waits can be resumed;
+dropping the helper only schedules best-effort release. Cleanup failures require inspection.
+
+## Retry
+
+Use a locator with one deadline for actions. `with_retry` retries only
+`Error::is_retryable` errors: an action error qualifies only when no input
+was sent, so an uncertain timeout is never replayed. It remains available for
+caller-chosen read-only operations.
+
+```rust
+let receipt = page.locator("#save").click(
+    ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#confirmation") })
+        .with_timeout_ms(5_000),
+).await?;
+```
