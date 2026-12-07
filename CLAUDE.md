@@ -84,6 +84,8 @@ src/
 ├── browser.rs          # Browser API, tabs and session setup
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
 ├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
+├── browser/context.rs  # BrowserContext: isolated storage inside one Chrome (Target.createBrowserContext)
+├── browser/pool.rs     # BrowserPool: browsers launched ahead of time, refilled in the background
 ├── page.rs             # Page abstraction
 ├── page/evaluate.rs    # Eval builder behind Page::eval/eval_fn (frames, no_await, json, discard)
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation
@@ -398,7 +400,7 @@ Minimal by design:
 Modules are private (`#![deny(unnameable_types)]` keeps every public type
 nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
-`Browser`, `Page`, `Eval`, `Frame`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
+`Browser`, `Page`, `Eval`, `Frame`, `FrameSession`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,

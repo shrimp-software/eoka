@@ -1,0 +1,136 @@
+//! Browser contexts and the warm browser pool.
+
+use crate::support;
+use std::time::{Duration, Instant};
+
+const PAGE: &str = "<!doctype html><title>t</title>";
+
+fn pool_config() -> eoka::StealthConfig {
+    eoka::StealthConfig {
+        chrome_path: std::env::var("EOKA_TEST_CHROME_PATH").ok(),
+        patch_binary: false,
+        cdp_timeout: Duration::from_secs(5),
+        ..Default::default()
+    }
+}
+
+async fn identity(page: &eoka::Page) -> String {
+    page.eval(
+        "JSON.stringify([navigator.userAgent, navigator.languages, navigator.hardwareConcurrency, \
+         Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.webdriver])",
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_context_isolates_storage_and_keeps_the_identity() {
+    let server = support::HttpFixture::html(PAGE).await;
+    let browser = support::browser().await;
+    let main = browser.new_page(&server.url).await.unwrap();
+    main.set_cookie("main", "1", None, None).await.unwrap();
+    let _: bool = main
+        .eval("localStorage.setItem('owner', 'main'), true")
+        .await
+        .unwrap();
+
+    let context = browser.new_context().await.unwrap();
+    let isolated = context.new_page(&server.url).await.unwrap();
+    assert!(isolated.cookies().await.unwrap().is_empty());
+    let stored: Option<String> = isolated
+        .eval("localStorage.getItem('owner')")
+        .await
+        .unwrap();
+    assert_eq!(stored, None);
+    assert_eq!(identity(&isolated).await, identity(&main).await);
+
+    isolated
+        .set_cookie("isolated", "1", None, None)
+        .await
+        .unwrap();
+    let names: Vec<String> = main
+        .cookies()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|cookie| cookie.name)
+        .collect();
+    assert_eq!(names, ["main"]);
+
+    let target = isolated.target_id().to_owned();
+    context.close().await.unwrap();
+    let tabs = browser.tabs().await.unwrap();
+    assert!(tabs.iter().all(|tab| tab.id != target), "{tabs:?}");
+    assert!(tabs.iter().any(|tab| tab.id == main.target_id()));
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_dropped_context_is_disposed() {
+    let browser = support::browser().await;
+    let context = browser.new_context().await.unwrap();
+    let page = context.new_blank_page().await.unwrap();
+    let target = page.target_id().to_owned();
+    drop(context);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while browser
+        .tabs()
+        .await
+        .unwrap()
+        .iter()
+        .any(|tab| tab.id == target)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "dropped context's page stayed open"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_pool_hands_over_ready_browsers_and_refills() {
+    let pool = eoka::BrowserPool::new(pool_config(), 2).await.unwrap();
+    assert_eq!(pool.idle(), 2);
+
+    let started = Instant::now();
+    let browser = pool.acquire().await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(50),
+        "{:?}",
+        started.elapsed()
+    );
+    let page = browser.new_blank_page().await.unwrap();
+    assert_eq!(page.eval::<i64>("1 + 1").await.unwrap(), 2);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while pool.idle() < 2 {
+        assert!(Instant::now() < deadline, "pool did not refill: {pool:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    browser.close().await.unwrap();
+    pool.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_empty_pool_launches_on_demand() {
+    let pool = eoka::BrowserPool::new(pool_config(), 0).await.unwrap();
+    let browser = pool.acquire().await.unwrap();
+    assert_eq!(pool.idle(), 0);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pool_refuses_a_durable_profile() {
+    let config = eoka::StealthConfig {
+        user_data_dir: Some("/tmp/eoka-durable".into()),
+        ..Default::default()
+    };
+    let error = eoka::BrowserPool::new(config, 1).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::InvalidArgument);
+}

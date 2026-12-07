@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::evaluate::{check_js_result, decode_lenient};
-use super::{FrameInfo, Page, ShadowClickReceipt};
+use super::{FrameInfo, FrameSession, Page, ShadowClickReceipt};
 use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
@@ -28,7 +29,7 @@ struct FrameTarget {
     parent_frame_id: Option<String>,
 }
 
-struct AttachedFrame(Session);
+pub(super) struct AttachedFrame(Session);
 
 impl Drop for AttachedFrame {
     fn drop(&mut self) {
@@ -45,12 +46,12 @@ struct Entry {
     info: FrameInfo,
     parent: Option<String>,
     session: Session,
+    attachment: Option<Arc<AttachedFrame>>,
 }
 
 struct Snapshot {
     entries: HashMap<String, Entry>,
     order: Vec<String>,
-    attachments: Vec<AttachedFrame>,
 }
 
 impl Snapshot {
@@ -88,20 +89,19 @@ impl Snapshot {
             .collect();
         let iframe_targets: HashSet<_> = targets.iter().map(|t| t.target_id.as_str()).collect();
         let root = page.session.get_frame_tree().await?;
-        let mut stack = vec![(root, None, page.session.clone())];
+        let mut stack = vec![(root, None, page.session.clone(), None)];
         let mut snapshot = Self {
             entries: HashMap::new(),
             order: Vec::new(),
-            attachments: Vec::new(),
         };
-        while let Some((mut tree, parent, mut session)) = stack.pop() {
+        while let Some((mut tree, parent, mut session, mut attachment)) = stack.pop() {
             let id = tree.frame.id.clone();
             if id.is_empty() || snapshot.entries.contains_key(&id) {
                 return Err(Error::cdp_msg("Invalid or duplicate frame in tree"));
             }
             if iframe_targets.contains(id.as_str()) && session.target_id() != id {
                 session = page.session.attach_frame_target(&id).await?;
-                snapshot.attachments.push(AttachedFrame(session.clone()));
+                attachment = Some(Arc::new(AttachedFrame(session.clone())));
                 tree = session.get_frame_tree().await?;
                 if tree.frame.id != id {
                     return Err(Error::coded(
@@ -131,7 +131,7 @@ impl Snapshot {
                 }
             }
             for child in tree.child_frames.into_iter().rev() {
-                stack.push((child, Some(id.clone()), session.clone()));
+                stack.push((child, Some(id.clone()), session.clone(), attachment.clone()));
             }
             snapshot.order.push(id.clone());
             snapshot.entries.insert(
@@ -144,6 +144,7 @@ impl Snapshot {
                     },
                     parent,
                     session,
+                    attachment,
                 },
             );
         }
@@ -197,9 +198,11 @@ const OWNER_GEOMETRY: &str = r#"function() {
 
 const OWNER_HIT_TEST: &str = r#"function(x, y) {
     let hit = this.ownerDocument.elementFromPoint(x, y);
-    for (let depth = 0; hit?.shadowRoot && depth < 64; depth++) {
-        const inner = hit.shadowRoot.elementFromPoint(x, y);
-        if (inner === hit) break;
+    const roots = [];
+    for (let root = this.getRootNode(); root instanceof ShadowRoot && roots.length < 64; root = root.host.getRootNode()) roots.push(root);
+    for (let depth = 0; hit && depth < 64; depth++) {
+        const inner = (hit.shadowRoot || roots.find(r => r.host === hit))?.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
         hit = inner;
     }
     return hit === this;
@@ -370,6 +373,32 @@ impl Page {
             .order
             .iter()
             .map(|id| snapshot.entries[id].info.clone())
+            .collect())
+    }
+
+    /// Get this page's frames, in tree order, each with the CDP session that
+    /// owns its document.
+    ///
+    /// Same-process frames share the page's session; an out-of-process iframe
+    /// gets its own, attached for as long as any returned [`FrameSession`] of
+    /// that process is alive and detached when the last is dropped. Commands
+    /// that take a `frameId`, such as `Accessibility.getFullAXTree`, must be
+    /// sent on the frame's own session. Backend node ids belong to that
+    /// session's process; pair them with the frame id in a
+    /// [`LocatorSpec`](crate::LocatorSpec). This is a snapshot: reacquire it
+    /// after navigation.
+    pub async fn frame_sessions(&self) -> Result<Vec<FrameSession>> {
+        let mut snapshot = Snapshot::capture(self).await?;
+        Ok(snapshot
+            .order
+            .iter()
+            .filter_map(|id| snapshot.entries.remove(id))
+            .map(|entry| FrameSession {
+                info: entry.info,
+                parent_id: entry.parent,
+                session: entry.session,
+                attachment: entry.attachment,
+            })
             .collect())
     }
 

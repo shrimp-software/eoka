@@ -574,3 +574,61 @@ async fn locators_run_outside_the_page_world() {
     assert!(page.locator("#again").state().await.unwrap().is_some());
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; closed shadow root fixture"]
+async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("window.hits=0;const outer=document.body.appendChild(document.createElement('div')).attachShadow({mode:'closed'});outer.innerHTML='<p>outer</p><div id=inner></div>';const inner=outer.querySelector('#inner').attachShadow({mode:'closed'});inner.innerHTML='<button>Deep</button>';inner.querySelector('button').onclick=()=>window.hits++").discard().await.unwrap();
+    let tree: serde_json::Value = page
+        .session()
+        .send("Accessibility.getFullAXTree", &serde_json::json!({}))
+        .await
+        .unwrap();
+    let id = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["role"]["value"] == "button" && node["name"]["value"] == "Deep")
+        .and_then(|node| node["backendDOMNodeId"].as_i64())
+        .unwrap();
+    let pinned = LocatorSpec {
+        query: eoka::LocatorQuery::BackendNode { id },
+        frame_id: None,
+        index: None,
+    };
+    for human in [false, true] {
+        page.explore(
+            Action::Click {
+                target: pinned.clone(),
+                human,
+                double: false,
+            },
+            options(),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 2);
+    page.eval("document.body.insertAdjacentHTML('beforeend',`<div style='position:fixed;inset:0;background:white;z-index:9999'></div>`)").discard().await.unwrap();
+    let error = page
+        .explore(
+            Action::Click {
+                target: pinned,
+                human: false,
+                double: false,
+            },
+            ActionOptions {
+                timeout_ms: 200,
+                ..options()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::NotDispatched)
+    );
+    assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 2);
+    browser.close().await.unwrap();
+}

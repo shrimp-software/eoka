@@ -16,6 +16,8 @@ mod canvas_consistency;
 mod cdp_lifecycle;
 #[path = "integration/click_effects.rs"]
 mod click_effects;
+#[path = "integration/contexts.rs"]
+mod contexts;
 #[path = "integration/convenience_actions.rs"]
 mod convenience_actions;
 #[path = "integration/cookie_state.rs"]
