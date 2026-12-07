@@ -478,7 +478,7 @@ mod cache_tests {
         let original = elf(b"code", b"$cdc_");
         fs::write(&executable, &original).unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory();
+        let cache = patcher.cache_directory().unwrap();
         symlink(&source, cache).unwrap();
         let mode = fs::metadata(&source).unwrap().permissions().mode();
 
@@ -497,7 +497,7 @@ mod cache_tests {
         let original = elf(b"code", b"$cdc_");
         fs::write(&executable, &original).unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory();
+        let cache = patcher.cache_directory().unwrap();
         fs::create_dir(cache).unwrap();
         fs::set_permissions(cache, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(cache.join("keep"), b"existing cache data").unwrap();
@@ -606,7 +606,7 @@ mod macos_bundle_tests {
         let resource = source.join("resource");
         fs::write(&resource, b"original bundle resource").unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory();
+        let cache = patcher.cache_directory().unwrap();
         symlink(&applications, cache).unwrap();
         let mode = fs::metadata(&applications).unwrap().mode();
         assert_eq!(

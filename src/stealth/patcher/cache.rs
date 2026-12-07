@@ -301,8 +301,12 @@ impl ChromePatcher {
     }
 
     #[cfg(all(test, unix))]
-    pub(super) fn cache_directory(&self) -> &Path {
-        self.entry_directory()
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "same signature as the macOS build"
+    )]
+    pub(super) fn cache_directory(&self) -> Result<&Path> {
+        Ok(self.entry_directory())
     }
 
     pub(super) fn cached_path(&self) -> Option<PathBuf> {
