@@ -75,6 +75,8 @@ many_single_char_names = "allow"
 struct_excessive_bools = "allow"
 # Redacting Debug impls leave secrets out on purpose.
 missing_fields_in_debug = "allow"
+# `assert!(x.is_empty())` reads better than `assert_eq!(x, [] as [T; 0])`.
+assert_is_empty = "allow"
 # Child modules take their parent's imports with `use super::*`.
 wildcard_imports = "allow"
 # Restriction lints aimed at generated code: no silenced lints without a

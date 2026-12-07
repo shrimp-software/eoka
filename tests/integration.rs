@@ -3,9 +3,6 @@
 //! select a file with its module path, e.g. `-- --ignored page_coverage::`.
 
 #![expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
     clippy::float_cmp,
     clippy::too_many_lines,
     clippy::default_trait_access,
