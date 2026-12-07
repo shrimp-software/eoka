@@ -2,9 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
-
-Next release: 0.22.0 (breaking).
+## [0.22.0] - 2026-12-07
 
 ### Added
 
