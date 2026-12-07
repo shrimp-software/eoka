@@ -116,7 +116,7 @@ impl Page {
 
     /// Take a debug screenshot and save it with a timestamp
     ///
-    /// Saves to `StealthConfig::debug_dir` if set, otherwise current directory.
+    /// Saves to `BrowserConfig::debug_dir` if set, otherwise current directory.
     /// Useful during development to understand page state.
     pub async fn debug_screenshot(&self, prefix: &str) -> Result<String> {
         let timestamp = std::time::SystemTime::now()
@@ -124,18 +124,18 @@ impl Page {
             .unwrap_or_default()
             .as_millis();
 
-        let filename = match &self.config.debug_dir {
+        let name = format!("{prefix}_{timestamp}.png");
+        let path = match &self.config.debug_dir {
             Some(dir) => {
-                // Ensure directory exists
                 std::fs::create_dir_all(dir)?;
-                format!("{dir}/{prefix}_{timestamp}.png")
+                dir.join(name)
             }
-            None => format!("{prefix}_{timestamp}.png"),
+            None => std::path::PathBuf::from(name),
         };
 
         let screenshot = self.screenshot().await?;
-        std::fs::write(&filename, screenshot)?;
-        Ok(filename)
+        std::fs::write(&path, screenshot)?;
+        Ok(path.display().to_string())
     }
 
     /// Log the current page state for debugging

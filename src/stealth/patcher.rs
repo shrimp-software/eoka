@@ -1,4 +1,4 @@
-//! Chrome binary patcher (opt-in through `StealthConfig::patch_binary`).
+//! Chrome binary patcher (opt-in through `Stealth::patch_binary`).
 //!
 //! Rewrites `ChromeDriver`'s automation markers (`$cdc_`, `$wdc_`,
 //! `$chromeDriver`) inside non-executable data sections of a private copy of

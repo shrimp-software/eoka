@@ -1,4 +1,4 @@
-use eoka::{Browser, SessionCookie, StealthConfig};
+use eoka::{Browser, BrowserConfig, SessionCookie};
 use std::path::PathBuf;
 
 struct Directory(PathBuf);
@@ -41,10 +41,11 @@ async fn owned_live_close_flushes_netlog_and_persistent_cookies() {
         let netlog = netlog.clone();
         Browser::launch_with(move |c| {
             c.mode = eoka::Mode::Plain;
-            c.headless = false;
-            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
+            c.launch.headless = false;
+            c.launch.profile = eoka::Profile::durable(&profile);
             if log {
-                c.extra_args
+                c.launch
+                    .extra_args
                     .push(format!("--log-net-log={}", netlog.display()));
             }
         })
@@ -110,17 +111,20 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
         .port();
     let owner = Browser::launch_with(|c| {
         c.mode = eoka::Mode::Plain;
-        c.extra_args.push(format!("--remote-debugging-port={port}"));
+        c.launch
+            .extra_args
+            .push(format!("--remote-debugging-port={port}"));
     })
     .await
     .unwrap();
-    let borrowed = Browser::connect_port_with_config(port, {
-        let mut c = StealthConfig::default();
-        c.mode = eoka::Mode::Stealth;
-        c
-    })
-    .await
-    .unwrap();
+    let borrowed = Browser::connect(port)
+        .config({
+            let mut c = BrowserConfig::default();
+            c.mode = eoka::Mode::default();
+            c
+        })
+        .await
+        .unwrap();
     borrowed.close().await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let version = owner.version().await;

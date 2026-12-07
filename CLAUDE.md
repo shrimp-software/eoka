@@ -89,8 +89,8 @@ under Xvfb. Run one Chrome suite at a time.
 ```
 src/
 ├── lib.rs              # Module list and the public `pub use` block
-├── config.rs           # StealthConfig, Mode, Proxy
-├── browser.rs          # Browser API, tabs and session setup
+├── config.rs           # BrowserConfig, Mode/Stealth, LaunchOptions, Profile, Viewport, Proxy, Endpoint
+├── browser.rs          # Browser API, tabs and session setup; browser/start.rs: Launch/Connect builders
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
 ├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
 ├── browser/context.rs  # BrowserContext: isolated storage inside one Chrome (Target.createBrowserContext)
@@ -213,8 +213,10 @@ Transport refuses detectable commands in `src/cdp/transport.rs` (`is_blocked`):
 `Runtime.enable/disable` (prevents consoleAPICalled detection),
 `Debugger.enable/disable`, `HeapProfiler.enable/disable`,
 `Profiler.enable/disable`, `Console.enable/disable`. A blocked command returns
-a `cdp_error` naming `filter_cdp`. Only `StealthConfig.mode = Mode::Stealth` filters;
-`Mode::Plain` (`live()`, and any Chrome eoka did not spawn) does not.
+a `cdp_error` naming `filter_cdp`. Only `BrowserConfig.mode = Mode::Stealth(..)` filters;
+`Mode::Plain` (`BrowserConfig::plain()`, the default of `Browser::connect`,
+and any Chrome eoka did not spawn) does not. Identity settings live in
+`Stealth`, the payload of `Mode::Stealth`, so a plain config cannot carry them.
 
 ### Transport
 A single writer task (`transport/writer.rs`) owns the socket, with a priority
@@ -256,7 +258,7 @@ With `config.proxy` set, Chrome runs with
 `--webrtc-ip-handling-policy=disable_non_proxied_udp`.
 
 ### Binary Patching
-Opt-in (`patch_binary`, default false). Stock Chrome has no automation
+Opt-in (`Stealth::patch_binary`, default false). Stock Chrome has no automation
 markers. When enabled, only ChromeDriver's `$cdc_`/`$wdc_`/`$chromeDriver`
 inside non-executable sections are rewritten (ELF, Mach-O, PE headers are
 parsed; unparseable binaries are refused). Linux cache:
@@ -293,7 +295,7 @@ sandbox costs ~20ms of startup and stays on by default.
 `chrome --version` runs once per executable; `browser/launch/version_cache.rs`
 keys it by path, size and mtime (memory plus `~/.cache/eoka/chrome-version`).
 A fresh profile's first navigation waits on Chrome creating its databases,
-which is slow when `TMPDIR` (or `runtime_dir`) is on a disk with costly fsync.
+which is slow when `TMPDIR` (or `launch.runtime_dir`) is on a disk with costly fsync.
 Background tabs run at full speed (`--disable-background-timer-throttling`,
 `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`):
 stock throttling fires a hidden tab's timers ~1/s, which stalls tabs driven side
@@ -439,5 +441,6 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
-`StealthConfig`; `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
+`BrowserConfig` (with `Mode`, `Stealth`, `LaunchOptions`, `Profile`,
+`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
 `RuntimeMode`.
