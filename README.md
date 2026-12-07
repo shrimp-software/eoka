@@ -25,7 +25,7 @@ Rust 1.85 or newer, and Chrome or Chromium installed.
 
 ```toml
 [dependencies]
-eoka = "0.23"
+eoka = "0.24"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 

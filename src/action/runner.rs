@@ -15,7 +15,7 @@ use super::{
     *,
 };
 use crate::{
-    cdp::transport::CdpMessage,
+    cdp::transport::CdpEvent,
     error::classify::{cdp_failure, CdpFailure},
     page::ActionInput,
     Error, ErrorCode, Page, Result,
@@ -467,24 +467,22 @@ impl Page {
                     ));
                 }
             };
-            if let CdpMessage::Event {
+            let CdpEvent {
                 method,
                 params,
                 session_id,
-            } = &*event
+            } = &*event;
+            if session_id.as_deref() != Some(self.session().session_id()) {
+                continue;
+            }
+            if (method == "Page.frameNavigated"
+                && params["frame"]["parentId"].is_null()
+                && loader.is_none_or(|id| params["frame"]["loaderId"] == id))
+                || (method == "Page.navigatedWithinDocument"
+                    && loader.is_none()
+                    && params["frameId"] == main_frame)
             {
-                if session_id.as_deref() != Some(self.session().session_id()) {
-                    continue;
-                }
-                if (method == "Page.frameNavigated"
-                    && params["frame"]["parentId"].is_null()
-                    && loader.is_none_or(|id| params["frame"]["loaderId"] == id))
-                    || (method == "Page.navigatedWithinDocument"
-                        && loader.is_none()
-                        && params["frameId"] == main_frame)
-                {
-                    break;
-                }
+                break;
             }
         }
         while !self.check_settling(&Expectation::DocumentReady).await? {
@@ -647,7 +645,7 @@ impl Page {
     }
 }
 
-type Events = broadcast::Receiver<Arc<CdpMessage>>;
+type Events = broadcast::Receiver<Arc<CdpEvent>>;
 
 /// The main frame before dispatch, which a navigation's commit replaces.
 struct MainFrame {
@@ -701,7 +699,7 @@ async fn await_download(events: &mut Events, frames: &[String]) -> Result<Option
         match &*events.recv().await.map_err(|error| {
             Error::transport_io("Download event stream lost", std::io::Error::other(error))
         })? {
-            CdpMessage::Event { method, params, .. }
+            CdpEvent { method, params, .. }
                 if method == "Browser.downloadWillBegin"
                     && params["frameId"]
                         .as_str()
@@ -820,23 +818,19 @@ async fn pause_for_progress(events: &mut Events, session: &str) {
         loop {
             match events.recv().await {
                 Ok(event) => {
-                    if let CdpMessage::Event {
-                        method,
-                        session_id: Some(source),
-                        ..
-                    } = &*event
+                    let CdpEvent {
+                        method, session_id, ..
+                    } = &*event;
+                    if session_id.as_deref() == Some(session)
+                        && matches!(
+                            method.as_str(),
+                            "Page.domContentEventFired"
+                                | "Page.loadEventFired"
+                                | "Page.lifecycleEvent"
+                                | "Page.frameStoppedLoading"
+                        )
                     {
-                        if source == session
-                            && matches!(
-                                method.as_str(),
-                                "Page.domContentEventFired"
-                                    | "Page.loadEventFired"
-                                    | "Page.lifecycleEvent"
-                                    | "Page.frameStoppedLoading"
-                            )
-                        {
-                            return;
-                        }
+                        return;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => return,

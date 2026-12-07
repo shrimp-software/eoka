@@ -71,7 +71,7 @@ async fn auth_without_proxy_credentials_is_left_to_the_caller() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(&*event, CdpMessage::Event { method, .. } if method == "Fetch.authRequired"));
+    assert!(matches!(&*event, CdpEvent { method, .. } if method == "Fetch.authRequired"));
     transport.close().await.unwrap();
 }
 
@@ -785,18 +785,9 @@ async fn binary_frames_preserve_event_payloads_and_command_replies() {
         .await
         .unwrap()
         .unwrap();
-    match &*event {
-        CdpMessage::Event {
-            method,
-            params: received,
-            session_id,
-        } => {
-            assert_eq!(method, "Fixture.binary");
-            assert_eq!(received, &params);
-            assert_eq!(session_id.as_deref(), Some("binary-session"));
-        }
-        CdpMessage::Response { .. } => panic!("expected binary event"),
-    }
+    assert_eq!(event.method, "Fixture.binary");
+    assert_eq!(event.params, params);
+    assert_eq!(event.session_id.as_deref(), Some("binary-session"));
     let reply = async {
         let command = peer.next().await.unwrap().unwrap();
         let command: Value = serde_json::from_str(command.to_text().unwrap()).unwrap();

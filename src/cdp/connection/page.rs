@@ -504,17 +504,17 @@ impl ChildKind {
 /// Set up each child that attaches to the root session or one of its
 /// iframes, until the root detaches.
 pub(super) async fn child_listener(
-    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpMessage>>,
+    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
     root: String,
     setup: Arc<ChildSetup>,
 ) {
-    use crate::cdp::CdpMessage;
+    use crate::cdp::CdpEvent;
     use tokio::sync::broadcast::error::RecvError;
     let parents: Parents = Arc::new(Mutex::new(HashSet::from([root.clone()])));
     loop {
         match events.recv().await.as_deref() {
-            Ok(CdpMessage::Event {
+            Ok(CdpEvent {
                 method,
                 params,
                 session_id: Some(source),
@@ -537,9 +537,7 @@ pub(super) async fn child_listener(
                     Arc::clone(&parents),
                 ));
             }
-            Ok(CdpMessage::Event { method, params, .. })
-                if method == "Target.detachedFromTarget" =>
-            {
+            Ok(CdpEvent { method, params, .. }) if method == "Target.detachedFromTarget" => {
                 let Some(session) = params["sessionId"].as_str() else {
                     continue;
                 };
@@ -602,16 +600,16 @@ fn shared_worker_attach(enabled: bool) -> serde_json::Value {
 }
 
 async fn shared_worker_listener(
-    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpMessage>>,
+    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
     setup: Arc<ChildSetup>,
 ) {
-    use crate::cdp::CdpMessage;
+    use crate::cdp::CdpEvent;
     use tokio::sync::broadcast::error::RecvError;
     let parents: Parents = Arc::default();
     loop {
         match events.recv().await.as_deref() {
-            Ok(CdpMessage::Event {
+            Ok(CdpEvent {
                 method,
                 params,
                 session_id: None,
@@ -632,7 +630,7 @@ async fn shared_worker_listener(
                     Arc::clone(&parents),
                 ));
             }
-            Ok(CdpMessage::Event {
+            Ok(CdpEvent {
                 method,
                 params,
                 session_id: None,

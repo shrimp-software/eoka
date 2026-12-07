@@ -1,6 +1,6 @@
 use crate::support;
 
-use eoka::cdp::CdpMessage;
+use eoka::cdp::CdpEvent;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use support::{HttpFixture, Response};
@@ -68,10 +68,9 @@ async fn launched_browsers_filter_cdp_only_in_stealth_mode() {
     // The command really reached Chrome: it reports existing contexts.
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let CdpMessage::Event { method, .. } = &*events.recv().await.unwrap() {
-                if method == "Runtime.executionContextCreated" {
-                    break;
-                }
+            let CdpEvent { method, .. } = &*events.recv().await.unwrap();
+            if method == "Runtime.executionContextCreated" {
+                break;
             }
         }
     })
@@ -104,15 +103,13 @@ async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
     assert_eq!(page.text().await.unwrap().trim(), "absent");
     let session = page.session().session_id().to_owned();
     while let Ok(event) = events.try_recv() {
-        if let CdpMessage::Event {
+        let CdpEvent {
             method, session_id, ..
-        } = &*event
-        {
-            assert!(
-                !(method.starts_with("Network.") && session_id.as_deref() == Some(&session)),
-                "clearing headers re-enabled Network: {method}"
-            );
-        }
+        } = &*event;
+        assert!(
+            !(method.starts_with("Network.") && session_id.as_deref() == Some(&session)),
+            "clearing headers re-enabled Network: {method}"
+        );
     }
     // Setting headers still works: Chrome applies them only with Network enabled.
     page.goto_with_headers(

@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+Next release: 0.24.0.
+
+### Changed (breaking)
+
+- `eoka::cdp::CdpMessage` is now the struct `eoka::cdp::CdpEvent { method,
+  params, session_id }`. Its `Response` variant was never sent:
+  `Transport::subscribe` only ever broadcast events. Replace
+  `CdpMessage::Event { .. }` patterns with `CdpEvent { .. }` and drop the
+  `if let`/wildcard arms that skipped responses.
+
+### Documentation
+
+- The README's examples compile as doctests, and a unit test keeps its
+  install line on the current minor version.
+- README is now a short landing page; the API reference moved into topic
+  guides under `docs/` (actions, pages, network, browser, configuration).
+  Version-labelled sections were folded into the topics they describe, and
+  stale detection numbers and the old `eoka-agent` ecosystem entry were
+  replaced.
+
 ## [0.23.2] - 2026-12-07
 
 ### Added
@@ -20,16 +42,6 @@ All notable changes to this project will be documented in this file.
   `Action deadline exceeded during preparation: target not found (css:#save)`.
 - Chrome refusing to start as root without `--no-sandbox` now says to run as
   a non-root user or set `sandbox = false`.
-
-### Documentation
-
-- The README's examples compile as doctests, and a unit test keeps its
-  install line on the current minor version.
-- README is now a short landing page; the API reference moved into topic
-  guides under `docs/` (actions, pages, network, browser, configuration).
-  Version-labelled sections were folded into the topics they describe, and
-  stale detection numbers and the old `eoka-agent` ecosystem entry were
-  replaced.
 
 ## [0.23.1] - 2026-12-07
 

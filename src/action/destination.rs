@@ -5,12 +5,12 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::error::classify::{cdp_failure, CdpFailure};
-use crate::{cdp::transport::CdpMessage, Destination, Error, ErrorCode, Expectation, Page, Result};
+use crate::{cdp::transport::CdpEvent, Destination, Error, ErrorCode, Expectation, Page, Result};
 
 pub(super) struct DestinationWatch {
     origin: Page,
     scope: Destination,
-    events: broadcast::Receiver<std::sync::Arc<CdpMessage>>,
+    events: broadcast::Receiver<std::sync::Arc<CdpEvent>>,
     existing: HashSet<String>,
     candidates: HashMap<String, Option<Page>>,
     origin_closed: bool,
@@ -75,7 +75,7 @@ impl DestinationWatch {
     pub(super) async fn check(&mut self, expect: &Expectation) -> Result<Option<String>> {
         loop {
             match self.events.try_recv().as_deref() {
-                Ok(CdpMessage::Event { method, params, .. })
+                Ok(CdpEvent { method, params, .. })
                     if method == "Target.targetCreated" || method == "Target.targetInfoChanged" =>
                 {
                     let info = &params["targetInfo"];
@@ -88,9 +88,7 @@ impl DestinationWatch {
                         }
                     }
                 }
-                Ok(CdpMessage::Event { method, params, .. })
-                    if method == "Target.targetDestroyed" =>
-                {
+                Ok(CdpEvent { method, params, .. }) if method == "Target.targetDestroyed" => {
                     if let Some(id) = params["targetId"].as_str() {
                         if id == self.origin.target_id() {
                             self.origin_closed = true;
@@ -182,7 +180,7 @@ async fn observe(page: &Page, expect: &Expectation) -> Result<Observation> {
     let destroyed = async {
         loop {
             match events.recv().await.as_deref() {
-                Ok(CdpMessage::Event { method, params, .. })
+                Ok(CdpEvent { method, params, .. })
                     if method == "Target.targetDestroyed"
                         && params["targetId"] == page.target_id() =>
                 {

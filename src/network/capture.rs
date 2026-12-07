@@ -6,7 +6,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 use super::RequestStore;
 use super::{CapturedRequest, ResponseBody};
-use crate::cdp::transport::CdpMessage;
+use crate::cdp::transport::CdpEvent;
 use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::util::LockExt;
@@ -91,7 +91,7 @@ impl RequestCapture {
             let pump = async {
                 loop {
                     match events.recv().await.as_deref() {
-                        Ok(CdpMessage::Event {
+                        Ok(CdpEvent {
                             method,
                             params,
                             session_id: Some(source),

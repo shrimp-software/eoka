@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use super::{RecordingError, RecordingSlot, COMMAND_LIMIT};
-use crate::cdp::transport::CdpMessage;
+use crate::cdp::transport::CdpEvent;
 use crate::cdp::types::{Empty, IoClose, ScreenRecordingResult};
 use crate::cdp::Transport;
 use crate::util::LockExt;
@@ -132,7 +132,7 @@ impl RecordingState {
                     )))
                 } else {
                     match event.as_ref().map(|event| event.as_deref()) {
-                        Ok(Ok(CdpMessage::Event {
+                        Ok(Ok(CdpEvent {
                             method,
                             params,
                             session_id,
