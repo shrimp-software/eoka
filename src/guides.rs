@@ -89,7 +89,8 @@ fn wrap(path: &str, line: usize, code: &str) -> String {
 #[test]
 fn guide_snippets_are_current() {
     let rendered = render();
-    if rendered == SNIPPETS {
+    // A Windows checkout may have CRLF line endings.
+    if rendered == SNIPPETS.replace("\r\n", "\n") {
         return;
     }
     if std::env::var_os("EOKA_UPDATE_GUIDES").is_some() {
