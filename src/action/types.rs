@@ -544,7 +544,10 @@ pub struct ActionOptions {
     // where a line break would show up as a literal newline.
     /// Total action deadline in milliseconds, including queueing, from 1 to 86400000 (24 hours).
     pub timeout_ms: u64,
-    #[serde(default = "default_missing_target")]
+    #[serde(
+        default = "default_missing_target",
+        skip_serializing_if = "is_default_missing_target"
+    )]
     /// How long to wait, in milliseconds, for a target that matches nothing before failing with `target_unavailable`; the wait restarts on navigation and lasts while the document is still loading (default 5000). Present but hidden or disabled targets wait out `timeout_ms`.
     pub missing_target_ms: u64,
     #[serde(default)]
@@ -633,6 +636,16 @@ fn default_timeout() -> u64 {
 
 fn default_missing_target() -> u64 {
     5_000
+}
+
+/// Left out of serialized options at its default, so options serialized
+/// before the field existed (and the keys derived from them) stay the same.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_default_missing_target(value: &u64) -> bool {
+    *value == default_missing_target()
 }
 
 impl Default for ActionOptions {
@@ -841,6 +854,19 @@ impl Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_target_ms_is_serialized_only_when_changed() {
+        let defaults = serde_json::to_value(ActionOptions::default()).unwrap();
+        assert!(defaults.get("missing_target_ms").is_none());
+        let options: ActionOptions = serde_json::from_value(defaults).unwrap();
+        assert_eq!(options.missing_target_ms, 5_000);
+        let raised = ActionOptions::default().with_missing_target_ms(20_000);
+        assert_eq!(
+            serde_json::to_value(raised).unwrap()["missing_target_ms"],
+            20_000
+        );
+    }
 
     #[test]
     fn role_and_label_queries_default_to_any_name_and_substring_matching() {
