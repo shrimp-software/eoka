@@ -121,6 +121,61 @@ function(query, pick) {
         }
         return squash(el.getAttribute('title')) || (role === 'textbox' || role === 'searchbox' ? squash(el.getAttribute('placeholder')) : '');
     };
+    // After a miss: whether the document has loaded, and up to three
+    // one-line locators whose text resembles the query's, best first.
+    if (pick?.similar) {
+        const needle = squash(query.text ?? query.name).toLowerCase();
+        const words = needle.split(' ').filter(word => word.length > 2);
+        const distance = (a, b) => {
+            let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+            for (let i = 1; i <= a.length; i++) {
+                const next = [i];
+                for (let j = 1; j <= b.length; j++) {
+                    next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+                }
+                row = next;
+            }
+            return row[b.length];
+        };
+        const score = name => {
+            const value = name.toLowerCase();
+            if (value.includes(needle) || needle.includes(value)) return 3;
+            if (Math.abs(value.length - needle.length) <= 3
+                && distance(value, needle) <= Math.max(1, Math.floor(needle.length / 4))) return 2;
+            return words.some(word => value.includes(word)) ? 1 : 0;
+        };
+        const visible = selector => deepAll(selector).filter(el => !hidden(el));
+        let named = [];
+        switch (query.kind) {
+            case 'placeholder':
+                named = visible('[placeholder]').map(el => ['placeholder:', el.getAttribute('placeholder')]);
+                break;
+            case 'label':
+                named = visible('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
+                    .map(el => ['label:', labelsOf(el) || squash(el.getAttribute('aria-label')) || referenced(el, 'aria-labelledby')]);
+                break;
+            case 'role':
+                named = visible('*').map(el => [el, roleOf(el)]).filter(([, role]) => role)
+                    .map(([el, role]) => [`role:${role}:`, nameOf(el, role), role === query.role.trim().toLowerCase()]);
+                break;
+            case 'text':
+                named = visible('a,button,input[type="submit"],input[type="button"],[role="button"],[onclick],label,h1,h2,h3,h4,h5,h6')
+                    .map(el => ['text:', textOf(el) || squash(el.value)]);
+                break;
+        }
+        const ranked = new Map();
+        if (needle) {
+            for (const [prefix, raw, preferred] of named) {
+                const name = squash(raw);
+                if (!name || name.length > 80) continue;
+                const points = score(name) + (preferred ? 0.5 : 0);
+                const locator = prefix + name;
+                if (points >= 1 && !(ranked.get(locator) >= points)) ranked.set(locator, points);
+            }
+        }
+        const similar = Array.from(ranked).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([locator]) => locator);
+        return { loaded: document.readyState === 'complete', similar };
+    }
     const all = (() => {
         switch (query.kind) {
             case 'css': return deepAll(query.selector);

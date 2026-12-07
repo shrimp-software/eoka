@@ -155,6 +155,10 @@ lost context is "not yet").
 deadline. `Destination` controls current/new-tab verification, with correlated
 child targets recorded in `ActionReceipt::destination_target_id`.
 `Locator::state` returns a `ControlState` without input values.
+A target that matches nothing fails after `ActionOptions::missing_target_ms`
+(5s; restarts on navigation, extends while the document loads) with the
+locator and similar ones (`resolve.js` `similar` pick); present but
+unactionable targets wait out the deadline.
 JavaScript runs through `Page::eval`/`eval_fn`, which return an `Eval` builder
 whose doc (`src/page/evaluate.rs`) is the one statement of the frame, json,
 no_await and discard rules.

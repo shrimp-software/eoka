@@ -101,6 +101,26 @@ matches are then unreachable; `Locator::count` and `all` see the same list. Exac
 `LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
 were removed.
 
+### A target that matches nothing
+
+An action waits for its target to become actionable until its deadline (30s
+by default), but a locator that matches nothing at all fails sooner: after
+`missing_target_ms` (default 5000) with `target_unavailable`. That wait
+starts again when the page navigates and lasts while the document is still
+loading, so elements that appear a second or two later (search results, a
+"Load more" row) still resolve. The error names the locator and up to three
+similar ones of the same kind:
+
+```text
+placeholder:Search matched nothing after 5s; similar: placeholder:Search products;
+raise missing_target_ms for an element that appears later
+```
+
+Raise it for something slower, such as
+`page.action_options().with_missing_target_ms(20_000)`; the action deadline
+still bounds it. A target that exists but is hidden, disabled or covered keeps
+waiting until the deadline. `wait_for_target: false` fails at once.
+
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
 prototypes cannot change their results or see the calls.

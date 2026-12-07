@@ -165,3 +165,44 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
     assert!(nickname.state().await.unwrap().is_some());
     browser.close().await.unwrap();
 }
+
+const MISSING: &str = r#"<input placeholder="Search products">
+<button id="go" onclick="document.querySelector('#out').textContent='waiting';setTimeout(()=>{const b=document.createElement('button');b.textContent='Late result';b.onclick=()=>document.querySelector('#out').textContent='late';document.body.append(b)},1500)">Go</button>
+<p id="out">pending</p>"#;
+
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn missing_target_fails_fast_with_similar_locators_but_late_ones_resolve() {
+    let server = support::HttpFixture::html(MISSING).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+
+    let started = std::time::Instant::now();
+    let error = page
+        .locator_spec("placeholder:Search".parse().unwrap())
+        .fill("x", ActionOptions::default().with_missing_target_ms(1000))
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    assert_eq!(error.code(), eoka::ErrorCode::TargetUnavailable, "{error}");
+    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("placeholder:Search matched nothing after 1s"),
+        "{message}"
+    );
+    assert!(
+        message.contains("similar: placeholder:Search products"),
+        "{message}"
+    );
+
+    // An element that appears 1.5s later is still found within the default wait.
+    page.locator("#go")
+        .click(expect_text("#out", "waiting"))
+        .await
+        .unwrap();
+    page.locator_spec(LocatorSpec::text("Late result"))
+        .click(expect_text("#out", "late"))
+        .await
+        .unwrap();
+}

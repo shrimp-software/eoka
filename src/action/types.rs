@@ -544,6 +544,9 @@ pub struct ActionOptions {
     // where a line break would show up as a literal newline.
     /// Total action deadline in milliseconds, including queueing, from 1 to 86400000 (24 hours).
     pub timeout_ms: u64,
+    #[serde(default = "default_missing_target")]
+    /// How long to wait, in milliseconds, for a target that matches nothing before failing with `target_unavailable`; the wait restarts on navigation and lasts while the document is still loading (default 5000). Present but hidden or disabled targets wait out `timeout_ms`.
+    pub missing_target_ms: u64,
     #[serde(default)]
     /// Completion condition; required for actions without an intrinsic result.
     pub expect: Option<Expectation>,
@@ -600,6 +603,7 @@ impl ActionDefaults {
             destination: Destination::default(),
             wait_for_target: self.wait_for_target,
             timeout_ms: duration_to_ms(self.timeout),
+            missing_target_ms: default_missing_target(),
             expect: None,
             observer: self.observer.clone(),
         }
@@ -627,12 +631,17 @@ fn default_timeout() -> u64 {
     30_000
 }
 
+fn default_missing_target() -> u64 {
+    5_000
+}
+
 impl Default for ActionOptions {
     fn default() -> Self {
         Self {
             destination: Destination::default(),
             wait_for_target: wait_for_target(),
             timeout_ms: default_timeout(),
+            missing_target_ms: default_missing_target(),
             expect: None,
             observer: None,
         }
@@ -652,6 +661,16 @@ impl ActionOptions {
     #[must_use]
     pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
+        self
+    }
+
+    /// Set how long a target that matches nothing is waited for, in
+    /// milliseconds (default 5000), before the action fails with
+    /// `target_unavailable`. Raise it for elements that appear late; the
+    /// action deadline still bounds it.
+    #[must_use]
+    pub fn with_missing_target_ms(mut self, missing_target_ms: u64) -> Self {
+        self.missing_target_ms = missing_target_ms;
         self
     }
 
@@ -779,6 +798,7 @@ impl std::fmt::Debug for ActionOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ActionOptions")
             .field("timeout_ms", &self.timeout_ms)
+            .field("missing_target_ms", &self.missing_target_ms)
             .field("expect", &self.expect.as_ref().map(Expectation::kind))
             .finish_non_exhaustive()
     }

@@ -815,31 +815,7 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
         Pick::Strict => json!({ "index": null }),
         Pick::Index(index) => json!({ "index": index }),
     };
-    let expression = format!(
-        "({})({query},{pick})",
-        include_str!("resolve.js")
-            .replace(
-                "TEXT_CANDIDATES",
-                include_str!("../page/text_candidates.js")
-            )
-            .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
-    );
-    let result: Value = in_world(&node, &frame_id, |world| {
-        let guarded = format!(
-            "(()=>{{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return {expression}}})()",
-            world.token
-        );
-        let params = json!({"expression":guarded,"objectGroup":node.group,"returnByValue":false,"contextId":world.context});
-        let session = node.session.clone();
-        async move {
-            match session.send::<_, Value>("Runtime.evaluate", &params).await {
-                Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
-                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
-                result => result.map(Attempt::Done),
-            }
-        }
-    })
-    .await?;
+    let result = evaluate_query(&node, &frame_id, &query, &pick, false).await?;
     if let Some(exception) = result.get("exceptionDetails") {
         if exception["exception"]["description"]
             .as_str()
@@ -864,6 +840,75 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
     };
     node.object = object.into();
     Ok(Some(node))
+}
+
+/// Evaluates resolve.js for `query` (JSON) and `pick` (JSON) in the frame's
+/// isolated world, returning Chrome's `Runtime.evaluate` reply.
+async fn evaluate_query(
+    node: &Node,
+    frame_id: &str,
+    query: &str,
+    pick: &Value,
+    by_value: bool,
+) -> Result<Value> {
+    let expression = format!(
+        "({})({query},{pick})",
+        include_str!("resolve.js")
+            .replace(
+                "TEXT_CANDIDATES",
+                include_str!("../page/text_candidates.js")
+            )
+            .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
+    );
+    in_world(node, frame_id, |world| {
+        let guarded = format!(
+            "(()=>{{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return {expression}}})()",
+            world.token
+        );
+        let params = json!({"expression":guarded,"objectGroup":node.group,"returnByValue":by_value,"contextId":world.context});
+        let session = node.session.clone();
+        async move {
+            match session.send::<_, Value>("Runtime.evaluate", &params).await {
+                Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
+                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
+                result => result.map(Attempt::Done),
+            }
+        }
+    })
+    .await
+}
+
+/// What the page holds when a locator matches nothing.
+pub(super) struct Miss {
+    /// Whether the document has finished loading (`readyState` complete).
+    pub(super) loaded: bool,
+    /// Up to three one-line locators of the same kind whose text resembles
+    /// the query's, best first.
+    pub(super) similar: Vec<String>,
+}
+
+/// Inspects the page after `spec` matched nothing: whether its document has
+/// loaded, and which elements of the same kind look like what was meant.
+pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
+    let (node, frame_id) = start(page, spec).await?;
+    let query = serde_json::to_string(&spec.query)?;
+    let reply = evaluate_query(&node, &frame_id, &query, &json!({ "similar": true }), true).await?;
+    let value = &reply["result"]["value"];
+    let similar = value["similar"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Miss {
+        // An unreadable state (a throwing page) must not keep the action waiting.
+        loaded: value["loaded"].as_bool().unwrap_or(true),
+        similar,
+    })
 }
 
 const AMBIGUOUS: &str = "eoka: ambiguous locator";

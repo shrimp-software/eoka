@@ -137,7 +137,9 @@ impl Page {
             let (node, verification) = self
                 .prepare_and_perform(
                     &action,
-                    options.wait_for_target,
+                    options
+                        .wait_for_target
+                        .then(|| Duration::from_millis(options.missing_target_ms)),
                     probe,
                     &dispatch,
                     document,
@@ -253,13 +255,14 @@ impl Page {
         }
     }
 
-    /// Prepares the target and performs the action. While nothing has been
-    /// sent and `wait_for_target` holds, a preparation that raced a document
+    /// Prepares the target and performs the action. `wait_for_target` is how
+    /// long a target that matches nothing is waited for (`None`: not at all).
+    /// While nothing has been sent and it is set, a preparation that raced a document
     /// change or lost actionability starts over.
     async fn prepare_and_perform(
         &self,
         action: &Action,
-        wait_for_target: bool,
+        wait_for_target: Option<Duration>,
         probe: bool,
         dispatch: &Dispatch,
         document: Option<u64>,
@@ -291,7 +294,7 @@ impl Page {
             match attempt {
                 Ok(result) => return Ok(result),
                 Err(error)
-                    if wait_for_target
+                    if wait_for_target.is_some()
                         && dispatch.state() == DispatchState::NotSent
                         && perform::retryable_preparation(action, &error) =>
                 {

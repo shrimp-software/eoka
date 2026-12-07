@@ -4,7 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.24.2.
+Next release: 0.25.0.
+
+### Changed
+
+- A locator that matches nothing fails after 5s instead of waiting out the
+  30s action deadline, with `target_unavailable` and a message naming the
+  locator and up to three similar ones: `placeholder:Search matched nothing
+  after 5s; similar: placeholder:Search products`. The wait restarts on
+  navigation and lasts while the document is loading, so late elements still
+  resolve. `ActionOptions::missing_target_ms` (`with_missing_target_ms`)
+  sets it; targets that exist but are hidden, disabled or covered still wait
+  for the deadline.
+
+## [0.24.2] - 2026-12-07
 
 ### Changed
 
