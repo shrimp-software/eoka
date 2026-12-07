@@ -25,7 +25,11 @@ every row headed as well as headless (it failed both WebGL rows headed).
   as a lie on each patched API and which turned `navigator.webdriver` into a
   "webdriver is on" verdict. Replacements are now proxies over the native
   functions, which every realm prints as native code; a cyclic prototype
-  chain is still refused as for a real function.
+  chain is still refused as for a real function. `toString` called on an
+  object that inherits from a replacement throws from a frame named
+  `Function.toString`, as in Chrome (V8 stops at a Proxy and named it
+  `Object.toString`); CreepJS counted that as a lie on every patched API,
+  so its lie list drops from 22 APIs to canvas and audio noise.
 - Headed launches add `--enable-unsafe-swiftshader`. Headed Chrome on a host
   without a usable GPU (Xvfb, a VM, a server) refused the software fallback
   and had no WebGL at all, which no real desktop lacks; Sannysoft failed its

@@ -1,5 +1,7 @@
 
 const _eoka_spoofed = new WeakMap();
+// Each replacement proxy and the native function it replaces.
+const _eoka_originals = new WeakMap();
 const _eoka_origToString = Function.prototype.toString;
 const _eoka_mark = (fn, name) => {
     if (typeof fn === 'function') {
@@ -26,6 +28,7 @@ const _eoka_proxy = (original, call) => {
             return Reflect.setPrototypeOf(target, proto);
         },
     });
+    _eoka_originals.set(proxy, original);
     return _eoka_mark(proxy, original.name);
 };
 
@@ -34,6 +37,17 @@ const _eoka_toString = _eoka_proxy(_eoka_origToString, (target, receiver, args) 
         const name = _eoka_spoofed.get(receiver);
         return name ? 'function ' + name + '() { [native code] }'
                     : 'function () { [native code] }';
+    }
+    // A non-function receiver throws. V8 names the throwing frame after the
+    // receiver's constructor, found along its prototype chain but never
+    // past a Proxy, so `Object.create(replacement).toString()` would report
+    // `Object.toString` where Chrome reports `Function.toString`. Throw
+    // against the native function the replacement stands for instead.
+    if (receiver !== null && typeof receiver === 'object') {
+        const original = _eoka_originals.get(Reflect.getPrototypeOf(receiver));
+        if (original && !Object.prototype.hasOwnProperty.call(receiver, Symbol.toStringTag)) {
+            return Reflect.apply(target, Object.create(original), args);
+        }
     }
     return Reflect.apply(target, receiver, args);
 });

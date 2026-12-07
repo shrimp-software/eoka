@@ -542,7 +542,9 @@ window.result = new Promise(resolve => {
 // Regression: a fresh iframe's own (unpatched) Function.prototype.toString
 // printed the source of every eoka replacement, Function.prototype.toString
 // included. Replacements are proxies over the natives, which any realm prints
-// as native code. The iframe is created the way CreepJS creates it.
+// as native code. The iframe is created the way CreepJS creates it. Then
+// `Object.create(replacement).toString()` threw from a frame named
+// `Object.toString` where Chrome names it `Function.toString`.
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn replacements_look_native_from_another_realm() {
@@ -571,6 +573,11 @@ async fn replacements_look_native_from_another_realm() {
   };
   const out = {};
   for (const [key, fn] of Object.entries(members)) out[key] = toString.call(fn);
+  const frame = (spawn) => { try { spawn(); return 'no error'; } catch (e) { return e.stack.split('\n')[1].trim(); } };
+  out.frames = Object.values(members).map(fn => [
+    frame(() => Object.create(fn).toString()),
+    frame(() => Object.create(new Proxy(fn, {})).toString()),
+  ]);
   out.cycle = (() => {
     const fn = Function.prototype.toString;
     try { Object.setPrototypeOf(fn, Object.create(fn)); return 'accepted'; }
@@ -592,6 +599,13 @@ async fn replacements_look_native_from_another_realm() {
         assert_eq!(v[key], "function () { [native code] }", "{key}: {v}");
     }
     assert_eq!(v["cycle"], "TypeError", "{v}");
+    // V8 names the frame after the receiver's constructor and stops at a
+    // Proxy; CreepJS expects `Function` for the API and `Object` once it
+    // wraps the API in its own Proxy.
+    for pair in v["frames"].as_array().unwrap() {
+        assert_eq!(pair[0], "at Function.toString (<anonymous>)", "{v}");
+        assert_eq!(pair[1], "at Object.toString (<anonymous>)", "{v}");
+    }
 }
 
 // Regression: the fonts.check hook reported families the page registered

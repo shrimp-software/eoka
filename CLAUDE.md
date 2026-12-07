@@ -251,7 +251,7 @@ parsed; unparseable binaries are refused). Linux cache:
 Evasions patch interface prototypes through the prelude helpers
 `_eoka_patchMethod`/`_eoka_patchGetter`, which install proxies over the
 native functions (`_eoka_proxy`: native name, length, `toString` in every
-realm, non-constructible, receiver checks, cyclic prototypes refused) and only where Chrome reports something
+realm, non-constructible, receiver checks, cyclic prototypes refused, and `toString` on an object inheriting from one throws from a `Function.toString` frame as natively) and only where Chrome reports something
 wrong; `window.chrome`, plugins, permissions, `webdriver` and connection are
 native in supported Chrome (current stable and the two majors before it), so
 no repair script ships for them. An evasion stays only if a probe shows it
