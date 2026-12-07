@@ -138,7 +138,7 @@ impl Page {
             if let Some(expect) = &options.expect {
                 validate_expectation(expect, 0)?;
                 if options.destination != Destination::NewTab
-                    && self.check_expectation(expect).await?
+                    && self.check_before_dispatch(expect).await?
                 {
                     return Err(Error::coded(
                         ErrorCode::ExpectationAlreadySatisfied,
@@ -565,6 +565,28 @@ impl Page {
         } else {
             actual == expected
         })
+    }
+
+    /// Checks an expectation before dispatch. A fresh document can replace
+    /// its context while the check runs; nothing was sent yet, so the check
+    /// runs again inside the action's deadline instead of failing.
+    async fn check_before_dispatch(&self, expect: &Expectation) -> Result<bool> {
+        loop {
+            match self.check_expectation(expect).await {
+                Err(error)
+                    if matches!(
+                        cdp_failure(&error),
+                        Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
+                    ) =>
+                {
+                    tracing::debug!(
+                        "pre-dispatch expectation check raced a document change: {error}"
+                    );
+                    perform::pause().await;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Checks an expectation after dispatch. Input often starts a navigation,
