@@ -676,6 +676,12 @@ pub struct ActionReceipt {
     pub already_satisfied: bool,
     /// Whether input release is continuing after return.
     pub cleanup_pending: bool,
+    /// What a click without an expectation visibly did in a short window
+    /// after dispatch: `navigation`, `new_tab`, `download`, `form_submit`,
+    /// `same_document_navigation`, `value_change`, `dom_change` or `none`.
+    /// A hint for exploration, never proof of completion; absent otherwise.
+    #[serde(default)]
+    pub effect: Option<String>,
 }
 
 impl std::fmt::Debug for ActionOptions {

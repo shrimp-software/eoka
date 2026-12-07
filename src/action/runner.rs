@@ -9,6 +9,7 @@ use tokio::sync::{broadcast, OwnedMutexGuard};
 use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
+    effects::{self, Effect},
     locator::{resolve, Node},
     perform::{self, Verification},
     *,
@@ -116,6 +117,7 @@ impl Page {
             elapsed_ms: 0,
             already_satisfied: false,
             cleanup_pending: false,
+            effect: None,
         };
         let state = self.session().action_state();
         let mut cleanup = Cleanup {
@@ -183,10 +185,14 @@ impl Page {
                 Err(error) => return Err(error),
             };
             let mut events = self.session().transport().subscribe();
+            // A plain click reports what it visibly did; see `effects`.
+            let probe =
+                exploratory && options.expect.is_none() && matches!(action, Action::Click { .. });
             let (node, verification) = self
                 .prepare_and_perform(
                     &action,
                     options.wait_for_target,
+                    probe,
                     &dispatch,
                     document,
                     &mut cleanup,
@@ -223,6 +229,13 @@ impl Page {
             } else {
                 ActionOutcome::OutcomeUnknown
             };
+            if let (true, None, Some(node)) = (probe, &receipt.verification, &node) {
+                let deadline = started + Duration::from_millis(options.timeout_ms);
+                let effect = self
+                    .observe_effect(node, &mut events, &main_frame.id, deadline)
+                    .await;
+                receipt.effect = Some(effect.name().into());
+            }
             Ok(())
         };
         let result = tokio::time::timeout(
@@ -266,6 +279,7 @@ impl Page {
         &self,
         action: &Action,
         wait_for_target: bool,
+        probe: bool,
         dispatch: &Dispatch,
         document: Option<u64>,
         cleanup: &mut Cleanup,
@@ -277,6 +291,13 @@ impl Page {
                 if matches!(action, Action::Hover { .. }) {
                     if let Some(node) = node.as_mut() {
                         node.arm_hover().await?;
+                    }
+                }
+                if probe {
+                    if let Some(node) = node.as_mut() {
+                        if let Err(error) = node.arm_effects().await {
+                            tracing::debug!(%error, "click effect probe not armed");
+                        }
                     }
                 }
                 let verification =
@@ -345,6 +366,53 @@ impl Page {
             Verification::Noop => Some("already_satisfied"),
             Verification::Explicit => None,
         })
+    }
+
+    /// Watches a plain click's page for up to [`effects::WINDOW`], and never
+    /// past half the time left before `deadline`: returns the strongest
+    /// effect seen, ending early on a strong one or [`effects::SETTLE`]
+    /// after a weak one.
+    async fn observe_effect(
+        &self,
+        node: &Node,
+        events: &mut Events,
+        main_frame: &str,
+        deadline: tokio::time::Instant,
+    ) -> Effect {
+        let start = tokio::time::Instant::now();
+        let window = effects::WINDOW.min(deadline.saturating_duration_since(start) / 2);
+        let session = self.session().session_id().to_owned();
+        let mut best = Effect::None;
+        let mut first_seen = None;
+        let mut probe_alive = true;
+        loop {
+            loop {
+                match events.try_recv() {
+                    Ok(message) => {
+                        best = best.max(effects::from_event(&message, &session, main_frame));
+                    }
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+            if probe_alive {
+                match node.read_effects().await {
+                    Ok(Some(reading)) => best = best.max(effects::from_probe(&reading)),
+                    // A navigation destroys the probe's context; its events say so.
+                    Ok(None) | Err(_) => probe_alive = false,
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if best.strong() || now.duration_since(start) >= window {
+                return best;
+            }
+            if best != Effect::None
+                && now.duration_since(*first_seen.get_or_insert(now)) >= effects::SETTLE
+            {
+                return best;
+            }
+            tokio::time::sleep(effects::POLL).await;
+        }
     }
 
     /// Waits for the main frame to commit the navigation that `loader` (or,

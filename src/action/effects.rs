@@ -1,0 +1,257 @@
+//! What a click without an expectation visibly did.
+//!
+//! A plain click (`ActionCall` without `.expecting`) cannot prove that the
+//! page reacted, but it can report what it saw in a short window after the
+//! input: a navigation, a new tab, a download, a form submission, a value
+//! change or a DOM change. The receipt keeps `OutcomeUnknown` and names the
+//! effect in `ActionReceipt::effect`.
+
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::cdp::transport::CdpMessage;
+
+/// Records mutations and input events in a node's document; see the script.
+pub(super) const ARM: &str = include_str!("effects.js");
+/// Flushes pending mutation records and reads the probe's counts.
+pub(super) const READ: &str = "function(){this.flush();return {pressed:this.pressed,before:this.before,after:this.after,input:this.input,submit:this.submit}}";
+
+/// The longest a plain click waits for an effect.
+pub(super) const WINDOW: Duration = Duration::from_millis(250);
+/// After a weak effect, how long to keep looking for a stronger one.
+pub(super) const SETTLE: Duration = Duration::from_millis(60);
+/// How often the probe is read.
+pub(super) const POLL: Duration = Duration::from_millis(25);
+
+/// Effects in increasing order of strength; a stronger one wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Effect {
+    None,
+    DomChange,
+    ValueChange,
+    SameDocumentNavigation,
+    /// Requested or scheduled but not committed: it may still be cancelled
+    /// or turn into a download, so it does not end the window.
+    NavigationStarted,
+    FormSubmit,
+    NewTab,
+    Navigation,
+    Download,
+}
+
+impl Effect {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::DomChange => "dom_change",
+            Self::ValueChange => "value_change",
+            Self::SameDocumentNavigation => "same_document_navigation",
+            Self::NavigationStarted | Self::Navigation => "navigation",
+            Self::FormSubmit => "form_submit",
+            Self::Download => "download",
+            Self::NewTab => "new_tab",
+        }
+    }
+
+    /// Strong effects end the window at once.
+    pub(super) fn strong(self) -> bool {
+        self >= Self::FormSubmit
+    }
+}
+
+/// The effect a probe reading shows. DOM changes count only on a page that
+/// was quiet before the input, so a busy page's own churn is not credited to
+/// the click.
+pub(super) fn from_probe(reading: &Value) -> Effect {
+    let count = |key: &str| reading[key].as_u64().unwrap_or(0);
+    if reading["pressed"] != true {
+        Effect::None
+    } else if count("submit") > 0 {
+        Effect::FormSubmit
+    } else if count("input") > 0 {
+        Effect::ValueChange
+    } else if count("after") > 0 && count("before") == 0 {
+        Effect::DomChange
+    } else {
+        Effect::None
+    }
+}
+
+/// The effect a CDP event shows for the page on `session` whose main frame
+/// is `main_frame`.
+pub(super) fn from_event(message: &CdpMessage, session: &str, main_frame: &str) -> Effect {
+    let CdpMessage::Event {
+        method,
+        params,
+        session_id,
+    } = message
+    else {
+        return Effect::None;
+    };
+    if method == "Browser.downloadWillBegin" {
+        return if params["frameId"] == main_frame {
+            Effect::Download
+        } else {
+            Effect::None
+        };
+    }
+    if session_id.as_deref() != Some(session) {
+        return Effect::None;
+    }
+    match method.as_str() {
+        // pushState also starts loading, so frameStartedLoading proves nothing.
+        "Page.frameRequestedNavigation" | "Page.frameScheduledNavigation"
+            if params["frameId"] == main_frame =>
+        {
+            Effect::NavigationStarted
+        }
+        "Page.frameNavigated" if params["frame"]["parentId"].is_null() => Effect::Navigation,
+        "Page.navigatedWithinDocument" if params["frameId"] == main_frame => {
+            Effect::SameDocumentNavigation
+        }
+        "Page.windowOpen" => Effect::NewTab,
+        _ => Effect::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn event(method: &str, params: Value, session: Option<&str>) -> CdpMessage {
+        CdpMessage::Event {
+            method: method.into(),
+            params,
+            session_id: session.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn probe_readings_credit_only_what_followed_the_press() {
+        let reading = |pressed, before, after, input, submit| {
+            from_probe(
+                &json!({"pressed":pressed,"before":before,"after":after,"input":input,"submit":submit}),
+            )
+        };
+        assert_eq!(reading(false, 0, 5, 1, 1), Effect::None);
+        assert_eq!(reading(true, 0, 0, 0, 0), Effect::None);
+        assert_eq!(reading(true, 0, 3, 0, 0), Effect::DomChange);
+        assert_eq!(reading(true, 2, 3, 0, 0), Effect::None, "busy page");
+        assert_eq!(reading(true, 2, 3, 1, 0), Effect::ValueChange);
+        assert_eq!(reading(true, 0, 3, 1, 1), Effect::FormSubmit);
+        assert_eq!(from_probe(&Value::Null), Effect::None);
+    }
+
+    #[test]
+    fn events_map_to_effects_for_this_page_only() {
+        let own = Some("s1");
+        assert_eq!(
+            from_event(
+                &event(
+                    "Page.frameRequestedNavigation",
+                    json!({"frameId":"main"}),
+                    own
+                ),
+                "s1",
+                "main"
+            ),
+            Effect::NavigationStarted
+        );
+        assert_eq!(
+            from_event(
+                &event(
+                    "Page.frameScheduledNavigation",
+                    json!({"frameId":"main"}),
+                    own
+                ),
+                "s1",
+                "main"
+            ),
+            Effect::NavigationStarted
+        );
+        assert_eq!(
+            from_event(
+                &event("Page.frameStartedLoading", json!({"frameId":"main"}), own),
+                "s1",
+                "main"
+            ),
+            Effect::None,
+            "pushState starts loading too"
+        );
+        assert_eq!(
+            from_event(
+                &event("Page.frameStartedLoading", json!({"frameId":"child"}), own),
+                "s1",
+                "main"
+            ),
+            Effect::None
+        );
+        assert_eq!(
+            from_event(
+                &event("Page.frameNavigated", json!({"frame":{"id":"main"}}), own),
+                "s1",
+                "main"
+            ),
+            Effect::Navigation
+        );
+        assert_eq!(
+            from_event(
+                &event(
+                    "Page.frameNavigated",
+                    json!({"frame":{"id":"c","parentId":"main"}}),
+                    own
+                ),
+                "s1",
+                "main"
+            ),
+            Effect::None
+        );
+        assert_eq!(
+            from_event(
+                &event(
+                    "Page.navigatedWithinDocument",
+                    json!({"frameId":"main"}),
+                    own
+                ),
+                "s1",
+                "main"
+            ),
+            Effect::SameDocumentNavigation
+        );
+        assert_eq!(
+            from_event(&event("Page.windowOpen", json!({}), own), "s1", "main"),
+            Effect::NewTab
+        );
+        assert_eq!(
+            from_event(
+                &event("Page.windowOpen", json!({}), Some("other")),
+                "s1",
+                "main"
+            ),
+            Effect::None
+        );
+        assert_eq!(
+            from_event(
+                &event("Browser.downloadWillBegin", json!({"frameId":"main"}), None),
+                "s1",
+                "main"
+            ),
+            Effect::Download
+        );
+    }
+
+    #[test]
+    fn stronger_effects_win_and_strong_ones_end_the_window() {
+        assert_eq!(
+            Effect::DomChange.max(Effect::Navigation),
+            Effect::Navigation
+        );
+        assert!(!Effect::SameDocumentNavigation.strong() && !Effect::NavigationStarted.strong());
+        assert_eq!(Effect::NavigationStarted.name(), Effect::Navigation.name());
+        assert!(Effect::Download > Effect::Navigation);
+        assert!(Effect::FormSubmit.strong() && Effect::Navigation.strong());
+        assert_eq!(Effect::None.name(), "none");
+    }
+}
