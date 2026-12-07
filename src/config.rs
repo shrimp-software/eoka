@@ -327,6 +327,12 @@ impl From<&str> for Endpoint {
     }
 }
 
+impl From<&String> for Endpoint {
+    fn from(url: &String) -> Self {
+        Self::WebSocket(url.clone())
+    }
+}
+
 impl From<String> for Endpoint {
     fn from(url: String) -> Self {
         Self::WebSocket(url)
