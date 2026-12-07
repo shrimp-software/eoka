@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- An action with an expectation no longer fails before dispatch when the
+  page's context is replaced while it checks whether the expectation already
+  holds (seen on a fresh page's first click). The check runs again within the
+  action's deadline; nothing was sent yet.
+
 ## [0.22.0] - 2026-12-07
 
 ### Added
