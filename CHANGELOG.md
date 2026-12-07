@@ -4,7 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.23.0 (breaking). CreepJS now reports 0% headless, 0%
+Next release: 0.23.1.
+
+### Fixed
+
+- Shared workers get the page's identity. They belong to no page, so only a
+  browser-level auto-attach reaches them; it now pauses each one and applies
+  the worker setup before its script runs. With browser-level auto-attach on,
+  Chrome holds every new page (a click-opened popup included) until an
+  attached client resumes it, so pages are attached too and resumed at once;
+  excluding them left popups held and the opener's click hanging.
+- A click whose handler closes its own window (`window.open(..);
+  window.close()`) no longer fails when the window's session ends before
+  Chrome answers the mouse release: the press landed, so the click counts as
+  dispatched and its expectation decides the outcome.
+- An action with an expectation no longer fails before dispatch when the
+  page's context is replaced while it checks whether the expectation already
+  holds (seen on a fresh page's first click). The check runs again within the
+  action's deadline; nothing was sent yet.
+
+## [0.23.0] - 2026-12-07
+
+CreepJS now reports 0% headless, 0%
 stealth and no lies in both headless and headed launches (was 33% and
 20-40%, with lies on 22 APIs), and Sannysoft passes every row headed as well
 as headless (it failed both WebGL rows headed).
@@ -29,10 +50,6 @@ as headless (it failed both WebGL rows headed).
 
 ### Fixed
 
-- An action with an expectation no longer fails before dispatch when the
-  page's context is replaced while it checks whether the expectation already
-  holds (seen on a fresh page's first click). The check runs again within the
-  action's deadline; nothing was sent yet.
 - Service workers get the page's identity. eoka set up only dedicated
   workers, so a service worker reported the host's platform, CPU count,
   memory, client hints and WebGL renderer; CreepJS reads its worker values

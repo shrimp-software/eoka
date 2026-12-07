@@ -162,21 +162,34 @@ impl ActionInput {
             .state
             .mouse_up_mask(MouseButton::Left)
             .map_err(crate::Error::input_state)?;
-        self.send_mouse(
-            dispatch,
-            mouse_event(
-                MouseEventType::MouseReleased,
-                x,
-                y,
-                Some(MouseButton::Left),
-                Some(count),
-                buttons,
-            ),
-            false,
-        )
-        .await?;
+        let released = self
+            .send_mouse(
+                dispatch,
+                mouse_event(
+                    MouseEventType::MouseReleased,
+                    x,
+                    y,
+                    Some(MouseButton::Left),
+                    Some(count),
+                    buttons,
+                ),
+                false,
+            )
+            .await;
         self.state.finish_mouse_up(MouseButton::Left);
-        Ok(())
+        match released {
+            // The press landed and the page's session ended before Chrome
+            // answered the release: the click closed its own window (a
+            // `window.close()` handler). Verification decides what it did.
+            Err(error)
+                if crate::error::classify::cdp_failure(&error)
+                    == Some(crate::error::classify::CdpFailure::SessionGone) =>
+            {
+                tracing::debug!("click release raced its window closing: {error}");
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     pub(crate) async fn key(&mut self, dispatch: &Dispatch, key: &str) -> Result<()> {

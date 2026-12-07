@@ -561,6 +561,120 @@ pub(super) async fn child_listener(
     }
 }
 
+/// Give every shared worker in the browser the worker identity. Shared
+/// workers belong to no page, so only browser-level auto-attach reaches
+/// them; it pauses each one until its setup is sent.
+///
+/// With browser-level auto-attach on, Chrome also holds every new page (a
+/// click-opened popup included, whatever `waitForDebuggerOnStart` says)
+/// until an attached client resumes it, and a filter that excludes pages
+/// leaves nobody to do so: the opener's click never completes. Pages are
+/// therefore attached too and resumed at once; the extra session stays idle
+/// and ends with the page.
+pub(crate) async fn set_up_shared_workers(
+    transport: &Arc<Transport>,
+    setup: Arc<ChildSetup>,
+) -> Result<()> {
+    // Subscribe first: attach events can arrive before the reply.
+    let events = transport.subscribe();
+    transport
+        .send::<_, serde_json::Value>("Target.setAutoAttach", &shared_worker_attach(true))
+        .await?;
+    tokio::spawn(shared_worker_listener(
+        events,
+        Arc::downgrade(transport),
+        setup,
+    ));
+    Ok(())
+}
+
+fn shared_worker_attach(enabled: bool) -> serde_json::Value {
+    serde_json::json!({
+        "autoAttach": enabled,
+        "waitForDebuggerOnStart": enabled,
+        "flatten": true,
+        "filter": [
+            { "type": "shared_worker" },
+            { "type": "page" },
+            { "exclude": true },
+        ],
+    })
+}
+
+async fn shared_worker_listener(
+    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpMessage>>,
+    transport: Weak<Transport>,
+    setup: Arc<ChildSetup>,
+) {
+    use crate::cdp::CdpMessage;
+    use tokio::sync::broadcast::error::RecvError;
+    let parents: Parents = Arc::default();
+    loop {
+        match events.recv().await.as_deref() {
+            Ok(CdpMessage::Event {
+                method,
+                params,
+                session_id: None,
+            }) if method == "Target.attachedToTarget"
+                && params["targetInfo"]["type"] == "shared_worker" =>
+            {
+                let Some(child) = params["sessionId"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(transport) = transport.upgrade() else {
+                    break;
+                };
+                tokio::spawn(set_up_child(
+                    transport,
+                    child,
+                    ChildKind::Worker,
+                    Arc::clone(&setup),
+                    Arc::clone(&parents),
+                ));
+            }
+            Ok(CdpMessage::Event {
+                method,
+                params,
+                session_id: None,
+            }) if method == "Target.attachedToTarget" && params["targetInfo"]["type"] == "page" => {
+                let Some(page) = params["sessionId"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(transport) = transport.upgrade() else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let _ = transport
+                        .send_to_session::<_, serde_json::Value>(
+                            &page,
+                            "Runtime.runIfWaitingForDebugger",
+                            &serde_json::json!({}),
+                        )
+                        .await;
+                });
+            }
+            Ok(_) => {}
+            Err(RecvError::Lagged(skipped)) => {
+                tracing::warn!("Shared worker listener lagged by {skipped} events; re-attaching");
+                let Some(transport) = transport.upgrade() else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    for enabled in [false, true] {
+                        let _ = transport
+                            .send::<_, serde_json::Value>(
+                                "Target.setAutoAttach",
+                                &shared_worker_attach(enabled),
+                            )
+                            .await;
+                    }
+                });
+            }
+            Err(RecvError::Closed) => break,
+        }
+    }
+}
+
 /// A missed attach would leave that child paused. Turning auto-attach off
 /// detaches (and so releases) every child; turning it back on re-attaches
 /// them for setup.
