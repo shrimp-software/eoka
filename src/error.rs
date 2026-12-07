@@ -89,6 +89,11 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = &self.message;
         match &self.detail {
+            Detail::Action { cause, .. }
+                if cause.code == self.code && matches!(cause.detail, Detail::None) =>
+            {
+                write!(f, "Action {cause}")
+            }
             Detail::Action { cause, .. } => write!(f, "Action {}: {cause}", self.code),
             Detail::Cdp { method, code } => match (method, code) {
                 (Some(m), Some(c)) => write!(f, "CDP error in {m}: {message} (code {c})"),

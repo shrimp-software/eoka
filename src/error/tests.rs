@@ -51,6 +51,16 @@ fn display_cases() -> Vec<(Error, &'static str, ErrorCode, bool)> {
             true,
         ),
         (
+            Error::action(
+                ErrorCode::InvalidArgument,
+                receipt(crate::DispatchState::NotSent),
+                Error::coded(ErrorCode::InvalidArgument, "bad locator"),
+            ),
+            "Action invalid_argument: bad locator",
+            ErrorCode::InvalidArgument,
+            false,
+        ),
+        (
             Error::transport("ctx"),
             "Transport error: ctx",
             ErrorCode::Transport,
