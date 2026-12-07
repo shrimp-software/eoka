@@ -18,6 +18,15 @@ Next release: 0.22.0 (breaking).
   `OutcomeUnknown` and `verification` stays empty: an effect is a hint for
   exploration, not proof. A click with no visible effect now takes about
   250ms longer; one with an expectation is unchanged.
+- **Breaking:** `Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
+  `DispatchState`, `Destination`, `Expectation`, `InputMode`, `LocatorQuery`
+  and `LocatorSpec` are `#[non_exhaustive]`, so later fields and variants
+  (like `effect`) no longer need a breaking release. Struct literals become
+  `ActionOptions::expecting(..)`/`default()` with `with_timeout_ms`,
+  `with_destination`, `with_wait_for_target`, `with_expect` and
+  `with_observer`; `LocatorSpec::new(query)` with `in_frame` and `nth`; and
+  `ActionReceipt::new(action, target_id)`. A `match` on these enums needs a
+  wildcard arm; enum variants are still built as before.
 - `Browser::new_context` returns a `BrowserContext`: isolated cookies,
   storage and cache in the same Chrome, with the browser's identity and proxy
   credentials. Opening one takes about 0.1s and needs no new process.

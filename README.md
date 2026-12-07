@@ -405,7 +405,7 @@ action's one deadline, 30s by default. Text past roughly 100 characters runs
 out of time partway: the action fails with `timeout` and `OutcomeUnknown`, the
 field holds part of the value, and `with_retry` will not replay it. Give long
 human fills a larger deadline, for example
-`ActionOptions { timeout_ms: 120_000, ..page.action_options() }`.
+`page.action_options().with_timeout_ms(120_000)`.
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields. It verifies the value as Chrome
@@ -531,8 +531,7 @@ Explicit JavaScript `null` decodes as JSON null (or `None`); `undefined` still e
 CDP session that owns its document (`session()`; `is_out_of_process()` for
 cross-site iframes). Send frame-scoped commands such as
 `Accessibility.getFullAXTree {frameId}` on that session, and act on a node it
-reports with `LocatorSpec { query: LocatorQuery::BackendNode { id }, frame_id:
-Some(frame.info.id), index: None }`. An out-of-process frame's session stays
+reports with `LocatorSpec::new(LocatorQuery::BackendNode { id }).in_frame(frame.info.id)`. An out-of-process frame's session stays
 attached while any `FrameSession` of that process is alive.
 
 `page.frame_element_content_quad(frame_id, selector, index)` returns eight
@@ -780,11 +779,19 @@ was sent, so an uncertain timeout is never replayed. It remains available for
 caller-chosen read-only operations.
 
 ```rust
-let receipt = page.locator("#save").click(ActionOptions {
-    timeout_ms: 5_000,
-    ..ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#confirmation") })
-}).await?;
+let receipt = page.locator("#save").click(
+    ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#confirmation") })
+        .with_timeout_ms(5_000),
+).await?;
 ```
+
+The action types (`Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
+`DispatchState`, `Destination`, `Expectation`, `InputMode`, `LocatorQuery`,
+`LocatorSpec`) are `#[non_exhaustive]`, so new fields and variants arrive in
+minor releases: build options with `ActionOptions::expecting`/`default` and the
+`with_*` methods, specs with `LocatorSpec::new`/`css`/`text`/`role`/`label`
+plus `in_frame` and `nth`, receipts with `ActionReceipt::new`, and give a
+`match` on these enums a wildcard arm.
 
 ## Config
 

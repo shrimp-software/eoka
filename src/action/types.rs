@@ -8,6 +8,7 @@ use crate::Result;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LocatorQuery {
     /// Resolve a pinned frontend node from an Element handle.
     Node {
@@ -62,6 +63,7 @@ pub enum LocatorQuery {
 /// A serializable locator. Frame identifiers and backend nodes are pinned identities.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LocatorSpec {
     /// Query used to resolve the target.
     pub query: LocatorQuery,
@@ -99,7 +101,7 @@ impl LocatorSpec {
 
     /// Create a strict ARIA role locator specification, any accessible name.
     pub fn role(role: impl Into<String>) -> Self {
-        Self::query(LocatorQuery::Role {
+        Self::new(LocatorQuery::Role {
             role: role.into(),
             name: None,
             exact: false,
@@ -109,7 +111,7 @@ impl LocatorSpec {
     /// Create a strict ARIA role locator whose accessible name contains
     /// `name`, case-insensitively.
     pub fn role_named(role: impl Into<String>, name: impl Into<String>) -> Self {
-        Self::query(LocatorQuery::Role {
+        Self::new(LocatorQuery::Role {
             role: role.into(),
             name: Some(name.into()),
             exact: false,
@@ -118,18 +120,33 @@ impl LocatorSpec {
 
     /// Create a strict label locator specification (case-insensitive substring).
     pub fn label(text: impl Into<String>) -> Self {
-        Self::query(LocatorQuery::Label {
+        Self::new(LocatorQuery::Label {
             text: text.into(),
             exact: false,
         })
     }
 
-    fn query(query: LocatorQuery) -> Self {
+    /// Create a strict locator specification for `query` in the main frame.
+    pub fn new(query: LocatorQuery) -> Self {
         Self {
             query,
             frame_id: None,
             index: None,
         }
+    }
+
+    /// Resolve in the frame `frame_id` instead of the main frame.
+    #[must_use]
+    pub fn in_frame(mut self, frame_id: impl Into<String>) -> Self {
+        self.frame_id = Some(frame_id.into());
+        self
+    }
+
+    /// Take the zero-based `index`th match instead of requiring a unique one.
+    #[must_use]
+    pub fn nth(mut self, index: usize) -> Self {
+        self.index = Some(index);
+        self
     }
 }
 
@@ -138,6 +155,7 @@ impl LocatorSpec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Expectation {
     /// Wait for the document to be interactive or complete, without claiming application readiness.
     DocumentReady,
@@ -252,6 +270,7 @@ impl Expectation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum InputMode {
     /// Deliver one native input event per Unicode scalar.
     #[default]
@@ -269,6 +288,7 @@ pub enum InputMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Destination {
     /// Only the originating page.
     Current,
@@ -284,6 +304,7 @@ pub enum Destination {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Action {
     /// Navigate by a relative history offset; zero reloads the current document.
     History {
@@ -502,6 +523,7 @@ pub trait DispatchObserver: Send + Sync {
 /// One deadline includes queueing, preparation, dispatch and verification.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ActionOptions {
     /// Scope of the completion expectation. Does not change the input target.
     #[serde(default)]
@@ -617,12 +639,48 @@ impl ActionOptions {
             ..Self::default()
         }
     }
+
+    /// Set the total deadline in milliseconds (1 to 86400000).
+    #[must_use]
+    pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.timeout_ms = timeout_ms;
+        self
+    }
+
+    /// Set where the expectation may be observed.
+    #[must_use]
+    pub fn with_destination(mut self, destination: Destination) -> Self {
+        self.destination = destination;
+        self
+    }
+
+    /// Wait for target actionability (the default), or fail at once.
+    #[must_use]
+    pub fn with_wait_for_target(mut self, wait_for_target: bool) -> Self {
+        self.wait_for_target = wait_for_target;
+        self
+    }
+
+    /// Set the completion condition.
+    #[must_use]
+    pub fn with_expect(mut self, expect: Option<Expectation>) -> Self {
+        self.expect = expect;
+        self
+    }
+
+    /// Set the durable intent hook, invoked before mutation.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn DispatchObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// Whether completion is proven, uncertain, or undispatched.
+#[non_exhaustive]
 pub enum ActionOutcome {
     /// No primary command was sent; preparation may have occurred.
     NotDispatched,
@@ -636,6 +694,7 @@ pub enum ActionOutcome {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// Transport evidence for the primary action commands.
+#[non_exhaustive]
 pub enum DispatchState {
     /// No primary command reached transport dispatch.
     NotSent,
@@ -648,6 +707,7 @@ pub enum DispatchState {
 /// Evidence about an action, deliberately excluding input values and page text.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ActionReceipt {
     /// Page that satisfied the completion expectation, if known.
     #[serde(default)]
@@ -682,6 +742,29 @@ pub struct ActionReceipt {
     /// A hint for exploration, never proof of completion; absent otherwise.
     #[serde(default)]
     pub effect: Option<String>,
+}
+
+impl ActionReceipt {
+    /// A receipt for `action` on the page `target_id` that has not dispatched
+    /// anything yet; callers fill in the rest.
+    pub fn new(action: impl Into<String>, target_id: impl Into<String>) -> Self {
+        Self {
+            destination_target_id: None,
+            started_at_ms: 0,
+            finished_at_ms: 0,
+            download_guid: None,
+            action: action.into(),
+            target_id: target_id.into(),
+            outcome: ActionOutcome::NotDispatched,
+            dispatch: DispatchState::NotSent,
+            preparation_may_have_executed: false,
+            verification: None,
+            elapsed_ms: 0,
+            already_satisfied: false,
+            cleanup_pending: false,
+            effect: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for ActionOptions {
