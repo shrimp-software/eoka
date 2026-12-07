@@ -605,7 +605,7 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; failed login fixture"]
-async fn a_verification_timeout_names_what_the_page_showed_and_an_invalid_selector() {
+async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_locators() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval(
@@ -650,12 +650,21 @@ async fn a_verification_timeout_names_what_the_page_showed_and_an_invalid_select
         waited.to_string().contains("last seen: the URL was"),
         "{waited}"
     );
-    let invalid = page.click("text:Log in").await.unwrap_err();
+    page.eval("document.getElementById('flash').textContent=''")
+        .discard()
+        .await
+        .unwrap();
+    page.click("text:Log in")
+        .expecting(Expectation::Text {
+            target: LocatorSpec::css("#flash"),
+            value: "Invalid".into(),
+            contains: true,
+        })
+        .await
+        .unwrap();
+    let invalid = page.click("a[[").await.unwrap_err();
     let text = invalid.to_string();
-    assert!(
-        text.contains("\"text:Log in\"") && text.contains("locator_spec"),
-        "{text}"
-    );
+    assert!(text.contains("invalid CSS selector \"a[[\""), "{text}");
     assert!(
         !text.contains("invalid_argument: invalid_argument"),
         "{text}"

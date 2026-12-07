@@ -49,6 +49,16 @@ it, and JSON or YAML accepts it wherever a locator object goes, so an
 expectation can say `{"kind":"text","target":"css:#status","value":"Saved"}`.
 A string without one of these prefixes is refused rather than guessed.
 
+One rule covers every surface: a prefixed string means its locator
+everywhere, and a bare string keeps the meaning of the parameter it is passed
+to. Selector parameters (`page.click("#save")`, `page.locator(..)`, the Node
+and Go SDKs' `click`/`fill`) read a bare string as CSS; agent targets
+(eoka-tools' CLI and MCP tools and `step`) read it as text. A prefixed string
+passed to a selector parameter is not valid CSS, so it is read as the one-line
+locator: `page.click("text:Log in")` clicks by text. A string that is valid CSS,
+such as `label:hover`, keeps its CSS meaning; write `css:` or the locator's own
+prefix to be explicit.
+
 ## Finding elements
 
 ```rust

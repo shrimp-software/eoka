@@ -4,7 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.24.1.
+Next release: 0.24.2.
+
+### Changed
+
+- Selector parameters take one-line locators. `page.click("text:Log in")`,
+  `page.locator("label:Email")` and the SDKs' CSS targets read a prefixed
+  string that is not valid CSS as its locator instead of failing with
+  `invalid CSS selector`. Valid CSS keeps its meaning. `docs/actions.md`
+  states the one rule for bare and prefixed strings.
+
+## [0.24.1] - 2026-12-07
 
 ### Changed
 
