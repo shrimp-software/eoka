@@ -322,7 +322,7 @@ async fn sandbox_extra_args_are_rejected() {
             .err()
             .expect("sandbox flags must not bypass config");
         assert!(
-            error.to_string().contains("BrowserConfig.sandbox"),
+            error.to_string().contains("LaunchOptions.sandbox"),
             "{error}"
         );
         assert!(!root.0.join("unused-runtime").exists());
