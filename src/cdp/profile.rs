@@ -76,8 +76,7 @@ pub(crate) fn read_process_argv(pid: u32) -> Option<Vec<String>> {
 /// Split `/proc/<pid>/cmdline`. Chrome may rewrite its process title so the
 /// whole command line becomes one space-joined string (Chrome for Testing 156
 /// does); split that back into words so switch detection still sees each flag.
-#[cfg(any(target_os = "linux", test))]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn parse_proc_cmdline(raw: &[u8]) -> Vec<String> {
     let pieces: Vec<String> = raw
         .split(|&b| b == 0)

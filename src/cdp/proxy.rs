@@ -216,6 +216,13 @@ fn spawn_logger(path: &std::path::Path) -> Result<mpsc::Sender<String>> {
     Ok(sender)
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "reading /dev/urandom can fail on Unix"
+    )
+)]
 fn random_token() -> Result<String> {
     let mut bytes = [0u8; 16];
     #[cfg(unix)]
