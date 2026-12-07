@@ -163,7 +163,11 @@ cleanup. Through `act` and `Locator`, click/type/key/submit/drag require an expl
 expectation. Page and Element shorthand for those actions returns `ActionCall`
 (`src/action/call.rs`), which runs through `explore`: a plain `.await` proves dispatch
 only (`OutcomeUnknown`), `.expecting(..)` proves one call and `.timeout(Duration)`
-sets its deadline (1ms..=24h; sub-millisecond rounds up). Human clicks/hovers use
+sets its deadline (1ms..=24h; sub-millisecond rounds up). A click without an
+expectation watches up to 250ms after dispatch (`src/action/effects.rs`: CDP
+navigation/window events plus an isolated-world MutationObserver and input
+listeners split at the first trusted press) and names what it saw in
+`ActionReceipt::effect`, keeping `OutcomeUnknown`. Human clicks/hovers use
 `Action::{Click,Hover} { human: true }`. `type_text` requires an editable focus. Page handles carry
 `ActionDefaults` (`with_action_defaults`; `action_options()` returns them as
 `ActionOptions`) and never an expectation. Element handles

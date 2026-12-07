@@ -14,6 +14,8 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// [`OutcomeUnknown`](crate::ActionOutcome::OutcomeUnknown). Use
 /// [`expecting`](Self::expecting) to prove the page reacted, or
 /// [`Page::act`] to require that proof. Actions are never replayed after dispatch.
+/// A click without an expectation names what it visibly did in
+/// [`ActionReceipt::effect`], after watching the page for up to 250ms.
 ///
 /// `press_key` has no target, so it succeeds even if nothing handles the key.
 /// `type_text` fails unless an editable element has focus. Input that opens a

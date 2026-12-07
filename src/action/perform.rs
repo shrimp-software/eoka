@@ -724,6 +724,7 @@ mod tests {
             elapsed_ms: 0,
             already_satisfied: false,
             cleanup_pending: false,
+            effect: None,
         };
         assert!(!retryable_preparation(
             &css,

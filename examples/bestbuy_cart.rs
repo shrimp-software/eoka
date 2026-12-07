@@ -3,10 +3,7 @@
 //! Run with: cargo run --example bestbuy_cart
 //! Or visible: cargo run --example bestbuy_cart -- --visible
 
-use eoka::{
-    Action, ActionOptions, Browser, DispatchState, ErrorCode, Expectation, LocatorSpec, Page,
-    Result,
-};
+use eoka::{Action, Browser, DispatchState, ErrorCode, Expectation, LocatorSpec, Page, Result};
 use std::time::Duration;
 
 const PRODUCT_URL: &str = "https://www.bestbuy.com/product/steelseries-apex-3-full-size-wired-membrane-whisper-quiet-switch-gaming-keyboard-with-10-zone-rgb-backlighting-black/J3LG47VT9S";
@@ -220,17 +217,11 @@ async fn main() -> Result<()> {
 /// picked it) and require `expected` to become true.
 async fn human_click(page: &Page, target: LocatorSpec, expected: &Expectation) -> Result<()> {
     let action = Action::Click {
-        target: LocatorSpec {
-            index: Some(0),
-            ..target
-        },
+        target: target.nth(0),
         human: true,
         double: false,
     };
-    let options = ActionOptions {
-        expect: Some(expected.clone()),
-        ..page.action_options()
-    };
+    let options = page.action_options().with_expect(Some(expected.clone()));
     page.act(action, options).await?;
     Ok(())
 }
@@ -243,10 +234,7 @@ async fn click_text_if_present(page: &Page, text: &str) -> Result<bool> {
         human: false,
         double: false,
     };
-    let options = ActionOptions {
-        wait_for_target: false,
-        ..page.action_options()
-    };
+    let options = page.action_options().with_wait_for_target(false);
     match page.explore(action, options).await {
         Ok(_) => Ok(true),
         Err(error)

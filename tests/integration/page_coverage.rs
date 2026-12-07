@@ -4,10 +4,7 @@ use std::time::Duration;
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, LocatorSpec};
 
 fn options() -> ActionOptions {
-    ActionOptions {
-        timeout_ms: 2000,
-        ..Default::default()
-    }
+    ActionOptions::default().with_timeout_ms(2000)
 }
 
 #[tokio::test]
@@ -18,14 +15,11 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
     page.eval("document.body.innerHTML=`<div id=outer style='width:160px;height:100px;overflow:auto'><div style='width:500px;height:500px;padding:120px 0 0 180px;box-sizing:border-box'><div id=inner style='width:140px;height:80px;overflow:auto'><div style='width:400px;height:350px;padding:200px 0 0 200px;box-sizing:border-box'><button id=go>Go</button></div></div></div></div><p id=status>ready</p>`;window.hits=0;document.querySelector('#go').onclick=()=>{window.hits++;document.querySelector('#status').textContent='done'}").discard().await.unwrap();
     let receipt = page
         .locator("#go")
-        .click(ActionOptions {
-            expect: Some(Expectation::Text {
-                target: LocatorSpec::css("#status"),
-                value: "done".into(),
-                contains: false,
-            }),
-            ..options()
-        })
+        .click(options().with_expect(Some(Expectation::Text {
+            target: LocatorSpec::css("#status"),
+            value: "done".into(),
+            contains: false,
+        })))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -40,10 +34,7 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
                 human: false,
                 double: false,
             },
-            ActionOptions {
-                timeout_ms: 200,
-                ..options()
-            },
+            options().with_timeout_ms(200),
         )
         .await
         .unwrap_err();
@@ -280,10 +271,7 @@ async fn fill_reports_a_masked_value_before_the_deadline() {
                 value: "12ab".into(),
                 input_mode: Default::default(),
             },
-            ActionOptions {
-                timeout_ms: 20_000,
-                ..Default::default()
-            },
+            ActionOptions::default().with_timeout_ms(20_000),
         )
         .await
         .unwrap_err();
@@ -359,14 +347,12 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
                 human: false,
                 double: false,
             },
-            ActionOptions {
-                expect: Some(Expectation::Visible {
+            ActionOptions::default()
+                .with_expect(Some(Expectation::Visible {
                     target: LocatorSpec::css("#done"),
-                }),
-                destination: eoka::Destination::Current,
-                timeout_ms: 10_000,
-                ..Default::default()
-            },
+                }))
+                .with_destination(eoka::Destination::Current)
+                .with_timeout_ms(10_000),
         )
         .await
         .unwrap();
@@ -418,25 +404,19 @@ async fn locator_covers_hover_focus_type_and_submit() {
     page.locator("#q")
         .type_text(
             "abc",
-            ActionOptions {
-                expect: Some(Expectation::Value {
-                    target: LocatorSpec::css("#q"),
-                    value: "abc".into(),
-                }),
-                ..options()
-            },
+            options().with_expect(Some(Expectation::Value {
+                target: LocatorSpec::css("#q"),
+                value: "abc".into(),
+            })),
         )
         .await
         .unwrap();
     page.locator("#q")
-        .submit(ActionOptions {
-            expect: Some(Expectation::Text {
-                target: LocatorSpec::css("#h"),
-                value: "sent".into(),
-                contains: false,
-            }),
-            ..options()
-        })
+        .submit(options().with_expect(Some(Expectation::Text {
+            target: LocatorSpec::css("#h"),
+            value: "sent".into(),
+            contains: false,
+        })))
         .await
         .unwrap();
     browser.close().await.unwrap();
@@ -552,14 +532,11 @@ async fn locators_run_outside_the_page_world() {
     page.eval("document.body.innerHTML='<button id=go onclick=\"this.textContent=\\'done\\'\">Go</button>';window.calls=0;for(const name of ['querySelectorAll','elementFromPoint']){const original=Document.prototype[name];Document.prototype[name]=function(...args){window.calls++;return name==='querySelectorAll'?[]:original.apply(this,args)}}").discard().await.unwrap();
     let receipt = page
         .locator("#go")
-        .click(ActionOptions {
-            expect: Some(Expectation::Text {
-                target: LocatorSpec::css("#go"),
-                value: "done".into(),
-                contains: false,
-            }),
-            ..options()
-        })
+        .click(options().with_expect(Some(Expectation::Text {
+            target: LocatorSpec::css("#go"),
+            value: "done".into(),
+            contains: false,
+        })))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -593,11 +570,7 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
         .find(|node| node["role"]["value"] == "button" && node["name"]["value"] == "Deep")
         .and_then(|node| node["backendDOMNodeId"].as_i64())
         .unwrap();
-    let pinned = LocatorSpec {
-        query: eoka::LocatorQuery::BackendNode { id },
-        frame_id: None,
-        index: None,
-    };
+    let pinned = LocatorSpec::new(eoka::LocatorQuery::BackendNode { id });
     for human in [false, true] {
         page.explore(
             Action::Click {
@@ -619,10 +592,7 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
                 human: false,
                 double: false,
             },
-            ActionOptions {
-                timeout_ms: 200,
-                ..options()
-            },
+            options().with_timeout_ms(200),
         )
         .await
         .unwrap_err();

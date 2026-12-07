@@ -602,11 +602,8 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         drop(frames);
         page.explore(
             eoka::Action::Click {
-                target: eoka::LocatorSpec {
-                    query: eoka::LocatorQuery::BackendNode { id: button },
-                    frame_id: Some(inner.info.id.clone()),
-                    index: None,
-                },
+                target: eoka::LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: button })
+                    .in_frame(inner.info.id.clone()),
                 human: false,
                 double: false,
             },

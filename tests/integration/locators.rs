@@ -3,14 +3,12 @@ use crate::support;
 use eoka::{ActionOptions, Expectation, LocatorQuery, LocatorSpec};
 
 fn expect_text(selector: &str, value: &str) -> ActionOptions {
-    ActionOptions {
-        timeout_ms: 3000,
-        ..ActionOptions::expecting(Expectation::Text {
-            target: LocatorSpec::css(selector),
-            value: value.into(),
-            contains: false,
-        })
-    }
+    ActionOptions::expecting(Expectation::Text {
+        target: LocatorSpec::css(selector),
+        value: value.into(),
+        contains: false,
+    })
+    .with_timeout_ms(3000)
 }
 
 async fn value(page: &eoka::Page, selector: &str) -> String {
@@ -69,14 +67,12 @@ async fn role_locators_match_implicit_roles_and_accessible_names() {
     assert_eq!(count(LocatorSpec::role_named("img", "logo")).await, 1);
     // Three buttons are exposed: Save draft, Custom and Send.
     assert_eq!(count(LocatorSpec::role("button")).await, 3);
-    let exact = |name: &str| LocatorSpec {
-        query: LocatorQuery::Role {
+    let exact = |name: &str| {
+        LocatorSpec::new(LocatorQuery::Role {
             role: "button".into(),
             name: Some(name.into()),
             exact: true,
-        },
-        frame_id: None,
-        index: None,
+        })
     };
     assert_eq!(count(exact("Save draft")).await, 1);
     assert_eq!(count(exact("save draft")).await, 0);
@@ -109,14 +105,10 @@ async fn label_locators_find_controls_by_label_text() {
             .unwrap();
         assert_eq!(value(&page, selector).await, text, "label {label}");
     }
-    let exact = LocatorSpec {
-        query: LocatorQuery::Label {
-            text: "Email".into(),
-            exact: true,
-        },
-        frame_id: None,
-        index: None,
-    };
+    let exact = LocatorSpec::new(LocatorQuery::Label {
+        text: "Email".into(),
+        exact: true,
+    });
     assert_eq!(page.locator_spec(exact).count().await.unwrap(), 0);
     browser.close().await.unwrap();
 }

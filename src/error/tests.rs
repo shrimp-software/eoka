@@ -20,6 +20,7 @@ fn receipt(dispatch: crate::DispatchState) -> crate::ActionReceipt {
         elapsed_ms: 0,
         already_satisfied: false,
         cleanup_pending: false,
+        effect: None,
     }
 }
 
