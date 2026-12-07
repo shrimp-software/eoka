@@ -722,7 +722,9 @@ impl Action {
         Self::History { delta: 1 }
     }
 
-    /// Return the stable kind name without sensitive values.
+    /// Return the stable kind name without sensitive values. A history move
+    /// of -1, 1 or 0 is named `back`, `forward` or `reload`, as receipts
+    /// have always said.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Click {
@@ -741,6 +743,9 @@ impl Action {
             Self::ScrollIntoView { .. } => "scroll_into_view",
             Self::Drag { .. } => "drag",
             Self::Navigate { .. } => "navigate",
+            Self::History { delta: -1 } => "back",
+            Self::History { delta: 1 } => "forward",
+            Self::History { delta: 0 } => "reload",
             Self::History { .. } => "history",
         }
     }
@@ -1221,9 +1226,10 @@ mod tests {
                 false,
                 true,
             ),
-            (Action::reload(), "history", false, false, true),
-            (Action::back(), "history", false, false, true),
-            (Action::forward(), "history", false, false, true),
+            (Action::reload(), "reload", false, false, true),
+            (Action::back(), "back", false, false, true),
+            (Action::forward(), "forward", false, false, true),
+            (Action::History { delta: -2 }, "history", false, false, true),
         ]
     }
 
