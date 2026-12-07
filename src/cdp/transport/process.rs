@@ -234,10 +234,14 @@ fn drain_chrome_stderr(
         let message = if stderr_tail.is_empty() {
             "Chrome exited before printing DevTools URL and produced no stderr".to_string()
         } else {
-            format!(
-                "Chrome exited before printing DevTools URL. stderr:\n{}",
-                Vec::from(stderr_tail).join("\n")
-            )
+            let stderr = Vec::from(stderr_tail).join("\n");
+            let advice = if stderr.contains("Running as root without --no-sandbox") {
+                "\nChrome will not run its sandbox as root. Run as a non-root user, \
+                 or set `config.sandbox = false` on the StealthConfig passed to launch."
+            } else {
+                ""
+            };
+            format!("Chrome exited before printing DevTools URL. stderr:\n{stderr}{advice}")
         };
         let _ = sender.send(Err(message));
     }

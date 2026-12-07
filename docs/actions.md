@@ -41,6 +41,14 @@ minor releases: build options with `ActionOptions::expecting`/`default` and the
 plus `in_frame` and `nth`, receipts with `ActionReceipt::new`, and give a
 `match` on these enums a wildcard arm.
 
+A `LocatorSpec` also has a one-line form, the same one eoka-tools' CLI, MCP
+server, SDKs and YAML runner take: `css:#save`, `text:Save`,
+`role:button` or `role:button:Save`, `label:Email`, `placeholder:Search` and
+`id:login`. `"css:#save".parse::<LocatorSpec>()` reads it, `Display` writes
+it, and JSON or YAML accepts it wherever a locator object goes, so an
+expectation can say `{"kind":"text","target":"css:#status","value":"Saved"}`.
+A string without one of these prefixes is refused rather than guessed.
+
 ## Finding elements
 
 ```rust
