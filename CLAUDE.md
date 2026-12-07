@@ -398,7 +398,7 @@ Minimal by design:
 Modules are private (`#![deny(unnameable_types)]` keeps every public type
 nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
-`Browser`, `Page`, `Eval`, `Frame`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
+`Browser`, `Page`, `Eval`, `Frame`, `FrameSession`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,

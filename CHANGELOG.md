@@ -4,7 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.21.0 (breaking).
+Next release: 0.21.1.
+
+### Added
+
+- `Page::frame_sessions()` returns every frame of a page, in tree order, with
+  the CDP session that owns its document (`FrameSession`). Out-of-process
+  iframes stay attached while a returned value of theirs is alive. Callers
+  can read each frame's accessibility tree and pin its nodes with
+  `LocatorSpec { frame_id, .. }`, which agent tools need for cookie banners,
+  logins and payment forms inside cross-site iframes.
+
+### Fixed
+
+- Pointer actions on a pinned node inside a closed shadow root no longer fail
+  with "target covered": the hit test descends into the closed roots that hold
+  the target (the target can reach them from inside), as it already did for
+  open roots. Applies to actions, human aim and iframe owner checks.
+
+## [0.21.0] - 2026-12-06
 
 ### Added
 

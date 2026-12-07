@@ -491,6 +491,14 @@ the immediate parent to the root, excluding the queried frame. These are
 snapshot APIs, not stable navigation identities; reacquire IDs after navigation.
 Explicit JavaScript `null` decodes as JSON null (or `None`); `undefined` still errors.
 
+`page.frame_sessions()` returns the same frames, each with `parent_id` and the
+CDP session that owns its document (`session()`; `is_out_of_process()` for
+cross-site iframes). Send frame-scoped commands such as
+`Accessibility.getFullAXTree {frameId}` on that session, and act on a node it
+reports with `LocatorSpec { query: LocatorQuery::BackendNode { id }, frame_id:
+Some(frame.info.id), index: None }`. An out-of-process frame's session stays
+attached while any `FrameSession` of that process is alive.
+
 `page.frame_element_content_quad(frame_id, selector, index)` returns eight
 coordinates in content-corner order, preserving reflections through open and
 closed shadow-slot ancestry. Coordinates are relative to the owning CDP

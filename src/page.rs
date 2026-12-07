@@ -151,6 +151,41 @@ pub struct FrameInfo {
     pub name: Option<String>,
 }
 
+/// One frame of a page and the CDP session that owns its document; see
+/// [`Page::frame_sessions`].
+#[derive(Clone)]
+pub struct FrameSession {
+    /// The frame.
+    pub info: FrameInfo,
+    /// The parent frame's id; `None` for the page's main frame.
+    pub parent_id: Option<String>,
+    session: Session,
+    attachment: Option<std::sync::Arc<frames::AttachedFrame>>,
+}
+
+impl FrameSession {
+    /// The session that owns this frame's document.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Whether this frame lives in its own out-of-process iframe target
+    /// (or a frame nested inside one).
+    pub fn is_out_of_process(&self) -> bool {
+        self.attachment.is_some()
+    }
+}
+
+impl std::fmt::Debug for FrameSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameSession")
+            .field("info", &self.info)
+            .field("parent_id", &self.parent_id)
+            .field("target_id", &self.session.target_id())
+            .finish()
+    }
+}
+
 /// Result of clicking an element found through a shadow root.
 ///
 /// Coordinates are top-level viewport CSS pixels, the same space used by
