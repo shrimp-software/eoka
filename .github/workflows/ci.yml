@@ -233,10 +233,20 @@ jobs:
     continue-on-error: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # During a release cycle the eoka-tools port of main's unreleased
+      # breaking changes lives on eoka-tools' eoka-next branch (RELEASING.md).
+      - name: Pick the eoka-tools branch
+        id: downstream
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/shrimp-software/eoka-tools eoka-next >/dev/null; then
+            echo "ref=eoka-next" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: shrimp-software/eoka-tools
-          ref: main
+          ref: ${{ steps.downstream.outputs.ref }}
           path: downstream
           persist-credentials: false
       - uses: ./.github/actions/rust
