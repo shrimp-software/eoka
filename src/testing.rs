@@ -55,6 +55,11 @@ pub fn retry_exhausted(attempts: u32, last: Error) -> Error {
     Error::retry_exhausted(attempts, last)
 }
 
+/// A `patching` error in `operation`.
+pub fn patching(operation: impl Into<String>, message: impl Into<String>) -> Error {
+    Error::patching(operation, message)
+}
+
 /// A failed action with `code`, its receipt and cause.
 pub fn action_error(code: ErrorCode, receipt: ActionReceipt, cause: Error) -> Error {
     Error::action(code, receipt, cause)
