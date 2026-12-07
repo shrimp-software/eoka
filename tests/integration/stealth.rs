@@ -550,6 +550,7 @@ window.result = new Promise(resolve => {
 async fn replacements_look_native_from_another_realm() {
     let fixture = blank_fixture().await;
     let browser = launch(|c| {
+        c.fingerprint_noise = true;
         c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
     })
     .await;

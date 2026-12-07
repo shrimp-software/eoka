@@ -2,7 +2,10 @@ use super::*;
 
 #[test]
 fn test_build_full_script() {
-    let script = build_evasion_script(&StealthConfig::default());
+    let script = build_evasion_script(&StealthConfig {
+        fingerprint_noise: true,
+        ..StealthConfig::default()
+    });
     assert!(script.contains("WebGLRenderingContext"));
     assert!(script.contains("HTMLCanvasElement"));
     assert!(script.contains("AudioBuffer"));
@@ -74,20 +77,26 @@ fn worker_and_page_share_navigator_values() {
 }
 
 #[test]
-fn worker_webgl_and_canvas_are_gated_by_fingerprint_spoofing() {
+fn worker_webgl_and_canvas_have_their_own_gates() {
     let fp = Fingerprint::resolve(None, None);
-    let on = build_worker_evasion_script(&StealthConfig::default(), &fp);
-    assert!(on.contains("'getParameter'"));
-    assert!(on.contains("'convertToBlob'"));
-    let off = build_worker_evasion_script(
-        &StealthConfig {
-            fingerprint_spoofing: false,
-            ..StealthConfig::default()
-        },
-        &fp,
-    );
-    assert!(!off.contains("'getParameter'"));
-    assert!(!off.contains("'convertToBlob'"));
+    let build = |fingerprint_spoofing, fingerprint_noise| {
+        let script = build_worker_evasion_script(
+            &StealthConfig {
+                fingerprint_spoofing,
+                fingerprint_noise,
+                ..StealthConfig::default()
+            },
+            &fp,
+        );
+        (
+            script.contains("'getParameter'"),
+            script.contains("'convertToBlob'"),
+        )
+    };
+    assert_eq!(build(true, true), (true, true));
+    assert_eq!(build(true, false), (true, false));
+    assert_eq!(build(false, true), (false, true));
+    assert_eq!(build(false, false), (false, false));
 }
 
 #[test]
@@ -316,29 +325,31 @@ fn test_media_device_ids_are_seeded_per_fingerprint() {
 // Audit regression: canvas reads through getImageData must carry the same
 // noise as toDataURL/toBlob, or a page comparing both flags the hook.
 #[test]
-fn test_get_image_data_is_noised_with_fingerprint_spoofing() {
-    let on = build_evasion_script(&StealthConfig::default());
-    assert!(
-        on.contains("'CanvasRenderingContext2D'") && on.contains("'getImageData'"),
-        "getImageData must be hooked when canvas spoofing is on"
-    );
-
-    let off = build_evasion_script(&StealthConfig {
-        fingerprint_spoofing: false,
+fn test_get_image_data_is_noised_with_fingerprint_noise() {
+    let on = build_evasion_script(&StealthConfig {
+        fingerprint_noise: true,
         ..StealthConfig::default()
     });
     assert!(
+        on.contains("'CanvasRenderingContext2D'") && on.contains("'getImageData'"),
+        "getImageData must be hooked when canvas noise is on"
+    );
+
+    let off = build_evasion_script(&StealthConfig::default());
+    assert!(
         !off.contains("getImageData"),
-        "canvas hooks must be absent when fingerprint spoofing is off"
+        "canvas hooks must be absent by default"
     );
 }
 
-// `fingerprint_spoofing` gates WebGL, canvas and audio together.
+// `fingerprint_spoofing` gates the WebGL identity; `fingerprint_noise` gates
+// canvas and audio noise, which is off by default (CreepJS catches it).
 #[test]
-fn test_fingerprint_spoofing_gates_webgl_canvas_and_audio() {
-    let build = |fingerprint_spoofing| {
+fn test_webgl_identity_and_noise_have_separate_gates() {
+    let build = |fingerprint_spoofing, fingerprint_noise| {
         build_evasion_script(&StealthConfig {
             fingerprint_spoofing,
+            fingerprint_noise,
             ..StealthConfig::default()
         })
     };
@@ -349,8 +360,13 @@ fn test_fingerprint_spoofing_gates_webgl_canvas_and_audio() {
             script.contains("'getChannelData'"),
         )
     };
-    assert_eq!(has(&build(true)), (true, true, true));
-    assert_eq!(has(&build(false)), (false, false, false));
+    assert_eq!(
+        has(&build_evasion_script(&StealthConfig::default())),
+        (true, false, false)
+    );
+    assert_eq!(has(&build(true, true)), (true, true, true));
+    assert_eq!(has(&build(false, true)), (false, true, true));
+    assert_eq!(has(&build(false, false)), (false, false, false));
 }
 
 // Regression: overrides used to be assigned on instances

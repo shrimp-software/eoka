@@ -77,9 +77,13 @@ impl std::fmt::Debug for Proxy {
 pub struct StealthConfig {
     /// Stealth (default) or a plain session. See [`Mode`].
     pub mode: Mode,
-    /// Spoof the WebGL vendor/renderer and add canvas and audio noise.
-    /// Defaults to true.
+    /// Report the identity's WebGL vendor/renderer. Defaults to true.
     pub fingerprint_spoofing: bool,
+    /// Add per-identity noise to canvas readback/export and audio buffers.
+    /// Defaults to false: detectors such as CreepJS catch the noise and count
+    /// it as a lie, while the unnoised values are those of every browser on
+    /// the same hardware.
+    pub fingerprint_noise: bool,
     /// Custom user agent (None = random realistic)
     pub user_agent: Option<String>,
     /// Headless mode
@@ -155,6 +159,7 @@ impl std::fmt::Debug for StealthConfig {
         let Self {
             mode,
             fingerprint_spoofing,
+            fingerprint_noise,
             user_agent,
             headless,
             chrome_path,
@@ -178,6 +183,7 @@ impl std::fmt::Debug for StealthConfig {
         output
             .field("mode", mode)
             .field("fingerprint_spoofing", fingerprint_spoofing)
+            .field("fingerprint_noise", fingerprint_noise)
             .field("user_agent", user_agent)
             .field("headless", headless)
             .field("chrome_path", chrome_path)
@@ -207,6 +213,7 @@ impl Default for StealthConfig {
         Self {
             mode: Mode::Stealth,
             fingerprint_spoofing: true,
+            fingerprint_noise: false,
             user_agent: None,
             headless: true,
             chrome_path: None,

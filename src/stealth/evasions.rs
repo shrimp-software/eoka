@@ -21,10 +21,10 @@ pub const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
 /// WebGL vendor/renderer spoof, gated by `StealthConfig::fingerprint_spoofing`.
 pub const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
 
-/// Canvas readback/export noise, gated by `StealthConfig::fingerprint_spoofing`.
+/// Canvas readback/export noise, gated by `StealthConfig::fingerprint_noise`.
 pub const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js");
 
-/// Audio buffer noise, gated by `StealthConfig::fingerprint_spoofing`.
+/// Audio buffer noise, gated by `StealthConfig::fingerprint_noise`.
 pub const AUDIO_EVASION: &str = include_str!("evasions/scripts/audio.js");
 
 /// Combined fingerprint evasion (WebGL + Canvas + Audio).
@@ -68,19 +68,25 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
     ];
 
     if config.fingerprint_spoofing {
-        scripts.extend([WEBGL_EVASION, CANVAS_EVASION, AUDIO_EVASION]);
+        scripts.push(WEBGL_EVASION);
+    }
+    if config.fingerprint_noise {
+        scripts.extend([CANVAS_EVASION, AUDIO_EVASION]);
     }
 
     assemble(&scripts, fp)
 }
 
 /// The evasions that apply inside a dedicated worker: the shared prelude,
-/// WorkerNavigator values and (when enabled) WebGL and canvas noise on
-/// `OffscreenCanvas`.
+/// WorkerNavigator values and (when enabled) the WebGL identity and canvas
+/// noise on `OffscreenCanvas`.
 pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerprint) -> String {
     let mut scripts = vec![NATIVE_TOSTRING_EVASION, NAVIGATOR_PROPS_EVASION];
     if config.fingerprint_spoofing {
-        scripts.extend([WEBGL_EVASION, CANVAS_EVASION]);
+        scripts.push(WEBGL_EVASION);
+    }
+    if config.fingerprint_noise {
+        scripts.push(CANVAS_EVASION);
     }
     assemble(&scripts, fp)
 }

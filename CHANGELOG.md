@@ -4,9 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.22.1. CreepJS now reports 0% headless and 0% stealth in
-both headless and headed launches (was 33% and 20-40%), and Sannysoft passes
-every row headed as well as headless (it failed both WebGL rows headed).
+Next release: 0.23.0 (breaking). CreepJS now reports 0% headless, 0%
+stealth and no lies in both headless and headed launches (was 33% and
+20-40%, with lies on 22 APIs), and Sannysoft passes every row headed as well
+as headless (it failed both WebGL rows headed).
+
+### Changed
+
+- **Breaking:** canvas and audio noise is off by default, behind the new
+  `StealthConfig::fingerprint_noise` field (a struct literal needs it, or
+  `..Default::default()`). CreepJS catches the noise (pixels that do not read
+  back as drawn, a zero-frequency oscillator that is not silent,
+  `getChannelData` and `copyFromChannel` disagreeing) and counts it as a lie,
+  while unnoised values are shared by every browser on the same hardware.
+  `fingerprint_spoofing` now gates only the WebGL vendor/renderer. Set
+  `fingerprint_noise = true` for the old behaviour.
 
 ### Fixed
 
