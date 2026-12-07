@@ -31,7 +31,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 ## Quick start
 
-```rust
+```rust,no_run
 use eoka::{ActionOptions, Browser, Expectation, LocatorSpec, Result};
 
 #[tokio::main]
@@ -54,7 +54,7 @@ async fn main() -> Result<()> {
 
 ## A login flow with human input
 
-```rust
+```rust,no_run
 use eoka::{Action, ActionOptions, Browser, Expectation, InputMode, LocatorSpec, Result};
 use std::time::Duration;
 

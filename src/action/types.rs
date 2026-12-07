@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
+mod shorthand;
+
 /// A query evaluated afresh immediately before an action.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -61,8 +63,14 @@ pub enum LocatorQuery {
 }
 
 /// A serializable locator. Frame identifiers and backend nodes are pinned identities.
+///
+/// It deserializes from its object form or from the one-line form that
+/// [`str::parse`] reads (`css:#id`, `text:Save`, `role:button:Save`,
+/// `label:Email`, `placeholder:Search`, `id:login`), and always serializes
+/// as the object. `Display` writes the one-line form.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "shorthand::LocatorInput")]
 #[non_exhaustive]
 pub struct LocatorSpec {
     /// Query used to resolve the target.

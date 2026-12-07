@@ -127,3 +127,22 @@ pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, RecordingError};
 pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
 pub use stealth::{Fingerprint, HumanSpeed};
+
+/// The README's examples compile as doctests, so the front page keeps up with
+/// the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
+#[cfg(test)]
+mod readme_tests {
+    #[test]
+    fn the_readme_install_line_names_this_minor_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let minor = version.rsplit_once('.').map_or(version, |(minor, _)| minor);
+        assert!(
+            include_str!("../README.md").contains(&format!("eoka = \"{minor}\"")),
+            "README.md should install eoka = \"{minor}\""
+        );
+    }
+}
