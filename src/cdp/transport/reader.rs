@@ -3,11 +3,46 @@
 use super::interception::{EventAction, FetchInterceptor};
 use super::*;
 
+/// One parsed CDP message: a reply to a command, an event, or neither.
+enum Incoming {
+    Reply { id: u64, result: Result<Value> },
+    Event(CdpEvent),
+    Other,
+}
+
+impl Incoming {
+    fn from_message(mut msg: Value) -> Self {
+        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+            let result = match msg.get("error") {
+                // CDP replies omit the method; `CommandResponse::wait` adds it.
+                Some(error) => Err(Error::cdp_parts(
+                    None,
+                    Some(error.get("code").and_then(Value::as_i64).unwrap_or(-1)),
+                    error_message(error),
+                )),
+                None => Ok(msg.get_mut("result").map_or_else(|| json!({}), Value::take)),
+            };
+            return Self::Reply { id, result };
+        }
+        let Some(Value::String(method)) = msg.get_mut("method").map(Value::take) else {
+            return Self::Other;
+        };
+        let session_id = match msg.get_mut("sessionId").map(Value::take) {
+            Some(Value::String(session)) => Some(session),
+            _ => None,
+        };
+        Self::Event(CdpEvent {
+            method,
+            params: msg.get_mut("params").map_or_else(|| json!({}), Value::take),
+            session_id,
+        })
+    }
+}
+
 impl Transport {
     /// Deliver command replies, route private monitoring and Fetch events, then
     /// broadcast remaining events. When the socket ends, or the writer gives up,
     /// mark the transport closed and fail every pending command.
-    #[expect(clippy::too_many_lines, reason = "the reader loop; to be split")]
     pub(super) async fn reader_loop(
         mut source: WsSource,
         pending: Arc<PendingMap>,
@@ -26,142 +61,56 @@ impl Transport {
             writer_failed,
         } = completion_state;
         // Automatic replies use their own id range, disjoint from commands and
-        // within int32: DevTools silently drops commands with ids outside it.
+        // within `i32`: Chrome silently drops commands with ids outside it.
         let mut auto_id: u64 = AUTO_ID_MAX;
 
         let exit_reason = loop {
-            // `next()` is cancel-safe: a partly read frame stays buffered.
-            let next = match futures_util::future::select(
-                std::pin::pin!(source.next()),
-                std::pin::pin!(writer_failed.notified()),
-            )
-            .await
-            {
-                futures_util::future::Either::Left((next, _)) => next,
-                // The writer recorded its reason; it replaces this after the loop.
-                futures_util::future::Either::Right(((), _)) => {
-                    break "CDP writer stopped".to_string();
-                }
+            let message = match read_frame(&mut source, &writer_failed, &replies).await {
+                Ok(Some(message)) => message,
+                Ok(None) => continue,
+                Err(reason) => break reason,
             };
-            let message = match next {
-                Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => message,
-                Some(Ok(Message::Ping(payload))) => {
-                    // Split streams don't auto-pong; the writer sends it first.
-                    if !queue_automatic(&replies, Message::Pong(payload)) {
-                        break "CDP writer stopped before a pong".to_string();
+            let mut event = match decode(&message).map(Incoming::from_message) {
+                Ok(Incoming::Event(event)) => event,
+                Ok(Incoming::Reply { id, result }) => {
+                    // A reply for an unknown id answers a command that already gave up.
+                    if let Some(request) = pending.lock_unpoisoned().remove(&id) {
+                        drop(request.sender.send(result));
                     }
                     continue;
                 }
-                Some(Ok(Message::Pong(_) | Message::Frame(_))) => continue,
-                Some(Ok(Message::Close(_))) => break "WebSocket closed by server".to_string(),
-                Some(Err(tokio_tungstenite::tungstenite::Error::Capacity(e))) => {
-                    let limit_mib = MAX_CDP_MESSAGE_BYTES / (1024 * 1024);
-                    tracing::error!(limit_mib, error = %e, "CDP message exceeded the size limit");
-                    break format!("CDP message exceeded the {limit_mib} MiB limit ({e})");
-                }
-                Some(Err(e)) => break format!("WebSocket read error: {e}"),
-                None => break "WebSocket stream ended".to_string(),
+                Ok(Incoming::Other) => continue,
+                Err(reason) => break reason,
             };
-            let Ok(text) = message.to_text() else {
-                tracing::warn!(
-                    bytes = message.len(),
-                    "Invalid UTF-8 in CDP message; payload omitted"
-                );
-                break "Invalid UTF-8 in CDP message".to_string();
-            };
-
-            let mut msg = match parse_message(text) {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::warn!(
-                        line = e.line(),
-                        column = e.column(),
-                        bytes = text.len(),
-                        "Failed to parse CDP message; payload omitted"
-                    );
-                    // An unreadable frame may own a paused request or a native
-                    // completion. Dropping it would silently lose that progress.
-                    break format!(
-                        "Invalid CDP JSON at line {}, column {}",
-                        e.line(),
-                        e.column()
-                    );
-                }
-            };
-
-            // Check if response or event
-            if let Some(id) = msg.get("id").and_then(serde_json::Value::as_u64) {
-                let Some(request) = pending.lock_unpoisoned().remove(&id) else {
-                    tracing::trace!("Response for unknown id: {}", id);
-                    continue;
-                };
-                tracing::trace!("CDP response (id={id})");
-                let result = if let Some(error) = msg.get("error") {
-                    // CDP replies omit the method; `CommandResponse::wait` adds it.
-                    Err(Error::cdp_parts(
-                        None,
-                        Some(
-                            error
-                                .get("code")
-                                .and_then(serde_json::Value::as_i64)
-                                .unwrap_or(-1),
-                        ),
-                        error_message(error),
-                    ))
-                } else {
-                    Ok(msg.get_mut("result").map_or_else(|| json!({}), Value::take))
-                };
-
-                drop(request.sender.send(result));
-            } else if let Some(Value::String(method)) = msg.get_mut("method").map(Value::take) {
-                let mut params = msg.get_mut("params").map_or_else(|| json!({}), Value::take);
-                let session_id = match msg.get_mut("sessionId").map(Value::take) {
-                    Some(Value::String(session)) => Some(session),
-                    _ => None,
-                };
-                tracing::trace!("CDP event: {method}");
-
-                // Before private routing, which consumes monitor-session events.
-                session_lifecycle(
-                    &pending,
-                    &sessions,
-                    &lifecycle,
-                    &method,
-                    session_id.as_deref(),
-                    &params,
-                );
-
-                if network_idle::route_event(&idle_routes, session_id.as_deref(), &method, &params)
-                {
-                    continue;
-                }
-
-                match interception.on_event(&method, session_id.as_deref(), &mut params) {
-                    EventAction::Consumed => continue,
-                    EventAction::Forward => {}
-                    EventAction::Reply { method, params } => {
-                        auto_id = wrapping_next(auto_id, AUTO_ID_MIN, AUTO_ID_MAX);
-                        #[expect(clippy::expect_used, reason = "the reply holds only JSON values")]
-                        let response = serde_json::to_string(&CdpCommand {
-                            id: auto_id,
-                            method,
-                            params: &params,
-                            session_id: session_id.as_deref(),
-                        })
-                        .expect("CDP automatic reply contains only serializable JSON values");
-                        if !queue_automatic(&replies, Message::Text(response.into())) {
-                            break format!("CDP writer stopped before automatic {method}");
-                        }
-                        continue;
+            let CdpEvent {
+                method,
+                params,
+                session_id,
+            } = &mut event;
+            let session = session_id.as_deref();
+            // Before private routing, which consumes monitor-session events.
+            session_lifecycle(&pending, &sessions, &lifecycle, method, session, params);
+            if network_idle::route_event(&idle_routes, session, method, params) {
+                continue;
+            }
+            match interception.on_event(method, session, params) {
+                EventAction::Consumed => {}
+                // Ignore "no active receivers" errors.
+                EventAction::Forward => drop(event_tx.send(Arc::new(event))),
+                EventAction::Reply { method, params } => {
+                    auto_id = wrapping_next(auto_id, AUTO_ID_MIN, AUTO_ID_MAX);
+                    #[expect(clippy::expect_used, reason = "the reply holds only JSON values")]
+                    let response = serde_json::to_string(&CdpCommand {
+                        id: auto_id,
+                        method,
+                        params: &params,
+                        session_id: session,
+                    })
+                    .expect("CDP automatic reply contains only serializable JSON values");
+                    if !queue_automatic(&replies, Message::Text(response.into())) {
+                        break format!("CDP writer stopped before automatic {method}");
                     }
                 }
-
-                // Publish event; ignore "no active receivers" errors.
-                drop(event_tx.send(Arc::new(CdpEvent {
-                    method,
-                    params,
-                    session_id,
-                })));
             }
         };
         closed.store(true, Ordering::Release);
@@ -187,6 +136,75 @@ impl Transport {
         }
         tracing::debug!("CDP reader loop ended ({})", exit_reason);
     }
+}
+
+/// The next text or binary frame. `Ok(None)` for control frames the reader
+/// has handled; `Err` carries the reason the reader must stop.
+async fn read_frame(
+    source: &mut WsSource,
+    writer_failed: &tokio::sync::Notify,
+    replies: &WriteQueue,
+) -> std::result::Result<Option<Message>, String> {
+    // `next()` is cancel-safe: a partly read frame stays buffered.
+    let next = match futures_util::future::select(
+        std::pin::pin!(source.next()),
+        std::pin::pin!(writer_failed.notified()),
+    )
+    .await
+    {
+        futures_util::future::Either::Left((next, _)) => next,
+        // The writer recorded its reason; it replaces this after the loop.
+        futures_util::future::Either::Right(((), _)) => {
+            return Err("CDP writer stopped".to_string());
+        }
+    };
+    match next {
+        Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => Ok(Some(message)),
+        Some(Ok(Message::Ping(payload))) => {
+            // Split streams don't auto-pong; the writer sends it first.
+            if queue_automatic(replies, Message::Pong(payload)) {
+                Ok(None)
+            } else {
+                Err("CDP writer stopped before a pong".to_string())
+            }
+        }
+        Some(Ok(Message::Pong(_) | Message::Frame(_))) => Ok(None),
+        Some(Ok(Message::Close(_))) => Err("WebSocket closed by server".to_string()),
+        Some(Err(tokio_tungstenite::tungstenite::Error::Capacity(e))) => {
+            let limit_mib = MAX_CDP_MESSAGE_BYTES / (1024 * 1024);
+            tracing::error!(limit_mib, error = %e, "CDP message exceeded the size limit");
+            Err(format!(
+                "CDP message exceeded the {limit_mib} MiB limit ({e})"
+            ))
+        }
+        Some(Err(e)) => Err(format!("WebSocket read error: {e}")),
+        None => Err("WebSocket stream ended".to_string()),
+    }
+}
+
+/// Parse a frame as JSON. An unreadable frame may own a paused request or a
+/// native completion, so it stops the reader rather than being dropped.
+fn decode(message: &Message) -> std::result::Result<Value, String> {
+    let Ok(text) = message.to_text() else {
+        tracing::warn!(
+            bytes = message.len(),
+            "Invalid UTF-8 in CDP message; payload omitted"
+        );
+        return Err("Invalid UTF-8 in CDP message".to_string());
+    };
+    parse_message(text).map_err(|e| {
+        tracing::warn!(
+            line = e.line(),
+            column = e.column(),
+            bytes = text.len(),
+            "Failed to parse CDP message; payload omitted"
+        );
+        format!(
+            "Invalid CDP JSON at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })
 }
 
 /// Queue an automatic reply on the writer's priority lane without waiting;
