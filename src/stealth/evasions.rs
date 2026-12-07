@@ -15,7 +15,7 @@ pub const NATIVE_TOSTRING_EVASION: &str = include_str!("evasions/scripts/native_
 /// fingerprint, for pages and dedicated workers alike.
 pub const NAVIGATOR_PROPS_EVASION: &str = include_str!("evasions/scripts/navigator_props.js");
 
-/// Battery API fix - Proxy over the real BatteryManager with spoofed values.
+/// Battery API fix - Proxy over the real `BatteryManager` with spoofed values.
 pub const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
 
 /// WebGL vendor/renderer spoof, gated by `StealthConfig::fingerprint_spoofing`.
@@ -78,7 +78,7 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
 }
 
 /// The evasions that apply inside a dedicated worker: the shared prelude,
-/// WorkerNavigator values and (when enabled) the WebGL identity and canvas
+/// `WorkerNavigator` values and (when enabled) the WebGL identity and canvas
 /// noise on `OffscreenCanvas`.
 pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerprint) -> String {
     let mut scripts = vec![NATIVE_TOSTRING_EVASION, NAVIGATOR_PROPS_EVASION];

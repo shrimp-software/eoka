@@ -143,7 +143,7 @@ fn small_dev_shm() -> bool {
         // by statvfs before it is read.
         if unsafe { libc::statvfs(c"/dev/shm".as_ptr(), stats.as_mut_ptr()) } == 0 {
             let stats = unsafe { stats.assume_init() };
-            #[allow(
+            #[expect(
                 clippy::useless_conversion,
                 reason = "fsblkcnt_t and c_ulong are narrower on some targets"
             )]
@@ -195,7 +195,9 @@ fn merge_extra_args(args: &mut Vec<String>, extra: &[String]) {
             args.push(arg.clone());
             continue;
         };
-        let mut items: Vec<String> = existing[prefix.len()..]
+        let mut items: Vec<String> = existing
+            .get(prefix.len()..)
+            .unwrap_or_default()
             .split(',')
             .filter(|item| !item.is_empty())
             .map(str::to_string)

@@ -28,7 +28,7 @@ async fn main() -> Result<()> {
     let page = browser.new_page("https://example.com").await?;
 
     // Wait for page to load
-    page.wait(Duration::from_millis(1000)).await;
+    page.wait(Duration::from_secs(1)).await;
 
     // Get page info
     let url = page.url().await?;
@@ -40,7 +40,7 @@ async fn main() -> Result<()> {
     let text = page.text().await?;
     println!(
         "Page text (first 200 chars): {}",
-        &text[..text.len().min(200)]
+        text.chars().take(200).collect::<String>()
     );
 
     // Take a screenshot

@@ -1,7 +1,7 @@
 //! Request capture example: record a page's HTTP traffic and read a response body.
 //!
 //! Serves a tiny local site, so no network access is needed.
-//! Run with: cargo run --example request_capture
+//! Run with: cargo run --example `request_capture`
 
 use std::time::Duration;
 

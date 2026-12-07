@@ -7,6 +7,7 @@ impl Transport {
     /// Deliver command replies, route private monitoring and Fetch events, then
     /// broadcast remaining events. When the socket ends, or the writer gives up,
     /// mark the transport closed and fail every pending command.
+    #[expect(clippy::too_many_lines, reason = "the reader loop; to be split")]
     pub(super) async fn reader_loop(
         mut source: WsSource,
         pending: Arc<PendingMap>,
@@ -140,6 +141,7 @@ impl Transport {
                     EventAction::Forward => {}
                     EventAction::Reply { method, params } => {
                         auto_id = wrapping_next(auto_id, AUTO_ID_MIN, AUTO_ID_MAX);
+                        #[expect(clippy::expect_used, reason = "the reply holds only JSON values")]
                         let response = serde_json::to_string(&CdpCommand {
                             id: auto_id,
                             method,
@@ -338,12 +340,12 @@ fn sanitize_unicode_escapes(text: &str) -> Option<String> {
         }
 
         let output = repaired.get_or_insert_with(|| String::with_capacity(text.len()));
-        output.push_str(&text[copied..start]);
+        output.push_str(text.get(copied..start).unwrap_or_default());
         output.push('\u{fffd}');
         copied = i;
     }
     if let Some(output) = &mut repaired {
-        output.push_str(&text[copied..]);
+        output.push_str(text.get(copied..).unwrap_or_default());
     }
     repaired
 }

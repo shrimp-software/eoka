@@ -8,6 +8,7 @@ use eoka::{
 use std::time::Duration;
 
 #[tokio::main]
+#[expect(clippy::too_many_lines, reason = "a linear demo script")]
 async fn main() -> Result<()> {
     let browser = Browser::launch().await?;
     let page = browser.new_page("about:blank").await?;
@@ -124,7 +125,7 @@ async fn main() -> Result<()> {
     println!("7. Type into: ok");
 
     // === Wait for text ===
-    page.goto(r#"data:text/html,<script>setTimeout(() => { document.body.innerHTML = '<div>Loaded!</div>'; }, 200);</script>"#).await?;
+    page.goto(r"data:text/html,<script>setTimeout(() => { document.body.innerHTML = '<div>Loaded!</div>'; }, 200);</script>").await?;
     page.wait_for_text("Loaded!", Duration::from_secs(5))
         .await?;
     println!("8. Wait for text: ok");
@@ -219,7 +220,7 @@ async fn main() -> Result<()> {
     println!("18. wait_for_url_contains: ok");
 
     // === locator_text with an explicit index ===
-    page.goto(r#"data:text/html,<div>Apple</div><span>Apple</span><p>Apple</p><div>Banana</div>"#)
+    page.goto(r"data:text/html,<div>Apple</div><span>Apple</span><p>Apple</p><div>Banana</div>")
         .await?;
     page.wait(Duration::from_millis(300)).await;
     let apples = page.locator_text("Apple");
@@ -245,7 +246,7 @@ async fn main() -> Result<()> {
     println!("20. with_retry: ok");
 
     // === content + text (page-level) ===
-    page.goto(r#"data:text/html,<!DOCTYPE html><html><body><p>Page text here</p></body></html>"#)
+    page.goto(r"data:text/html,<!DOCTYPE html><html><body><p>Page text here</p></body></html>")
         .await?;
     page.wait(Duration::from_millis(300)).await;
     let html = page.content().await?;
@@ -263,7 +264,7 @@ async fn main() -> Result<()> {
 
     // === Real page (last because cross-origin nav disrupts CDP) ===
     page.goto("https://example.com").await?;
-    page.wait(Duration::from_millis(2000)).await;
+    page.wait(Duration::from_secs(2)).await;
     let url = page.url().await?;
     assert!(url.contains("example.com"));
     let title = page.title().await?;

@@ -30,6 +30,7 @@ fn receipt(dispatch: crate::DispatchState) -> crate::ActionReceipt {
 /// `InvalidUrl`, `Serialization`, `EvaluationTooLarge`, `ChromeNotFound`,
 /// `ValueMismatch` and `RetryExhausted` were permanent; everything else
 /// (transport, CDP, element, io, patching) was transient.
+#[expect(clippy::too_many_lines, reason = "a table of every error")]
 fn display_cases() -> Vec<(Error, &'static str, ErrorCode, bool)> {
     let serde_err = serde_json::from_str::<u8>("x").unwrap_err();
     vec![

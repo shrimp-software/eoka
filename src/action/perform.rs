@@ -291,6 +291,7 @@ async fn type_into(
         .await
 }
 
+#[expect(clippy::too_many_lines, reason = "one match over every action kind")]
 pub(super) async fn perform(
     page: &Page,
     action: &Action,

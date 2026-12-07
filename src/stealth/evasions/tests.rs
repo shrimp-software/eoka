@@ -1,3 +1,5 @@
+#![expect(clippy::string_slice, reason = "script fixtures are ASCII")]
+
 use super::*;
 
 #[test]

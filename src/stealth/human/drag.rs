@@ -38,6 +38,7 @@ async fn release_drag(input: &mut DragInput, x: f64, y: f64) -> Result<()> {
         .map_err(|_| Error::input_state("Mouse drag cleanup timed out"))?
 }
 
+#[expect(clippy::expect_used, reason = "input is only taken by Drop")]
 impl DragRelease<'_> {
     pub(super) async fn move_to(&mut self, x: f64, y: f64) -> Result<()> {
         self.x = x;

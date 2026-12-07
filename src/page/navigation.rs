@@ -120,7 +120,7 @@ impl Page {
     }
 
     /// Accept a pending JS dialog (alert / confirm / prompt).
-    /// For prompt() dialogs, provide `prompt_text` to fill the input.
+    /// For `prompt()` dialogs, provide `prompt_text` to fill the input.
     pub async fn accept_dialog(&self, prompt_text: Option<&str>) -> Result<()> {
         self.session.handle_dialog(true, prompt_text).await
     }

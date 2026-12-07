@@ -1,4 +1,4 @@
-//! Chrome child ownership, launch and DevTools endpoint discovery.
+//! Chrome child ownership, launch and `DevTools` endpoint discovery.
 
 mod version;
 
@@ -160,6 +160,10 @@ pub(crate) fn launch_chrome_with_profile_dir(
         spawn_executable(&mut cmd, Some(cancelled))
             .map_err(|e| Error::launch(format!("Failed to launch Chrome: {e}")))?,
     );
+    #[expect(
+        clippy::expect_used,
+        reason = "the guard was created with a child above"
+    )]
     let child = guard
         .child
         .as_mut()
@@ -215,10 +219,9 @@ fn drain_chrome_stderr(
             continue;
         }
         if let Some((_, endpoint)) = line.split_once("DevTools listening on ws://") {
-            let _ = sender
-                .take()
-                .unwrap()
-                .send(Ok(format!("ws://{}", endpoint.trim())));
+            if let Some(sender) = sender.take() {
+                let _ = sender.send(Ok(format!("ws://{}", endpoint.trim())));
+            }
             stderr_tail.clear();
         } else {
             stderr_tail.push_back(line);
@@ -240,7 +243,7 @@ fn drain_chrome_stderr(
     }
 }
 
-/// How often the wait also checks cancellation, DevToolsActivePort and exit.
+/// How often the wait also checks cancellation, `DevToolsActivePort` and exit.
 const DEVTOOLS_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 fn wait_for_chrome_devtools_url(

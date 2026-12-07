@@ -34,9 +34,12 @@ cargo clippy --all-features --all-targets -- -D warnings   # lint (CI-equivalent
 cargo lint                           # alias for the above
 ```
 
-Extra Clippy lints live in `[lints.clippy]` in `Cargo.toml`. Fix a hit, or
-use a scoped `#[allow(..., reason = "...")]` when the value is provably
-bounded or the item is public API.
+Clippy runs `pedantic` plus restriction lints aimed at generated code
+(`[lints.clippy]` in `Cargo.toml`): no `unwrap`/`expect`/`panic` outside
+tests, no string slicing by byte index, no `todo!`/`dbg!`, and every silenced
+lint needs a scoped `#[expect(..., reason = "...")]` (`#[allow]` is refused).
+Fix a hit rather than silencing it; prefer types that make the invariant
+impossible to break over an `expect` that asserts it.
 
 Pre-push gates (mirrors CI in `.github/workflows/ci.yml`; browser checks need
 Chrome and Xvfb):

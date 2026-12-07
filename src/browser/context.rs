@@ -12,14 +12,14 @@ use crate::page::Page;
 /// (Chrome's `Target.createBrowserContext`).
 ///
 /// Its pages share nothing stored with the browser's other pages or other
-/// contexts: cookies, `localStorage`, IndexedDB, cache and service workers
+/// contexts: cookies, `localStorage`, `IndexedDB`, cache and service workers
 /// are its own, and are discarded when the context closes. They share the
 /// browser's identity (fingerprint, user agent, timezone, proxy) and its
 /// Chrome process, so many agents can run side by side for the memory of
 /// one browser plus a renderer each.
 ///
 /// A context is held in memory, like an incognito window, but pages cannot
-/// tell: probes on Chrome 158 found the same storage quota, IndexedDB,
+/// tell: probes on Chrome 158 found the same storage quota, `IndexedDB`,
 /// service workers and third-party cookie behaviour as the default context.
 ///
 /// [`close`](Self::close) disposes of the context and closes its pages;

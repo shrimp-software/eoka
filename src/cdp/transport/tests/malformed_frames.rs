@@ -183,7 +183,7 @@ async fn malformed_network_metadata_cannot_report_false_idle_or_lose_request_com
     peer.send(Message::Text("{".into())).await.unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(1),
-        monitor.wait(Duration::ZERO, Duration::from_millis(30_000)),
+        monitor.wait(Duration::ZERO, Duration::from_secs(30)),
     )
     .await
     .expect("network idle must be notified of protocol failure");

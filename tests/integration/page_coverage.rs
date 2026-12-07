@@ -193,7 +193,7 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
         .await
         .unwrap();
     let element = page
-        .wait_for_visible("#hidden", Duration::from_millis(2000))
+        .wait_for_visible("#hidden", Duration::from_secs(2))
         .await
         .unwrap();
     assert!(element.is_visible().await.unwrap());

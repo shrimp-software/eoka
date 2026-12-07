@@ -86,7 +86,7 @@ pub struct StealthConfig {
     /// Report the identity's WebGL vendor/renderer. Defaults to true.
     pub fingerprint_spoofing: bool,
     /// Add per-identity noise to canvas readback/export and audio buffers.
-    /// Defaults to false: detectors such as CreepJS catch the noise and count
+    /// Defaults to false: detectors such as `CreepJS` catch the noise and count
     /// it as a lie, while the unnoised values are those of every browser on
     /// the same hardware.
     pub fingerprint_noise: bool,
@@ -103,7 +103,7 @@ pub struct StealthConfig {
     /// environments (some containers/CI) fail without an unsandboxed retry;
     /// set this to false there explicitly.
     pub sandbox: bool,
-    /// Opt-in: rewrite ChromeDriver automation markers in a cached private
+    /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
     /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
     /// launches the original binary unchanged. See `stealth::patcher`.
     pub patch_binary: bool,
@@ -139,10 +139,10 @@ pub struct StealthConfig {
     /// (default: 30s, increase for slow proxies). Used as given, without rounding.
     pub cdp_timeout: std::time::Duration,
     /// IANA timezone (default: random from common US/EU timezones).
-    /// Set to a specific value like "America/New_York" to control the timezone.
+    /// Set to a specific value like "`America/New_York`" to control the timezone.
     pub timezone: Option<String>,
     /// Extra Chrome command-line arguments appended after standard stealth args.
-    /// E.g. vec!["--use-fake-ui-for-media-stream".into()] to auto-grant camera.
+    /// E.g. vec!["--`use-fake-ui-for-media-stream".into()`] to auto-grant camera.
     pub extra_args: Vec<String>,
     /// Ignore TLS certificate errors on every page from creation, before the
     /// first navigation. `Page::ignore_cert_errors` is applied too late for
@@ -341,7 +341,7 @@ mod tests {
             Action::Fill {
                 target: LocatorSpec::css("#pw"),
                 value: "value-secret".into(),
-                input_mode: Default::default(),
+                input_mode: crate::InputMode::default(),
             },
             Action::NavigateWithHeaders {
                 url: "https://x.test/?t=url-secret".into(),

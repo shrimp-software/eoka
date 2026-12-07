@@ -2,14 +2,14 @@ use crate::support;
 
 use eoka::{ActionOutcome, Expectation, LocatorSpec};
 
-const PAGE: &str = r##"<a id="away" href="/next">Next page</a>
+const PAGE: &str = r#"<a id="away" href="/next">Next page</a>
 <button id="add" onclick="document.body.append(Object.assign(document.createElement('p'),{textContent:'added'}))">Add</button>
 <button id="noop">Nothing</button>
 <input id="box" type="checkbox">
 <button id="push" onclick="history.pushState({}, '', '#pushed')">Push</button>
 <button id="open" onclick="window.open('/next')">Open</button>
 <form action="/next"><input name="q" value="x"><button id="send">Send</button></form>
-<p id="out">pending</p>"##;
+<p id="out">pending</p>"#;
 
 async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u64) {
     let receipt = page.click(selector).await.unwrap();

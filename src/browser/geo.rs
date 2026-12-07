@@ -55,7 +55,6 @@ fn country_code(code: &str) -> Option<String> {
 /// Chrome orders locales for a default install in that country.
 pub(super) fn languages_for_country(country: &str) -> Vec<String> {
     let languages: &[&str] = match country {
-        "US" => &["en-US", "en"],
         "GB" => &["en-GB", "en"],
         "AU" | "NZ" => &["en-AU", "en"],
         "CA" => &["en-CA", "fr-CA", "en", "fr"],

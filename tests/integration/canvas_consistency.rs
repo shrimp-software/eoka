@@ -16,7 +16,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
             .new_page("data:text/html,<body><p id=ready>canvas fixture</p></body>")
             .await
             .unwrap();
-        page.wait_for("#ready", Duration::from_millis(10_000))
+        page.wait_for("#ready", Duration::from_secs(10))
             .await
             .unwrap();
         let tree: Value = page
@@ -36,7 +36,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
             .unwrap();
         for (width, height) in [(4, 1), (13, 7)] {
             let expression = format!(
-                r#"(async () => {{
+                r"(async () => {{
                 const c = document.createElement('canvas');
                 c.id = 'fixture'; c.width = {width}; c.height = {height};
                 document.body.replaceChildren(c);
@@ -55,13 +55,13 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
                 let error;
                 try {{ ctx.getImageData(0,0,0,1); }} catch(e) {{ error = e.name; }}
                 return {{before, after, url, blobURL, error}};
-            }})()"#
+            }})()"
             );
             let output: Value = page.eval(&expression).await.unwrap();
             assert_eq!(output["before"], output["after"]);
             assert_eq!(output["error"], "IndexSizeError");
             let expression = format!(
-                r#"(async () => {{
+                r"(async () => {{
                 const source = document.querySelector('#fixture');
                 const original = Array.from(source.getContext('2d').getImageData(0,0,source.width,source.height).data);
                 const decode = async url => {{
@@ -71,7 +71,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
                     return Array.from(ctx.getImageData(0,0,c.width,c.height).data);
                 }};
                 return {{original, url:await decode({}), blob:await decode({})}};
-            }})()"#,
+            }})()",
                 output["url"], output["blobURL"]
             );
             let native: Value = page.session().send("Runtime.evaluate", &json!({
@@ -98,7 +98,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
     }
 }
 
-const OFFSCREEN_PROBE: &str = r#"(async () => {
+const OFFSCREEN_PROBE: &str = r"(async () => {
   const draw = (ctx) => { ctx.fillStyle = 'rgb(100,50,25)'; ctx.fillRect(0, 0, 13, 7); };
   const read = (ctx) => Array.from(ctx.getImageData(0, 0, 13, 7).data);
   const asURL = (blob) => new Promise(resolve => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); });
@@ -125,7 +125,7 @@ const OFFSCREEN_PROBE: &str = r#"(async () => {
     worker: fromWorker.pixels,
     workerURL: fromWorker.url,
   };
-})()"#;
+})()";
 
 /// Regression: canvas noise covered only `HTMLCanvasElement`, so an
 /// `OffscreenCanvas` in the page or in a worker read back unnoised pixels
@@ -157,7 +157,7 @@ async fn offscreen_and_worker_canvases_match_the_page_canvas() {
             .await
             .unwrap();
         let expression = format!(
-            r#"(async () => {{
+            r"(async () => {{
             const read = async url => {{
                 const img = new Image(); img.src = url; await img.decode();
                 const c = document.createElement('canvas'); c.width = 13; c.height = 7;
@@ -171,7 +171,7 @@ async fn offscreen_and_worker_canvases_match_the_page_canvas() {
                 offscreenURL: await read({}),
                 workerURL: await read({}),
             }};
-        }})()"#,
+        }})()",
             output["offscreenURL"], output["workerURL"]
         );
         let native: Value = page

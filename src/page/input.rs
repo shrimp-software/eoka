@@ -19,7 +19,7 @@ use crate::cdp::{MouseButton as CdpMouseButton, MouseEventType, Session};
 use crate::error::Result;
 use crate::stealth::Human;
 
-/// Brief pause between micro-interactions (e.g. focus→type, select_all→delete).
+/// Brief pause between micro-interactions (e.g. focus→type, `select_all→delete`).
 const INTERACTION_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl MouseButton {

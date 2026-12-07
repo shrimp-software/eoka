@@ -66,7 +66,7 @@ const MOVE_TICK: Normal = Normal {
     max: 10.0,
 };
 /// Fitts's law slope for mouse pointing: about 4.5 bits/s, i.e. 220ms per
-/// bit of difficulty (Soukoreff & MacKenzie 2004, mouse throughput
+/// bit of difficulty (Soukoreff & `MacKenzie` 2004, mouse throughput
 /// 3.7–4.9 bits/s). The intercept is close to zero.
 const FITTS_MS_PER_BIT: f64 = 220.0;
 /// Target size assumed when the caller does not know it.
@@ -108,7 +108,7 @@ impl Normal {
 }
 
 impl HumanSpeed {
-    #[allow(
+    #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "each count is clamped to a small positive range (at most 100)"
@@ -149,7 +149,7 @@ impl HumanSpeed {
     /// with minimum-jerk timing so speed rises and falls in a bell (Flash &
     /// Hogan 1985). The start point is left out: the pointer is already
     /// there, and a mouse never reports a move without movement.
-    #[allow(
+    #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "a tick count from a bounded, positive duration"
@@ -251,7 +251,7 @@ impl HumanSpeed {
         if !matches!(self, HumanSpeed::Slow) || text_len <= 10 || !random_bool(0.01) {
             return None;
         }
-        #[allow(
+        #[expect(
             clippy::cast_possible_truncation,
             reason = "random_range(0, 26) is below 26"
         )]
@@ -323,7 +323,7 @@ impl Pacer {
                 > due + Duration::from_secs_f64(MOVE_TICK.mean / 1000.0);
             let pixel = |p: Point| (p.0.floor(), p.1.floor());
             let repeat = self.sent.is_some_and(|sent| pixel(sent) == pixel(point));
-            if (late && !last) || (repeat && !last) {
+            if (late || repeat) && !last {
                 continue;
             }
             if repeat {
@@ -741,9 +741,11 @@ mod tests {
     #[test]
     fn wheel_notches_match_chromium() {
         use crate::stealth::fingerprint::Platform;
-        assert_eq!(wheel_notch(Platform::Linux), 120.0);
-        assert_eq!(wheel_notch(Platform::Windows), 100.0);
-        assert_eq!(wheel_notch(Platform::MacOS), 40.0);
+        let notches = [Platform::Linux, Platform::Windows, Platform::MacOS].map(wheel_notch);
+        assert_eq!(
+            notches.map(f64::to_bits),
+            [120.0, 100.0, 40.0].map(f64::to_bits)
+        );
     }
 
     #[test]

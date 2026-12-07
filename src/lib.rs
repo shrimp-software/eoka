@@ -4,14 +4,14 @@
 //!
 //! Eoka is a minimal, fast headless Chrome library built from scratch. Unlike Selenium or
 //! chromiumoxide, it uses a custom CDP implementation with stealth filtering to avoid detection
-//! by Cloudflare, DataDome, PerimeterX, and other anti-bot systems.
+//! by Cloudflare, `DataDome`, `PerimeterX`, and other anti-bot systems.
 //!
 //! ## Features
 //!
 //! - **Stealth by Default** - Native-shaped JS evasions, isolated-world locators,
 //!   CDP command filtering, human-like mouse/typing (binary patching is opt-in)
 //! - **Puppeteer-like API** - `click()`, `type()`, `wait_for()`, `screenshot()`, etc.
-//! - **Direct CDP Transport** - No separate WebDriver server or browser-driver dependency
+//! - **Direct CDP Transport** - No separate `WebDriver` server or browser-driver dependency
 //! - **Verified actions** - Strict locators, one deadline and receipts that say what was proven
 //! - **Fast** - Lazy evasion scripts, one CDP writer task, cached isolated worlds
 //!

@@ -333,7 +333,7 @@ impl Drop for NetworkMonitor {
                     transport.detach_session(&session),
                 )
                 .await;
-                if !matches!(result, Ok(Ok(_))) {
+                if !matches!(result, Ok(Ok(()))) {
                     tracing::debug!("Network monitor detach was not acknowledged");
                 }
                 transport.remove_idle_route(&session);

@@ -101,7 +101,7 @@ fn native_integer_options_and_chunk_boundaries() {
         assert!(matches!(
             NativeRecordingOptions {
                 fps: Some(fps),
-                ..Default::default()
+                ..NativeRecordingOptions::default()
             }
             .params(),
             Err(RecordingError::InvalidOptions(_))
@@ -110,13 +110,13 @@ fn native_integer_options_and_chunk_boundaries() {
     for dimension in [0, i32::MAX as u32 + 1] {
         assert!(NativeRecordingOptions {
             max_width: Some(dimension),
-            ..Default::default()
+            ..NativeRecordingOptions::default()
         }
         .params()
         .is_err());
         assert!(NativeRecordingOptions {
             max_height: Some(dimension),
-            ..Default::default()
+            ..NativeRecordingOptions::default()
         }
         .params()
         .is_err());
@@ -158,7 +158,8 @@ async fn stop_once_read_bounded_eof_and_close_both_native_handles() {
     let (connection, page, mut peer) = fixture().await;
     let recording = Arc::new(start(&page, &mut peer).await);
     assert!(matches!(
-        page.start_recording(Default::default()).await,
+        page.start_recording(NativeRecordingOptions::default())
+            .await,
         Err(RecordingError::AlreadyActive)
     ));
     assert!(matches!(
@@ -225,7 +226,11 @@ async fn stop_once_read_bounded_eof_and_close_both_native_handles() {
 async fn cancelled_start_retains_target_until_owned_stop_and_close() {
     let (connection, page, mut peer) = fixture().await;
     let starting = page.clone();
-    let task = tokio::spawn(async move { starting.start_recording(Default::default()).await });
+    let task = tokio::spawn(async move {
+        starting
+            .start_recording(NativeRecordingOptions::default())
+            .await
+    });
     let ready = command(&mut peer, "Runtime.evaluate").await;
     reply(
         &mut peer,
@@ -237,7 +242,8 @@ async fn cancelled_start_retains_target_until_owned_stop_and_close() {
     task.abort();
     let _ = task.await;
     assert!(matches!(
-        page.start_recording(Default::default()).await,
+        page.start_recording(NativeRecordingOptions::default())
+            .await,
         Err(RecordingError::AlreadyActive)
     ));
     reply(&mut peer, &request, json!({"stream":"abandoned-stream"})).await;
@@ -255,7 +261,11 @@ async fn unsupported_and_not_ready_fail_without_fallback_or_stop() {
     let (connection, page, mut peer) = fixture().await;
     for ready in [false, true] {
         let starting = page.clone();
-        let task = tokio::spawn(async move { starting.start_recording(Default::default()).await });
+        let task = tokio::spawn(async move {
+            starting
+                .start_recording(NativeRecordingOptions::default())
+                .await
+        });
         let request = command(&mut peer, "Runtime.evaluate").await;
         reply(
             &mut peer,
@@ -311,7 +321,8 @@ async fn unacknowledged_stop_is_never_repeated_and_retains_reservation() {
         Err(RecordingError::CleanupUncertain(_))
     ));
     assert!(matches!(
-        page.start_recording(Default::default()).await,
+        page.start_recording(NativeRecordingOptions::default())
+            .await,
         Err(RecordingError::AlreadyActive)
     ));
     assert!(connection.disconnect().await.is_err());
@@ -351,7 +362,8 @@ async fn failed_stream_close_retains_target_and_retry_closes_without_double_stop
         Err(RecordingError::CleanupUncertain(_))
     ));
     assert!(matches!(
-        page.start_recording(Default::default()).await,
+        page.start_recording(NativeRecordingOptions::default())
+            .await,
         Err(RecordingError::AlreadyActive)
     ));
     let closing = Arc::clone(&recording);
@@ -385,7 +397,8 @@ async fn partial_stream_cleanup_retries_only_the_unacknowledged_handle() {
             Err(RecordingError::CleanupUncertain(_))
         ));
         assert!(matches!(
-            page.start_recording(Default::default()).await,
+            page.start_recording(NativeRecordingOptions::default())
+                .await,
             Err(RecordingError::AlreadyActive)
         ));
         let closing = Arc::clone(&recording);
@@ -530,7 +543,9 @@ async fn another_connection_shares_admission_but_cannot_cancel_the_recording_on_
     let (owner, owner_page, mut owner_peer) = fixtures.pop().unwrap();
     let recording = Arc::new(start(&owner_page, &mut owner_peer).await);
     assert!(matches!(
-        other_page.start_recording(Default::default()).await,
+        other_page
+            .start_recording(NativeRecordingOptions::default())
+            .await,
         Err(RecordingError::AlreadyActive)
     ));
 

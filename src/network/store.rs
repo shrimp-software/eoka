@@ -174,7 +174,7 @@ mod tests {
         store.all().into_iter().map(|r| r.request_id).collect()
     }
 
-    /// Regression: eviction removed an arbitrary HashMap entry instead of the
+    /// Regression: eviction removed an arbitrary `HashMap` entry instead of the
     /// oldest, and completed requests were never removed at all.
     #[test]
     fn test_store_evicts_oldest_first_including_completed() {

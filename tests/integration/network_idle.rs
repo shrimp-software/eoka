@@ -30,7 +30,7 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    page.wait_for_network_idle(Duration::from_millis(20), Duration::from_millis(3000))
+    page.wait_for_network_idle(Duration::from_millis(20), Duration::from_secs(3))
         .await
         .unwrap();
     let before: String = page.eval("fetch.toString()").await.unwrap();
@@ -55,14 +55,14 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     let a = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(50), Duration::from_millis(3000))
+            page.wait_for_network_idle(Duration::from_millis(50), Duration::from_secs(3))
                 .await
         }
     });
     let b = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(100), Duration::from_millis(3000))
+            page.wait_for_network_idle(Duration::from_millis(100), Duration::from_secs(3))
                 .await
         }
     });
@@ -81,7 +81,7 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
         .unwrap();
     for _ in 0..3 {
         page.eval("new Promise((resolve,reject)=>{xhr.onload=resolve;xhr.onerror=reject;xhr.open('GET','/fast');xhr.send();})").discard().await.unwrap();
-        page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(1000))
+        page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
             .await
             .unwrap();
     }
@@ -95,14 +95,14 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
         .await
         .is_err());
     body_gate.add_permits(1);
-    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(1000))
+    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
         .await
         .unwrap();
 
     page.eval("window.abort = new AbortController(); void fetch('/slow-abort', {signal:abort.signal}).then(r=>r.text()).catch(()=>{});").discard().await.unwrap();
     received.recv().await.unwrap();
     page.eval("abort.abort()").discard().await.unwrap();
-    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(2000))
+    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(2))
         .await
         .unwrap();
     body_gate.add_permits(1);
@@ -121,7 +121,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
     let managed = browser.new_page(&fixture.url).await.unwrap();
     let duplicate = browser.attach_page(managed.target_id()).await.unwrap();
     duplicate
-        .wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(1000))
+        .wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
         .await
         .unwrap();
     let managed_id = managed.target_id().to_owned();
@@ -129,7 +129,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
     drop(managed);
     let managed = browser.attach_page(&managed_id).await.unwrap();
     managed
-        .wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(1000))
+        .wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
         .await
         .unwrap();
     let target: Value = managed
@@ -168,7 +168,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .await
         .unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(1000))
+        .wait_for_network_idle(Duration::ZERO, Duration::from_secs(1))
         .await
         .unwrap_err()
         .to_string()
@@ -178,7 +178,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .await
         .unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(1000))
+        .wait_for_network_idle(Duration::ZERO, Duration::from_secs(1))
         .await
         .unwrap_err()
         .to_string()
@@ -187,7 +187,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
     // Wait for the actual new document; reload itself only acknowledges dispatch.
     attached.eval("new Promise(resolve=>{if(document.readyState==='complete')resolve();else addEventListener('load',resolve,{once:true});})").discard().await.unwrap();
     attached
-        .wait_for_network_idle(Duration::from_millis(20), Duration::from_millis(2000))
+        .wait_for_network_idle(Duration::from_millis(20), Duration::from_secs(2))
         .await
         .unwrap();
     browser.close_tab(attached.target_id()).await.unwrap();
@@ -221,7 +221,7 @@ async fn a_new_request_restarts_the_quiet_period_and_cancelled_waits_do_not_stop
     let wait = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(300), Duration::from_millis(3000))
+            page.wait_for_network_idle(Duration::from_millis(300), Duration::from_secs(3))
                 .await
         }
     });
@@ -237,13 +237,13 @@ async fn a_new_request_restarts_the_quiet_period_and_cancelled_waits_do_not_stop
         .await
         .is_err());
     gate.add_permits(1);
-    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(1000))
+    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
         .await
         .unwrap();
     let mut wait = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(300), Duration::from_millis(3000))
+            page.wait_for_network_idle(Duration::from_millis(300), Duration::from_secs(3))
                 .await
         }
     });

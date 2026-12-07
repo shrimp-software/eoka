@@ -1042,7 +1042,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Chrome"]
     async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
-        let base = serve(|path| format!("<p id=p>{}</p>", &path[1..])).await;
+        let base = serve(|path| format!("<p id=p>{}</p>", path.trim_start_matches('/'))).await;
         let browser = launch().await;
         let page = browser.new_page(&format!("{base}/old")).await.unwrap();
         let old = page.find("p").await.unwrap();

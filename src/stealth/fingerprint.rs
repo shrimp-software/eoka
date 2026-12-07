@@ -394,7 +394,7 @@ impl Fingerprint {
         let mut device_id = move || {
             let mut id = String::with_capacity(12);
             for _ in 0..12 {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 id.push(char::from_digit(((seed >> 28) & 0xf) as u32, 16).unwrap_or('0'));
             }
             id

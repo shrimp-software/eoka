@@ -32,7 +32,7 @@ fn chrome() -> PathBuf {
         .map_or_else(|| eoka::stealth::find_chrome().unwrap(), PathBuf::from)
 }
 
-/// Stock Chrome contains none of ChromeDriver's markers: the patcher must
+/// Stock Chrome contains none of `ChromeDriver`'s markers: the patcher must
 /// return the original executable, copy nothing, and answer the next launch
 /// from its cache. Before 0.11 it copied ~300 MB per launch and overwrote an
 /// unrelated `cdc_acm` instruction immediate in `.text`.
@@ -66,7 +66,7 @@ fn stock_chrome_needs_no_patching_and_is_not_copied() {
 }
 
 /// `patch_binary: true` launches a working browser through the persistent
-/// cache (`$XDG_CACHE_HOME/eoka/patched-chrome`; point XDG_CACHE_HOME at a
+/// cache (`$XDG_CACHE_HOME/eoka/patched-chrome`; point `XDG_CACHE_HOME` at a
 /// scratch directory to keep the run out of the real cache).
 #[tokio::test]
 #[ignore = "requires Chrome"]
@@ -86,7 +86,7 @@ async fn opt_in_patching_launches_a_working_browser() {
     browser.close().await.unwrap();
 }
 
-/// A build that does embed a ChromeDriver marker gets a patched copy from the
+/// A build that does embed a `ChromeDriver` marker gets a patched copy from the
 /// cache, and that copy (with symlinked companions) runs. Built hermetically
 /// by planting `$cdc_` over a log string in a copy of real Chrome's .rodata.
 #[cfg(target_os = "linux")]

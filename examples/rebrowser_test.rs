@@ -1,7 +1,7 @@
 //! Rebrowser bot detector test
 //!
-//! Run with: cargo run --example rebrowser_test
-//! Or visible: cargo run --example rebrowser_test -- --visible
+//! Run with: cargo run --example `rebrowser_test`
+//! Or visible: cargo run --example `rebrowser_test` -- --visible
 
 use eoka::{Browser, Result};
 use std::time::Duration;
@@ -10,8 +10,8 @@ use std::time::Duration;
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive("eoka=info".parse().unwrap()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("eoka=info")),
         )
         .init();
 
@@ -29,7 +29,7 @@ async fn main() -> Result<()> {
 
     // Wait for tests to complete
     println!("Waiting for tests to run...");
-    page.wait(Duration::from_millis(8000)).await;
+    page.wait(Duration::from_secs(8)).await;
 
     // Take screenshot
     let screenshot = page.screenshot().await?;
@@ -39,7 +39,7 @@ async fn main() -> Result<()> {
     // Try to extract test results
     let results: String = page
         .eval(
-            r#"
+            r"
         (() => {
             // Look for the JSON section
             const h2s = document.querySelectorAll('h2');
@@ -77,7 +77,7 @@ async fn main() -> Result<()> {
             );
             return lines.join('\n') || allText.substring(0, 3000);
         })()
-    "#,
+    ",
         )
         .await
         .unwrap_or_else(|e| format!("Error: {e}"));

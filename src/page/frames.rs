@@ -169,7 +169,7 @@ struct Geometry {
     unsupported: bool,
 }
 
-const OWNER_GEOMETRY: &str = r#"function() {
+const OWNER_GEOMETRY: &str = r"function() {
     let unsupported = typeof this.checkVisibility !== 'function' || !this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,contentVisibilityAuto:true});
     let depth = 0;
     for (let e = this; e; e = e.assignedSlot || e.parentElement || e.getRootNode().host) {
@@ -194,9 +194,9 @@ const OWNER_GEOMETRY: &str = r#"function() {
     return {x:r.left+(bl+pl)*sx, y:r.top+(bt+pt)*sy,
         width:bw-pl-pr-bl-br, height:bh-pt-pb-bt-bb, scale_x:sx, scale_y:sy,
         unsupported:unsupported || !this.getClientRects().length};
-}"#;
+}";
 
-const OWNER_HIT_TEST: &str = r#"function(x, y) {
+const OWNER_HIT_TEST: &str = r"function(x, y) {
     let hit = this.ownerDocument.elementFromPoint(x, y);
     const roots = [];
     for (let root = this.getRootNode(); root instanceof ShadowRoot && roots.length < 64; root = root.host.getRootNode()) roots.push(root);
@@ -206,7 +206,7 @@ const OWNER_HIT_TEST: &str = r#"function(x, y) {
         hit = inner;
     }
     return hit === this;
-}"#;
+}";
 
 impl Page {
     pub(crate) async fn frame_target_id(&self, frame_id: &str) -> Result<String> {
@@ -243,6 +243,10 @@ impl Page {
         self.map_frame_point(frame_id, x, y, true).await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one walk up the frame tree; to be split"
+    )]
     async fn map_frame_point(
         &self,
         frame_id: &str,
@@ -594,7 +598,7 @@ mod tests {
                     tokio::pin!(quad);
                     tokio::select! {
                         _ = &mut quad => panic!("fixture should stall"),
-                        _ = stalled.notified() => {},
+                        () = stalled.notified() => {},
                     }
                 };
                 tokio::time::timeout(std::time::Duration::from_secs(2), operation)

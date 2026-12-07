@@ -795,7 +795,7 @@ async fn binary_frames_preserve_event_payloads_and_command_replies() {
             assert_eq!(received, &params);
             assert_eq!(session_id.as_deref(), Some("binary-session"));
         }
-        _ => panic!("expected binary event"),
+        CdpMessage::Response { .. } => panic!("expected binary event"),
     }
     let reply = async {
         let command = peer.next().await.unwrap().unwrap();

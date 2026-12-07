@@ -1,4 +1,4 @@
-//! A running Chrome's user-data directory: its singleton lock, its DevTools
+//! A running Chrome's user-data directory: its singleton lock, its `DevTools`
 //! port file and its process argv. Used to attach to (or refuse) a Chrome
 //! that already owns a profile.
 
@@ -114,6 +114,7 @@ fn no_proc_pid_is_alive(_: u32) -> bool {
 }
 
 #[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test helpers")]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

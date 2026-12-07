@@ -76,12 +76,9 @@ fn child_setup(
         "Emulation.setHardwareConcurrencyOverride",
         serde_json::json!({ "hardwareConcurrency": fp.hardware_concurrency }),
     );
+    let user_agent = serde_json::json!(ua_override_for(fp));
     let mut frame = vec![
-        (
-            "Emulation.setUserAgentOverride",
-            serde_json::to_value(ua_override_for(fp))
-                .expect("a user-agent override of plain strings serializes"),
-        ),
+        ("Emulation.setUserAgentOverride", user_agent.clone()),
         (
             "Emulation.setTimezoneOverride",
             serde_json::json!({ "timezoneId": fp.timezone }),
@@ -107,11 +104,7 @@ fn child_setup(
         frame,
         worker: vec![
             concurrency,
-            (
-                "Network.setUserAgentOverride",
-                serde_json::to_value(ua_override_for(fp))
-                    .expect("a user-agent override of plain strings serializes"),
-            ),
+            ("Network.setUserAgentOverride", user_agent),
             (
                 "Runtime.evaluate",
                 serde_json::json!({ "expression": worker_script }),
@@ -228,7 +221,7 @@ impl SessionSetup {
     }
 }
 
-/// Connect to an existing DevTools endpoint with `config`'s proxy
+/// Connect to an existing `DevTools` endpoint with `config`'s proxy
 /// credentials, CDP timeout and command filter. Without these credentials,
 /// [`SessionSetup::apply`] would enable auth interception that nothing
 /// answers, stalling proxied requests.
@@ -242,7 +235,7 @@ async fn connect_transport(ws_url: &str, config: &StealthConfig) -> Result<Trans
     .await
 }
 
-/// Discover the browser's DevTools URL on `127.0.0.1:<port>` off the async
+/// Discover the browser's `DevTools` URL on `127.0.0.1:<port>` off the async
 /// runtime.
 async fn discover_browser_ws(port: u16) -> Result<String> {
     tokio::task::spawn_blocking(move || {
@@ -482,7 +475,7 @@ impl Browser {
         Self::from_transport(transport, config, fingerprint, true).await
     }
 
-    /// Discover the DevTools URL on `127.0.0.1:<port>` and connect.
+    /// Discover the `DevTools` URL on `127.0.0.1:<port>` and connect.
     /// Equivalent to `curl http://127.0.0.1:<port>/json/version` then `Browser::connect`.
     pub async fn connect_port(port: u16) -> Result<Self> {
         let ws_url = discover_browser_ws(port).await?;
@@ -552,7 +545,7 @@ impl Browser {
             .collect())
     }
 
-    /// Attach to an existing browser target (e.g., a popup opened by window.open()).
+    /// Attach to an existing browser target (e.g., a popup opened by `window.open()`).
     /// Use `tabs()` to discover popup target IDs, then call this to get a Page handle.
     pub async fn attach_page(&self, target_id: &str) -> Result<Page> {
         let session = self.connection.attach_to_target(target_id).await?;

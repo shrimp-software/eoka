@@ -117,7 +117,7 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         .new_page("about:blank")
         .await
         .expect("Failed to create page");
-    page.goto(r#"data:text/html,<input id='range' type='range' min='0' max='10' step='2' value='2'><input id='text' value='old'><script>window.rangeEvents=[];const range=document.getElementById('range');for(const type of ['input','change'])range.addEventListener(type,()=>window.rangeEvents.push(type))</script>"#)
+    page.goto(r"data:text/html,<input id='range' type='range' min='0' max='10' step='2' value='2'><input id='text' value='old'><script>window.rangeEvents=[];const range=document.getElementById('range');for(const type of ['input','change'])range.addEventListener(type,()=>window.rangeEvents.push(type))</script>")
         .await
         .expect("Failed to navigate");
 

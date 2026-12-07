@@ -94,9 +94,7 @@ async fn exported_header_matches_what_the_browser_sends() {
     .await
     .unwrap();
     page.goto(&url).await.unwrap();
-    page.wait_for("body", Duration::from_millis(2000))
-        .await
-        .unwrap();
+    page.wait_for("body", Duration::from_secs(2)).await.unwrap();
     let sent: String = page.eval("document.body.textContent").await.unwrap();
 
     let session = BrowserSession::new(
@@ -107,8 +105,8 @@ async fn exported_header_matches_what_the_browser_sends() {
     let mut sent: Vec<&str> = sent.split("; ").collect();
     let header = session.cookie_header_for(&url).unwrap();
     let mut exported: Vec<&str> = header.split("; ").collect();
-    sent.sort();
-    exported.sort();
+    sent.sort_unstable();
+    exported.sort_unstable();
     assert_eq!(exported, sent);
     assert!(exported.contains(&"enc=tok%3Dabc"));
     assert_eq!(

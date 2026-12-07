@@ -21,7 +21,7 @@ pub(crate) struct EmulationSetDeviceMetricsOverride {
 
 impl EmulationSetDeviceMetricsOverride {
     pub(crate) fn new(width: u32, height: u32, device_scale_factor: f64) -> crate::Result<Self> {
-        if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+        if width == 0 || height == 0 {
             return Err(crate::Error::invalid_argument(
                 "Viewport dimensions must be positive and no greater than i32::MAX",
             ));
@@ -31,9 +31,14 @@ impl EmulationSetDeviceMetricsOverride {
                 "Viewport device scale factor must be positive and finite",
             ));
         }
+        let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height)) else {
+            return Err(crate::Error::invalid_argument(
+                "Viewport dimensions must be positive and no greater than i32::MAX",
+            ));
+        };
         Ok(Self {
-            width: width as i32,
-            height: height as i32,
+            width,
+            height,
             device_scale_factor,
             mobile: false,
         })
@@ -94,7 +99,7 @@ pub(crate) struct EmulationSetTimezoneOverride {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #![expect(clippy::cast_sign_loss, reason = "test inputs are in range")]
 
     use super::EmulationSetDeviceMetricsOverride;
 
@@ -123,7 +128,7 @@ mod tests {
         }
         for scale in [f64::MIN_POSITIVE, 0.5, 1.0, 2.0, f64::MAX] {
             let metrics = EmulationSetDeviceMetricsOverride::new(1, 1, scale).unwrap();
-            assert_eq!(metrics.device_scale_factor, scale);
+            assert_eq!(metrics.device_scale_factor.to_bits(), scale.to_bits());
             assert!(!metrics.mobile);
         }
     }

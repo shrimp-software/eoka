@@ -1,6 +1,6 @@
 //! Chrome binary patcher (opt-in through `StealthConfig::patch_binary`).
 //!
-//! Rewrites ChromeDriver's automation markers (`$cdc_`, `$wdc_`,
+//! Rewrites `ChromeDriver`'s automation markers (`$cdc_`, `$wdc_`,
 //! `$chromeDriver`) inside non-executable data sections of a private copy of
 //! the browser; unparseable headers fail closed. Stock Chrome has none of
 //! these markers, so it is only scanned, recorded as clean and launched as is.

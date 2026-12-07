@@ -1,7 +1,7 @@
 //! Best Buy add-to-cart example using stealthy automation
 //!
-//! Run with: cargo run --example bestbuy_cart
-//! Or visible: cargo run --example bestbuy_cart -- --visible
+//! Run with: cargo run --example `bestbuy_cart`
+//! Or visible: cargo run --example `bestbuy_cart` -- --visible
 
 use eoka::{Action, Browser, DispatchState, ErrorCode, Expectation, LocatorSpec, Page, Result};
 use std::time::Duration;
@@ -9,11 +9,12 @@ use std::time::Duration;
 const PRODUCT_URL: &str = "https://www.bestbuy.com/product/steelseries-apex-3-full-size-wired-membrane-whisper-quiet-switch-gaming-keyboard-with-10-zone-rgb-backlighting-black/J3LG47VT9S";
 
 #[tokio::main]
+#[expect(clippy::too_many_lines, reason = "a linear demo script")]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive("eoka=debug".parse().unwrap()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("eoka=debug")),
         )
         .init();
 

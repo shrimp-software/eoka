@@ -28,7 +28,7 @@ async fn open() -> (support::HttpFixture, eoka::Browser, eoka::Page) {
     let server = support::HttpFixture::html(FIXTURE).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.wait_for("#result", Duration::from_millis(2000))
+    page.wait_for("#result", Duration::from_secs(2))
         .await
         .unwrap();
     (server, browser, page)
@@ -241,9 +241,7 @@ async fn type_text_requires_an_editable_focus() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.wait_for("#go", Duration::from_millis(2000))
-        .await
-        .unwrap();
+    page.wait_for("#go", Duration::from_secs(2)).await.unwrap();
 
     for focus in [
         "document.activeElement.blur()",
@@ -286,9 +284,7 @@ async fn skipping_the_wait_on_a_covered_target_sends_no_input_but_may_scroll() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.wait_for("#go", Duration::from_millis(2000))
-        .await
-        .unwrap();
+    page.wait_for("#go", Duration::from_secs(2)).await.unwrap();
     assert_not_sent(click_now(&page, "#go", None).await, "#go");
     assert_eq!(
         page.eval::<Option<u8>>("window.hits ?? null")

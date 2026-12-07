@@ -344,7 +344,7 @@ impl Session {
     }
 
     /// Accept or dismiss a JavaScript dialog (alert / confirm / prompt).
-    /// `prompt_text` is only used for prompt() dialogs.
+    /// `prompt_text` is only used for `prompt()` dialogs.
     pub(crate) async fn handle_dialog(
         &self,
         accept: bool,

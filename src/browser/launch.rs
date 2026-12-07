@@ -47,23 +47,20 @@ struct BrowserProfile {
 
 impl BrowserProfile {
     fn create(config: &StealthConfig, runtime: &RuntimeDirectory) -> Result<Self> {
-        match config.user_data_dir.as_deref() {
-            Some(path) => {
-                let path = PathBuf::from(path);
-                std::fs::create_dir_all(&path)?;
-                Ok(Self { path, owned: false })
+        if let Some(path) = config.user_data_dir.as_deref() {
+            let path = PathBuf::from(path);
+            std::fs::create_dir_all(&path)?;
+            Ok(Self { path, owned: false })
+        } else {
+            let path = runtime.path().join("profile");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(&path)?;
             }
-            None => {
-                let path = runtime.path().join("profile");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    std::fs::DirBuilder::new().mode(0o700).create(&path)?;
-                }
-                #[cfg(not(unix))]
-                std::fs::create_dir(&path)?;
-                Ok(Self { path, owned: true })
-            }
+            #[cfg(not(unix))]
+            std::fs::create_dir(&path)?;
+            Ok(Self { path, owned: true })
         }
     }
 }
@@ -93,7 +90,7 @@ impl Drop for PreparedBrowserLaunch {
 /// if so, return the ws:// URL to attach to instead of spawning a second
 /// process. A second `--user-data-dir=<same dir>` launch would silently be
 /// handed off to the running instance over Chrome's `SingletonSocket` and
-/// exit without ever printing a DevTools URL, so this must run first.
+/// exit without ever printing a `DevTools` URL, so this must run first.
 ///
 /// Returns `Ok(None)` when there's nothing to attach to (no lock, a stale
 /// lock that was just cleared, or a platform where reuse detection isn't

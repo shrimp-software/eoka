@@ -78,7 +78,7 @@ struct WriteItem {
 type WriteQueue = mpsc::UnboundedSender<WriteItem>;
 
 /// Command ids stay below the automatic-reply range; both stay within int32,
-/// because DevTools silently drops commands whose ids fall outside it.
+/// because `DevTools` silently drops commands whose ids fall outside it.
 const COMMAND_ID_MIN: u64 = 1;
 const COMMAND_ID_MAX: u64 = 999_999_999;
 pub(super) const AUTO_ID_MIN: u64 = 1_000_000_000;

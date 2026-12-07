@@ -1,6 +1,6 @@
 //! Patcher tests.
 
-#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#![expect(clippy::cast_possible_truncation, reason = "test sizes are small")]
 
 #[cfg(unix)]
 #[test]
