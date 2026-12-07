@@ -54,7 +54,7 @@ impl std::fmt::Debug for Redacted {
 
 /// Query strings and fragments often carry tokens.
 pub(crate) fn without_query(url: &str) -> &str {
-    &url[..url.find(['?', '#']).unwrap_or(url.len())]
+    url.split(['?', '#']).next().unwrap_or_default()
 }
 
 /// Atomically writes `contents` to `path`, readable only by the owner.
@@ -84,6 +84,17 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()>
         let _ = std::fs::remove_file(&temporary);
     }
     result
+}
+
+/// Lowercase hexadecimal, two digits per byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 #[cfg(test)]

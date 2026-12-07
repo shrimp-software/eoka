@@ -37,6 +37,7 @@ fn fnv1a(state: u64, bytes: &[u8]) -> u64 {
 /// Fast, stable 64-bit content hash used to detect truncated or corrupted
 /// cache entries. Not a cryptographic digest: entries live in a private
 /// directory owned by the current user.
+#[expect(clippy::expect_used, reason = "chunks_exact yields 8-byte chunks")]
 fn content_hash(data: &[u8]) -> u64 {
     const MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut hash = 0xcbf2_9ce4_8422_2325 ^ data.len() as u64;
@@ -63,17 +64,12 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 // Identity of the source executable a cache entry is derived from.
 impl FileIdentity {
     /// Hex of the canonical source path, as stored in manifests.
     #[cfg(not(target_os = "macos"))]
     fn path_hex(&self) -> String {
-        hex(&path_bytes(&self.path))
+        crate::util::hex(&path_bytes(&self.path))
     }
 
     pub(super) fn cache_key(&self) -> String {
@@ -263,6 +259,10 @@ pub(super) fn create_private_cache_directory(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::expect_used,
+    reason = "patched_path is always <cache>/<entry>/<binary>"
+)]
 impl ChromePatcher {
     pub(super) fn entry_directory(&self) -> &Path {
         self.patched_path
@@ -301,8 +301,8 @@ impl ChromePatcher {
     }
 
     #[cfg(all(test, unix))]
-    pub(super) fn cache_directory(&self) -> Result<&Path> {
-        Ok(self.entry_directory())
+    pub(super) fn cache_directory(&self) -> &Path {
+        self.entry_directory()
     }
 
     pub(super) fn cached_path(&self) -> Option<PathBuf> {

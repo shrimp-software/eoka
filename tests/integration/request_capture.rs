@@ -181,7 +181,7 @@ async fn stopping_a_capture_keeps_the_network_domain() {
 }
 
 /// Regression guard: a capture must not send Network.disable, which also
-/// drops headers set with set_extra_headers.
+/// drops headers set with `set_extra_headers`.
 #[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn stopping_a_capture_keeps_extra_headers() {

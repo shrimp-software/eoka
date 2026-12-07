@@ -30,7 +30,7 @@ impl NativeRecordingOptions {
                 "fps must be an integer in 1..=120 (native frameRate is an integer)".into(),
             ));
         }
-        #[allow(
+        #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "fps was validated above as an integral value in 1..=120"

@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn request_routes_are_scoped_and_bounded() {
-        let routes: RequestRoutes = Default::default();
+        let routes = RequestRoutes::default();
         let (sender, mut receiver) = mpsc::channel(1);
         let dropped = Arc::new(AtomicU64::new(0));
         routes.lock().unwrap().insert(

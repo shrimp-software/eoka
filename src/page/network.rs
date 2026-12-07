@@ -76,14 +76,14 @@ impl Page {
         self.eval(&script).await
     }
 
-    /// Get the cookies that apply to the current page URL, including HttpOnly ones.
+    /// Get the cookies that apply to the current page URL, including `HttpOnly` ones.
     /// Use [`all_cookies`](Self::all_cookies) for every site in the browser context.
     pub async fn cookies(&self) -> Result<Vec<SessionCookie>> {
         let cookies = self.session.get_cookies().await?;
         Ok(cookies.into_iter().map(session_cookie).collect())
     }
 
-    /// Get every cookie in the browser context, for all sites, including HttpOnly ones.
+    /// Get every cookie in the browser context, for all sites, including `HttpOnly` ones.
     pub async fn all_cookies(&self) -> Result<Vec<SessionCookie>> {
         let cookies = self.session.get_all_cookies().await?;
         Ok(cookies.into_iter().map(session_cookie).collect())
@@ -246,7 +246,7 @@ impl Page {
         self.session.set_extra_headers(headers).await
     }
 
-    /// Remove all extra HTTP headers set via set_extra_headers.
+    /// Remove all extra HTTP headers set via `set_extra_headers`.
     /// Also retries failed temporary-header cleanup on its original CDP session.
     pub async fn clear_extra_headers(&self) -> Result<()> {
         self.session.clear_extra_headers().await

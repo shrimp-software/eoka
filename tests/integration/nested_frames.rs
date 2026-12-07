@@ -99,11 +99,11 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             vec![ancestry[1].clone()]
         );
         assert!(page.frame_ancestor_ids("unrelated-id").await.is_err());
-        let form: Value = page.eval(r#"(() => {
+        let form: Value = page.eval(r"(() => {
             document.querySelector('#email').value='fixture@example.invalid';
             document.body.dataset.calls=String(Number(document.body.dataset.calls || 0)+1);
             return {host:location.hostname,email:document.querySelector('#email').value,mainGlobal:typeof pageOnly};
-        })()"#).frame(Frame::Selector("#outer".into())).await.unwrap();
+        })()").frame(Frame::Selector("#outer".into())).await.unwrap();
         assert_eq!(form["host"], if isolated { "b.test" } else { "a.test" });
         assert_eq!(form["email"], "fixture@example.invalid");
         assert_eq!(form["mainGlobal"], "undefined");

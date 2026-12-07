@@ -94,6 +94,10 @@ impl Page {
             .await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the action state machine; to be split"
+    )]
     async fn run_action(
         &self,
         action: Action,

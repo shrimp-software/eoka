@@ -204,7 +204,7 @@ fn prepare(source: Source, options: &Options) -> Result<Prepared> {
     })
 }
 
-impl<'a> Eval<'a, ()> {
+impl Eval<'_, ()> {
     /// Ignore the result: only exceptions fail. See [`Eval`] for how it
     /// combines with the other options.
     ///

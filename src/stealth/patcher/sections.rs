@@ -9,7 +9,7 @@ use aho_corasick::AhoCorasick;
 use super::random_string;
 use crate::error::{Error, Result};
 
-/// ChromeDriver's automation markers. Every match inside a non-executable
+/// `ChromeDriver`'s automation markers. Every match inside a non-executable
 /// data section is replaced by random alphanumerics of the same length.
 ///
 /// Removed in schema 3 after scanning Chrome 155/156 (see `PATCHER_SCHEMA_VERSION`):
@@ -25,6 +25,10 @@ use crate::error::{Error, Result};
 /// `Navigator.prototype.webdriver` accessor name from that literal.
 static PATCH_PATTERNS: &[&[u8]] = &[b"$cdc_", b"$wdc_", b"$chromeDriver"];
 
+#[expect(
+    clippy::expect_used,
+    reason = "three short literal patterns always build"
+)]
 pub(super) static PATTERN_MATCHER: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new(PATCH_PATTERNS).expect("three short literal patterns always build")
 });
@@ -65,7 +69,7 @@ fn file_range(base: u64, offset: u64, size: u64, file_len: usize) -> Option<Rang
     if end > file_len as u64 {
         return None;
     }
-    #[allow(
+    #[expect(
         clippy::cast_possible_truncation,
         reason = "start <= end <= file_len, which is a usize"
     )]

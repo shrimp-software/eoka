@@ -1,6 +1,6 @@
 //! Patcher tests.
 
-#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#![expect(clippy::cast_possible_truncation, reason = "test sizes are small")]
 
 #[cfg(unix)]
 #[test]
@@ -478,7 +478,7 @@ mod cache_tests {
         let original = elf(b"code", b"$cdc_");
         fs::write(&executable, &original).unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory().unwrap();
+        let cache = patcher.cache_directory();
         symlink(&source, cache).unwrap();
         let mode = fs::metadata(&source).unwrap().permissions().mode();
 
@@ -497,7 +497,7 @@ mod cache_tests {
         let original = elf(b"code", b"$cdc_");
         fs::write(&executable, &original).unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory().unwrap();
+        let cache = patcher.cache_directory();
         fs::create_dir(cache).unwrap();
         fs::set_permissions(cache, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(cache.join("keep"), b"existing cache data").unwrap();
@@ -606,7 +606,7 @@ mod macos_bundle_tests {
         let resource = source.join("resource");
         fs::write(&resource, b"original bundle resource").unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory().unwrap();
+        let cache = patcher.cache_directory();
         symlink(&applications, cache).unwrap();
         let mode = fs::metadata(&applications).unwrap().mode();
         assert_eq!(

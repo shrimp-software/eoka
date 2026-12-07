@@ -2,7 +2,21 @@
 //! Run with `cargo test --test integration -- --ignored --test-threads=1`;
 //! select a file with its module path, e.g. `-- --ignored page_coverage::`.
 
-#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::float_cmp,
+    clippy::too_many_lines,
+    clippy::default_trait_access,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::case_sensitive_file_extension_comparisons,
+    clippy::format_push_string,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unreadable_literal,
+    reason = "browser scenarios assert exact values and fail loudly"
+)]
 
 mod support;
 

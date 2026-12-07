@@ -84,7 +84,7 @@ fn wait_readable(stdout: &std::process::ChildStdout) {
     };
     // SAFETY: one valid pollfd for a descriptor stdout owns; the result only
     // decides whether to read again.
-    unsafe { libc::poll(&mut descriptor, 1, 20) };
+    unsafe { libc::poll(&raw mut descriptor, 1, 20) };
 }
 
 #[cfg(not(unix))]

@@ -33,6 +33,7 @@ impl RuntimeDirectory {
         ))
     }
 
+    #[expect(clippy::expect_used, reason = "path is only taken by cleanup on drop")]
     pub(crate) fn path(&self) -> &Path {
         self.path.as_deref().expect("runtime ownership is active")
     }

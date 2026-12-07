@@ -372,6 +372,7 @@ impl Connection {
 #[derive(Clone)]
 pub struct Session {
     transport: Arc<Transport>,
+    #[expect(clippy::struct_field_names, reason = "the CDP sessionId")]
     session_id: String,
     target_id: String,
     /// Per-target native input state shared by Page and Human helpers.

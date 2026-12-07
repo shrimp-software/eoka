@@ -2,7 +2,7 @@
 //! clients. Prints the WebSocket and HTTP URLs, then serves until stdin
 //! closes or `--stop-file PATH` exists.
 //!
-//! cargo run --example cdp_proxy -- [--visible] [--chrome PATH]
+//! cargo run --example `cdp_proxy` -- [--visible] [--chrome PATH]
 //!     [--chrome-arg ARG]... [--pass-through | --forward-runtime]
 //!     [--log path.jsonl] [--stop-file PATH]
 

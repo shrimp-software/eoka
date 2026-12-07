@@ -162,7 +162,7 @@ impl<'a> Human<'a> {
                 };
                 release.move_to(px, (py + jitter_y).max(0.0)).await?;
                 let delay = random_range(min_delay, max_delay);
-                #[allow(
+                #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
                     reason = "a non-negative delay of at most 50ms scaled by at most 2.5"
@@ -253,7 +253,7 @@ impl<'a> Human<'a> {
     /// known yet.
     pub async fn scroll(&self, delta_y: f64) -> Result<()> {
         let notch = self.session.held_input().lock().await.wheel_notch();
-        #[allow(
+        #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "a small, non-negative notch count"

@@ -139,7 +139,7 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
         options.timeout_ms = 10_000;
         first.locator("#go").click(options).await
     });
-    page.wait_for_text("Go", Duration::from_millis(1000))
+    page.wait_for_text("Go", Duration::from_secs(1))
         .await
         .unwrap();
     // A fresh browser's first frame can take seconds on a loaded runner, and

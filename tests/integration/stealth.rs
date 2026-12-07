@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::time::Duration;
 use support::{launch, HttpFixture, Response};
 
-const PROBE: &str = r#"(async () => {
+const PROBE: &str = r"(async () => {
   const gl = document.createElement('canvas').getContext('webgl');
   const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
   const brands = navigator.userAgentData
@@ -34,7 +34,7 @@ const PROBE: &str = r#"(async () => {
     position: [window.screenX, window.screenY],
     hardwareConcurrency: navigator.hardwareConcurrency,
   };
-})()"#;
+})()";
 
 const LINUX_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
 
@@ -184,7 +184,7 @@ async fn timezone_is_native_and_exact() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
         .eval(
-            r#"({
+            r"({
             nov15: new Date('2026-11-15T12:00Z').getTimezoneOffset(),
             mar5: new Date('2026-03-05T12:00Z').getTimezoneOffset(),
             mar9: new Date('2026-03-09T12:00Z').getTimezoneOffset(),
@@ -196,7 +196,7 @@ async fn timezone_is_native_and_exact() {
             dtfCtor: Intl.DateTimeFormat.prototype.constructor === Intl.DateTimeFormat,
             dtfSource: Function.prototype.toString.call(Intl.DateTimeFormat),
             tzoSource: Function.prototype.toString.call(Date.prototype.getTimezoneOffset),
-        })"#,
+        })",
         )
         .await
         .unwrap();
@@ -221,8 +221,8 @@ async fn timezone_is_native_and_exact() {
 }
 
 /// For each patched member: [name, length, has prototype, `new` throws a
-/// TypeError, toString]. Native values were captured from unpatched Chrome 156.
-const SHAPE_PROBE: &str = r#"(async () => {
+/// `TypeError`, toString]. Native values were captured from unpatched Chrome 156.
+const SHAPE_PROBE: &str = r"(async () => {
   const shape = (f) => {
     if (typeof f !== 'function') return null;
     let newThrows = false;
@@ -281,7 +281,7 @@ const SHAPE_PROBE: &str = r#"(async () => {
   ctx.fillRect(0, 0, 8, 8);
   out.crossRealmExport = frame.contentWindow.HTMLCanvasElement.prototype.toDataURL.call(canvas) === canvas.toDataURL();
   return out;
-})()"#;
+})()";
 
 // Regression: overrides were installed on instances with constructible
 // function expressions of the wrong length, window.chrome was replaced with
@@ -360,7 +360,7 @@ async fn patched_apis_keep_native_shape() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn worker_navigator_matches_the_page() {
-    const PROBE: &str = r#"(async () => {
+    const PROBE: &str = r"(async () => {
   const read = () => {
     const proto = typeof WorkerNavigator === 'undefined' ? Navigator.prototype : WorkerNavigator.prototype;
     const d = Object.getOwnPropertyDescriptor(proto, 'platform');
@@ -376,7 +376,7 @@ async fn worker_navigator_matches_the_page() {
   const fromWorker = await new Promise(resolve => { worker.onmessage = e => resolve(e.data); });
   worker.terminate();
   return { page: read(), worker: fromWorker };
-})()"#;
+})()";
     let fixture = blank_fixture().await;
     let browser = launch(|c| {
         c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
@@ -425,7 +425,7 @@ async fn headed_launch_has_webgl() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn service_worker_matches_the_page() {
-    const INFO: &str = r#"const info = () => {
+    const INFO: &str = r"const info = () => {
   let gl = null;
   try {
     const c = new OffscreenCanvas(1, 1).getContext('webgl');
@@ -438,8 +438,8 @@ async fn service_worker_matches_the_page() {
     uaPlatform: navigator.userAgentData.platform,
     brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
   };
-};"#;
-    const PAGE: &str = r#"<!doctype html><title>sw</title><script>
+};";
+    const PAGE: &str = r"<!doctype html><title>sw</title><script>
 window.result = (async () => {
   await navigator.serviceWorker.register('/sw.js');
   const registration = await navigator.serviceWorker.ready;
@@ -448,7 +448,7 @@ window.result = (async () => {
   const worker = await new Promise(r => channel.port1.onmessage = e => r(e.data));
   return { page: info(), worker: worker.late, early: worker.early };
 })();
-</script>"#;
+</script>";
     let fixture = HttpFixture::start(|request| async move {
         if request.target == "/sw.js" {
             Response {
@@ -487,7 +487,7 @@ window.result = (async () => {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn shared_worker_matches_the_page() {
-    const INFO: &str = r#"const info = () => {
+    const INFO: &str = r"const info = () => {
   let gl = null;
   try {
     const c = new OffscreenCanvas(1, 1).getContext('webgl');
@@ -500,15 +500,15 @@ async fn shared_worker_matches_the_page() {
     uaPlatform: navigator.userAgentData.platform,
     brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
   };
-};"#;
-    const PAGE: &str = r#"<!doctype html><title>shared</title><script>
+};";
+    const PAGE: &str = r"<!doctype html><title>shared</title><script>
 window.result = new Promise(resolve => {
   const worker = new SharedWorker('/shared.js');
   worker.port.onmessage = e => resolve({ page: info(), worker: e.data.late, early: e.data.early });
   worker.port.start();
   worker.port.postMessage('go');
 });
-</script>"#;
+</script>";
     let fixture = HttpFixture::start(|request| async move {
         if request.target == "/shared.js" {
             Response {
@@ -594,7 +594,7 @@ async fn replacements_look_native_from_another_realm() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
         .eval(
-            r#"(() => {
+            r"(() => {
   const count = self.length;
   const fragment = new DocumentFragment();
   const holder = document.createElement('div');
@@ -622,7 +622,7 @@ async fn replacements_look_native_from_another_realm() {
     catch (e) { return e.constructor.name; }
   })();
   return out;
-})()"#,
+})()",
         )
         .await
         .unwrap();
@@ -745,7 +745,7 @@ async fn fonts_check_does_not_contradict_measurement() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
         .eval_fn(
-            r#"(fonts) => {
+            r"(fonts) => {
             const samples = ['mmmmmmmmmmlli WW@ 0123', 'مرحبا بالعالم', 'สวัสดีครับ', '你好世界漢字', '😀🎉🚀'];
             const span = document.createElement('span');
             span.style.cssText = 'position:absolute;font-size:72px;white-space:nowrap';
@@ -763,7 +763,7 @@ async fn fonts_check_does_not_contradict_measurement() {
             }));
             span.remove();
             return rows;
-        }"#,
+        }",
             &[serde_json::json!(FONTS)],
         )
         .await
@@ -800,7 +800,7 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     files
 }
 
-const WEBRTC_PROBE: &str = r#"(async () => {
+const WEBRTC_PROBE: &str = r"(async () => {
   const a = new RTCPeerConnection(), b = new RTCPeerConnection();
   const candidates = [];
   a.onicecandidate = e => { if (e.candidate) { candidates.push(e.candidate.candidate); b.addIceCandidate(e.candidate); } };
@@ -812,7 +812,7 @@ const WEBRTC_PROBE: &str = r#"(async () => {
   await b.setLocalDescription(await b.createAnswer());
   await a.setRemoteDescription(b.localDescription);
   return { state: await state, udp: candidates.filter(c => / udp /i.test(c)).length };
-})()"#;
+})()";
 
 // Regression: webrtc.js removed every STUN/TURN server from the caller's
 // config (mutating it) without stopping the leak. With a proxy, Chrome's
@@ -858,11 +858,11 @@ async fn user_feature_flags_merge_with_stealth_flags() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
         .eval(
-            r#"({
+            r"({
             hover: matchMedia('(hover: hover)').matches,
             pointer: matchMedia('(pointer: fine)').matches,
             webdriver: Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver').get.call(navigator),
-        })"#,
+        })",
         )
         .await
         .unwrap();

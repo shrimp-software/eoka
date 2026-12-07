@@ -1,4 +1,4 @@
-//! Minimal CDP (Chrome DevTools Protocol) Client
+//! Minimal CDP (Chrome `DevTools` Protocol) Client
 //!
 //! A hand-crafted CDP implementation with built-in stealth filtering.
 //! Only the commands eoka needs are typed; `Session::send` reaches the rest.

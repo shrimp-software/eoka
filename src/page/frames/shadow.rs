@@ -241,7 +241,7 @@ impl Page {
                 .await?;
             if let Some(node_ids) = results.get("nodeIds").and_then(Value::as_array) {
                 for node_id in node_ids.iter().filter_map(Value::as_i64) {
-                    #[allow(
+                    #[expect(
                         clippy::cast_possible_truncation,
                         reason = "CDP DOM.NodeId is an int32, so Chrome never reports a wider id"
                     )]

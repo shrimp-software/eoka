@@ -47,7 +47,7 @@ impl<'a> RequestTarget<'a> {
         {
             return None;
         }
-        let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+        let path = tail.split(['?', '#']).next().unwrap_or_default();
         Some(Self {
             secure,
             host: host.to_ascii_lowercase(),

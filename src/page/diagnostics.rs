@@ -142,14 +142,14 @@ impl Page {
     pub async fn debug_state(&self) -> Result<PageState> {
         let state: PageState = self
             .eval(
-                r#"({
+                r"({
                 url: location.href,
                 title: document.title,
                 input_count: document.querySelectorAll('input').length,
                 button_count: document.querySelectorAll('button').length,
                 link_count: document.querySelectorAll('a').length,
                 form_count: document.querySelectorAll('form').length
-            })"#,
+            })",
             )
             .await
             .unwrap_or_else(|_| PageState {

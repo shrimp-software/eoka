@@ -127,7 +127,7 @@ impl NativeRecording {
                     .rev()
                     .find_map(Option::as_deref)
                     .ok_or_else(|| RecordingError::InvalidState("native stream missing".into()))?;
-                #[allow(
+                #[expect(
                     clippy::cast_possible_truncation,
                     reason = "CHUNK_BYTES is the constant 64 KiB"
                 )]

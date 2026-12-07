@@ -63,7 +63,7 @@ pub struct BoundedFetchResponse {
     pub truncated: bool,
     /// Raw response bytes retained for decoding.
     pub bytes_read: usize,
-    /// Why no body was inspected: binary, headers_only, or opaque.
+    /// Why no body was inspected: binary, `headers_only`, or opaque.
     pub body_omitted: Option<String>,
 }
 

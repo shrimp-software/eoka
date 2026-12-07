@@ -21,7 +21,7 @@ use std::str::FromStr;
 /// retrying unchanged.
 ///
 /// `#[non_exhaustive]`: match with a `_ =>` arm. Codes compare equal to their
-/// snake_case string form, so `code == "history_unavailable"` works.
+/// `snake_case` string form, so `code == "history_unavailable"` works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorCode {
@@ -158,7 +158,7 @@ impl ErrorCode {
         Self::RetryExhausted,
     ];
 
-    /// The stable snake_case form, e.g. `"history_unavailable"`.
+    /// The stable `snake_case` form, e.g. `"history_unavailable"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ActionTimeout => "action_timeout",
@@ -271,7 +271,7 @@ impl serde::Serialize for ErrorCode {
 impl FromStr for ErrorCode {
     type Err = crate::Error;
 
-    /// Parses the snake_case form; an unknown code is
+    /// Parses the `snake_case` form; an unknown code is
     /// [`ErrorCode::InvalidArgument`].
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         Self::ALL
@@ -311,7 +311,8 @@ mod tests {
         for text in codes {
             let code: ErrorCode = text.parse().unwrap();
             assert_eq!(code.as_str(), text);
-            assert!(code == text && text == code);
+            assert_eq!(code, text);
+            assert_eq!(text, code);
             let json = serde_json::to_value(code).unwrap();
             assert_eq!(json, serde_json::json!(text));
             assert_eq!(serde_json::from_value::<ErrorCode>(json).unwrap(), code);

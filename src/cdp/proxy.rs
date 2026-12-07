@@ -239,7 +239,7 @@ fn random_token() -> Result<String> {
             chunk.copy_from_slice(&hasher.finish().to_le_bytes()[..chunk.len()]);
         }
     }
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::util::hex(&bytes))
 }
 
 async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
@@ -401,8 +401,7 @@ async fn rewrite_json(shared: &Shared, path: &'static str) -> Result<String> {
     let pages_allowed = shared.pass_through;
     let rewrite = |entry: &mut Value| {
         if let Some(url) = entry.get("webSocketDebuggerUrl").and_then(Value::as_str) {
-            if let Some(index) = url.find("/devtools/") {
-                let path = &url[index..];
+            if let Some(path) = url.find("/devtools/").and_then(|index| url.get(index..)) {
                 if path.starts_with("/devtools/browser/") || pages_allowed {
                     entry["webSocketDebuggerUrl"] = shared.proxy_ws(path).into();
                 } else if let Some(object) = entry.as_object_mut() {
@@ -435,6 +434,7 @@ const CLIENT_QUEUE: usize = 1024;
 /// How long queued replies and close frames get to drain once one side ends.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
+#[expect(clippy::too_many_lines, reason = "one select loop over both sockets")]
 async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) -> Result<()> {
     let client = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config()))
         .await

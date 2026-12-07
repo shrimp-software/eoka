@@ -1,18 +1,19 @@
 //! Detection test - verify stealth features work
 //!
-//! Run with: cargo run --example detection_test
-//! Or visible: cargo run --example detection_test -- --visible
+//! Run with: cargo run --example `detection_test`
+//! Or visible: cargo run --example `detection_test` -- --visible
 
 use eoka::{Browser, Result};
 use std::time::Duration;
 
 #[tokio::main]
+#[expect(clippy::too_many_lines, reason = "a linear demo script")]
 async fn main() -> Result<()> {
     // Initialize logging
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive("eoka=info".parse().unwrap()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("eoka=info")),
         )
         .init();
 
@@ -29,7 +30,7 @@ async fn main() -> Result<()> {
     // Test 1: bot.sannysoft.com
     println!("\n--- Test 1: bot.sannysoft.com ---\n");
     let page = browser.new_page("https://bot.sannysoft.com").await?;
-    page.wait(Duration::from_millis(3000)).await;
+    page.wait(Duration::from_secs(3)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("sannysoft.png", screenshot)?;
@@ -71,7 +72,7 @@ async fn main() -> Result<()> {
     println!("\n--- Test 2: arh.antoinevastel.com ---\n");
     page.goto("https://arh.antoinevastel.com/bots/areyouheadless")
         .await?;
-    page.wait(Duration::from_millis(2000)).await;
+    page.wait(Duration::from_secs(2)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("areyouheadless.png", screenshot)?;
@@ -85,14 +86,14 @@ async fn main() -> Result<()> {
     } else {
         println!(
             "Result text: {}",
-            &result_text[..result_text.len().min(500)]
+            result_text.chars().take(500).collect::<String>()
         );
     }
 
     // Test 3: Incolumitas Bot Detector
     println!("\n--- Test 3: bot.incolumitas.com ---\n");
     page.goto("https://bot.incolumitas.com").await?;
-    page.wait(Duration::from_millis(5000)).await; // This one takes longer
+    page.wait(Duration::from_secs(5)).await; // This one takes longer
 
     let screenshot = page.screenshot().await?;
     std::fs::write("incolumitas.png", screenshot)?;
@@ -100,7 +101,7 @@ async fn main() -> Result<()> {
 
     // Try to get the detection results
     let incolumitas_result: String = page.eval(
-        r#"
+        r"
         (() => {
             // Look for the results
             const results = document.querySelector('.bot-detection-result, #detection-result, .result');
@@ -114,7 +115,7 @@ async fn main() -> Result<()> {
             );
             return lines.slice(0, 5).join('\n') || 'Results still loading...';
         })()
-        "#
+        "
     ).await.unwrap_or_else(|_| "Could not get results".to_string());
     println!("Results:\n{incolumitas_result}");
 
@@ -122,7 +123,7 @@ async fn main() -> Result<()> {
     println!("\n--- Test 4: CreepJS ---\n");
     page.goto("https://abrahamjuliot.github.io/creepjs/")
         .await?;
-    page.wait(Duration::from_millis(8000)).await; // CreepJS takes a while to run all tests
+    page.wait(Duration::from_secs(8)).await; // CreepJS takes a while to run all tests
 
     let screenshot = page.screenshot().await?;
     std::fs::write("creepjs.png", screenshot)?;
@@ -148,7 +149,7 @@ async fn main() -> Result<()> {
     // Test 5: Pixelscan
     println!("\n--- Test 5: Pixelscan ---\n");
     page.goto("https://pixelscan.net/").await?;
-    page.wait(Duration::from_millis(5000)).await;
+    page.wait(Duration::from_secs(5)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("pixelscan.png", screenshot)?;
@@ -176,7 +177,7 @@ async fn main() -> Result<()> {
     // Test 6: BrowserLeaks WebRTC
     println!("\n--- Test 6: BrowserLeaks ---\n");
     page.goto("https://browserleaks.com/javascript").await?;
-    page.wait(Duration::from_millis(3000)).await;
+    page.wait(Duration::from_secs(3)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("browserleaks.png", screenshot)?;
@@ -184,7 +185,7 @@ async fn main() -> Result<()> {
 
     let browserleaks_result: String = page
         .eval(
-            r#"
+            r"
         (() => {
             // Check for webdriver detection
             const rows = document.querySelectorAll('tr');
@@ -196,7 +197,7 @@ async fn main() -> Result<()> {
             }
             return 'Check screenshot for detailed results';
         })()
-        "#,
+        ",
         )
         .await
         .unwrap_or_else(|_| "Check screenshot".to_string());

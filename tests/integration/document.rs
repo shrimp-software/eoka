@@ -213,7 +213,7 @@ async fn test_wait_for_element() {
 
     // Wait for element to appear
     let element = page
-        .wait_for("#delayed", Duration::from_millis(5000))
+        .wait_for("#delayed", Duration::from_secs(5))
         .await
         .expect("Element not found");
     let html = element.outer_html().await.expect("Failed to get HTML");
@@ -292,7 +292,7 @@ async fn test_text_lookup_after_page_initiated_navigation() {
 
     load_origin(&page, &fixture).await;
     let link = page
-        .wait_for_text("Destination link", Duration::from_millis(5000))
+        .wait_for_text("Destination link", Duration::from_secs(5))
         .await
         .expect("wait_for_text across a page-initiated navigation");
     assert!(link

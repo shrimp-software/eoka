@@ -33,7 +33,7 @@ pub struct SessionCookie {
     pub secure: bool,
     /// Whether the cookie is inaccessible to JavaScript.
     pub http_only: bool,
-    /// SameSite policy ("Strict", "Lax", "None"), if set.
+    /// `SameSite` policy ("Strict", "Lax", "None"), if set.
     pub same_site: Option<String>,
     /// Expiry as a Unix timestamp in seconds, or `None` for a session cookie.
     pub expires: Option<f64>,
@@ -95,7 +95,7 @@ pub struct BrowserSession {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserState {
-    /// Every cookie in the browser context, for all sites, including HttpOnly
+    /// Every cookie in the browser context, for all sites, including `HttpOnly`
     /// cookies. Treat a saved state as a credential for all of those sites.
     pub cookies: Vec<SessionCookie>,
     /// Storage associated with the saved URL's origin.
@@ -195,7 +195,7 @@ impl BrowserSession {
     ///
     /// Fails with [`ErrorCode::InvalidUrl`](crate::ErrorCode::InvalidUrl) for a URL that cannot be parsed safely,
     /// including other schemes and non-ASCII hosts, because a mistaken host would
-    /// send credentials to the wrong site. SameSite is not applied, since a direct
+    /// send credentials to the wrong site. `SameSite` is not applied, since a direct
     /// HTTP client has no initiating site. Paths are not normalized, so resolve `..`
     /// segments first, and domains are not checked against the public suffix list,
     /// so only load session files you trust.

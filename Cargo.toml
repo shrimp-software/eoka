@@ -61,6 +61,34 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Examples are auto-discovered from examples/*.rs — no explicit [[example]] tables needed.
 
 [lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints that only ask for boilerplate on a 0.x API.
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+# Human-input timing math casts small counts to f64.
+cast_precision_loss = "allow"
+# Coordinates and timings read best as x/y, dx/dy, t0/t1.
+similar_names = "allow"
+many_single_char_names = "allow"
+# StealthConfig's switches are public API.
+struct_excessive_bools = "allow"
+# Redacting Debug impls leave secrets out on purpose.
+missing_fields_in_debug = "allow"
+# Child modules take their parent's imports with `use super::*`.
+wildcard_imports = "allow"
+# Restriction lints aimed at generated code: no silenced lints without a
+# reason, no panics in library code, no stray debugging.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+string_slice = "warn"
+fn_params_excessive_bools = "warn"
 uninlined_format_args = "warn"
 redundant_closure_for_method_calls = "warn"
 cast_lossless = "warn"

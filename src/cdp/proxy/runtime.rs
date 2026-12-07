@@ -271,6 +271,7 @@ impl Emulator {
     }
 
     /// Observe an upstream message after it was forwarded to the client.
+    #[expect(clippy::too_many_lines, reason = "one match over upstream methods")]
     pub(super) async fn on_upstream(self: &Arc<Self>, value: &Value) {
         if let Some(id) = value["id"].as_u64() {
             let pending = self.worlds_pending.lock_unpoisoned().remove(&id);

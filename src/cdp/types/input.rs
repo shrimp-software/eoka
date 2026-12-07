@@ -29,7 +29,10 @@ pub(crate) struct InputDispatchMouseEvent {
 #[serde(rename_all = "camelCase")]
 // Variants serialize to the exact CDP event-type strings ("mousePressed", …),
 // so the shared `Mouse` prefix is intentional and must not be renamed.
-#[allow(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "variants are CDP's mouse event names"
+)]
 pub(crate) enum MouseEventType {
     MousePressed,
     MouseReleased,

@@ -160,7 +160,7 @@ fn payload(kind: &str, size: usize) -> Vec<u8> {
         .collect()
 }
 
-const POST_SCRIPT: &str = r#"async ({ api, kind, size }) => {
+const POST_SCRIPT: &str = r"async ({ api, kind, size }) => {
     const expected = Uint8Array.from({ length: size }, (_, index) =>
         kind === 'text' ? (index * 17 + 31) % 95 + 32 : (index * 73 + 19) % 256);
     const body = kind === 'text'
@@ -201,7 +201,7 @@ const POST_SCRIPT: &str = r#"async ({ api, kind, size }) => {
         matches: received.length === expected.length &&
             received.every((byte, index) => byte === expected[index]),
     };
-}"#;
+}";
 
 #[tokio::test]
 #[ignore = "requires Chrome; local binary POST integrity fixture"]

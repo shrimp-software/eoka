@@ -1,4 +1,4 @@
-//! HTTP discovery for Chrome's DevTools endpoint.
+//! HTTP discovery for Chrome's `DevTools` endpoint.
 //!
 //! Chrome started with `--remote-debugging-port=N` exposes a small HTTP API:
 //! - `GET /json/version` — browser-level info, including `webSocketDebuggerUrl`
@@ -31,12 +31,12 @@ pub struct PageTarget {
     /// URL loaded in the target.
     #[serde(default)]
     pub url: String,
-    /// Per-target DevTools WebSocket URL.
+    /// Per-target `DevTools` WebSocket URL.
     #[serde(rename = "webSocketDebuggerUrl", default)]
     pub web_socket_debugger_url: String,
 }
 
-/// Resolve the browser-level DevTools WebSocket URL for a running Chrome.
+/// Resolve the browser-level `DevTools` WebSocket URL for a running Chrome.
 ///
 /// ```no_run
 /// let url = eoka::cdp::discover_browser_ws("127.0.0.1", 9222)?;
@@ -73,7 +73,10 @@ pub fn discover_pages(host: &str, port: u16) -> Result<Vec<PageTarget>> {
 /// actually connected to.
 fn rewrite_ws_url_host(raw: &str, host: &str, port: u16) -> String {
     let after_scheme = raw.split("://").nth(1).unwrap_or(raw);
-    let path = after_scheme.find('/').map_or("", |i| &after_scheme[i..]);
+    let path = after_scheme
+        .find('/')
+        .and_then(|i| after_scheme.get(i..))
+        .unwrap_or_default();
     format!("ws://{}{}", host_port(host, port), path)
 }
 
@@ -98,7 +101,7 @@ pub fn auto_connect(start: u16, end: u16) -> Option<(u16, String)> {
 
 /// Minimal blocking HTTP/1.1 GET.
 ///
-/// Chrome's DevTools HTTP server doesn't honor a `Connection: close` request
+/// Chrome's `DevTools` HTTP server doesn't honor a `Connection: close` request
 /// header — it replies with `Content-Length` and keeps the connection open
 /// for keep-alive regardless. Reading until EOF would therefore always block
 /// for the full read timeout and then discard an already-complete response,
@@ -277,7 +280,7 @@ mod http_get_regression_tests {
     use super::*;
     use std::net::TcpListener;
 
-    /// Spawn a fake DevTools HTTP server that replies once and then holds
+    /// Spawn a fake `DevTools` HTTP server that replies once and then holds
     /// the connection open (never sends EOF), regardless of what the
     /// request asked for. This is exactly how real Chrome behaves — it
     /// ignores our `Connection: close` request header.

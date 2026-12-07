@@ -863,6 +863,7 @@ mod tests {
 
     /// One action of every variant, with its expected kind, whether it has a
     /// target, requires an expectation and navigates.
+    #[expect(clippy::too_many_lines, reason = "a table of every action")]
     fn every_action() -> Vec<(Action, &'static str, bool, bool, bool)> {
         let t = || LocatorSpec::css("a");
         vec![
@@ -880,7 +881,7 @@ mod tests {
             (
                 Action::NavigateWithHeaders {
                     url: "u".into(),
-                    headers: Default::default(),
+                    headers: std::collections::HashMap::default(),
                 },
                 "navigate",
                 false,

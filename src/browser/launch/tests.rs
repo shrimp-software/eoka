@@ -1,3 +1,5 @@
+#![expect(clippy::unwrap_used, reason = "test helpers")]
+
 use super::*;
 use std::os::unix::fs::symlink;
 

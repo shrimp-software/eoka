@@ -199,7 +199,7 @@ mod tests {
         }
     }
 
-    /// Verify that find_chrome returns an ELF binary, not a shell wrapper.
+    /// Verify that `find_chrome` returns an ELF binary, not a shell wrapper.
     #[cfg(target_os = "linux")]
     #[test]
     fn test_find_chrome_returns_elf() {

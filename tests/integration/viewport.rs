@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const FIXTURE: &str = "data:text/html,<meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0;overflow:hidden}div{width:100vw;height:100vh}</style><div></div>";
-const METRICS: &str = r#"(() => {
+const METRICS: &str = r"(() => {
     const box = document.querySelector('div').getBoundingClientRect();
     return {
         width: innerWidth, height: innerHeight, scale: devicePixelRatio,
@@ -16,7 +16,7 @@ const METRICS: &str = r#"(() => {
         availWidth: screen.availWidth, availHeight: screen.availHeight,
         resolutionMatches: matchMedia(`(resolution: ${devicePixelRatio}dppx)`).matches
     };
-})()"#;
+})()";
 
 async fn metrics(page: &Page) -> Value {
     page.eval(METRICS).await.unwrap()
@@ -288,7 +288,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
         .unwrap();
         let page = browser.new_page(FIXTURE).await.unwrap();
         page.eval(
-            r#"(() => {
+            r"(() => {
                 const canvas = document.createElement('canvas');
                 canvas.width = 1000; canvas.height = 1000;
                 canvas.style.cssText = 'position:absolute;left:0;top:0;width:1000px;height:1000px';
@@ -300,7 +300,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
                 context.fillRect(790,0,210,1000);
                 context.fillStyle = 'rgb(20,240,20)';
                 context.fillRect(0,440,1000,560);
-            })()"#,
+            })()",
         )
         .discard()
         .await
@@ -319,7 +319,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
         let encoded = base64::engine::general_purpose::STANDARD.encode(png);
         let pixels: Value = page
             .eval(&format!(
-                r#"(async () => {{
+                r"(async () => {{
                     const image = new Image();
                     image.src = 'data:image/png;base64,{encoded}';
                     await image.decode();
@@ -335,7 +335,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
                         bottom: pixel(100,image.height-2),
                         corner: pixel(image.width-2,image.height-2)
                     }};
-                }})()"#
+                }})()"
             ))
             .await
             .unwrap();
@@ -410,7 +410,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
     .unwrap();
     let page = browser.new_page(FIXTURE).await.unwrap();
     page.eval(
-        r#"(() => {
+        r"(() => {
             document.querySelector('style').textContent =
                 'html,body{margin:0}::-webkit-scrollbar{display:none}div{width:100vw;height:100vh}';
             const canvas = document.createElement('canvas');
@@ -422,7 +422,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
             document.body.append(canvas);
             document.body.style.height = '2000px';
             scrollTo(0,500);
-        })()"#,
+        })()",
     )
     .discard()
     .await
@@ -434,7 +434,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
         base64::engine::general_purpose::STANDARD.encode(page.screenshot().await.unwrap());
     let pixel: Value = page
         .eval(&format!(
-            r#"(async () => {{
+            r"(async () => {{
                 const image = new Image();
                 image.src = 'data:image/png;base64,{encoded}';
                 await image.decode();
@@ -443,7 +443,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
                 const context = canvas.getContext('2d');
                 context.drawImage(image,0,0);
                 return Array.from(context.getImageData(640,360,1,1).data);
-            }})()"#
+            }})()"
         ))
         .await
         .unwrap();
@@ -536,7 +536,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
 async fn screenshot_pixels(page: &Page, bytes: &[u8], mime_type: &str) -> Value {
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     page.eval(&format!(
-        r#"(async () => {{
+        r"(async () => {{
             const image = new Image();
             image.src = 'data:{mime_type};base64,{encoded}';
             await image.decode();
@@ -550,7 +550,7 @@ async fn screenshot_pixels(page: &Page, bytes: &[u8], mime_type: &str) -> Value 
                 top: pixel(Math.floor(image.width/2),10),
                 bottom: pixel(Math.floor(image.width/2),image.height-10)
             }};
-        }})()"#
+        }})()"
     ))
     .await
     .unwrap()
@@ -581,7 +581,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
     .unwrap();
     let page = browser.new_page("about:blank").await.unwrap();
     page.eval(
-        r#"document.documentElement.innerHTML = '<head><style>html,body{margin:0}::-webkit-scrollbar{display:none}div{width:300px;height:600px;background:linear-gradient(to bottom,rgb(20,20,240) 0px,rgb(20,20,240) 300px,rgb(20,240,20) 300px,rgb(20,240,20) 600px)}</style></head><body><div></div></body>'; scrollTo(0,350);"#,
+        r"document.documentElement.innerHTML = '<head><style>html,body{margin:0}::-webkit-scrollbar{display:none}div{width:300px;height:600px;background:linear-gradient(to bottom,rgb(20,20,240) 0px,rgb(20,20,240) 300px,rgb(20,240,20) 300px,rgb(20,240,20) 600px)}</style></head><body><div></div></body>'; scrollTo(0,350);",
     ).discard()
     .await
     .unwrap();

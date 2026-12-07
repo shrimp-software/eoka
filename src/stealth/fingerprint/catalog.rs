@@ -34,7 +34,7 @@ pub(super) const CHROME_VERSIONS: &[(&str, &str)] = &[
     ("150", "150.0.7871.182"),
 ];
 
-/// macOS client-hint platform versions (UA string is frozen at 10_15_7).
+/// macOS client-hint platform versions (UA string is frozen at `10_15_7`).
 pub(super) const MACOS_CH_VERSIONS: &[&str] =
     &["13.6.0", "14.4.1", "14.5.0", "14.6.1", "15.0.0", "15.1.0"];
 
@@ -65,7 +65,7 @@ pub(super) const WEBGL_RENDERERS_WINDOWS: &[&str] = &[
 ];
 
 /// WebGL renderers for Linux, as Chrome reports them on Mesa and NVIDIA
-/// drivers. Software renderers (SwiftShader, llvmpipe) must not appear here:
+/// drivers. Software renderers (`SwiftShader`, llvmpipe) must not appear here:
 /// they mark a headless host or VM.
 pub(super) const WEBGL_RENDERERS_LINUX: &[&str] = &[
     "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)",

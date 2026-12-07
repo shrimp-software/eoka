@@ -139,7 +139,7 @@ impl Page {
 
     /// Wait for the loaded top document's fetch/XHR requests to finish and stay
     /// idle for `idle`. Includes response bodies and requests started
-    /// before this call. WebSockets, workers and subframes are outside this scope.
+    /// before this call. `WebSockets`, workers and subframes are outside this scope.
     /// Newly attached, previously untracked tabs require a full navigation or
     /// reload first; Eoka never reloads automatically. The timeout bounds the
     /// complete wait, including any pending header cleanup.

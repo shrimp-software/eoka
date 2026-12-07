@@ -84,11 +84,11 @@ async fn role_locators_match_implicit_roles_and_accessible_names() {
 #[ignore = "requires Chrome; local locator fixture"]
 async fn label_locators_find_controls_by_label_text() {
     let server = support::HttpFixture::html(
-        r##"<label for="email">Email address</label><input id="email">
+        r#"<label for="email">Email address</label><input id="email">
 <label>Password <input id="pw" type="password"></label>
 <span id="city-label">City of residence</span><input id="city" aria-labelledby="city-label">
 <textarea id="note" aria-label="Note to seller"></textarea>
-<input type="hidden" aria-label="Email hidden">"##,
+<input type="hidden" aria-label="Email hidden">"#,
     )
     .await;
     let browser = support::browser().await;
@@ -117,7 +117,7 @@ async fn label_locators_find_controls_by_label_text() {
 #[ignore = "requires Chrome; local locator fixture"]
 async fn locators_and_finders_reach_into_open_shadow_roots() {
     let server = support::HttpFixture::html(
-        r##"<ul><li>one</li><x-list></x-list><li>four</li></ul>
+        r#"<ul><li>one</li><x-list></x-list><li>four</li></ul>
 <x-card></x-card>
 <p id="out">pending</p>
 <script>
@@ -131,7 +131,7 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
   const root = this.attachShadow({mode: 'open'});
   root.innerHTML = '<label for="n">Nickname</label><input id="n"><x-inner></x-inner>';
 }});
-</script>"##,
+</script>"#,
     )
     .await;
     let browser = support::browser().await;
