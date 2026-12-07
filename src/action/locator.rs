@@ -875,7 +875,7 @@ async fn query_frame(
     };
     for closed in [false, true] {
         let Some(result) = in_world(&node, frame_id, |world| {
-            run_query(&node, world, &query, &pick, closed)
+            run_query(&node, world, &query, &pick, closed, false)
         })
         .await?
         else {
@@ -914,6 +914,7 @@ async fn run_query(
     query: &Value,
     pick: &Value,
     closed: bool,
+    by_value: bool,
 ) -> Result<Attempt<Option<Value>>> {
     static FUNCTION: OnceLock<String> = OnceLock::new();
     let function = FUNCTION.get_or_init(|| {
@@ -946,7 +947,7 @@ async fn run_query(
         "arguments":arguments,
         "executionContextId":world.context,
         "objectGroup":node.group,
-        "returnByValue":false,
+        "returnByValue":by_value,
     });
     match node
         .session
@@ -1006,6 +1007,44 @@ async fn closed_shadow_roots(node: &Node, world: World) -> Result<Vec<String>> {
         roots.extend(resolved["object"]["objectId"].as_str().map(str::to_owned));
     }
     Ok(roots)
+}
+
+/// What the page holds when a locator matches nothing.
+pub(super) struct Miss {
+    /// Whether the document has finished loading (`readyState` complete).
+    pub(super) loaded: bool,
+    /// Up to three one-line locators of the same kind whose text resembles
+    /// the query's, best first.
+    pub(super) similar: Vec<String>,
+}
+
+/// Inspects the page after `spec` matched nothing: whether its document has
+/// loaded, and which elements of the same kind look like what was meant.
+pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
+    let (node, frame_id) = start(page, spec).await?;
+    let query = serde_json::to_value(&spec.query)?;
+    let pick = json!({ "similar": true });
+    let reply = in_world(&node, &frame_id, |world| {
+        run_query(&node, world, &query, &pick, false, true)
+    })
+    .await?
+    .unwrap_or_default();
+    let value = &reply["result"]["value"];
+    let similar = value["similar"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Miss {
+        // An unreadable state (a throwing page) must not keep the action waiting.
+        loaded: value["loaded"].as_bool().unwrap_or(true),
+        similar,
+    })
 }
 
 const AMBIGUOUS: &str = "eoka: ambiguous locator";

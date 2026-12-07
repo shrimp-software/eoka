@@ -1,7 +1,7 @@
 use super::{
     dispatch::Dispatch,
     locator::{is_pinned, resolve, Node},
-    Action,
+    Action, LocatorQuery, LocatorSpec,
 };
 use crate::{
     error::classify::{cdp_failure, CdpFailure},
@@ -9,6 +9,8 @@ use crate::{
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::time::Instant;
 
 const FOCUS: &str = "function(){this.focus()}";
 const SCROLL_CENTER: &str =
@@ -63,16 +65,24 @@ pub(super) async fn mutation(
 
 /// With `document` (an element handle's), a target resolved after the page
 /// left that document is stale: a new renderer may have reused its node id.
+///
+/// `wait` is how long a target that matches nothing is waited for (`None`:
+/// fail at once). That wait restarts when the page navigates and lasts while
+/// the document is still loading, so late elements still resolve, but a
+/// typo fails in seconds rather than at the action deadline. A target that
+/// exists but is not actionable yet waits out the deadline.
 pub(super) async fn prepare(
     page: &Page,
     action: &Action,
     dispatch: &Dispatch,
-    wait: bool,
+    wait: Option<Duration>,
     document: Option<u64>,
 ) -> Result<Option<Node>> {
     let Some(target) = action.target() else {
         return Ok(None);
     };
+    // When to give up on a missing target, and in which document it went missing.
+    let mut missing: Option<(Instant, u64)> = None;
     loop {
         let resolved = resolve(page, target).await?;
         if document.is_some_and(|document| document != page.document()) {
@@ -80,12 +90,26 @@ pub(super) async fn prepare(
         }
         let Some(node) = resolved else {
             dispatch.note("preparation: target not found");
-            if !wait {
+            let Some(grace) = wait else {
                 return Err(Error::element_not_found("Action target"));
+            };
+            let current = page.document();
+            match missing {
+                Some((until, seen)) if seen == current => {
+                    if Instant::now() >= until {
+                        if let Some(error) = give_up(page, target, grace).await? {
+                            return Err(error);
+                        }
+                        // Still loading: look again a little later.
+                        missing = Some((Instant::now() + LOADING_RECHECK, current));
+                    }
+                }
+                _ => missing = Some((Instant::now() + grace, current)),
             }
             pause().await;
             continue;
         };
+        missing = None;
         let props = node.properties().await?;
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
@@ -118,7 +142,7 @@ pub(super) async fn prepare(
             } else {
                 "preparation: target readonly or not editable"
             });
-            if !wait {
+            if wait.is_none() {
                 return Err(Error::element_not_visible("Action target"));
             }
             pause().await;
@@ -140,7 +164,7 @@ pub(super) async fn prepare(
                 } else {
                     "preparation: target moving"
                 });
-                if !wait {
+                if wait.is_none() {
                     return Err(Error::element_not_visible("Action target"));
                 }
                 pause().await;
@@ -600,7 +624,58 @@ fn inspect_upload_files(paths: Vec<String>) -> Result<(Vec<String>, Value)> {
 }
 
 /// Between retries of a check that has no event to wait for.
-pub(super) const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+pub(super) const PAUSE: Duration = Duration::from_millis(25);
+
+/// How often a missing target's document is checked again while it loads.
+const LOADING_RECHECK: Duration = Duration::from_millis(500);
+
+/// The error for a target that has matched nothing for `grace`, naming the
+/// locator and elements that resemble it; `None` while the document is still
+/// loading, when the target may yet appear.
+async fn give_up(page: &Page, target: &LocatorSpec, grace: Duration) -> Result<Option<Error>> {
+    let miss = match super::locator::miss(page, target).await {
+        Ok(miss) => miss,
+        // The document changed under the check: keep waiting in the new one.
+        Err(error)
+            if matches!(
+                cdp_failure(&error),
+                Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    if !miss.loaded {
+        return Ok(None);
+    }
+    Ok(Some(Error::coded(
+        ErrorCode::TargetUnavailable,
+        missing_message(target, grace, &miss.similar),
+    )))
+}
+
+/// "`target` matched nothing after 5s; similar: …".
+fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) -> String {
+    let waited = grace.as_millis();
+    let waited = if waited % 1000 == 0 {
+        format!("{}s", waited / 1000)
+    } else {
+        format!("{waited}ms")
+    };
+    let mut message = format!("{target} matched nothing after {waited}");
+    if let LocatorQuery::Text { text, .. } = &target.query {
+        if text.starts_with(['#', '.', '[']) {
+            message.push_str("; for a CSS selector write css:");
+            message.push_str(text);
+        }
+    }
+    if !similar.is_empty() {
+        message.push_str("; similar: ");
+        message.push_str(&similar.join(", "));
+    }
+    message
+}
 
 pub(super) async fn pause() {
     tokio::time::sleep(PAUSE).await;
@@ -654,9 +729,24 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_upload_files, normalized_values, retryable_preparation};
+    use super::{inspect_upload_files, missing_message, normalized_values, retryable_preparation};
     use crate::{Action, Error, ErrorCode, LocatorQuery, LocatorSpec};
     use serde_json::json;
+
+    #[test]
+    fn missing_message_names_the_locator_and_similar_ones() {
+        let spec: LocatorSpec = "placeholder:Search".parse().unwrap();
+        let similar = ["placeholder:Search products".to_owned()];
+        assert_eq!(
+            missing_message(&spec, std::time::Duration::from_secs(5), &similar),
+            "placeholder:Search matched nothing after 5s; similar: placeholder:Search products"
+        );
+        let spec = LocatorSpec::text("#go");
+        assert_eq!(
+            missing_message(&spec, std::time::Duration::from_millis(1500), &[]),
+            "text:#go matched nothing after 1500ms; for a CSS selector write css:#go"
+        );
+    }
 
     #[test]
     fn normalized_values_sort_and_drop_duplicates() {
