@@ -655,7 +655,7 @@ async fn give_up(page: &Page, target: &LocatorSpec, grace: Duration) -> Result<O
     )))
 }
 
-/// "`target` matched nothing after 5s; similar: …; …".
+/// "`target` matched nothing after 5s; similar: …".
 fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) -> String {
     let waited = grace.as_millis();
     let waited = if waited % 1000 == 0 {
@@ -674,7 +674,6 @@ fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) ->
         message.push_str("; similar: ");
         message.push_str(&similar.join(", "));
     }
-    message.push_str("; raise missing_target_ms for an element that appears later");
     message
 }
 
@@ -735,19 +734,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn missing_message_names_the_locator_similar_ones_and_the_knob() {
+    fn missing_message_names_the_locator_and_similar_ones() {
         let spec: LocatorSpec = "placeholder:Search".parse().unwrap();
         let similar = ["placeholder:Search products".to_owned()];
         assert_eq!(
             missing_message(&spec, std::time::Duration::from_secs(5), &similar),
-            "placeholder:Search matched nothing after 5s; similar: placeholder:Search products; \
-             raise missing_target_ms for an element that appears later"
+            "placeholder:Search matched nothing after 5s; similar: placeholder:Search products"
         );
         let spec = LocatorSpec::text("#go");
         assert_eq!(
             missing_message(&spec, std::time::Duration::from_millis(1500), &[]),
-            "text:#go matched nothing after 1500ms; for a CSS selector write css:#go; \
-             raise missing_target_ms for an element that appears later"
+            "text:#go matched nothing after 1500ms; for a CSS selector write css:#go"
         );
     }
 

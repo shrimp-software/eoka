@@ -112,8 +112,7 @@ loading, so elements that appear a second or two later (search results, a
 similar ones of the same kind:
 
 ```text
-placeholder:Search matched nothing after 5s; similar: placeholder:Search products;
-raise missing_target_ms for an element that appears later
+placeholder:Search matched nothing after 5s; similar: placeholder:Search products
 ```
 
 Raise it for something slower, such as
