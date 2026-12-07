@@ -249,18 +249,24 @@ parsed; unparseable binaries are refused). Linux cache:
 
 ### Evasion Shape
 Evasions patch interface prototypes through the prelude helpers
-`_eoka_patchMethod`/`_eoka_patchGetter` (native name, length, `toString`,
-non-constructible, receiver checks) and only where Chrome reports something
+`_eoka_patchMethod`/`_eoka_patchGetter`, which install proxies over the
+native functions (`_eoka_proxy`: native name, length, `toString` in every
+realm, non-constructible, receiver checks, cyclic prototypes refused, and `toString` on an object inheriting from one throws from a `Function.toString` frame as natively) and only where Chrome reports something
 wrong; `window.chrome`, plugins, permissions, `webdriver` and connection are
 native in supported Chrome (current stable and the two majors before it), so
 no repair script ships for them. An evasion stays only if a probe shows it
 changes something on a supported Chrome. Timezone comes only from
 `Emulation.setTimezoneOverride`. Never define properties on instances.
-Each page auto-attaches its out-of-process iframes and dedicated workers
-(`Session::set_up_children`): iframes get the page's overrides and evasion
-script (`runImmediately`, after `Page.enable`), workers the CPU override and
-`build_worker_evasion_script`. A lagging listener toggles auto-attach to
-release paused children.
+Each page auto-attaches its out-of-process iframes, dedicated workers and
+service workers (`Session::set_up_children`): iframes get the page's overrides
+and evasion script (`runImmediately`, after `Page.enable`), workers the CPU
+and user-agent overrides and `build_worker_evasion_script`. Every setup
+command is queued before `Runtime.runIfWaitingForDebugger`: a paused service
+worker answers nothing until it resumes, then runs the queue before its own
+script. Shared workers are not attached yet: a browser-level
+`Target.setAutoAttach` (even filtered to `shared_worker`, without pausing)
+stalls `window.open` from a page click. A lagging listener toggles
+auto-attach to release paused children.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
@@ -275,6 +281,8 @@ Background tabs run at full speed (`--disable-background-timer-throttling`,
 `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`):
 stock throttling fires a hidden tab's timers ~1/s, which stalls tabs driven side
 by side. A page could notice unthrottled timers in a hidden tab.
+Headed launches add `--enable-unsafe-swiftshader`: without a usable GPU
+(Xvfb, VMs) headed Chrome otherwise has no WebGL; headless already falls back.
 `--disable-dev-shm-usage` is added only when `/dev/shm` is under 512 MiB
 (containers); `--use-mock-keychain` only on macOS. A flag stays only if its
 switch exists in Chrome or a check shows its effect where it acts.
@@ -352,7 +360,8 @@ at compile time, so no runtime file reads are needed.
 | `NATIVE_TOSTRING_EVASION` | Prelude: patch helpers and native `toString` |
 | `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, device memory; pages and workers |
 | `BATTERY_EVASION` | navigator.getBattery() |
-| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated together by `fingerprint_spoofing`; WebGL and canvas (HTML and `OffscreenCanvas`) also run in workers |
+| `WEBGL_EVASION` | WebGL vendor/renderer, gated by `fingerprint_spoofing` (default on); also in workers |
+| `CANVAS_EVASION` / `AUDIO_EVASION` | Noise gated by `fingerprint_noise` (default off: CreepJS catches it); canvas (HTML and `OffscreenCanvas`) also in workers |
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |
 | `MEDIA_DEVICES_EVASION` | mediaDevices.enumerateDevices() |
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |

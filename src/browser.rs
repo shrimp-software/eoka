@@ -108,6 +108,11 @@ fn child_setup(
         worker: vec![
             concurrency,
             (
+                "Network.setUserAgentOverride",
+                serde_json::to_value(ua_override_for(fp))
+                    .expect("a user-agent override of plain strings serializes"),
+            ),
+            (
                 "Runtime.evaluate",
                 serde_json::json!({ "expression": worker_script }),
             ),

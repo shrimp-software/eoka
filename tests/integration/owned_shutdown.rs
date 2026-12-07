@@ -114,13 +114,11 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
     })
     .await
     .unwrap();
-    let borrowed = Browser::connect_port_with_config(
-        port,
-        StealthConfig {
-            mode: eoka::Mode::Stealth,
-            ..Default::default()
-        },
-    )
+    let borrowed = Browser::connect_port_with_config(port, {
+        let mut c = StealthConfig::default();
+        c.mode = eoka::Mode::Stealth;
+        c
+    })
     .await
     .unwrap();
     borrowed.close().await.unwrap();

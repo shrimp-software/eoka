@@ -305,9 +305,9 @@ impl Session {
         .await
     }
 
-    /// Give this page's out-of-process iframes and dedicated workers the
-    /// page's identity; page-level overrides and init scripts do not reach
-    /// them. Auto-attach pauses each child until its setup is sent. Iframe
+    /// Give this page's out-of-process iframes, dedicated workers and service
+    /// workers the page's identity; page-level overrides and init scripts do
+    /// not reach them. Auto-attach pauses each child until its setup is sent. Iframe
     /// children get the same treatment for their own children.
     pub(crate) async fn set_up_children(&self, setup: Arc<ChildSetup>) -> Result<()> {
         // Subscribe first: attach events can arrive before the reply.
@@ -449,11 +449,12 @@ impl Session {
     }
 }
 
-/// What eoka sends to a page's out-of-process iframes and dedicated workers.
+/// What eoka sends to a page's out-of-process iframes, dedicated workers and
+/// service workers.
 pub(crate) struct ChildSetup {
     /// Commands for an iframe session, in order.
     pub(crate) frame: Vec<(&'static str, serde_json::Value)>,
-    /// Commands for a dedicated worker session, in order.
+    /// Commands for a dedicated or service worker session, in order.
     pub(crate) worker: Vec<(&'static str, serde_json::Value)>,
 }
 
@@ -462,7 +463,12 @@ fn auto_attach(enabled: bool) -> serde_json::Value {
         "autoAttach": enabled,
         "waitForDebuggerOnStart": enabled,
         "flatten": true,
-        "filter": [{ "type": "worker" }, { "type": "iframe" }, { "exclude": true }],
+        "filter": [
+            { "type": "worker" },
+            { "type": "service_worker" },
+            { "type": "iframe" },
+            { "exclude": true },
+        ],
     })
 }
 
@@ -479,7 +485,7 @@ enum ChildKind {
 impl ChildKind {
     fn parse(kind: &str) -> Self {
         match kind {
-            "worker" => Self::Worker,
+            "worker" | "service_worker" => Self::Worker,
             "iframe" => Self::Iframe,
             _ => Self::Other,
         }
@@ -588,29 +594,27 @@ async fn set_up_child(
         }
         ChildKind::Other => &[],
     };
-    for (method, params) in commands {
-        if let Err(error) = transport
-            .send_to_session::<_, serde_json::Value>(&child, method, params)
-            .await
-        {
+    let attach_grandchildren = auto_attach(true);
+    let resume = serde_json::json!({});
+    let mut queue: Vec<(&str, &serde_json::Value)> = commands
+        .iter()
+        .map(|(method, params)| (*method, params))
+        .collect();
+    if kind == ChildKind::Iframe {
+        queue.push(("Target.setAutoAttach", &attach_grandchildren));
+    }
+    // Always resume, or the child never starts.
+    queue.push(("Runtime.runIfWaitingForDebugger", &resume));
+    // Every command is queued before any reply is awaited, in order. A paused
+    // service worker answers nothing until it is resumed, then runs the queued
+    // commands before its own script, so awaiting each reply would deadlock.
+    let replies = futures_util::future::join_all(queue.iter().map(|(method, params)| {
+        transport.send_to_session::<_, serde_json::Value>(&child, method, *params)
+    }))
+    .await;
+    for ((method, _), reply) in queue.iter().zip(replies) {
+        if let Err(error) = reply {
             tracing::debug!("{} setup {method} failed: {error}", kind.name());
         }
     }
-    if kind == ChildKind::Iframe {
-        let _ = transport
-            .send_to_session::<_, serde_json::Value>(
-                &child,
-                "Target.setAutoAttach",
-                &auto_attach(true),
-            )
-            .await;
-    }
-    // Always resume, or the child never starts.
-    let _ = transport
-        .send_to_session::<_, serde_json::Value>(
-            &child,
-            "Runtime.runIfWaitingForDebugger",
-            &serde_json::json!({}),
-        )
-        .await;
 }
