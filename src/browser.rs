@@ -398,6 +398,15 @@ impl Browser {
         if spawned && browser.setup.config.geo_align && browser.setup.config.timezone.is_none() {
             browser.align_geo().await;
         }
+        if spawned && !browser.setup.config.live_session() {
+            if let Some(children) = &browser.setup.children {
+                crate::cdp::connection::set_up_shared_workers(
+                    browser.connection.transport(),
+                    Arc::clone(children),
+                )
+                .await?;
+            }
+        }
         Ok(browser)
     }
 

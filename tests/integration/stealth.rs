@@ -480,6 +480,65 @@ window.result = (async () => {
     assert_eq!(v["early"], v["page"], "{v}");
 }
 
+// Regression: shared workers belong to no page, so page-level auto-attach
+// never reached them and they reported the host machine (CreepJS reads them
+// when no service worker answers).
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn shared_worker_matches_the_page() {
+    const INFO: &str = r#"const info = () => {
+  let gl = null;
+  try {
+    const c = new OffscreenCanvas(1, 1).getContext('webgl');
+    const d = c && c.getExtension('WEBGL_debug_renderer_info');
+    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
+  } catch (e) {}
+  return {
+    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
+    uaPlatform: navigator.userAgentData.platform,
+    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
+  };
+};"#;
+    const PAGE: &str = r#"<!doctype html><title>shared</title><script>
+window.result = new Promise(resolve => {
+  const worker = new SharedWorker('/shared.js');
+  worker.port.onmessage = e => resolve({ page: info(), worker: e.data.late, early: e.data.early });
+  worker.port.start();
+  worker.port.postMessage('go');
+});
+</script>"#;
+    let fixture = HttpFixture::start(|request| async move {
+        if request.target == "/shared.js" {
+            Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "text/javascript".into())],
+                body: format!(
+                    "{INFO} const early = info(); \
+                     onconnect = e => {{ const port = e.ports[0]; \
+                     port.onmessage = () => port.postMessage({{ early, late: info() }}); }};"
+                )
+                .into_bytes(),
+                body_gate: None,
+            }
+        } else {
+            Response::html(&PAGE.replace("<script>", &format!("<script>{INFO}")))
+        }
+    })
+    .await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval("window.result").await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    assert_eq!(v["page"]["platform"], "Win32", "{v}");
+    assert_eq!(v["worker"], v["page"], "{v}");
+    assert_eq!(v["early"], v["page"], "{v}");
+}
+
 // Regression: a fresh iframe's own (unpatched) Function.prototype.toString
 // printed the source of every eoka replacement, Function.prototype.toString
 // included. Replacements are proxies over the natives, which any realm prints
