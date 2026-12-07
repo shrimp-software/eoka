@@ -58,6 +58,12 @@ impl Effect {
     pub(super) fn strong(self) -> bool {
         self >= Self::FormSubmit
     }
+
+    /// Weak effects end the window [`SETTLE`] after they are first seen; a
+    /// started navigation waits for its commit or download until the window ends.
+    pub(super) fn settles(self) -> bool {
+        self > Self::None && self < Self::NavigationStarted
+    }
 }
 
 /// The effect a probe reading shows. DOM changes count only on a page that
@@ -89,7 +95,9 @@ pub(super) fn from_event(message: &CdpMessage, session: &str, main_frame: &str) 
     else {
         return Effect::None;
     };
-    if method == "Browser.downloadWillBegin" {
+    if method == "Browser.downloadWillBegin"
+        || (method == "Page.downloadWillBegin" && session_id.as_deref() == Some(session))
+    {
         return if params["frameId"] == main_frame {
             Effect::Download
         } else {
@@ -251,6 +259,8 @@ mod tests {
         assert!(!Effect::SameDocumentNavigation.strong() && !Effect::NavigationStarted.strong());
         assert_eq!(Effect::NavigationStarted.name(), Effect::Navigation.name());
         assert!(Effect::Download > Effect::Navigation);
+        assert!(Effect::DomChange.settles() && !Effect::NavigationStarted.settles());
+        assert!(!Effect::None.settles());
         assert!(Effect::FormSubmit.strong() && Effect::Navigation.strong());
         assert_eq!(Effect::None.name(), "none");
     }

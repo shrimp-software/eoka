@@ -38,10 +38,7 @@ async fn plain_clicks_report_what_they_visibly_did() {
     );
     assert_eq!(effect(&page, "#add").await.0, "dom_change");
     assert_eq!(effect(&page, "#box").await.0, "value_change");
-    assert_eq!(
-        effect(&page, "#push").await.0,
-        "same_document_navigation"
-    );
+    assert_eq!(effect(&page, "#push").await.0, "same_document_navigation");
     let (kind, outcome, _) = effect(&page, "#away").await;
     assert_eq!(
         (kind.as_str(), outcome),
@@ -50,10 +47,7 @@ async fn plain_clicks_report_what_they_visibly_did() {
 
     page.goto(&server.url).await.unwrap();
     let kind = effect(&page, "#send").await.0;
-    assert!(
-        kind == "form_submit" || kind == "navigation",
-        "{kind}"
-    );
+    assert!(kind == "form_submit" || kind == "navigation", "{kind}");
 
     // Last: the popup takes the foreground, and a background tab renders no frames.
     page.goto(&server.url).await.unwrap();

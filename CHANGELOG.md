@@ -4,7 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.21.1.
+Next release: 0.22.0 (breaking).
+
+### Added
+
+- **Breaking:** `ActionReceipt::effect`. A click without an expectation
+  (`page.click(..).await`, `Element::click`, `explore`) now watches the page
+  for up to 250ms after dispatch and names what it visibly did: `navigation`,
+  `new_tab`, `download`, `form_submit`, `same_document_navigation`,
+  `value_change`, `dom_change` or `none`. It ends early on a strong effect.
+  DOM changes count only when the page was quiet before the input, so a
+  page's own timers are not credited to the click. The outcome stays
+  `OutcomeUnknown` and `verification` stays empty: an effect is a hint for
+  exploration, not proof. A click with no visible effect now takes about
+  250ms longer; one with an expectation is unchanged.
+- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
+  storage and cache in the same Chrome, with the browser's identity and proxy
+  credentials. Opening one takes about 0.1s and needs no new process.
+- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
+  `acquire` returns at once and a replacement launches in the background.
+
+## [0.21.1] - 2026-12-06
 
 ### Added
 
@@ -26,11 +46,6 @@ Next release: 0.21.1.
 
 ### Added
 
-- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
-  storage and cache in the same Chrome, with the browser's identity and proxy
-  credentials. Opening one takes about 0.1s and needs no new process.
-- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
-  `acquire` returns at once and a replacement launches in the background.
 - **Breaking:** `LocatorQuery::Role` gains `name: Option<String>` and
   `exact: bool` (both default in JSON, so `{"kind":"role","role":"button"}`
   still parses). Role locators match implicit HTML roles (`a[href]` is a link,

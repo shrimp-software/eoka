@@ -15,7 +15,7 @@ the browser via CDP.
 
 ```toml
 [dependencies]
-eoka = "0.21"
+eoka = "0.22"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -337,8 +337,16 @@ A plain `.await` checks that the target is actionable and dispatches the input.
 `OutcomeUnknown`. Add `.expecting(...)` to prove the result. Missing, covered or
 disabled targets are errors, and an action is never replayed after dispatch.
 
+A click without an expectation also watches the page for up to 250ms and names
+what it visibly did in `receipt.effect`: `navigation`, `new_tab`, `download`,
+`form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
+on a page that was quiet before the click) or `none`. It is a hint for
+choosing the next step, such as trying another target after `none`, not proof:
+the outcome stays `OutcomeUnknown`.
+
 ```rust
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
+if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
 // By visible text and with human-like mouse movement (human: true; Action::Hover
 // takes it too). explore proves dispatch only; act requires an expectation.
 // page.action_options() is the handle's defaults (with_action_defaults) as options.

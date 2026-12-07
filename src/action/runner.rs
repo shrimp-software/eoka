@@ -371,7 +371,7 @@ impl Page {
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never
     /// past half the time left before `deadline`: returns the strongest
     /// effect seen, ending early on a strong one or [`effects::SETTLE`]
-    /// after a weak one.
+    /// after one that settles.
     async fn observe_effect(
         &self,
         node: &Node,
@@ -396,17 +396,19 @@ impl Page {
                 }
             }
             if probe_alive {
-                match node.read_effects().await {
-                    Ok(Some(reading)) => best = best.max(effects::from_probe(&reading)),
+                // A renderer busy with a navigation can leave the read unanswered.
+                let left = window.saturating_sub(start.elapsed());
+                match tokio::time::timeout(left, node.read_effects()).await {
+                    Ok(Ok(Some(reading))) => best = best.max(effects::from_probe(&reading)),
                     // A navigation destroys the probe's context; its events say so.
-                    Ok(None) | Err(_) => probe_alive = false,
+                    Ok(Ok(None) | Err(_)) | Err(_) => probe_alive = false,
                 }
             }
             let now = tokio::time::Instant::now();
             if best.strong() || now.duration_since(start) >= window {
                 return best;
             }
-            if best != Effect::None
+            if best.settles()
                 && now.duration_since(*first_seen.get_or_insert(now)) >= effects::SETTLE
             {
                 return best;
