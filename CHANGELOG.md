@@ -19,6 +19,13 @@ as headless (it failed both WebGL rows headed).
   while unnoised values are shared by every browser on the same hardware.
   `fingerprint_spoofing` now gates only the WebGL vendor/renderer. Set
   `fingerprint_noise = true` for the old behaviour.
+- **Breaking:** `StealthConfig`, `Proxy`, `Fingerprint` and `Platform` are
+  `#[non_exhaustive]`, so the next setting, identity field or platform is not
+  a breaking change. Struct literals no longer compile outside eoka: start
+  from `StealthConfig::default()` (or `minimal()`, `visible()`, `live()`) and
+  set fields, configure inside `Browser::launch_with`, and build a `Proxy`
+  with `Proxy::new(..).with_credentials(..)`. A `match` on `Platform` needs a
+  wildcard arm.
 
 ### Fixed
 

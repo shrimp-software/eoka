@@ -154,16 +154,14 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
     original.set_viewport(640, 360, 2.0).await.unwrap();
     assert_viewport(&original, 640, 360, 2.0).await;
 
-    let borrowed = Browser::connect_port_with_config(
-        port,
-        StealthConfig {
-            mode: eoka::Mode::Plain,
-            viewport_width: 900,
-            viewport_height: 700,
-            device_scale_factor: 3.0,
-            ..Default::default()
-        },
-    )
+    let borrowed = Browser::connect_port_with_config(port, {
+        let mut c = StealthConfig::default();
+        c.mode = eoka::Mode::Plain;
+        c.viewport_width = 900;
+        c.viewport_height = 700;
+        c.device_scale_factor = 3.0;
+        c
+    })
     .await
     .unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
@@ -497,14 +495,12 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         )
         .await
         .unwrap();
-    let borrowed = Browser::connect_port_with_config(
-        port,
-        StealthConfig {
-            mode: eoka::Mode::Plain,
-            cdp_timeout: Duration::from_secs(5),
-            ..Default::default()
-        },
-    )
+    let borrowed = Browser::connect_port_with_config(port, {
+        let mut c = StealthConfig::default();
+        c.mode = eoka::Mode::Plain;
+        c.cdp_timeout = Duration::from_secs(5);
+        c
+    })
     .await
     .unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();

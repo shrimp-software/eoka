@@ -18,6 +18,7 @@ pub enum Mode {
 
 /// A proxy server, optionally with credentials. `Debug` redacts the
 /// credentials, including any embedded in `server`.
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub struct Proxy {
     /// Proxy server URL (e.g. "http://host:port"), passed to `--proxy-server`.
@@ -73,6 +74,11 @@ impl std::fmt::Debug for Proxy {
 }
 
 /// Configuration for stealth features. `Debug` omits proxy credentials.
+///
+/// Non-exhaustive, so a new setting is not a breaking change: start from
+/// [`StealthConfig::default`] (or a preset) and set fields, or configure
+/// inside [`crate::Browser::launch_with`].
+#[non_exhaustive]
 #[derive(Clone)]
 pub struct StealthConfig {
     /// Stealth (default) or a plain session. See [`Mode`].

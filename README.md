@@ -888,16 +888,16 @@ detection while the sidecar is still running. Direct SIGKILL of the sidecar or a
 process embedding this crate cannot execute destructors: it cannot guarantee
 Chrome or runtime cleanup. These are not portable parent-death OS guarantees.
 
-For reusable presets or advanced setup, build a `StealthConfig` directly:
+For reusable presets or advanced setup, start from a `StealthConfig` and set
+its fields. `StealthConfig`, `Proxy` and `Fingerprint` are `#[non_exhaustive]`,
+so new settings are not breaking changes and struct literals are not allowed:
 
 ```rust
-let config = StealthConfig {
-    headless: false,
-    viewport_width: 1366,
-    viewport_height: 768,
-    timezone: Some("Europe/Berlin".into()),
-    ..Default::default()
-};
+let mut config = StealthConfig::default();
+config.headless = false;
+config.viewport_width = 1366;
+config.viewport_height = 768;
+config.timezone = Some("Europe/Berlin".into());
 
 let browser = Browser::launch_with_config(config).await?;
 
