@@ -650,7 +650,7 @@ async fn give_up(page: &Page, target: &LocatorSpec, grace: Duration) -> Result<O
         return Ok(None);
     }
     Ok(Some(Error::coded(
-        ErrorCode::ElementNotFound,
+        ErrorCode::TargetUnavailable,
         missing_message(target, grace, &miss.similar),
     )))
 }
