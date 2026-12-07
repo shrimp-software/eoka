@@ -78,11 +78,9 @@ async fn main() -> Result<()> {
                 human: false,
                 double: false,
             },
-            ActionOptions {
-                wait_for_target: false,
-                expect,
-                ..page.action_options()
-            },
+            page.action_options()
+                .with_wait_for_target(false)
+                .with_expect(expect),
         )
     };
     let missing = skip(LocatorSpec::css("#nonexistent"), None).await;

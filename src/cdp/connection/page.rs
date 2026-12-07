@@ -623,9 +623,7 @@ async fn shared_worker_listener(
             }
             Ok(_) => {}
             Err(RecvError::Lagged(skipped)) => {
-                tracing::warn!(
-                    "Shared worker listener lagged by {skipped} events; re-attaching"
-                );
+                tracing::warn!("Shared worker listener lagged by {skipped} events; re-attaching");
                 let Some(transport) = transport.upgrade() else {
                     break;
                 };

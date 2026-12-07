@@ -6,14 +6,12 @@ use eoka::{
 use std::time::{Duration, Instant};
 
 fn expected_text(selector: &str, value: &str) -> ActionOptions {
-    ActionOptions {
-        timeout_ms: 2000,
-        ..ActionOptions::expecting(Expectation::Text {
-            target: LocatorSpec::css(selector),
-            value: value.into(),
-            contains: false,
-        })
-    }
+    ActionOptions::expecting(Expectation::Text {
+        target: LocatorSpec::css(selector),
+        value: value.into(),
+        contains: false,
+    })
+    .with_timeout_ms(2000)
 }
 
 #[tokio::test]
@@ -186,10 +184,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
                     human: true,
                     double: false,
                 },
-                ActionOptions {
-                    timeout_ms: 10_000,
-                    ..expected_text("#result", "done")
-                },
+                expected_text("#result", "done").with_timeout_ms(10_000),
             )
             .await
     });
@@ -259,14 +254,12 @@ async fn framed_actions_wait_for_parent_interception() {
     .await
     .unwrap();
     let locator = page.locator("button").in_frame(frame.clone());
-    let options = ActionOptions {
-        timeout_ms: 2000,
-        ..ActionOptions::expecting(Expectation::Text {
-            target: locator.specification(),
-            value: "1".into(),
-            contains: false,
-        })
-    };
+    let options = ActionOptions::expecting(Expectation::Text {
+        target: locator.specification(),
+        value: "1".into(),
+        contains: false,
+    })
+    .with_timeout_ms(2000);
     page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
         .discard()
         .await
@@ -422,10 +415,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
             human: true,
             double: false,
         },
-        ActionOptions {
-            timeout_ms: 10_000,
-            ..expected_text("#result", "done")
-        },
+        expected_text("#result", "done").with_timeout_ms(10_000),
     )
     .await
     .unwrap();
@@ -454,10 +444,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
                 human: true,
                 double: false,
             },
-            ActionOptions {
-                timeout_ms: 10_000,
-                ..ActionOptions::default()
-            },
+            ActionOptions::default().with_timeout_ms(10_000),
         )
         .await
         .unwrap();
@@ -487,10 +474,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
             target: LocatorSpec::css("#result"),
             human: true,
         },
-        ActionOptions {
-            timeout_ms: 10_000,
-            ..ActionOptions::default()
-        },
+        ActionOptions::default().with_timeout_ms(10_000),
     )
     .await
     .unwrap();
@@ -532,10 +516,7 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
     page.eval("document.body.innerHTML=\"<button id=go style='margin:400px' onclick=\\\"document.querySelector('#result').textContent='done'\\\">Go</button><p id=result>pending</p>\"").discard().await.unwrap();
     page.mouse_move(5.0, 5.0).await.unwrap();
     let count = std::sync::Arc::new(Count::default());
-    let mut options = ActionOptions {
-        timeout_ms: 10_000,
-        ..expected_text("#result", "done")
-    };
+    let mut options = expected_text("#result", "done").with_timeout_ms(10_000);
     options.observer = Some(count.clone());
     page.act(
         Action::Click {
@@ -564,10 +545,7 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML=\"<style>#go{margin:200px;width:160px;height:60px;transition:transform .1s}#go:hover{transform:scale(1.15)}</style><button id=go onclick='window.hits++'>Go</button>\";window.hits=0").discard().await.unwrap();
-    let options = || ActionOptions {
-        timeout_ms: 10_000,
-        ..ActionOptions::default()
-    };
+    let options = || ActionOptions::default().with_timeout_ms(10_000);
     for _ in 0..4 {
         page.explore(
             Action::Click {

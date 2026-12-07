@@ -212,6 +212,7 @@ pub(super) struct Node {
     group: String,
     attached: bool,
     hover_observer: Option<String>,
+    effect_probe: Option<String>,
 }
 
 impl Node {
@@ -250,6 +251,36 @@ impl Node {
         Ok(properties)
     }
 
+    /// Starts recording what the page does in this node's document once
+    /// trusted input arrives; see [`super::effects`].
+    pub(super) async fn arm_effects(&mut self) -> Result<()> {
+        let result: Value = self
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
+            "functionDeclaration":super::effects::ARM}),
+            )
+            .await?;
+        self.effect_probe = result["result"]["objectId"].as_str().map(Into::into);
+        Ok(())
+    }
+
+    /// What the armed probe has recorded so far, or `None` without one.
+    pub(super) async fn read_effects(&self) -> Result<Option<Value>> {
+        let Some(probe) = &self.effect_probe else {
+            return Ok(None);
+        };
+        let result: Value = self
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({"objectId":probe,"functionDeclaration":super::effects::READ,"returnByValue":true}),
+            )
+            .await?;
+        call_value(&result).map(Some)
+    }
+
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
         let result: Value = self
             .session
@@ -274,10 +305,10 @@ impl Drop for Node {
         let session = self.session.clone();
         let group = std::mem::take(&mut self.group);
         let attached = self.attached;
-        let observer = self.hover_observer.take();
+        let observers = [self.hover_observer.take(), self.effect_probe.take()];
         crate::util::spawn_detached(async move {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                if let Some(observer)=observer {
+                for observer in observers.into_iter().flatten() {
                     let _=session.send::<_,Value>("Runtime.callFunctionOn",&json!({"objectId":observer,"functionDeclaration":"function(){this.dispose()}"})).await;
                 }
                 let _ = session
@@ -468,6 +499,7 @@ async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
         group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
         attached: false,
         hover_observer: None,
+        effect_probe: None,
     };
     // Locators always run in an isolated world, so page scripts can neither
     // observe them nor patch the DOM APIs they use. A page target's main

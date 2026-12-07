@@ -4,17 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.21.2. CreepJS now reports 0% headless and 0% stealth in
+Next release: 0.22.1. CreepJS now reports 0% headless and 0% stealth in
 both headless and headed launches (was 33% and 20-40%), and Sannysoft passes
 every row headed as well as headless (it failed both WebGL rows headed).
-
-### Added
-
-- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
-  storage and cache in the same Chrome, with the browser's identity and proxy
-  credentials. Opening one takes about 0.1s and needs no new process.
-- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
-  `acquire` returns at once and a replacement launches in the background.
 
 ### Fixed
 
@@ -24,6 +16,9 @@ every row headed as well as headless (it failed both WebGL rows headed).
   from a service worker and scored the mismatch as stealth (and, with
   SwiftShader, as headless). The setup commands are queued before the paused
   worker resumes, so they apply before the worker's own script runs.
+- Shared workers get the same identity. They belong to no page, so only a
+  browser-level auto-attach reaches them; CreepJS falls back to a shared
+  worker when no service worker answers.
 - Replaced members no longer show their JavaScript source to another realm.
   A fresh iframe's own `Function.prototype.toString` printed the source of
   every eoka replacement (`toString` itself included), which CreepJS counts
@@ -31,14 +26,42 @@ every row headed as well as headless (it failed both WebGL rows headed).
   "webdriver is on" verdict. Replacements are now proxies over the native
   functions, which every realm prints as native code; a cyclic prototype
   chain is still refused as for a real function.
-
 - Headed launches add `--enable-unsafe-swiftshader`. Headed Chrome on a host
   without a usable GPU (Xvfb, a VM, a server) refused the software fallback
   and had no WebGL at all, which no real desktop lacks; Sannysoft failed its
   WebGL vendor and renderer rows. Headless already fell back, and a machine
   with a GPU never takes the fallback.
 
-## [0.21.1] - 2026-12-07
+## [0.22.0] - 2026-12-07
+
+### Added
+
+- **Breaking:** `ActionReceipt::effect`. A click without an expectation
+  (`page.click(..).await`, `Element::click`, `explore`) now watches the page
+  for up to 250ms after dispatch and names what it visibly did: `navigation`,
+  `new_tab`, `download`, `form_submit`, `same_document_navigation`,
+  `value_change`, `dom_change` or `none`. It ends early on a strong effect.
+  DOM changes count only when the page was quiet before the input, so a
+  page's own timers are not credited to the click. The outcome stays
+  `OutcomeUnknown` and `verification` stays empty: an effect is a hint for
+  exploration, not proof. A click with no visible effect now takes about
+  250ms longer; one with an expectation is unchanged.
+- **Breaking:** `Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
+  `DispatchState`, `Destination`, `Expectation`, `InputMode`, `LocatorQuery`
+  and `LocatorSpec` are `#[non_exhaustive]`, so later fields and variants
+  (like `effect`) no longer need a breaking release. Struct literals become
+  `ActionOptions::expecting(..)`/`default()` with `with_timeout_ms`,
+  `with_destination`, `with_wait_for_target`, `with_expect` and
+  `with_observer`; `LocatorSpec::new(query)` with `in_frame` and `nth`; and
+  `ActionReceipt::new(action, target_id)`. A `match` on these enums needs a
+  wildcard arm; enum variants are still built as before.
+- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
+  storage and cache in the same Chrome, with the browser's identity and proxy
+  credentials. Opening one takes about 0.1s and needs no new process.
+- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
+  `acquire` returns at once and a replacement launches in the background.
+
+## [0.21.1] - 2026-12-06
 
 ### Added
 

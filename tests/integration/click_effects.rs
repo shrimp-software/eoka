@@ -1,0 +1,89 @@
+use crate::support;
+
+use eoka::{ActionOutcome, Expectation, LocatorSpec};
+
+const PAGE: &str = r##"<a id="away" href="/next">Next page</a>
+<button id="add" onclick="document.body.append(Object.assign(document.createElement('p'),{textContent:'added'}))">Add</button>
+<button id="noop">Nothing</button>
+<input id="box" type="checkbox">
+<button id="push" onclick="history.pushState({}, '', '#pushed')">Push</button>
+<button id="open" onclick="window.open('/next')">Open</button>
+<form action="/next"><input name="q" value="x"><button id="send">Send</button></form>
+<p id="out">pending</p>"##;
+
+async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u64) {
+    let receipt = page.click(selector).await.unwrap();
+    (
+        receipt.effect.unwrap_or_default(),
+        receipt.outcome,
+        receipt.elapsed_ms,
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn plain_clicks_report_what_they_visibly_did() {
+    let server = support::HttpFixture::html(PAGE).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+
+    let (kind, outcome, elapsed) = effect(&page, "#noop").await;
+    assert_eq!(
+        (kind.as_str(), outcome),
+        ("none", ActionOutcome::OutcomeUnknown)
+    );
+    assert!(
+        elapsed < 1500,
+        "a click with no effect waits briefly, took {elapsed}ms"
+    );
+    assert_eq!(effect(&page, "#add").await.0, "dom_change");
+    assert_eq!(effect(&page, "#box").await.0, "value_change");
+    assert_eq!(effect(&page, "#push").await.0, "same_document_navigation");
+    let (kind, outcome, _) = effect(&page, "#away").await;
+    assert_eq!(
+        (kind.as_str(), outcome),
+        ("navigation", ActionOutcome::OutcomeUnknown)
+    );
+
+    page.goto(&server.url).await.unwrap();
+    let kind = effect(&page, "#send").await.0;
+    assert!(kind == "form_submit" || kind == "navigation", "{kind}");
+
+    // Last: the popup takes the foreground, and a background tab renders no frames.
+    page.goto(&server.url).await.unwrap();
+    assert_eq!(effect(&page, "#open").await.0, "new_tab");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn a_busy_page_does_not_credit_its_own_churn_to_a_click() {
+    let server = support::HttpFixture::html(
+        r#"<button id="noop">Nothing</button><p id="tick">0</p>
+<script>setInterval(()=>{document.querySelector('#tick').textContent=String(Date.now())},5)</script>"#,
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    assert_eq!(effect(&page, "#noop").await.0, "none");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn an_expected_click_keeps_its_verification() {
+    let server = support::HttpFixture::html(PAGE).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let receipt = page
+        .click("#add")
+        .expecting(Expectation::Visible {
+            target: LocatorSpec::text("added"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert_eq!(receipt.verification.as_deref(), Some("visible"));
+    assert_eq!(receipt.effect, None, "an expectation is the proof");
+    browser.close().await.unwrap();
+}

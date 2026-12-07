@@ -103,13 +103,13 @@ async fn destination_survives_the_origin_window_closing() {
     .unwrap();
     let result = origin
         .locator("#go")
-        .click(ActionOptions {
-            expect: Some(Expectation::Visible {
-                target: LocatorSpec::css("#ready"),
-            }),
-            timeout_ms: 4000,
-            ..Default::default()
-        })
+        .click(
+            ActionOptions::default()
+                .with_expect(Some(Expectation::Visible {
+                    target: LocatorSpec::css("#ready"),
+                }))
+                .with_timeout_ms(4000),
+        )
         .await;
     assert!(
         result.is_ok(),
@@ -246,10 +246,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
                 value: "x".into(),
                 input_mode: InputMode::Sequential,
             },
-            ActionOptions {
-                timeout_ms: 100,
-                ..Default::default()
-            },
+            ActionOptions::default().with_timeout_ms(100),
         )
         .await
         .unwrap_err();
@@ -261,10 +258,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
                 value: "x".repeat(5000),
                 input_mode: InputMode::Sequential,
             },
-            ActionOptions {
-                timeout_ms: 100,
-                ..Default::default()
-            },
+            ActionOptions::default().with_timeout_ms(100),
         )
         .await
         .unwrap_err();
@@ -335,23 +329,23 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
     page.eval_fn("url=>{const link=document.createElement('a');link.id='login';link.href=url;link.target='_blank';link.textContent='Login';document.body.append(link)}", &[serde_json::json!(server.url)]).discard().await.unwrap();
     let receipt = page
         .locator("#login")
-        .click(ActionOptions {
-            expect: Some(Expectation::All {
-                conditions: vec![
-                    Expectation::Url {
-                        value: server.url.clone(),
-                        contains: false,
-                    },
-                    Expectation::Enabled {
-                        target: LocatorSpec::css("#ready"),
-                        enabled: true,
-                    },
-                ],
-            }),
-            timeout_ms: 3000,
-            destination: Destination::CurrentOrNew,
-            ..Default::default()
-        })
+        .click(
+            ActionOptions::default()
+                .with_expect(Some(Expectation::All {
+                    conditions: vec![
+                        Expectation::Url {
+                            value: server.url.clone(),
+                            contains: false,
+                        },
+                        Expectation::Enabled {
+                            target: LocatorSpec::css("#ready"),
+                            enabled: true,
+                        },
+                    ],
+                }))
+                .with_timeout_ms(3000)
+                .with_destination(Destination::CurrentOrNew),
+        )
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);

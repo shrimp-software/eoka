@@ -163,7 +163,11 @@ cleanup. Through `act` and `Locator`, click/type/key/submit/drag require an expl
 expectation. Page and Element shorthand for those actions returns `ActionCall`
 (`src/action/call.rs`), which runs through `explore`: a plain `.await` proves dispatch
 only (`OutcomeUnknown`), `.expecting(..)` proves one call and `.timeout(Duration)`
-sets its deadline (1ms..=24h; sub-millisecond rounds up). Human clicks/hovers use
+sets its deadline (1ms..=24h; sub-millisecond rounds up). A click without an
+expectation watches up to 250ms after dispatch (`src/action/effects.rs`: CDP
+navigation/window events plus an isolated-world MutationObserver and input
+listeners split at the first trusted press) and names what it saw in
+`ActionReceipt::effect`, keeping `OutcomeUnknown`. Human clicks/hovers use
 `Action::{Click,Hover} { human: true }`. `type_text` requires an editable focus. Page handles carry
 `ActionDefaults` (`with_action_defaults`; `action_options()` returns them as
 `ActionOptions`) and never an expectation. Element handles
@@ -259,7 +263,9 @@ and evasion script (`runImmediately`, after `Page.enable`), workers the CPU
 and user-agent overrides and `build_worker_evasion_script`. Every setup
 command is queued before `Runtime.runIfWaitingForDebugger`: a paused service
 worker answers nothing until it resumes, then runs the queue before its own
-script. Shared workers are not attached yet. A lagging listener toggles
+script. Shared workers belong to no page: a browser-level auto-attach
+filtered to `shared_worker` (`set_up_shared_workers`) gives them the same
+worker setup. A lagging listener toggles
 auto-attach to release paused children.
 
 ### Launch Flags
