@@ -107,7 +107,12 @@ impl Page {
     ) -> Result<ActionReceipt> {
         let started = tokio::time::Instant::now();
         let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
-        let target = action.target().map(ToString::to_string);
+        let target = action.target().map(|target| match &target.query {
+            LocatorQuery::Text { text, .. } if text.starts_with(['#', '.', '[']) => {
+                format!("{target}; for a CSS selector write css:{text}")
+            }
+            _ => target.to_string(),
+        });
         let mut receipt = ActionReceipt {
             destination_target_id: None,
             started_at_ms: timestamp(),
