@@ -95,10 +95,6 @@ impl Page {
             .await
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the action state machine; to be split"
-    )]
     async fn run_action(
         &self,
         action: Action,
@@ -108,66 +104,20 @@ impl Page {
     ) -> Result<ActionReceipt> {
         let started = tokio::time::Instant::now();
         let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
-        let target = action.target().map(|target| match &target.query {
-            LocatorQuery::Text { text, .. } if text.starts_with(['#', '.', '[']) => {
-                format!("{target}; for a CSS selector write css:{text}")
-            }
-            _ => target.to_string(),
-        });
-        let mut receipt = ActionReceipt {
-            destination_target_id: None,
-            started_at_ms: timestamp(),
-            finished_at_ms: 0,
-            download_guid: None,
-            action: action.kind().into(),
-            target_id: self.target_id().into(),
-            outcome: ActionOutcome::NotDispatched,
-            dispatch: DispatchState::NotSent,
-            preparation_may_have_executed: false,
-            verification: None,
-            elapsed_ms: 0,
-            already_satisfied: false,
-            cleanup_pending: false,
-            effect: None,
-        };
-        let state = self.session().action_state();
+        let target = action.target().map(describe_target);
+        let mut receipt = ActionReceipt::new(action.kind(), self.target_id());
+        receipt.started_at_ms = timestamp();
         let mut cleanup = Cleanup {
             gate: None,
             input: None,
-            state: state.clone(),
+            state: self.session().action_state(),
             dispatch: dispatch.clone(),
         };
         let seen = Seen::default();
         let execution = async {
-            validate_timeout_ms(options.timeout_ms, "action")?;
-            if action.requires_expectation() && options.expect.is_none() && !exploratory {
-                return Err(Error::coded(
-                    ErrorCode::ExpectationRequired,
-                    "action requires an expected result",
-                ));
-            }
-            cleanup.gate = Some(state.admit().await?);
-            if let Some(expect) = &options.expect {
-                validate_expectation(expect, 0)?;
-                if options.destination != Destination::NewTab
-                    && self.check_before_dispatch(expect).await?
-                {
-                    return Err(Error::coded(
-                        ErrorCode::ExpectationAlreadySatisfied,
-                        "choose a condition that proves a new result",
-                    ));
-                }
-            }
-            let mut destination_watch = if options.destination != Destination::Current
-                && options
-                    .expect
-                    .as_ref()
-                    .is_some_and(|e| !matches!(e, Expectation::DownloadStarted))
-            {
-                Some(DestinationWatch::begin(self, options.destination).await?)
-            } else {
-                None
-            };
+            let mut destination_watch = self
+                .admit(&action, &options, exploratory, &mut cleanup)
+                .await?;
             dispatch.note("preparation");
             cleanup.input = Some(ActionInput::acquire(self.session()).await?);
             let download_frames = if matches!(options.expect, Some(Expectation::DownloadStarted)) {
@@ -179,23 +129,7 @@ impl Page {
             } else {
                 Vec::new()
             };
-            let main_frame = match self.session().get_frame_tree().await {
-                Ok(tree) => MainFrame {
-                    id: tree.frame.id,
-                    loader: tree.frame.loader_id,
-                },
-                // A crashed renderer cannot answer, but navigation loads a new
-                // one. A page target's main frame id is its target id.
-                Err(error)
-                    if error.code() == ErrorCode::TargetCrashed && action.is_navigation() =>
-                {
-                    MainFrame {
-                        id: self.target_id().to_owned(),
-                        loader: None,
-                    }
-                }
-                Err(error) => return Err(error),
-            };
+            let main_frame = self.main_frame(&action).await?;
             let mut events = self.session().transport().subscribe();
             // A plain click reports what it visibly did; see `effects`.
             let probe =
@@ -255,39 +189,67 @@ impl Page {
             execution,
         )
         .await
-        .unwrap_or_else(|_| {
-            let context = dispatch.context();
-            let seen = seen.lock_unpoisoned().take();
-            Err(Error::timeout(match (&target, seen) {
-                (Some(target), _) if context.starts_with("preparation: target") => {
-                    format!("Action deadline exceeded during {context} ({target})")
-                }
-                (_, Some(seen)) if context == "verification" => {
-                    format!("Action deadline exceeded during {context}; last seen: {seen}")
-                }
-                _ => format!("Action deadline exceeded during {context}"),
-            }))
-        });
-        receipt.finished_at_ms = timestamp();
-        receipt.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        receipt.dispatch = dispatch.state();
-        receipt.preparation_may_have_executed = dispatch.prepared();
-        match result {
-            Ok(()) => Ok(receipt),
-            Err(source) => {
-                receipt.outcome = if receipt.dispatch == DispatchState::NotSent {
-                    ActionOutcome::NotDispatched
-                } else {
-                    ActionOutcome::OutcomeUnknown
-                };
-                receipt.cleanup_pending = dispatch.state() != DispatchState::NotSent
-                    && cleanup
-                        .input
-                        .as_ref()
-                        .is_some_and(ActionInput::has_held_input);
-                let code = action_code(&source);
-                Err(Error::action(code, receipt, source))
+        .unwrap_or_else(|_| Err(deadline_error(&dispatch, &seen, target.as_deref())));
+        let held = cleanup
+            .input
+            .as_ref()
+            .is_some_and(ActionInput::has_held_input);
+        settle(receipt, started, &dispatch, held, result)
+    }
+
+    /// Checks the request, waits for this page's action gate, refuses an
+    /// expectation that already holds, and starts watching for a new tab when
+    /// the destination may be one.
+    async fn admit(
+        &self,
+        action: &Action,
+        options: &ActionOptions,
+        exploratory: bool,
+        cleanup: &mut Cleanup,
+    ) -> Result<Option<DestinationWatch>> {
+        validate_timeout_ms(options.timeout_ms, "action")?;
+        if action.requires_expectation() && options.expect.is_none() && !exploratory {
+            return Err(Error::coded(
+                ErrorCode::ExpectationRequired,
+                "action requires an expected result",
+            ));
+        }
+        cleanup.gate = Some(cleanup.state.admit().await?);
+        let Some(expect) = &options.expect else {
+            return Ok(None);
+        };
+        validate_expectation(expect, 0)?;
+        if options.destination != Destination::NewTab && self.check_before_dispatch(expect).await? {
+            return Err(Error::coded(
+                ErrorCode::ExpectationAlreadySatisfied,
+                "choose a condition that proves a new result",
+            ));
+        }
+        if options.destination == Destination::Current
+            || matches!(expect, Expectation::DownloadStarted)
+        {
+            return Ok(None);
+        }
+        Ok(Some(
+            DestinationWatch::begin(self, options.destination).await?,
+        ))
+    }
+
+    /// The page's main frame. A crashed renderer cannot answer, but navigation
+    /// loads a new one; a page target's main frame id is its target id.
+    async fn main_frame(&self, action: &Action) -> Result<MainFrame> {
+        match self.session().get_frame_tree().await {
+            Ok(tree) => Ok(MainFrame {
+                id: tree.frame.id,
+                loader: tree.frame.loader_id,
+            }),
+            Err(error) if error.code() == ErrorCode::TargetCrashed && action.is_navigation() => {
+                Ok(MainFrame {
+                    id: self.target_id().to_owned(),
+                    loader: None,
+                })
             }
+            Err(error) => Err(error),
         }
     }
 
@@ -697,6 +659,33 @@ impl Page {
 type Events = broadcast::Receiver<Arc<CdpEvent>>;
 
 /// The main frame before dispatch, which a navigation's commit replaces.
+/// How a deadline message names the target, with a hint when a text query
+/// looks like a CSS selector.
+fn describe_target(target: &LocatorSpec) -> String {
+    match &target.query {
+        LocatorQuery::Text { text, .. } if text.starts_with(['#', '.', '[']) => {
+            format!("{target}; for a CSS selector write css:{text}")
+        }
+        _ => target.to_string(),
+    }
+}
+
+/// The timeout error for an action that ran out of time, naming the phase,
+/// the target it was waiting for, or the last value verification saw.
+fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Error {
+    let context = dispatch.context();
+    let seen = seen.lock_unpoisoned().take();
+    Error::timeout(match (target, seen) {
+        (Some(target), _) if context.starts_with("preparation: target") => {
+            format!("Action deadline exceeded during {context} ({target})")
+        }
+        (_, Some(seen)) if context == "verification" => {
+            format!("Action deadline exceeded during {context}; last seen: {seen}")
+        }
+        _ => format!("Action deadline exceeded during {context}"),
+    })
+}
+
 struct MainFrame {
     id: String,
     /// Its loader, when the renderer could report one.
@@ -785,6 +774,34 @@ fn value_mismatch(action: &Action, expected: &Value, actual: &Value) -> Error {
 }
 
 /// The stable code an action failure reports for its underlying cause.
+/// Stamps the receipt with timing and dispatch state, and on failure wraps
+/// the cause in an action error carrying it. `held` is whether input is still
+/// held down.
+fn settle(
+    mut receipt: ActionReceipt,
+    started: tokio::time::Instant,
+    dispatch: &Dispatch,
+    held: bool,
+    result: Result<()>,
+) -> Result<ActionReceipt> {
+    receipt.finished_at_ms = timestamp();
+    receipt.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    receipt.dispatch = dispatch.state();
+    receipt.preparation_may_have_executed = dispatch.prepared();
+    let source = match result {
+        Ok(()) => return Ok(receipt),
+        Err(source) => source,
+    };
+    let sent = receipt.dispatch != DispatchState::NotSent;
+    receipt.outcome = if sent {
+        ActionOutcome::OutcomeUnknown
+    } else {
+        ActionOutcome::NotDispatched
+    };
+    receipt.cleanup_pending = sent && held;
+    Err(Error::action(action_code(&source), receipt, source))
+}
+
 fn action_code(source: &Error) -> ErrorCode {
     match source.code() {
         ErrorCode::ElementNotFound | ErrorCode::ElementNotVisible => ErrorCode::TargetUnavailable,
