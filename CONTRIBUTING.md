@@ -41,7 +41,10 @@ the public API, document it in the matching guide under `docs/` and in `CHANGELO
 
 CI runs `cargo semver-checks check-release --all-features` against the newest
 release on crates.io. A breaking change to the public API needs a minor version
-bump in `Cargo.toml` (eoka is 0.x, so 0.18 to 0.19) in the same pull request.
+bump in `Cargo.toml` (eoka is 0.x, so 0.18 to 0.19) in the same pull request,
+unless main already carries that unreleased minor. Changelog entries go under
+`## [Unreleased]`; merging does not publish. Releases go out weekly through the
+release train described in [RELEASING.md](RELEASING.md).
 
 For stealth or CDP changes, include the detector or regression case you used to
 validate the behavior.

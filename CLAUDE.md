@@ -56,8 +56,14 @@ xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignor
 
 CI's Semver job runs `cargo semver-checks` against the newest eoka on
 crates.io: a breaking public API change needs a minor bump (0.x) in
-`Cargo.toml` in the same PR, and the `downstream-breaking` label does not
-waive it.
+`Cargo.toml` in the same PR unless main already carries the unreleased next
+minor, and the `downstream-breaking` label does not waive it.
+
+Releases follow `RELEASING.md`: changes land under `## [Unreleased]` in
+`CHANGELOG.md` and merging publishes nothing; Publish ships only a version
+with a dated heading, which the weekly Release train PR adds. Keep the
+eoka-tools port of unreleased breaking changes on eoka-tools' `eoka-next`
+branch (the downstream job builds it when present).
 
 Pull requests run only the fast checks (fmt, clippy, Linux unit tests, semver,
 examples, MSRV, cargo-deny); the merge queue and pushes to main also run the
@@ -67,7 +73,7 @@ CI pins Chrome for Testing in `.github/chrome-version` (156.0.8078.80), runs
 every ignored browser test with nextest in four shards (`.config/nextest.toml`
 retries a failure once and reports it as FLAKY) and uploads a JUnit report. CI
 also runs on pushes to main, and Publish runs only after CI passes on the commit
-it publishes. Cookie and lifecycle regressions use local HTTP fixtures. Chrome
+it publishes, and only for a dated CHANGELOG heading. Cookie and lifecycle regressions use local HTTP fixtures. Chrome
 wrapper scripts are resolved to their underlying ELF executable; do not skip
 that regression.
 
