@@ -770,17 +770,24 @@ async fn owner_frame(session: &Session, object: &str, group: &str) -> Result<Opt
     Ok(described["node"]["frameId"].as_str().map(str::to_owned))
 }
 
-/// Names the locator that did not parse. A CSS selector that is itself a
-/// one-line locator (`page.click("text:Log in")`) gets the call that takes it.
+/// The one-line locator a CSS-only string meant, when it is not CSS:
+/// `text:Log in`, `label:Email`, `role:button:Save` or `css:#save`. A string
+/// that parses as CSS never gets here, so it keeps its CSS meaning.
+fn one_line_form(spec: &LocatorSpec) -> Option<LocatorSpec> {
+    let LocatorQuery::Css { selector } = &spec.query else {
+        return None;
+    };
+    let meant = selector.parse::<LocatorSpec>().ok()?;
+    (meant.query != spec.query).then(|| LocatorSpec {
+        query: meant.query,
+        ..spec.clone()
+    })
+}
+
+/// Names the locator that did not parse.
 fn invalid_query(spec: &LocatorSpec) -> String {
     match &spec.query {
-        LocatorQuery::Css { selector } => match selector.parse::<LocatorSpec>() {
-            Ok(meant) if !matches!(meant.query, LocatorQuery::Css { .. }) => format!(
-                "invalid CSS selector {selector:?}: this method takes CSS; for the \
-                 locator {meant} use page.locator_spec(\"{selector}\".parse()?)"
-            ),
-            _ => format!("invalid CSS selector {selector:?}"),
-        },
+        LocatorQuery::Css { selector } => format!("invalid CSS selector {selector:?}"),
         _ => format!("invalid locator {spec}"),
     }
 }
@@ -801,6 +808,7 @@ pub(super) enum Pick {
 /// array of every match for [`Pick::All`]; `None` when nothing is picked.
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     let (mut node, frame_id) = start(page, spec).await?;
+    let requested = pick;
     let query = serde_json::to_string(&spec.query)?;
     let pick = match pick {
         Pick::All => Value::Null,
@@ -843,7 +851,11 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
             ));
         }
         // Any other exception means the query itself is invalid, such as a
-        // CSS selector that does not parse.
+        // CSS selector that does not parse. A string that is not CSS but is
+        // a one-line locator (`page.click("text:Log in")`) means that locator.
+        if let Some(meant) = one_line_form(spec) {
+            return Box::pin(self::query(page, &meant, requested)).await;
+        }
         return Err(Error::invalid_argument(invalid_query(spec)));
     }
     // A miss is `null`, which has no object id.
@@ -934,12 +946,23 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn an_invalid_query_names_the_selector_and_the_call_a_locator_needs() {
-        let meant = invalid_query(&LocatorSpec::css("text:Log in"));
-        assert!(meant.contains("\"text:Log in\""), "{meant}");
-        assert!(meant.contains("locator_spec"), "{meant}");
-        let broken = invalid_query(&LocatorSpec::css("a[["));
-        assert_eq!(broken, "invalid CSS selector \"a[[\"");
+    fn a_selector_that_is_a_one_line_locator_means_that_locator() {
+        let meant = |selector: &str| one_line_form(&LocatorSpec::css(selector).nth(1));
+        let text = meant("text:Log in").unwrap();
+        assert_eq!(text.to_string(), "text:Log in [match 1]");
+        assert_eq!(
+            meant("css:#save").unwrap().to_string(),
+            "css:#save [match 1]"
+        );
+        assert_eq!(
+            meant("label:Email").unwrap().to_string(),
+            "label:Email [match 1]"
+        );
+        assert!(meant("#save").is_none());
+        assert_eq!(
+            invalid_query(&LocatorSpec::css("a[[")),
+            "invalid CSS selector \"a[[\""
+        );
     }
 
     /// A local HTTP server answering every GET with `page(path)` as HTML.
