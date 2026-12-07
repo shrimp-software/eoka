@@ -394,6 +394,125 @@ async fn worker_navigator_matches_the_page() {
     assert_eq!(v["worker"], v["page"], "{v}");
 }
 
+// Regression: CreepJS reads its worker values from a service worker. eoka set
+// up only dedicated workers, so a service worker reported the host's
+// platform, CPU count, memory, client hints and WebGL renderer, and the
+// mismatch with the page scored as headless and stealth. Values read while
+// the worker's own script first runs must match too.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn service_worker_matches_the_page() {
+    const INFO: &str = r#"const info = () => {
+  let gl = null;
+  try {
+    const c = new OffscreenCanvas(1, 1).getContext('webgl');
+    const d = c && c.getExtension('WEBGL_debug_renderer_info');
+    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
+  } catch (e) {}
+  return {
+    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
+    uaPlatform: navigator.userAgentData.platform,
+    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
+  };
+};"#;
+    const PAGE: &str = r#"<!doctype html><title>sw</title><script>
+window.result = (async () => {
+  await navigator.serviceWorker.register('/sw.js');
+  const registration = await navigator.serviceWorker.ready;
+  const channel = new MessageChannel();
+  registration.active.postMessage('go', [channel.port2]);
+  const worker = await new Promise(r => channel.port1.onmessage = e => r(e.data));
+  return { page: info(), worker: worker.late, early: worker.early };
+})();
+</script>"#;
+    let fixture = HttpFixture::start(|request| async move {
+        if request.target == "/sw.js" {
+            Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "text/javascript".into())],
+                body: format!(
+                    "{INFO} const early = info(); \
+                     self.addEventListener('install', () => self.skipWaiting()); \
+                     self.onmessage = e => e.ports[0].postMessage({{ early, late: info() }});"
+                )
+                .into_bytes(),
+                body_gate: None,
+            }
+        } else {
+            Response::html(&PAGE.replace("<script>", &format!("<script>{INFO}")))
+        }
+    })
+    .await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval("window.result").await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    assert_eq!(v["page"]["platform"], "Win32", "{v}");
+    assert_eq!(v["page"]["uaPlatform"], "Windows", "{v}");
+    assert_eq!(v["worker"], v["page"], "{v}");
+    assert_eq!(v["early"], v["page"], "{v}");
+}
+
+// Regression: a fresh iframe's own (unpatched) Function.prototype.toString
+// printed the source of every eoka replacement, Function.prototype.toString
+// included. Replacements are proxies over the natives, which any realm prints
+// as native code. The iframe is created the way CreepJS creates it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn replacements_look_native_from_another_realm() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page
+        .eval(
+            r#"(() => {
+  const count = self.length;
+  const fragment = new DocumentFragment();
+  const holder = document.createElement('div');
+  fragment.appendChild(holder);
+  holder.innerHTML = '<iframe></iframe>';
+  document.body.appendChild(fragment);
+  const toString = self[count].Function.prototype.toString;
+  const members = {
+    toString: Function.prototype.toString,
+    getParameter: WebGLRenderingContext.prototype.getParameter,
+    toDataURL: HTMLCanvasElement.prototype.toDataURL,
+    getBattery: Navigator.prototype.getBattery,
+    platform: Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform').get,
+  };
+  const out = {};
+  for (const [key, fn] of Object.entries(members)) out[key] = toString.call(fn);
+  out.cycle = (() => {
+    const fn = Function.prototype.toString;
+    try { Object.setPrototypeOf(fn, Object.create(fn)); return 'accepted'; }
+    catch (e) { return e.constructor.name; }
+  })();
+  return out;
+})()"#,
+        )
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+    for key in [
+        "toString",
+        "getParameter",
+        "toDataURL",
+        "getBattery",
+        "platform",
+    ] {
+        assert_eq!(v[key], "function () { [native code] }", "{key}: {v}");
+    }
+    assert_eq!(v["cycle"], "TypeError", "{v}");
+}
+
 // Regression: the fonts.check hook reported families the page registered
 // with @font-face as missing. check() is native: page fonts report their load
 // state and other families report true, as in stock Chrome.

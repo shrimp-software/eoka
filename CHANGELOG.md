@@ -4,7 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.21.1.
+Next release: 0.21.2. CreepJS (a local copy of the live page, Chrome 158)
+now reports 0% headless and 0% stealth in both headless and headed launches,
+down from 33% and 40%.
+
+### Added
+
+- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
+  storage and cache in the same Chrome, with the browser's identity and proxy
+  credentials. Opening one takes about 0.1s and needs no new process.
+- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
+  `acquire` returns at once and a replacement launches in the background.
+
+### Fixed
+
+- Service workers get the page's identity. eoka set up only dedicated
+  workers, so a service worker reported the host's platform, CPU count,
+  memory, client hints and WebGL renderer; CreepJS reads its worker values
+  from a service worker and scored the mismatch as stealth (and, with
+  SwiftShader, as headless). The setup commands are queued before the paused
+  worker resumes, so they apply before the worker's own script runs.
+- Replaced members no longer show their JavaScript source to another realm.
+  A fresh iframe's own `Function.prototype.toString` printed the source of
+  every eoka replacement (`toString` itself included), which CreepJS counts
+  as a lie on each patched API and which turned `navigator.webdriver` into a
+  "webdriver is on" verdict. Replacements are now proxies over the native
+  functions, which every realm prints as native code; a cyclic prototype
+  chain is still refused as for a real function.
+
+## [0.21.1] - 2026-12-07
 
 ### Added
 
@@ -26,11 +54,6 @@ Next release: 0.21.1.
 
 ### Added
 
-- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
-  storage and cache in the same Chrome, with the browser's identity and proxy
-  credentials. Opening one takes about 0.1s and needs no new process.
-- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
-  `acquire` returns at once and a replacement launches in the background.
 - **Breaking:** `LocatorQuery::Role` gains `name: Option<String>` and
   `exact: bool` (both default in JSON, so `{"kind":"role","role":"button"}`
   still parses). Role locators match implicit HTML roles (`a[href]` is a link,

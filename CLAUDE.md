@@ -245,18 +245,22 @@ parsed; unparseable binaries are refused). Linux cache:
 
 ### Evasion Shape
 Evasions patch interface prototypes through the prelude helpers
-`_eoka_patchMethod`/`_eoka_patchGetter` (native name, length, `toString`,
-non-constructible, receiver checks) and only where Chrome reports something
+`_eoka_patchMethod`/`_eoka_patchGetter`, which install proxies over the
+native functions (`_eoka_proxy`: native name, length, `toString` in every
+realm, non-constructible, receiver checks, cyclic prototypes refused) and only where Chrome reports something
 wrong; `window.chrome`, plugins, permissions, `webdriver` and connection are
 native in supported Chrome (current stable and the two majors before it), so
 no repair script ships for them. An evasion stays only if a probe shows it
 changes something on a supported Chrome. Timezone comes only from
 `Emulation.setTimezoneOverride`. Never define properties on instances.
-Each page auto-attaches its out-of-process iframes and dedicated workers
-(`Session::set_up_children`): iframes get the page's overrides and evasion
-script (`runImmediately`, after `Page.enable`), workers the CPU override and
-`build_worker_evasion_script`. A lagging listener toggles auto-attach to
-release paused children.
+Each page auto-attaches its out-of-process iframes, dedicated workers and
+service workers (`Session::set_up_children`): iframes get the page's overrides
+and evasion script (`runImmediately`, after `Page.enable`), workers the CPU
+and user-agent overrides and `build_worker_evasion_script`. Every setup
+command is queued before `Runtime.runIfWaitingForDebugger`: a paused service
+worker answers nothing until it resumes, then runs the queue before its own
+script. Shared workers are not attached yet. A lagging listener toggles
+auto-attach to release paused children.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
