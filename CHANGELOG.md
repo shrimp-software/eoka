@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Next release: 0.24.0.
+
+### Changed (breaking)
+
+- `eoka::cdp::CdpMessage` is now the struct `eoka::cdp::CdpEvent { method,
+  params, session_id }`. Its `Response` variant was never sent:
+  `Transport::subscribe` only ever broadcast events. Replace
+  `CdpMessage::Event { .. }` patterns with `CdpEvent { .. }` and drop the
+  `if let`/wildcard arms that skipped responses.
+
 ### Documentation
 
 - README is now a short landing page; the API reference moved into topic

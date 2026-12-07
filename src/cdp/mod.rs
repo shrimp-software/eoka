@@ -28,5 +28,5 @@ pub(crate) use connection::ObjectGroup;
 pub use connection::{Connection, Session};
 pub use discover::{auto_connect, discover_browser_ws, discover_pages, PageTarget};
 pub use proxy::{CdpProxy, CdpProxyOptions, RuntimeMode};
-pub use transport::{CdpMessage, CommandDispatch, RequestPause, Transport, EVENT_CHANNEL_CAPACITY};
+pub use transport::{CdpEvent, CommandDispatch, RequestPause, Transport, EVENT_CHANNEL_CAPACITY};
 pub(crate) use types::*;

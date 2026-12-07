@@ -23,7 +23,7 @@ async fn reader_keeps_delivering_events_and_replies_while_the_writer_is_stalled(
             .await
             .expect("events must be delivered while the writer is stalled")
             .unwrap();
-        assert!(matches!(&*event, CdpMessage::Event { method, .. } if method == "Fixture.after"));
+        assert!(matches!(&*event, CdpEvent { method, .. } if method == "Fixture.after"));
         tokio::time::timeout(Duration::from_millis(500), send)
             .await
             .expect("replies must be delivered while the writer is stalled")

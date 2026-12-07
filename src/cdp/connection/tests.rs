@@ -268,7 +268,7 @@ async fn a_lagging_child_listener_toggles_auto_attach_to_release_children() {
         setup,
     ));
     for _ in 0..3 {
-        let event = crate::cdp::CdpMessage::Event {
+        let event = crate::cdp::CdpEvent {
             method: "Page.frameNavigated".into(),
             params: json!({}),
             session_id: Some("root".into()),

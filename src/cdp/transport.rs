@@ -198,7 +198,7 @@ pub struct Transport {
     sessions: Arc<Sessions>,
     completion_routes: Arc<CompletionRoutes>,
     /// Weak reference: only the reader keeps the event stream open.
-    event_tx: broadcast::WeakSender<Arc<CdpMessage>>,
+    event_tx: broadcast::WeakSender<Arc<CdpEvent>>,
     response_routes: ResponseRoutes,
     request_routes: RequestRoutes,
     idle_routes: IdleRoutes,
@@ -213,25 +213,15 @@ pub struct Transport {
     filter_cdp: bool,
 }
 
-/// A parsed CDP message (response or event)
+/// An event Chrome sent, as [`Transport::subscribe`] broadcasts it.
 #[derive(Debug, Clone)]
-pub enum CdpMessage {
-    /// Response to a previously issued command.
-    Response {
-        /// Command ID this response corresponds to.
-        id: u64,
-        /// Command result, or the CDP error it returned.
-        result: Result<Value>,
-    },
-    /// An event emitted by Chrome.
-    Event {
-        /// Event method name (e.g. "Network.requestWillBeSent").
-        method: String,
-        /// Event payload.
-        params: Value,
-        /// Session ID the event originated from, if any.
-        session_id: Option<String>,
-    },
+pub struct CdpEvent {
+    /// Event method name (e.g. "Network.requestWillBeSent").
+    pub method: String,
+    /// Event payload.
+    pub params: Value,
+    /// Session ID the event originated from, if any.
+    pub session_id: Option<String>,
 }
 
 impl Transport {
@@ -539,7 +529,7 @@ impl Transport {
     /// `RecvError::Lagged(n)` once, then resumes with the oldest retained event.
     /// Treat a lag as possible loss of any event. A subscription made after
     /// closure is already closed.
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<CdpMessage>> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<CdpEvent>> {
         if !self.is_closed() {
             if let Some(sender) = self.event_tx.upgrade() {
                 return sender.subscribe();

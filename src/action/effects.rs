@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::cdp::transport::CdpMessage;
+use crate::cdp::transport::CdpEvent;
 
 /// Records mutations and input events in a node's document; see the script.
 pub(super) const ARM: &str = include_str!("effects.js");
@@ -86,15 +86,12 @@ pub(super) fn from_probe(reading: &Value) -> Effect {
 
 /// The effect a CDP event shows for the page on `session` whose main frame
 /// is `main_frame`.
-pub(super) fn from_event(message: &CdpMessage, session: &str, main_frame: &str) -> Effect {
-    let CdpMessage::Event {
+pub(super) fn from_event(message: &CdpEvent, session: &str, main_frame: &str) -> Effect {
+    let CdpEvent {
         method,
         params,
         session_id,
-    } = message
-    else {
-        return Effect::None;
-    };
+    } = message;
     if method == "Browser.downloadWillBegin"
         || (method == "Page.downloadWillBegin" && session_id.as_deref() == Some(session))
     {
@@ -128,8 +125,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn event(method: &str, params: Value, session: Option<&str>) -> CdpMessage {
-        CdpMessage::Event {
+    fn event(method: &str, params: Value, session: Option<&str>) -> CdpEvent {
+        CdpEvent {
             method: method.into(),
             params,
             session_id: session.map(Into::into),

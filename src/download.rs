@@ -1,7 +1,7 @@
 //! Native browser download events. File placement and job policy belong to callers.
 
 use crate::{
-    cdp::{transport::CdpMessage, Transport},
+    cdp::{transport::CdpEvent, Transport},
     Error, ErrorCode, Result,
 };
 use serde::Deserialize;
@@ -63,7 +63,7 @@ pub enum DownloadEvent {
 /// Dropping schedules bounded restoration; a failed restore blocks future watchers.
 pub struct DownloadWatch {
     transport: Arc<Transport>,
-    events: broadcast::Receiver<Arc<CdpMessage>>,
+    events: broadcast::Receiver<Arc<CdpEvent>>,
     permit: Option<OwnedSemaphorePermit>,
     openers: HashMap<String, String>,
 }
@@ -119,33 +119,32 @@ impl DownloadWatch {
                     }
                     Ok(Ok(message)) => message,
                 };
-            if let CdpMessage::Event { method, params, .. } = &*message {
-                match method.as_str() {
-                    "Target.targetCreated" | "Target.targetInfoChanged" => {
-                        if let (Some(target), Some(opener)) = (
-                            params["targetInfo"]["targetId"].as_str(),
-                            params["targetInfo"]["openerId"].as_str(),
-                        ) {
-                            if self.openers.len() >= 256 && !self.openers.contains_key(target) {
-                                return Err(Error::transport(
-                                    "Download target ancestry limit exceeded",
-                                ));
-                            }
-                            self.openers.insert(target.into(), opener.into());
+            let CdpEvent { method, params, .. } = &*message;
+            match method.as_str() {
+                "Target.targetCreated" | "Target.targetInfoChanged" => {
+                    if let (Some(target), Some(opener)) = (
+                        params["targetInfo"]["targetId"].as_str(),
+                        params["targetInfo"]["openerId"].as_str(),
+                    ) {
+                        if self.openers.len() >= 256 && !self.openers.contains_key(target) {
+                            return Err(Error::transport(
+                                "Download target ancestry limit exceeded",
+                            ));
                         }
+                        self.openers.insert(target.into(), opener.into());
                     }
-                    "Browser.downloadWillBegin" => {
-                        return Ok(DownloadEvent::Beginning(DownloadBeginning::deserialize(
-                            params,
-                        )?))
-                    }
-                    "Browser.downloadProgress" => {
-                        return Ok(DownloadEvent::Progress(DownloadProgress::deserialize(
-                            params,
-                        )?))
-                    }
-                    _ => {}
                 }
+                "Browser.downloadWillBegin" => {
+                    return Ok(DownloadEvent::Beginning(DownloadBeginning::deserialize(
+                        params,
+                    )?))
+                }
+                "Browser.downloadProgress" => {
+                    return Ok(DownloadEvent::Progress(DownloadProgress::deserialize(
+                        params,
+                    )?))
+                }
+                _ => {}
             }
         }
     }

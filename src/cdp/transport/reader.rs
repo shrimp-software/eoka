@@ -12,7 +12,7 @@ impl Transport {
         mut source: WsSource,
         pending: Arc<PendingMap>,
         completion_state: ReaderCompletionState,
-        event_tx: broadcast::Sender<Arc<CdpMessage>>,
+        event_tx: broadcast::Sender<Arc<CdpEvent>>,
         replies: WriteQueue,
         idle_routes: IdleRoutes,
         interception: FetchInterceptor,
@@ -157,7 +157,7 @@ impl Transport {
                 }
 
                 // Publish event; ignore "no active receivers" errors.
-                drop(event_tx.send(Arc::new(CdpMessage::Event {
+                drop(event_tx.send(Arc::new(CdpEvent {
                     method,
                     params,
                     session_id,

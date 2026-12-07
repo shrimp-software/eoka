@@ -209,7 +209,7 @@ a `cdp_error` naming `filter_cdp`. Only `StealthConfig.mode = Mode::Stealth` fil
 ### Transport
 A single writer task (`transport/writer.rs`) owns the socket, with a priority
 lane for pongs and automatic Fetch replies, so the reader never waits on a
-write. Events are broadcast as `Arc<CdpMessage>` (`EVENT_CHANNEL_CAPACITY`
+write. Events are broadcast as `Arc<CdpEvent>` (`EVENT_CHANNEL_CAPACITY`
 4096); a subscriber that lags must recover (rescan targets, re-read the frame
 tree) rather than fail an action that was already dispatched. Pending commands
 record their session and fail with Chrome's `-32001` on detach. On

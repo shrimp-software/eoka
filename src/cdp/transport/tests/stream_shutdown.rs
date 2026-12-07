@@ -62,7 +62,7 @@ async fn shuts_down_streams(shutdown: Shutdown) {
     assert!(transport.is_closed());
 
     assert!(
-        matches!(events.recv().await.as_deref(), Ok(CdpMessage::Event { method, .. }) if method == "Test.queued")
+        matches!(events.recv().await.as_deref(), Ok(CdpEvent { method, .. }) if method == "Test.queued")
     );
     assert_eq!(
         requests.recv().await.unwrap().params["requestId"],

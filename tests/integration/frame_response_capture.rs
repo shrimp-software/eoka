@@ -265,10 +265,9 @@ async fn cancellation_releases_paused_responses_and_sessions() {
     received(&page).await;
     let mut detached = false;
     while let Ok(event) = events.try_recv() {
-        if let eoka::cdp::CdpMessage::Event { method, .. } = &*event {
-            if method == "Target.detachedFromTarget" {
-                detached = true;
-            }
+        let eoka::cdp::CdpEvent { method, .. } = &*event;
+        if method == "Target.detachedFromTarget" {
+            detached = true;
         }
     }
     assert!(detached, "capture teardown must detach its session");
