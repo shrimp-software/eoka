@@ -1,0 +1,116 @@
+# Network, cookies and downloads
+
+Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an async context returning `eoka::Result`.
+
+- [Network and cookies](#network-and-cookies)
+- [Frame response capture](#frame-response-capture)
+- [Low-level request ownership](#low-level-request-ownership)
+
+## Network and cookies
+
+```rust
+let cookies = page.cookies().await?;        // for the current URL
+let every_site = page.all_cookies().await?; // whole browser context
+
+// Like Playwright's storageState: cookies for every site in this page's browser
+// context, so protect it like a password. This includes a browser you attached to.
+// Storage covers the current origin only. Restoring replaces all cookies, except
+// on a live session, where saved cookies are merged in and nothing is deleted.
+let state = page.capture_state().await?;
+page.restore_state(&state).await?;
+
+page.set_cookie("name", "value", Some("example.com"), None).await?;
+page.delete_cookie("name", None).await?;
+page.clear_all_cookies().await?;
+page.set_cookies_bulk(saved_cookies).await?;
+
+// Persistent extra headers for every request from this tab.
+page.set_extra_headers(headers).await?;
+page.clear_extra_headers().await?;
+
+// Page-scoped, bounded capture; oldest requests are evicted first.
+let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
+page.goto("https://example.com").await?;
+for request in capture.requests() {
+    println!("{} {}", request.method, request.url);
+}
+let first = capture.requests().into_iter().next().unwrap();
+let body = capture.response_body(&first.request_id).await?;
+let retained = capture.stop().await;
+```
+
+`page.get_response_body(request_id)` reads a body by CDP request id without a
+capture. The Network domain stays enabled after a capture stops (disabling it would also
+drop extra headers).
+
+A saved `BrowserSession` scopes cookies to a URL by RFC 6265 rules, with exact
+values. An ambiguous URL fails with `invalid_url`; `save` writes the file `0600`
+atomically.
+
+```rust
+let session = eoka::BrowserSession::load("session.json")?;
+let header = session.cookie_header_for("https://example.com/account")?;
+let cookies = session.cookies_for_url("https://example.com/account")?;
+```
+
+For bounded text inspection with the page's credentials:
+
+```rust
+let request = eoka::BoundedFetchRequest::get("/api/me");
+let response = page.fetch_bounded(&request).await?;
+assert!(response.bytes_read <= 8192);
+```
+
+`max_bytes` accepts zero (headers only) through `MAX_TEXT_FETCH_BYTES` (16 MiB).
+Known binary MIME bodies are omitted. Reading cancels at the limit and reports
+conservative truncation; incomplete trailing UTF-8 is omitted. This bounds retained
+text, not Chrome's native buffers. The original `Page::fetch` API is unchanged.
+
+For native files, `browser.watch_downloads(&staging_directory)` exclusively configures
+`allowAndName` and subscribes before the caller triggers input. `DownloadWatch`
+exposes beginning/progress events, cancellation, popup ancestry, and explicit
+`stop()` cleanup. Only owned browsers are supported. Target discovery is enabled
+for the watch and stays enabled afterwards; `stop()` restores only the download
+behavior. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails;
+failed restoration prevents further watchers on that browser. Drop schedules
+bounded restoration but cannot confirm it to the caller.
+
+`page.navigate_for_download(url, referrer)` accepts native attachment navigation;
+a returned navigation result alone never proves a file downloaded. Wait for native
+completion and verify the regular file under its GUID. Untrusted suggested names
+must not determine filesystem paths. Destination handling, jobs and no-overwrite
+publication live in the sister `eoka-tools` repository. Core regression:
+`cargo test --lib download::`.
+
+## Frame response capture
+
+`page.capture_frame_responses(frame_id, options)` captures responses for exactly
+one frame, surviving its removal. Use `snapshot()` for retained records and
+`stop().await` for cleanup and loss/error counters; Drop does not wait.
+Bodies and headers are opt-in. Defaults: 128 records, 64 KiB/body, 1 MiB total.
+Limits bound retention, not transient CDP payloads; Debug omits body/header values.
+Fetch headers do not prove which cookies were sent on the wire.
+
+## Low-level request ownership
+
+`eoka::cdp::Transport` provides an opt-in request-stage Fetch route per session:
+
+- `install_request_route(session, bounded_sender, dropped_counter)` claims
+  ownership; a duplicate owner is rejected. Delivered `RequestPause` values
+  belong to the consumer and must be resolved once, including on shutdown.
+- `set_request_interception(session, Some(patterns))` configures interception.
+  `None` restores the base policy. Header stripping/proxy authentication may
+  require wildcard request interception; consumers then filter URLs themselves.
+- `remove_request_route(session)` removes **future** ownership only. Unowned,
+  full-queue and closed-queue events are auto-continued; queue failures increment
+  the supplied counter. Already-delivered pauses still need resolution.
+
+`RequestPause::continue_request()` preserves the header-stripping policy. For
+cancellable work, use `continue_request_with_dispatch()` or
+`Transport::send_to_session_with_dispatch()` with a fresh
+`eoka::cdp::CommandDispatch` token. `may_have_been_sent()` is
+irreversible uncertainty, **not** acknowledgment: never replay a possibly sent
+resolution after an error/timeout. A false observation permits handoff only
+after the originating future has terminated or been dropped. Tokens cannot be
+reused. Cancellation removes the local pending waiter, not the remote command.
+Raw pause payloads can contain sensitive request metadata; avoid logging them.

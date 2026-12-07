@@ -12,7 +12,7 @@
 //!   CDP command filtering, human-like mouse/typing (binary patching is opt-in)
 //! - **Puppeteer-like API** - `click()`, `type()`, `wait_for()`, `screenshot()`, etc.
 //! - **Direct CDP Transport** - No separate WebDriver server or browser-driver dependency
-//! - **AI-Agent Ready** - PageState introspection, element indexing, text extraction
+//! - **Verified actions** - Strict locators, one deadline and receipts that say what was proven
 //! - **Fast** - Lazy evasion scripts, one CDP writer task, cached isolated worlds
 //!
 //! ## Quick Start

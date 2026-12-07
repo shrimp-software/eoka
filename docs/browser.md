@@ -1,0 +1,103 @@
+# Browsers, tabs and sessions
+
+Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an async context returning `eoka::Result`.
+
+- [Launching and closing](#launching-and-closing)
+- [Tabs](#tabs)
+- [Many sessions: browser contexts and a warm pool](#many-sessions-browser-contexts-and-a-warm-pool)
+- [Connect to an existing Chrome](#connect-to-an-existing-chrome)
+- [Browser ownership and debugging ports](#browser-ownership-and-debugging-ports)
+- [Driving eoka from Playwright, Puppeteer or Browser Use (experimental)](#driving-eoka-from-playwright-puppeteer-or-browser-use-experimental)
+
+## Launching and closing
+
+```rust
+let browser = Browser::launch().await?;
+let browser = Browser::launch_with(|config| {
+    config.headless = false; // visible window
+    config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
+}).await?;
+let browser = Browser::launch_with_config(config).await?;
+let page = browser.new_page("https://example.com").await?;
+let tabs = browser.tabs().await?;
+browser.activate_tab(id).await?;
+browser.close_tab(id).await?;
+browser.close().await?;
+```
+
+## Tabs
+
+```rust
+let page1 = browser.new_page("https://a.com").await?;
+let page2 = browser.new_page("https://b.com").await?;
+browser.activate_tab(page1.target_id()).await?;
+browser.close_tab(page2.target_id()).await?;
+```
+
+## Many sessions: browser contexts and a warm pool
+
+```rust
+// Isolated cookies, storage and cache inside one Chrome (~0.1s to open).
+let context = browser.new_context().await?;
+let page = context.new_page("https://example.com").await?;
+context.close().await?; // closes its pages and discards its storage
+
+// Browsers launched ahead of time; acquire() hands one over at once.
+let pool = eoka::BrowserPool::new(config, 4).await?;
+let browser = pool.acquire().await?; // a replacement launches in the background
+pool.close().await?;
+```
+
+A `BrowserContext` shares its browser's identity (fingerprint, user agent,
+timezone, proxy and proxy credentials) and Chrome process; only stored state is
+separate. Contexts live in memory like an incognito window, but in probes on
+Chrome 158 pages could not tell: the storage quota, IndexedDB, service workers
+and third-party cookies behave as in the default context. Five contexts used
+about two thirds of the memory of five browsers. `watch_downloads` covers only the
+default context.
+
+Use `BrowserPool` when sessions need separate fingerprints or Chrome
+processes. Each acquired browser belongs to the caller and is never reused.
+The pool needs a fresh profile (`user_data_dir` unset). It saves Chrome's
+startup and geo alignment's lookup on every acquire. If the pool is empty,
+`acquire` launches a browser itself.
+
+## Connect to an existing Chrome
+
+Attach to a browser you already launched with `--remote-debugging-port` instead of
+spawning one. Defaults to `StealthConfig::live()` (`Mode::Plain`), so the user's
+tabs are left untouched (no evasion injection, full CDP access).
+
+```rust
+// Start Chrome yourself: chrome --remote-debugging-port=9222
+let browser = Browser::connect_port(9222).await?;           // HTTP discovery
+// or the ws:// URL from http://localhost:9222/json/version:
+let browser = Browser::connect("ws://127.0.0.1:9222/devtools/browser/...").await?;
+
+for tab in browser.tabs().await? {
+    println!("{} — {}", tab.title, tab.url);
+}
+let page = browser.attach_page(&target_id).await?;
+browser.disconnect().await?;                                // leaves Chrome running
+```
+
+## Browser ownership and debugging ports
+
+Explicit debugging ports are preserved; live launches default to a nonzero port.
+`close()` gives owned browsers up to five seconds to flush state before termination.
+Attached browsers are only disconnected, regardless of live-mode configuration.
+
+## Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
+
+```rust
+let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
+println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
+```
+
+Pages the client opens get eoka's fingerprint and evasions, and keep them after
+the client disconnects. The default `RuntimeMode::Emulate` keeps
+`Runtime.enable` off Chrome and synthesizes the execution-context events those
+clients need; console and page-error events are not delivered. Set
+`options.runtime = RuntimeMode::Forward` to get them, at the cost of a
+`Runtime.enable` detectors can see. Run
+`cargo run --example cdp_proxy` for a ready endpoint.

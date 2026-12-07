@@ -4,8 +4,8 @@ Thanks for helping improve eoka.
 
 ## Development
 
-Install a recent stable Rust toolchain and Chrome or Chromium if you want to run
-browser examples. Unit and regression tests do not require a browser.
+Install a stable Rust toolchain (1.85 or newer). Unit and regression tests
+need no browser:
 
 ```bash
 cargo fmt --all --check
@@ -13,17 +13,31 @@ cargo clippy --all-features --all-targets -- -D warnings
 cargo test --lib
 ```
 
-For a full local build:
+The full set of checks CI runs:
 
 ```bash
-cargo build --all-features
-cargo build --examples
+cargo fmt --all --check
+cargo clippy --all-features --all-targets --locked -- -D warnings
+cargo test --all-features --locked
+cargo build --examples --locked
+cargo +1.85.0 check --lib --all-features --locked
+cargo semver-checks check-release --all-features
+xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignored --test-threads=1
 ```
+
+The semver check needs `cargo install cargo-semver-checks --locked`. The last
+command requires Chrome and Xvfb and runs every ignored browser test.
+Set `EOKA_TEST_CHROME_PATH` to test a specific Chrome. All browser tests build
+into one binary, `tests/integration.rs`; run one file with
+`cargo test --test integration -- --ignored page_coverage::`. CI pins Chrome for
+Testing (`.github/chrome-version`, currently 156.0.8078.80), runs the browser
+tests with nextest in four shards and uploads a JUnit report. These local HTTP
+fixtures check browser behavior; they do not establish detector bypass.
 
 ## Pull requests
 
 Keep changes focused and include tests for behavior changes. If a change affects
-the public API, update `README.md` and `CHANGELOG.md`.
+the public API, document it in the matching guide under `docs/` and in `CHANGELOG.md`.
 
 CI runs `cargo semver-checks check-release --all-features` against the newest
 release on crates.io. A breaking change to the public API needs a minor version
