@@ -238,8 +238,10 @@ bytes with explicit EOF, and `close()` releases the stream. `cancel()` discards 
 unfinished recording with bounded cleanup; Drop attempts best-effort cleanup when
 an async runtime is available. `wait_for_failure()` observes target/session/transport
 loss without waiting behind recording commands.
-`RecordingError` distinguishes unsupported/precondition/state failures and uncertain
-cleanup, which must not be treated as permission to restart. Cleanup acknowledgement
+Recording failures are `Error`s whose codes distinguish `unsupported`,
+`precondition_failed`, `busy` (a recorder is already active), `invalid_argument`
+(options), `invalid_state` and `cleanup_uncertain`, which must not be treated as
+permission to restart. Cleanup acknowledgement
 is bounded; if it expires, owned cleanup remains scheduled and the target reservation
 is retained rather than reporting that resources were released. The core does not
 own output-file publication: callers must handle streaming/write failures and cleanup;
@@ -247,7 +249,7 @@ the Node sidecar additionally stages and atomically publishes without overwritin
 and its `Recording.stop()` returns only a completed artifact.
 
 Read chunks sequentially: overlapping `read_chunk()` calls fail with
-`RecordingError::InvalidState` without consuming another chunk or cancelling the
+`invalid_state` without consuming another chunk or cancelling the
 accepted read. Cancelling a read before its chunk is delivered fails the recording
 and schedules cleanup, rather than allowing a silently truncated output stream.
 

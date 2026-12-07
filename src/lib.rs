@@ -77,9 +77,9 @@ mod config;
 mod download;
 mod element;
 pub use action::{
-    Action, ActionCall, ActionDefaults, ActionOptions, ActionOutcome, ActionReceipt, ControlState,
-    Destination, DispatchObserver, DispatchState, Expectation, InputMode, Locator, LocatorQuery,
-    LocatorSpec, MAX_ACTION_TIMEOUT_MS,
+    Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
+    ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence, Expectation,
+    InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, MAX_ACTION_TIMEOUT_MS,
 };
 mod error;
 mod fetch;
@@ -89,6 +89,9 @@ mod page;
 mod recording;
 mod session;
 pub mod stealth;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod testing;
 mod util;
 
 // Static assertions: core types are Send + Sync for use across async tasks.
@@ -124,7 +127,7 @@ pub use page::{
     Eval, Frame, FrameInfo, FrameSession, MouseButton, Page, PageState, ShadowClickReceipt,
 };
 pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
-pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, RecordingError};
+pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk};
 pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
 pub use stealth::{Fingerprint, HumanSpeed};
 

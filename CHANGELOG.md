@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Next release: 0.27.0.
+
+### Changed
+
+- **Typed receipts.** `ActionReceipt::action` is an `ActionKind`,
+  `verification` an `Evidence` and `effect` a `ClickEffect` (new enums with
+  `as_str` and `Display`), instead of strings. `started_at_ms`,
+  `finished_at_ms` and `elapsed_ms` become `started_at`/`finished_at`
+  (`SystemTime`) and `elapsed` (`Duration`). The JSON form is unchanged: the
+  same `snake_case` strings and `_ms` fields. `Action::kind()` returns
+  `ActionKind`. `ActionReceipt::new` is crate-private.
+- **One discriminant in `Error`.** `Error::code()` is derived from
+  `Error::detail()` (`Detail::code()`), so they cannot disagree. `Detail::None`
+  becomes `Detail::Code(ErrorCode)`, `Detail::Element` splits into
+  `ElementNotFound` and `ElementNotVisible`, and `Detail::Action` carries its
+  `code`.
+- **Page JavaScript exceptions are `javascript_error`** (`ErrorCode::JavaScript`,
+  `Detail::JavaScript { line, column }`), no longer `cdp_error`, which now means
+  a protocol failure or an eoka invariant. `cdp_context()` is `None` for them.
+  They stay retryable, and inside an action map to `action_failed` as before.
+- **`Error` has no public constructors** besides `From<io::Error>` and
+  `From<serde_json::Error>`: `coded`, `cdp`, `cdp_msg`, `timeout`, `launch`,
+  `transport`, `transport_io`, `element_not_found`, `element_not_visible`,
+  `invalid_url`, `value_mismatch`, `too_large`, `retry_exhausted`, `action`,
+  `chrome_not_found`, `patching` and `javascript_exception` are crate-private.
+  Crates built on eoka wrap `eoka::Error` in their own error type. Tests that
+  need eoka errors or receipts can enable the unsupported, hidden `test-util`
+  feature (`eoka::testing`).
+- `DispatchObserver::before_dispatch` returns `ObserverFuture`, whose error is
+  any `Box<dyn std::error::Error + Send + Sync>`; the action fails with a
+  `transport` error ("dispatch observer refused") whose `source()` is it.
+- `RecordingError` is gone: native recording returns `Error`, with codes
+  `unsupported`, `precondition_failed`, `busy` (already active),
+  `invalid_argument` (options), `invalid_state` and `cleanup_uncertain`.
+  `thiserror` is no longer a dependency.
+
 ## [0.26.0] - 2026-12-07
 
 ### Changed

@@ -48,7 +48,7 @@ pub(super) fn check_js_result(
     result: RuntimeEvaluateResult,
 ) -> Result<crate::cdp::types::RemoteObject> {
     if let Some(exception) = result.exception_details {
-        return Err(Error::cdp_msg(exception.message()));
+        return Err(Error::javascript(&exception));
     }
     Ok(result.result)
 }

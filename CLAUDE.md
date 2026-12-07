@@ -334,40 +334,55 @@ classification (session gone, context lost, node gone, not rendered) lives in
 shadow clicks, navigation races and recording start need. Add Chrome text
 there, never at a call site; eoka's own conditions match on `ErrorCode`.
 CDP "box model" errors count as an unavailable element.
-Classification gates on `Error::cdp_context()`, never on message text alone.
+Classification gates on `Error::raised_by_chrome()` (a `cdp_error` or
+`javascript_error`), never on message text alone.
 
 ## Error Types
 
-One struct: `Error { code: ErrorCode, message, detail: Detail, source }`.
-`code()` always returns an `ErrorCode`; `message()` is the raw text (Chrome's
-message, the transport context, an element error's full text; an action or
-retry returns its cause's). Accessors: `detail()`,
+One struct: `Error { message, detail: Detail, source }`; `code()` is
+`detail.code()`, so the code and detail cannot disagree. `message()` is the
+raw text (Chrome's message, the transport context, an element error's full
+text; an action or retry returns its cause's). Accessors: `detail()`,
 `receipt()`/`cause()` (action and retry), `cdp_context() -> Option<(method, code)>`
 and `std::error::Error::source` (inner error, else io/serde).
 
 ```rust
-Detail::None                                  // coded, transport, io, serialization, invalid_url, chrome_not_found
-Detail::Cdp { method, code }                  // cdp_error: Chrome protocol errors, page JS exceptions, eoka invariants
-Detail::Action { receipt, cause }             // action failures; code is the action code
-Detail::Element { selector }                  // element_not_found / element_not_visible
+Detail::Code(code)                            // any code no other variant owns
+Detail::Cdp { method, code }                  // cdp_error: Chrome protocol errors, eoka invariants
+Detail::JavaScript { line, column }           // javascript_error: page JS exceptions
+Detail::Action { code, receipt, cause }       // action failures; code is the action code
+Detail::ElementNotFound { selector }          // element_not_found
+Detail::ElementNotVisible { selector }        // element_not_visible
 Detail::ValueMismatch { selector, expected_chars, actual_chars } // never the values
 Detail::TooLarge { maximum_bytes }            // result_too_large
 Detail::RetryExhausted { attempts, last }     // retry_exhausted
 Detail::Patching { operation }                // patching
 ```
 
-Raise new eoka-side failures with `Error::coded(ErrorCode::X, msg)` (or
+Every constructor is `pub(crate)`: only eoka raises `Error` (plus the `From`
+io/serde conversions); eoka-tools wraps it in its own error type. Raise new
+eoka-side failures with `Error::coded(ErrorCode::X, msg)` (or
 `Error::timeout`/`Error::launch`), never with a code prefix inside
-`Error::cdp_msg`. Other constructors: `cdp`, `cdp_msg`, `transport`,
-`transport_io`, `element_not_found`, `element_not_visible`, `invalid_url`,
-`value_mismatch`, `too_large`, `retry_exhausted`, `action`, `chrome_not_found`,
-`patching`. `Display` keeps each former variant's text byte for byte
-(`src/error/tests.rs` pins it). `ErrorCode` compares equal to its snake_case
-string and implements `FromStr`/`Deserialize`. Element not-found/not-visible
-carry their codes outside actions too; inside an action they map to
-`target_unavailable`, and `cdp_error`/`transport`/`io`/`serialization`/`patching`/`retry_exhausted`
+`Error::cdp_msg`; `coded` debug-asserts that no `Detail` variant owns the code
+(`ErrorCode::has_detail`). Other constructors: `cdp`, `cdp_msg`, `javascript`,
+`javascript_exception`, `transport`, `transport_io`, `observer`,
+`element_not_found`, `element_not_visible`, `invalid_url`, `value_mismatch`,
+`too_large`, `retry_exhausted`, `action`, `chrome_not_found`, `patching`.
+Recording failures are coded errors (`src/recording/error.rs`). Downstream
+tests build errors and receipts through `eoka::testing` (feature `test-util`,
+`#[doc(hidden)]`, unsupported). `Display` keeps each former variant's text byte
+for byte (`src/error/tests.rs` pins it). `ErrorCode` compares equal to its
+snake_case string and implements `FromStr`/`Deserialize`. Element
+not-found/not-visible carry their codes outside actions too; inside an action
+they map to `target_unavailable`, and
+`cdp_error`/`javascript_error`/`transport`/`io`/`serialization`/`patching`/`retry_exhausted`
 to `action_failed`. `Error::is_retryable` follows `ErrorCode::is_transient`
 (an action only when `NotSent`) and drives `with_retry`.
+
+Receipts (`src/action/types/receipt.rs`) are typed: `ActionKind`, `Evidence`,
+`ClickEffect`, `SystemTime`/`Duration`; serde keeps the wire shape
+(`snake_case` strings, `started_at_ms`/`finished_at_ms`/`elapsed_ms`).
+`ActionReceipt::new` is `pub(crate)`.
 
 ## Evasion Scripts
 
@@ -425,7 +440,6 @@ Minimal by design:
 - `memmap2` - memory-mapped file I/O
 - `fastrand` - human simulation randomness
 - `base64` - screenshot/response encoding
-- `thiserror` - error types
 - `tracing` - logging
 
 ## Exported Types
@@ -435,7 +449,7 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
 `Browser`, `Page`, `Eval`, `Frame`, `FrameSession`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
-`InputMode`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
+`InputMode`, `ActionKind`, `Evidence`, `ClickEffect`, `ObserverFuture`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and

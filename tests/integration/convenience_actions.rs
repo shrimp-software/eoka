@@ -98,7 +98,7 @@ async fn expecting_proves_completion_for_page_and_element_calls() {
     let (_server, browser, page) = open().await;
     let receipt = page.click("#go").expecting(done()).await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    assert_eq!(receipt.verification.as_deref(), Some("text"));
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Text));
 
     let element = page.find("#noop").await.unwrap();
     let receipt = element.click().await.unwrap();

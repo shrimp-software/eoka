@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::ClickEffect;
 use crate::cdp::transport::CdpEvent;
 
 /// Records mutations and input events in a node's document; see the script.
@@ -41,16 +42,16 @@ pub(super) enum Effect {
 }
 
 impl Effect {
-    pub(super) fn name(self) -> &'static str {
+    pub(super) fn public(self) -> ClickEffect {
         match self {
-            Self::None => "none",
-            Self::DomChange => "dom_change",
-            Self::ValueChange => "value_change",
-            Self::SameDocumentNavigation => "same_document_navigation",
-            Self::NavigationStarted | Self::Navigation => "navigation",
-            Self::FormSubmit => "form_submit",
-            Self::Download => "download",
-            Self::NewTab => "new_tab",
+            Self::None => ClickEffect::None,
+            Self::DomChange => ClickEffect::DomChange,
+            Self::ValueChange => ClickEffect::ValueChange,
+            Self::SameDocumentNavigation => ClickEffect::SameDocumentNavigation,
+            Self::NavigationStarted | Self::Navigation => ClickEffect::Navigation,
+            Self::FormSubmit => ClickEffect::FormSubmit,
+            Self::Download => ClickEffect::Download,
+            Self::NewTab => ClickEffect::NewTab,
         }
     }
 
@@ -254,11 +255,14 @@ mod tests {
             Effect::Navigation
         );
         assert!(!Effect::SameDocumentNavigation.strong() && !Effect::NavigationStarted.strong());
-        assert_eq!(Effect::NavigationStarted.name(), Effect::Navigation.name());
+        assert_eq!(
+            Effect::NavigationStarted.public(),
+            Effect::Navigation.public()
+        );
         assert!(Effect::Download > Effect::Navigation);
         assert!(Effect::DomChange.settles() && !Effect::NavigationStarted.settles());
         assert!(!Effect::None.settles());
         assert!(Effect::FormSubmit.strong() && Effect::Navigation.strong());
-        assert_eq!(Effect::None.name(), "none");
+        assert_eq!(Effect::None.public(), ClickEffect::None);
     }
 }

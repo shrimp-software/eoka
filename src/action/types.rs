@@ -2,9 +2,10 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
-
+mod receipt;
 mod shorthand;
+
+pub use receipt::{ActionKind, ActionOutcome, ActionReceipt, ClickEffect, DispatchState, Evidence};
 
 /// A query evaluated afresh immediately before an action.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -257,19 +258,24 @@ impl std::fmt::Debug for Action {
 impl Expectation {
     /// Return the stable kind name without sensitive values.
     pub fn kind(&self) -> &'static str {
+        self.evidence().as_str()
+    }
+
+    /// The receipt evidence this expectation gives when it holds.
+    pub(crate) fn evidence(&self) -> Evidence {
         match self {
-            Self::DocumentReady => "document_ready",
-            Self::All { .. } => "all",
-            Self::Enabled { .. } => "enabled",
-            Self::DownloadStarted => "download_started",
-            Self::Focused { .. } => "focused",
-            Self::Url { .. } => "url",
-            Self::Visible { .. } => "visible",
-            Self::Hidden { .. } => "hidden",
-            Self::Text { .. } => "text",
-            Self::Value { .. } => "value",
-            Self::Checked { .. } => "checked",
-            Self::Selected { .. } => "selected",
+            Self::DocumentReady => Evidence::DocumentReady,
+            Self::All { .. } => Evidence::All,
+            Self::Enabled { .. } => Evidence::Enabled,
+            Self::DownloadStarted => Evidence::DownloadStarted,
+            Self::Focused { .. } => Evidence::Focused,
+            Self::Url { .. } => Evidence::Url,
+            Self::Visible { .. } => Evidence::Visible,
+            Self::Hidden { .. } => Evidence::Hidden,
+            Self::Text { .. } => Evidence::Text,
+            Self::Value { .. } => Evidence::Value,
+            Self::Checked { .. } => Evidence::Checked,
+            Self::Selected { .. } => Evidence::Selected,
         }
     }
 }
@@ -444,29 +450,29 @@ pub enum Action {
 }
 
 impl Action {
-    /// Return the stable kind name without sensitive values.
-    pub fn kind(&self) -> &'static str {
+    /// The action's kind, without sensitive values.
+    pub fn kind(&self) -> ActionKind {
         match self {
-            Self::Drag { .. } => "drag",
-            Self::InsertText { .. } => "insert_text",
-            Self::SelectText { .. } => "select_text",
-            Self::SelectOption { .. } => "select_option",
-            Self::Click { double: true, .. } => "double_click",
-            Self::Click { .. } => "click",
-            Self::Fill { .. } => "fill",
-            Self::Type { .. } => "type",
-            Self::Select { .. } => "select",
-            Self::Upload { .. } => "upload",
-            Self::PressKey { .. } => "press_key",
-            Self::Submit { .. } => "submit",
-            Self::Hover { .. } => "hover",
-            Self::Focus { .. } => "focus",
-            Self::ScrollIntoView { .. } => "scroll_into_view",
-            Self::Navigate { .. } | Self::NavigateWithHeaders { .. } => "navigate",
-            Self::Reload => "reload",
-            Self::History { .. } => "history",
-            Self::Back => "back",
-            Self::Forward => "forward",
+            Self::Drag { .. } => ActionKind::Drag,
+            Self::InsertText { .. } => ActionKind::InsertText,
+            Self::SelectText { .. } => ActionKind::SelectText,
+            Self::SelectOption { .. } => ActionKind::SelectOption,
+            Self::Click { double: true, .. } => ActionKind::DoubleClick,
+            Self::Click { .. } => ActionKind::Click,
+            Self::Fill { .. } => ActionKind::Fill,
+            Self::Type { .. } => ActionKind::Type,
+            Self::Select { .. } => ActionKind::Select,
+            Self::Upload { .. } => ActionKind::Upload,
+            Self::PressKey { .. } => ActionKind::PressKey,
+            Self::Submit { .. } => ActionKind::Submit,
+            Self::Hover { .. } => ActionKind::Hover,
+            Self::Focus { .. } => ActionKind::Focus,
+            Self::ScrollIntoView { .. } => ActionKind::ScrollIntoView,
+            Self::Navigate { .. } | Self::NavigateWithHeaders { .. } => ActionKind::Navigate,
+            Self::Reload => ActionKind::Reload,
+            Self::History { .. } => ActionKind::History,
+            Self::Back => ActionKind::Back,
+            Self::Forward => ActionKind::Forward,
         }
     }
 
@@ -522,11 +528,20 @@ pub trait DispatchObserver: Send + Sync {
     /// Persist intent before a command can execute; preparation is tracked
     /// separately. Called before every primary command, and once per action
     /// before its first preparation command (a human move sends many).
-    fn before_dispatch(
-        &self,
-        preparation: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
+    ///
+    /// An error refuses the command: the action fails with a `transport`
+    /// error whose source is this error, and nothing more is sent.
+    fn before_dispatch(&self, preparation: bool) -> ObserverFuture<'_>;
 }
+
+/// What [`DispatchObserver::before_dispatch`] returns.
+pub type ObserverFuture<'a> = Pin<
+    Box<
+        dyn Future<Output = std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>>
+            + Send
+            + 'a,
+    >,
+>;
 
 /// One deadline includes queueing, preparation, dispatch and verification.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -713,97 +728,6 @@ impl ActionOptions {
     pub fn with_observer(mut self, observer: Arc<dyn DispatchObserver>) -> Self {
         self.observer = Some(observer);
         self
-    }
-}
-
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-/// Whether completion is proven, uncertain, or undispatched.
-#[non_exhaustive]
-pub enum ActionOutcome {
-    /// No primary command was sent; preparation may have occurred.
-    NotDispatched,
-    /// A primary command may have run without verified completion.
-    OutcomeUnknown,
-    /// The requested completion condition was observed.
-    VerifiedComplete,
-}
-
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-/// Transport evidence for the primary action commands.
-#[non_exhaustive]
-pub enum DispatchState {
-    /// No primary command reached transport dispatch.
-    NotSent,
-    /// Dispatch began but at least one acknowledgment is missing.
-    MayHaveBeenSent,
-    /// Every sent primary command was acknowledged by Chrome.
-    Acknowledged,
-}
-
-/// Evidence about an action, deliberately excluding input values and page text.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct ActionReceipt {
-    /// Page that satisfied the completion expectation, if known.
-    #[serde(default)]
-    pub destination_target_id: Option<String>,
-    /// Unix time at admission, in milliseconds.
-    pub started_at_ms: u64,
-    /// Unix time when this receipt was produced, in milliseconds.
-    pub finished_at_ms: u64,
-    /// Native GUID observed for a download expectation.
-    pub download_guid: Option<String>,
-    /// Action kind, without submitted values.
-    pub action: String,
-    /// Chrome target identifier.
-    pub target_id: String,
-    /// Conservative classification of the result.
-    pub outcome: ActionOutcome,
-    /// Evidence about primary command dispatch.
-    pub dispatch: DispatchState,
-    /// Whether focus, scrolling, or other preparatory input may have run.
-    pub preparation_may_have_executed: bool,
-    /// Kind of completion evidence observed, without sensitive values.
-    pub verification: Option<String>,
-    /// Elapsed wall-clock time in milliseconds.
-    pub elapsed_ms: u64,
-    /// Whether the intrinsic result required no mutation.
-    pub already_satisfied: bool,
-    /// Whether input release is continuing after return.
-    pub cleanup_pending: bool,
-    /// What a click without an expectation visibly did in a short window
-    /// after dispatch: `navigation`, `new_tab`, `download`, `form_submit`,
-    /// `same_document_navigation`, `value_change`, `dom_change` or `none`.
-    /// A hint for exploration, never proof of completion; absent otherwise.
-    #[serde(default)]
-    pub effect: Option<String>,
-}
-
-impl ActionReceipt {
-    /// A receipt for `action` on the page `target_id` that has not dispatched
-    /// anything yet; callers fill in the rest.
-    pub fn new(action: impl Into<String>, target_id: impl Into<String>) -> Self {
-        Self {
-            destination_target_id: None,
-            started_at_ms: 0,
-            finished_at_ms: 0,
-            download_guid: None,
-            action: action.into(),
-            target_id: target_id.into(),
-            outcome: ActionOutcome::NotDispatched,
-            dispatch: DispatchState::NotSent,
-            preparation_may_have_executed: false,
-            verification: None,
-            elapsed_ms: 0,
-            already_satisfied: false,
-            cleanup_pending: false,
-            effect: None,
-        }
     }
 }
 
@@ -1042,7 +966,7 @@ mod tests {
     #[test]
     fn action_kind_target_expectation_and_navigation() {
         for (action, kind, targeted, requires, navigates) in every_action() {
-            assert_eq!(action.kind(), kind);
+            assert_eq!(action.kind().as_str(), kind);
             assert_eq!(
                 action.target(),
                 targeted.then(|| LocatorSpec::css("a")).as_ref(),

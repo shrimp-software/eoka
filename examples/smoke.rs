@@ -229,17 +229,14 @@ async fn main() -> Result<()> {
     println!("19. locator_text: ok (found 3)");
 
     // === with_retry ===
-    let attempt_count = std::sync::atomic::AtomicU32::new(0);
+    // A thrown page exception is `javascript_error`, which is retryable.
     let result = page
-        .with_retry(3, Duration::from_millis(100), || {
-            let current = attempt_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            async move {
-                if current < 3 {
-                    Err(eoka::Error::timeout("not yet"))
-                } else {
-                    Ok("done")
-                }
-            }
+        .with_retry(3, Duration::from_millis(100), || async {
+            page.eval::<String>(
+                "window.__attempts = (window.__attempts || 0) + 1; \
+                 if (window.__attempts < 3) throw new Error('not yet'); 'done'",
+            )
+            .await
         })
         .await?;
     assert_eq!(result, "done");

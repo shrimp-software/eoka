@@ -24,7 +24,9 @@ pub(crate) enum CdpFailure {
 /// Classifies a CDP error. `None` means it is not one of the known lifecycle
 /// conditions and should be treated as a real failure.
 pub(crate) fn cdp_failure(error: &Error) -> Option<CdpFailure> {
-    error.cdp_context()?;
+    if !error.raised_by_chrome() {
+        return None;
+    }
     let message = error.message();
     let any = |needles: &[&str]| needles.iter().any(|needle| message.contains(needle));
     if any(&[
@@ -70,7 +72,7 @@ pub(crate) fn element_unavailable(error: &Error) -> bool {
 }
 
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
-    error.cdp_context().is_some()
+    error.raised_by_chrome()
         && needles
             .iter()
             .any(|needle| error.message().contains(needle))

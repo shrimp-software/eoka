@@ -3,7 +3,7 @@ use super::state::Phase;
 use super::*;
 use crate::cdp::test_peer::{next_command, send_json, Peer};
 use crate::cdp::types::IoReadResult;
-use crate::Page;
+use crate::{ErrorCode, Page};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::future::Future;
@@ -104,7 +104,7 @@ fn native_integer_options_and_chunk_boundaries() {
                 ..NativeRecordingOptions::default()
             }
             .params(),
-            Err(RecordingError::InvalidOptions(_))
+            Err(e) if e.code() == ErrorCode::InvalidArgument
         ));
     }
     for dimension in [0, i32::MAX as u32 + 1] {
@@ -160,11 +160,11 @@ async fn stop_once_read_bounded_eof_and_close_both_native_handles() {
     assert!(matches!(
         page.start_recording(NativeRecordingOptions::default())
             .await,
-        Err(RecordingError::AlreadyActive)
+        Err(e) if e.code() == ErrorCode::Busy
     ));
     assert!(matches!(
         recording.read_chunk().await,
-        Err(RecordingError::InvalidState(_))
+        Err(e) if e.code() == ErrorCode::InvalidState
     ));
     let stopping = Arc::clone(&recording);
     let task = tokio::spawn(async move { stopping.stop().await });
@@ -244,7 +244,7 @@ async fn cancelled_start_retains_target_until_owned_stop_and_close() {
     assert!(matches!(
         page.start_recording(NativeRecordingOptions::default())
             .await,
-        Err(RecordingError::AlreadyActive)
+        Err(e) if e.code() == ErrorCode::Busy
     ));
     reply(&mut peer, &request, json!({"stream":"abandoned-stream"})).await;
     let request = command(&mut peer, "Page.stopScreenRecording").await;
@@ -284,12 +284,12 @@ async fn unsupported_and_not_ready_fail_without_fallback_or_stop() {
             .await;
             assert!(matches!(
                 task.await.unwrap(),
-                Err(RecordingError::Unsupported(_))
+                Err(e) if e.code() == ErrorCode::Unsupported
             ));
         } else {
             assert!(matches!(
                 task.await.unwrap(),
-                Err(RecordingError::Precondition(_))
+                Err(e) if e.code() == ErrorCode::PreconditionFailed
             ));
         }
     }
@@ -306,11 +306,11 @@ async fn unacknowledged_stop_is_never_repeated_and_retains_reservation() {
     reject(&mut peer, &request, -32000, "native finalization failed").await;
     assert!(matches!(
         task.await.unwrap(),
-        Err(RecordingError::CleanupUncertain(_))
+        Err(e) if e.code() == ErrorCode::CleanupUncertain
     ));
     assert!(matches!(
         recording.stop().await,
-        Err(RecordingError::CleanupUncertain(_))
+        Err(e) if e.code() == ErrorCode::CleanupUncertain
     ));
     let closing = Arc::clone(&recording);
     let task = tokio::spawn(async move { closing.cancel().await });
@@ -318,12 +318,12 @@ async fn unacknowledged_stop_is_never_repeated_and_retains_reservation() {
     reply(&mut peer, &request, json!({})).await;
     assert!(matches!(
         task.await.unwrap(),
-        Err(RecordingError::CleanupUncertain(_))
+        Err(e) if e.code() == ErrorCode::CleanupUncertain
     ));
     assert!(matches!(
         page.start_recording(NativeRecordingOptions::default())
             .await,
-        Err(RecordingError::AlreadyActive)
+        Err(e) if e.code() == ErrorCode::Busy
     ));
     assert!(connection.disconnect().await.is_err());
     assert!(connection.transport().is_closed());
@@ -343,7 +343,7 @@ async fn borrowed_disconnect_stops_owned_recording_without_browser_close() {
     assert!(connection.transport().is_closed());
     assert!(matches!(
         recording.stop().await,
-        Err(RecordingError::Core(_))
+        Err(e) if e.code() == ErrorCode::Transport || e.code() == ErrorCode::CdpError
     ));
 }
 
@@ -359,12 +359,12 @@ async fn failed_stream_close_retains_target_and_retry_closes_without_double_stop
     reject(&mut peer, &request, -32000, "stream cleanup failed").await;
     assert!(matches!(
         task.await.unwrap(),
-        Err(RecordingError::CleanupUncertain(_))
+        Err(e) if e.code() == ErrorCode::CleanupUncertain
     ));
     assert!(matches!(
         page.start_recording(NativeRecordingOptions::default())
             .await,
-        Err(RecordingError::AlreadyActive)
+        Err(e) if e.code() == ErrorCode::Busy
     ));
     let closing = Arc::clone(&recording);
     let task = tokio::spawn(async move { closing.close().await });
@@ -394,12 +394,12 @@ async fn partial_stream_cleanup_retries_only_the_unacknowledged_handle() {
         }
         assert!(matches!(
             task.await.unwrap(),
-            Err(RecordingError::CleanupUncertain(_))
+            Err(e) if e.code() == ErrorCode::CleanupUncertain
         ));
         assert!(matches!(
             page.start_recording(NativeRecordingOptions::default())
                 .await,
-            Err(RecordingError::AlreadyActive)
+            Err(e) if e.code() == ErrorCode::Busy
         ));
         let closing = Arc::clone(&recording);
         let task = tokio::spawn(async move { closing.close().await });
@@ -426,7 +426,9 @@ async fn read_error_closes_storage_and_never_reissues_stop() {
     let task = tokio::spawn(async move { reading.read_chunk().await });
     let request = command(&mut peer, "IO.read").await;
     reject(&mut peer, &request, -32000, "backing storage read failed").await;
-    assert!(matches!(task.await.unwrap(), Err(RecordingError::Core(_))));
+    assert!(
+        matches!(task.await.unwrap(), Err(e) if e.code() == ErrorCode::Transport || e.code() == ErrorCode::CdpError)
+    );
     let request = command(&mut peer, "IO.close").await;
     reply(&mut peer, &request, json!({})).await;
     recording.close().await.unwrap();
@@ -449,12 +451,12 @@ async fn target_loss_health_signal_does_not_wait_for_native_command_completion()
         tokio::time::timeout(Duration::from_millis(500), recording.wait_for_failure())
             .await
             .unwrap(),
-        RecordingError::Precondition(_)
+        e if e.code() == ErrorCode::PreconditionFailed
     ));
     reply(&mut peer, &request, json!({"stream":"start-stream"})).await;
     assert!(matches!(
         task.await.unwrap(),
-        Err(RecordingError::Precondition(_))
+        Err(e) if e.code() == ErrorCode::PreconditionFailed
     ));
     let closing = Arc::clone(&recording);
     let task = tokio::spawn(async move { closing.close().await });
@@ -521,7 +523,7 @@ async fn cancelled_enqueued_read_cleans_up_instead_of_silently_losing_final_byte
     .unwrap();
     assert!(matches!(
         recording.read_chunk().await,
-        Err(RecordingError::InvalidState(message)) if message.contains("awaiting delivery")
+        Err(e) if e.code() == ErrorCode::InvalidState && e.message().contains("awaiting delivery")
     ));
     assert!(!recording.state.cleanup_requested.load(Ordering::Acquire));
     drop(read);
@@ -531,7 +533,7 @@ async fn cancelled_enqueued_read_cleans_up_instead_of_silently_losing_final_byte
     recording.close().await.unwrap();
     assert!(matches!(
         recording.read_chunk().await,
-        Err(RecordingError::InvalidState(_))
+        Err(e) if e.code() == ErrorCode::InvalidState
     ));
     connection.disconnect().await.unwrap();
 }
@@ -546,7 +548,7 @@ async fn another_connection_shares_admission_but_cannot_cancel_the_recording_on_
         other_page
             .start_recording(NativeRecordingOptions::default())
             .await,
-        Err(RecordingError::AlreadyActive)
+        Err(e) if e.code() == ErrorCode::Busy
     ));
 
     let session = other_page.session.clone();
@@ -596,6 +598,6 @@ async fn cancelled_disconnect_waiter_still_admits_cleanup_and_closes_transport()
     .unwrap();
     assert!(matches!(
         recording.stop().await,
-        Err(RecordingError::Core(_))
+        Err(e) if e.code() == ErrorCode::Transport || e.code() == ErrorCode::CdpError
     ));
 }

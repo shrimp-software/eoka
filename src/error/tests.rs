@@ -6,21 +6,10 @@ fn io() -> std::io::Error {
 }
 
 fn receipt(dispatch: crate::DispatchState) -> crate::ActionReceipt {
-    crate::ActionReceipt {
-        destination_target_id: None,
-        started_at_ms: 0,
-        finished_at_ms: 0,
-        download_guid: None,
-        action: "click".into(),
-        target_id: "t".into(),
-        outcome: crate::ActionOutcome::NotDispatched,
-        dispatch,
-        preparation_may_have_executed: false,
-        verification: None,
-        elapsed_ms: 0,
-        already_satisfied: false,
-        cleanup_pending: false,
-        effect: None,
+    {
+        let mut receipt = crate::ActionReceipt::new(crate::ActionKind::Click, "t");
+        receipt.dispatch = dispatch;
+        receipt
     }
 }
 
@@ -203,10 +192,10 @@ fn accessors_expose_receipt_cause_cdp_and_source() {
         receipt(crate::DispatchState::NotSent),
         Error::element_not_found("#a"),
     );
-    assert_eq!(action.receipt().unwrap().action, "click");
+    assert_eq!(action.receipt().unwrap().action, crate::ActionKind::Click);
     let cause = action.cause().unwrap();
     assert_eq!(cause.code(), ErrorCode::ElementNotFound);
-    assert!(matches!(cause.detail(), Detail::Element { selector } if selector == "#a"));
+    assert!(matches!(cause.detail(), Detail::ElementNotFound { selector } if selector == "#a"));
     assert_eq!(cause.message(), "Element not found: #a");
     assert_eq!(action.message(), "Element not found: #a");
     assert_eq!(
@@ -248,4 +237,68 @@ fn accessors_expose_receipt_cause_cdp_and_source() {
     assert!(Error::from(serde_json::from_str::<u8>("x").unwrap_err())
         .source()
         .is_some());
+}
+
+/// A page exception is `javascript_error` with its one-based position, not a
+/// protocol error, but lifecycle classification still treats it as Chrome's.
+#[test]
+fn javascript_exceptions_have_their_own_code() {
+    let error = Error::javascript_exception(&serde_json::json!({
+        "text": "Uncaught",
+        "lineNumber": 0,
+        "columnNumber": 4,
+        "exception": {"type": "object", "description": "TypeError: x is null"},
+    }));
+    assert_eq!(error.code(), ErrorCode::JavaScript);
+    assert!(matches!(
+        error.detail(),
+        Detail::JavaScript { line: 1, column: 5 }
+    ));
+    assert_eq!(
+        error.to_string(),
+        "JavaScript error: TypeError: x is null at 1:5"
+    );
+    assert!(error.cdp_context().is_none());
+    assert!(error.raised_by_chrome());
+    assert!(error.is_retryable());
+}
+
+/// The code is read from the detail, so every constructor's pair agrees.
+#[test]
+fn code_follows_detail() {
+    for (error, code) in [
+        (Error::cdp_msg("x"), ErrorCode::CdpError),
+        (Error::element_not_found("#a"), ErrorCode::ElementNotFound),
+        (
+            Error::element_not_visible("#a"),
+            ErrorCode::ElementNotVisible,
+        ),
+        (Error::value_mismatch("#a", 1, 2), ErrorCode::ValueMismatch),
+        (Error::too_large(1), ErrorCode::ResultTooLarge),
+        (Error::patching("scan", "x"), ErrorCode::Patching),
+        (
+            Error::retry_exhausted(2, Error::timeout("x")),
+            ErrorCode::RetryExhausted,
+        ),
+        (Error::timeout("x"), ErrorCode::Timeout),
+    ] {
+        assert_eq!(error.code(), code);
+        assert_eq!(error.detail().code(), code);
+        assert_eq!(
+            code.has_detail(),
+            !matches!(error.detail(), Detail::Code(_)),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn observer_refusals_keep_their_source() {
+    let error = Error::observer("intent storage unavailable".into());
+    assert_eq!(error.code(), ErrorCode::Transport);
+    assert_eq!(
+        error.to_string(),
+        "Transport error: dispatch observer refused: intent storage unavailable"
+    );
+    assert!(StdError::source(&error).is_some());
 }

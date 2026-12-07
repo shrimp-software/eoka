@@ -668,7 +668,7 @@ async fn child_frame_object(
             Ok(Pinned::Frame(_) | Pinned::Elsewhere) => {}
             // A frame this session cannot reach, such as one that just went
             // away or lives in another process.
-            Err(error) if error.cdp_context().is_some() => {
+            Err(error) if error.raised_by_chrome() => {
                 tracing::debug!("pinned node search skipped frame {frame}: {error}");
             }
             Err(error) => return Err(error),
@@ -850,7 +850,7 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
         match query_frame(node, &frame_id, spec, pick).await {
             Ok(None) => {}
             // A frame that went away or navigated while it was searched.
-            Err(error) if error.cdp_context().is_some() => {
+            Err(error) if error.raised_by_chrome() => {
                 tracing::debug!("locator search skipped frame {frame_id}: {error}");
             }
             result => return result,
