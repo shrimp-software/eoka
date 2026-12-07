@@ -35,9 +35,6 @@ as headless (it failed both WebGL rows headed).
   from a service worker and scored the mismatch as stealth (and, with
   SwiftShader, as headless). The setup commands are queued before the paused
   worker resumes, so they apply before the worker's own script runs.
-- Shared workers get the same identity. They belong to no page, so only a
-  browser-level auto-attach reaches them; CreepJS falls back to a shared
-  worker when no service worker answers.
 - Replaced members no longer show their JavaScript source to another realm.
   A fresh iframe's own `Function.prototype.toString` printed the source of
   every eoka replacement (`toString` itself included), which CreepJS counts
