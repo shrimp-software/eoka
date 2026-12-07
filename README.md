@@ -15,7 +15,7 @@ the browser via CDP.
 
 ```toml
 [dependencies]
-eoka = "0.19"
+eoka = "0.22"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -112,6 +112,34 @@ browser.activate_tab(id).await?;
 browser.close_tab(id).await?;
 browser.close().await?;
 ```
+
+### Many sessions: browser contexts and a warm pool
+
+```rust
+// Isolated cookies, storage and cache inside one Chrome (~0.1s to open).
+let context = browser.new_context().await?;
+let page = context.new_page("https://example.com").await?;
+context.close().await?; // closes its pages and discards its storage
+
+// Browsers launched ahead of time; acquire() hands one over at once.
+let pool = eoka::BrowserPool::new(config, 4).await?;
+let browser = pool.acquire().await?; // a replacement launches in the background
+pool.close().await?;
+```
+
+A `BrowserContext` shares its browser's identity (fingerprint, user agent,
+timezone, proxy and proxy credentials) and Chrome process; only stored state is
+separate. Contexts live in memory like an incognito window, but in probes on
+Chrome 158 pages could not tell: the storage quota, IndexedDB, service workers
+and third-party cookies behave as in the default context. Five contexts used
+about two thirds of the memory of five browsers. `watch_downloads` covers only the
+default context.
+
+Use `BrowserPool` when sessions need separate fingerprints or Chrome
+processes. Each acquired browser belongs to the caller and is never reused.
+The pool needs a fresh profile (`user_data_dir` unset). It saves Chrome's
+startup and geo alignment's lookup on every acquire. If the pool is empty,
+`acquire` launches a browser itself.
 
 ### Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
 
@@ -265,12 +293,36 @@ page.find_all(".item").await?;                  // all matches
 page.find_by_text("Sign In").await?;            // by visible text, interactive first
 page.locator_text("Apple").nth(1);              // 2nd match (interactive ones first, see below)
 page.exists("#popup").await;                    // bool
+
+// What a person or screen reader sees: implicit ARIA roles and accessible names.
+page.locator_role_named("button", "save")         // <button>Save draft</button>
+    .click(ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#saved") }))
+    .await?;
+page.locator_role("link").count().await?;                        // every exposed link
+page.locator_label("email").fill("a@b.c", ActionOptions::default()).await?; // <label>, aria-label(ledby)
+page.locator("button").all().await?;            // every match as Element handles
 ```
+
+Locators and finders see into open shadow roots: CSS, text, role, label and
+placeholder queries search the document and every open shadow root, in
+composed order (a host's shadow matches follow the host). A CSS selector is
+matched within one root at a time, so a combinator cannot cross a shadow
+boundary. Closed shadow roots stay out of reach.
+
+Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
+element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
+a combobox, `h1`..`h6` headings, ...) and skip elements hidden from assistive
+technology (`aria-hidden`, `display:none`, `visibility:hidden`), so a hidden
+duplicate does not make the match ambiguous. The accessible name comes from
+`aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
+alternatives, the text of name-from-content roles (buttons, links, headings,
+cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
+text match case-insensitively as substrings; set `exact: true` for a whole,
+case-sensitive match.
 
 There is no `find_all` for text. `locator_text(text).nth(i)` only sees the
 interactive matches when any element like a button or link matches, so static
-matches are then unreachable, and `Locator` has no count (`nth(i).state()`
-returns `None` past the end). Exact text needs a `LocatorSpec` built with
+matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
 were removed.
 
@@ -285,8 +337,16 @@ A plain `.await` checks that the target is actionable and dispatches the input.
 `OutcomeUnknown`. Add `.expecting(...)` to prove the result. Missing, covered or
 disabled targets are errors, and an action is never replayed after dispatch.
 
+A click without an expectation also watches the page for up to 250ms and names
+what it visibly did in `receipt.effect`: `navigation`, `new_tab`, `download`,
+`form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
+on a page that was quiet before the click) or `none`. It is a hint for
+choosing the next step, such as trying another target after `none`, not proof:
+the outcome stays `OutcomeUnknown`.
+
 ```rust
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
+if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
 // By visible text and with human-like mouse movement (human: true; Action::Hover
 // takes it too). explore proves dispatch only; act requires an expectation.
 // page.action_options() is the handle's defaults (with_action_defaults) as options.
@@ -309,6 +369,8 @@ page.click("#button")
 // human-like movement.
 page.click_shadow("#consent").await?;                       // top frame
 page.click_shadow_in_frame(&frame_id, "input[type='checkbox']").await?;
+
+page.click_at(120.0, 80.0).await?;                          // raw click at viewport coordinates
 
 // Native held pointer input for drags. Call release_all_inputs before close
 // if an operation is interrupted.
@@ -343,7 +405,7 @@ action's one deadline, 30s by default. Text past roughly 100 characters runs
 out of time partway: the action fails with `timeout` and `OutcomeUnknown`, the
 field holds part of the value, and `with_retry` will not replay it. Give long
 human fills a larger deadline, for example
-`ActionOptions { timeout_ms: 120_000, ..page.action_options() }`.
+`page.action_options().with_timeout_ms(120_000)`.
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields. It verifies the value as Chrome
@@ -380,11 +442,13 @@ let elem = page.find("#btn").await?;
 elem.click().await?;
 elem.human_click().await?;          // human-like mouse movement
 elem.is_visible().await?;           // Result<bool>
-elem.bounding_box().await;          // Option<BoundingBox>
+elem.bounding_box().await;          // Option<BoundingBox>; handles rotated elements
+elem.center().await?;               // (x, y) viewport coordinates
 elem.get_attribute("href").await?;  // Option<String>
 elem.tag_name().await?;
 elem.value().await?;
 elem.text().await?;
+elem.outer_html().await?;
 elem.is_enabled().await?;
 elem.is_checked().await?;
 elem.css("color").await?;
@@ -421,6 +485,7 @@ page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, page.
 
 page.select("#country", "US").await?;
 page.select_by_text("#country", "United States").await?;
+page.select_multiple("#tags", &["rust", "cdp"]).await?;
 
 page.upload_file("input[type='file']", "/path/to/file.pdf").await?;
 page.upload_files("input[type='file']", &["/a.pdf", "/b.pdf"]).await?;
@@ -461,6 +526,13 @@ not selectors. Ancestors are ordered from
 the immediate parent to the root, excluding the queried frame. These are
 snapshot APIs, not stable navigation identities; reacquire IDs after navigation.
 Explicit JavaScript `null` decodes as JSON null (or `None`); `undefined` still errors.
+
+`page.frame_sessions()` returns the same frames, each with `parent_id` and the
+CDP session that owns its document (`session()`; `is_out_of_process()` for
+cross-site iframes). Send frame-scoped commands such as
+`Accessibility.getFullAXTree {frameId}` on that session, and act on a node it
+reports with `LocatorSpec::new(LocatorQuery::BackendNode { id }).in_frame(frame.info.id)`. An out-of-process frame's session stays
+attached while any `FrameSession` of that process is alive.
 
 `page.frame_element_content_quad(frame_id, selector, index)` returns eight
 coordinates in content-corner order, preserving reflections through open and
@@ -622,6 +694,11 @@ page.restore_state(&state).await?;
 page.set_cookie("name", "value", Some("example.com"), None).await?;
 page.delete_cookie("name", None).await?;
 page.clear_all_cookies().await?;
+page.set_cookies_bulk(saved_cookies).await?;
+
+// Persistent extra headers for every request from this tab.
+page.set_extra_headers(headers).await?;
+page.clear_extra_headers().await?;
 
 // Page-scoped, bounded capture; oldest requests are evicted first.
 let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
@@ -634,8 +711,19 @@ let body = capture.response_body(&first.request_id).await?;
 let retained = capture.stop().await;
 ```
 
-The Network domain stays enabled after a capture stops (disabling it would also
+`page.get_response_body(request_id)` reads a body by CDP request id without a
+capture. The Network domain stays enabled after a capture stops (disabling it would also
 drop extra headers).
+
+A saved `BrowserSession` scopes cookies to a URL by RFC 6265 rules, with exact
+values. An ambiguous URL fails with `invalid_url`; `save` writes the file `0600`
+atomically.
+
+```rust
+let session = eoka::BrowserSession::load("session.json")?;
+let header = session.cookie_header_for("https://example.com/account")?;
+let cookies = session.cookies_for_url("https://example.com/account")?;
+```
 
 For bounded text inspection with the page's credentials:
 
@@ -691,11 +779,19 @@ was sent, so an uncertain timeout is never replayed. It remains available for
 caller-chosen read-only operations.
 
 ```rust
-let receipt = page.locator("#save").click(ActionOptions {
-    timeout_ms: 5_000,
-    ..ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#confirmation") })
-}).await?;
+let receipt = page.locator("#save").click(
+    ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#confirmation") })
+        .with_timeout_ms(5_000),
+).await?;
 ```
+
+The action types (`Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
+`DispatchState`, `Destination`, `Expectation`, `InputMode`, `LocatorQuery`,
+`LocatorSpec`) are `#[non_exhaustive]`, so new fields and variants arrive in
+minor releases: build options with `ActionOptions::expecting`/`default` and the
+`with_*` methods, specs with `LocatorSpec::new`/`css`/`text`/`role`/`label`
+plus `in_frame` and `nth`, receipts with `ActionReceipt::new`, and give a
+`match` on these enums a wildcard arm.
 
 ## Config
 
@@ -716,8 +812,9 @@ let browser = Browser::launch_with(|config| {
 
 `mode` is `Mode::Stealth` (fingerprint, evasions, CDP command filter) or
 `Mode::Plain` (none of these; used for a Chrome eoka did not spawn).
-`fingerprint_spoofing` (default true) gates WebGL vendor/renderer, canvas and
-audio noise together. Proxy credentials answer only explicit proxy challenges.
+`fingerprint_spoofing` (default true) reports the identity's WebGL
+vendor/renderer. `fingerprint_noise` (default false) adds per-identity canvas
+and audio noise; detectors such as CreepJS catch it, so it is opt-in. Proxy credentials answer only explicit proxy challenges.
 
 Server-side reputation signals (see `StealthConfig`):
 
@@ -791,16 +888,16 @@ detection while the sidecar is still running. Direct SIGKILL of the sidecar or a
 process embedding this crate cannot execute destructors: it cannot guarantee
 Chrome or runtime cleanup. These are not portable parent-death OS guarantees.
 
-For reusable presets or advanced setup, build a `StealthConfig` directly:
+For reusable presets or advanced setup, start from a `StealthConfig` and set
+its fields. `StealthConfig`, `Proxy` and `Fingerprint` are `#[non_exhaustive]`,
+so new settings are not breaking changes and struct literals are not allowed:
 
 ```rust
-let config = StealthConfig {
-    headless: false,
-    viewport_width: 1366,
-    viewport_height: 768,
-    timezone: Some("Europe/Berlin".into()),
-    ..Default::default()
-};
+let mut config = StealthConfig::default();
+config.headless = false;
+config.viewport_width = 1366;
+config.viewport_height = 768;
+config.timezone = Some("Europe/Berlin".into());
 
 let browser = Browser::launch_with_config(config).await?;
 

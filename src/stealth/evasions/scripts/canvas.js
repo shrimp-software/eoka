@@ -1,4 +1,4 @@
-// Canvas noise (gated by `StealthConfig::fingerprint_spoofing`). Readback and export
+// Canvas noise (gated by `StealthConfig::fingerprint_noise`). Readback and export
 // use the native getter and apply the same noise once. HTML and offscreen canvases
 // get the same noise, in pages and in workers, so a worker's canvas agrees with the
 // page's.

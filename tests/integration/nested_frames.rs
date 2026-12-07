@@ -382,7 +382,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
     );
     for ancestor in page.frame_ancestor_ids(frame_id).await.unwrap() {
         for tag in ["div", "iframe"] {
-            page.eval::<bool>(&format!("(() => {{const cover=document.createElement('{tag}');cover.id='input-cover';cover.style='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';document.body.appendChild(cover);return true}})()")).frame(Frame::Id(ancestor.to_string())).await.unwrap();
+            page.eval::<bool>(&format!("(() => {{const cover=document.createElement('{tag}');cover.id='input-cover';cover.style='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';document.body.appendChild(cover);return true}})()")).frame(Frame::Id(ancestor.clone())).await.unwrap();
             assert!(
                 page.frame_point_for_input(frame_id, 60.0, 60.0)
                     .await
@@ -396,7 +396,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
                 (x, y)
             );
             page.eval::<bool>("(document.querySelector('#input-cover').remove(),true)")
-                .frame(Frame::Id(ancestor.to_string()))
+                .frame(Frame::Id(ancestor.clone()))
                 .await
                 .unwrap();
         }
@@ -540,5 +540,83 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
             .no_await()
             .await
             .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; uses only disposable local fixtures"]
+async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
+    for isolated in [false, true] {
+        let fixture = Fixture::start(isolated).await;
+        let browser = Browser::launch_with(|config| {
+            config.extra_args.extend([
+                "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+                "--no-proxy-server".into(),
+            ]);
+            if isolated {
+                config.extra_args.push("--site-per-process".into());
+            }
+        })
+        .await
+        .unwrap();
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let (inner, button) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let frames = page.frame_sessions().await.unwrap();
+                if let Some(inner) = frames.iter().find(|f| f.info.url.ends_with("/inner")) {
+                    let tree: Value = inner
+                        .session()
+                        .send(
+                            "Accessibility.getFullAXTree",
+                            &json!({"frameId": inner.info.id}),
+                        )
+                        .await
+                        .unwrap();
+                    let button = tree["nodes"].as_array().unwrap().iter().find_map(|node| {
+                        (node["role"]["value"] == "button")
+                            .then(|| node["backendDOMNodeId"].as_i64())
+                            .flatten()
+                    });
+                    if let Some(button) = button {
+                        break (inner.clone(), button);
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("inner frame accessibility tree");
+        let frames = page.frame_sessions().await.unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].parent_id, None);
+        assert_eq!(frames[0].session().target_id(), page.target_id());
+        assert_eq!(
+            frames.iter().filter(|f| f.is_out_of_process()).count(),
+            if isolated { 2 } else { 0 }
+        );
+        assert_eq!(inner.is_out_of_process(), isolated);
+        assert_eq!(
+            page.frame_ancestor_ids(&inner.info.id).await.unwrap()[0],
+            inner.parent_id.clone().unwrap()
+        );
+        drop(frames);
+        page.explore(
+            eoka::Action::Click {
+                target: eoka::LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: button })
+                    .in_frame(inner.info.id.clone()),
+                human: false,
+                double: false,
+            },
+            eoka::ActionOptions::default(),
+        )
+        .await
+        .unwrap();
+        let clicked: String = page
+            .eval("document.body.dataset.clicked || ''")
+            .frame(Frame::Id(inner.info.id.clone()))
+            .await
+            .unwrap();
+        assert!(!clicked.is_empty(), "isolated={isolated}");
+        drop(inner);
     }
 }

@@ -71,10 +71,7 @@ async fn exploratory_click_still_respects_obstructions_and_deadline() {
                 human: false,
                 double: false,
             },
-            ActionOptions {
-                timeout_ms: 200,
-                ..Default::default()
-            },
+            ActionOptions::default().with_timeout_ms(200),
         )
         .await
         .unwrap_err();

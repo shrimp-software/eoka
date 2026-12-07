@@ -5,6 +5,7 @@ use crate::util::LockExt;
 use crate::{Error, Result};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -12,6 +13,7 @@ use std::{
 use tokio::{sync::watch, time::Instant};
 
 const MAX_ACTIVE: usize = 10_000;
+pub(super) const NOT_IDLE: &str = "Network did not become idle before the deadline";
 pub(super) type IdleRoutes = Arc<Mutex<HashMap<String, Weak<IdleState>>>>;
 
 struct State {
@@ -22,7 +24,7 @@ struct State {
     loaded: bool,
     active: HashMap<String, String>,
     last_activity: Instant,
-    failure: Option<&'static str>,
+    failure: Option<Cow<'static, str>>,
 }
 
 pub(super) struct IdleState {
@@ -57,7 +59,7 @@ impl IdleState {
     }
 
     fn fail_locked(&self, mut state: MutexGuard<'_, State>, reason: &'static str) {
-        state.failure = Some(reason);
+        state.failure = Some(reason.into());
         drop(state);
         self.wake();
     }
@@ -119,7 +121,10 @@ impl IdleState {
                     );
                 };
                 if state.active.len() >= MAX_ACTIVE && !state.active.contains_key(id) {
-                    state.failure = Some("Network idle monitor exceeded 10000 active requests");
+                    state.failure = Some(
+                        format!("Network idle monitor exceeded {MAX_ACTIVE} active requests")
+                            .into(),
+                    );
                 } else {
                     // Redirects reuse an ID; replacement does not increase the count.
                     state.active.insert(id.into(), loader.into());
@@ -134,7 +139,7 @@ impl IdleState {
                 }
             }
             "Inspector.detached" => {
-                state.failure = Some("Network idle monitoring target disconnected");
+                state.failure = Some("Network idle monitoring target disconnected".into());
             }
             // The target and this session survive a renderer crash. The dead
             // document's requests never finish; the navigation that loads a
@@ -158,8 +163,8 @@ impl IdleState {
         loop {
             let wake_at = {
                 let state = self.state.lock_unpoisoned();
-                if let Some(reason) = state.failure {
-                    return Err(Error::transport(reason));
+                if let Some(reason) = &state.failure {
+                    return Err(Error::transport(reason.clone()));
                 }
                 if !state.trusted {
                     return Err(Error::coded(
@@ -170,9 +175,7 @@ impl IdleState {
                 // A busy executor may resume after both the quiet timer and deadline.
                 // Do not turn that expired wait into a successful idle observation.
                 if !timeout.is_zero() && Instant::now() > deadline {
-                    return Err(Error::timeout(
-                        "Network did not become idle before the deadline",
-                    ));
+                    return Err(Error::timeout(NOT_IDLE));
                 }
                 let quiet_since = state.last_activity.max(start);
                 if state.loaded && state.active.is_empty() {
@@ -188,9 +191,7 @@ impl IdleState {
                 }
             };
             if Instant::now() >= deadline {
-                return Err(Error::timeout(
-                    "Network did not become idle before the deadline",
-                ));
+                return Err(Error::timeout(NOT_IDLE));
             }
             let timer = std::pin::pin!(tokio::time::sleep_until(wake_at));
             let changed = std::pin::pin!(changes.changed());

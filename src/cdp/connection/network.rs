@@ -45,22 +45,12 @@ impl Session {
             .await
     }
 
-    /// Enable Fetch domain request interception with URL patterns.
-    /// `patterns` — list of URL/resource-type filters; empty matches everything.
-    pub(crate) async fn fetch_enable_interception(
-        &self,
-        patterns: Vec<RequestPattern>,
-        handle_auth: bool,
-    ) -> Result<()> {
+    /// Enable Fetch interception of every request, with auth challenges.
+    pub(crate) async fn fetch_enable_auth(&self) -> Result<()> {
         self.send_void(
             "Fetch.enable",
             &FetchEnable {
-                patterns: if patterns.is_empty() {
-                    None
-                } else {
-                    Some(patterns)
-                },
-                handle_auth_requests: Some(handle_auth),
+                handle_auth_requests: true,
             },
         )
         .await
@@ -86,10 +76,10 @@ impl Session {
         Ok(result.cookies)
     }
 
-    /// Get cookies for the given URLs, or for the current page URL when `None`.
+    /// Get cookies for the current page URL.
     pub(crate) async fn get_cookies(&self) -> Result<Vec<Cookie>> {
         let result: NetworkGetCookiesResult = self
-            .send("Network.getCookies", &NetworkGetCookies { urls: None })
+            .send("Network.getCookies", &NetworkGetCookies {})
             .await?;
         Ok(result.cookies)
     }
@@ -132,7 +122,6 @@ impl Session {
                 name: name.to_string(),
                 url: url.map(String::from),
                 domain: domain.map(String::from),
-                ..Default::default()
             },
         )
         .await

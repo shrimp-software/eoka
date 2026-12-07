@@ -51,6 +51,16 @@ async fn proxy_credentials_are_not_sent_to_origin_servers() {
 #[tokio::test]
 #[ignore = "requires Chrome; local proxy only"]
 async fn explicit_proxy_challenge_receives_credentials() {
+    proxy_challenge(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local proxy only"]
+async fn a_browser_context_uses_the_proxy_and_its_credentials() {
+    proxy_challenge(true).await;
+}
+
+async fn proxy_challenge(in_context: bool) {
     let authorized = Arc::new(AtomicBool::new(false));
     let seen = authorized.clone();
     let proxy = HttpFixture::start(move |request| {
@@ -86,10 +96,16 @@ async fn explicit_proxy_challenge_receives_credentials() {
     })
     .await
     .unwrap();
-    let page = browser
-        .new_page("http://eoka-fixture.invalid/")
-        .await
-        .unwrap();
+    let url = "http://eoka-fixture.invalid/";
+    let context = if in_context {
+        Some(browser.new_context().await.unwrap())
+    } else {
+        None
+    };
+    let page = match &context {
+        Some(context) => context.new_page(url).await.unwrap(),
+        None => browser.new_page(url).await.unwrap(),
+    };
     assert_eq!(page.title().await.unwrap(), "proxy success");
     assert!(authorized.load(Ordering::SeqCst));
     browser.close().await.unwrap();
@@ -129,17 +145,15 @@ async fn connected_browser_answers_proxy_challenges() {
     })
     .await
     .unwrap();
-    let connected = eoka::Browser::connect_port_with_config(
-        port,
-        eoka::StealthConfig {
-            proxy: Some(
-                eoka::Proxy::new(proxy.url.trim_end_matches('/'))
-                    .with_credentials("fixture-user", "fixture-password"),
-            ),
-            cdp_timeout: Duration::from_secs(5),
-            ..eoka::StealthConfig::live()
-        },
-    )
+    let connected = eoka::Browser::connect_port_with_config(port, {
+        let mut c = eoka::StealthConfig::live();
+        c.proxy = Some(
+            eoka::Proxy::new(proxy.url.trim_end_matches('/'))
+                .with_credentials("fixture-user", "fixture-password"),
+        );
+        c.cdp_timeout = Duration::from_secs(5);
+        c
+    })
     .await
     .unwrap();
     let page = tokio::time::timeout(

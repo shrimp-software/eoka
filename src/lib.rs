@@ -95,12 +95,14 @@ mod util;
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<browser::Browser>();
+    assert_send_sync::<browser::BrowserContext>();
+    assert_send_sync::<browser::BrowserPool>();
     assert_send_sync::<page::Page>();
     assert_send_sync::<ActionCall>();
 };
 
 // Re-exports
-pub use browser::{Browser, TabInfo};
+pub use browser::{Browser, BrowserContext, BrowserPool, TabInfo};
 pub use config::{Mode, Proxy, StealthConfig};
 pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
@@ -118,7 +120,9 @@ pub use page::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,
     FrameResponseCaptureReport,
 };
-pub use page::{Eval, Frame, FrameInfo, MouseButton, Page, PageState, ShadowClickReceipt};
+pub use page::{
+    Eval, Frame, FrameInfo, FrameSession, MouseButton, Page, PageState, ShadowClickReceipt,
+};
 pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk, RecordingError};
 pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};

@@ -7,7 +7,7 @@ pub(crate) use document::ObjectGroup;
 mod input;
 mod network;
 mod page;
-pub(crate) use page::ChildSetup;
+pub(crate) use page::{set_up_shared_workers, ChildSetup};
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use super::transport::{TargetLifecycle, Transport};
 use super::types::*;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::page::HeldInputState;
 use crate::util::LockExt;
 
@@ -170,20 +170,49 @@ impl Connection {
             .await
     }
 
-    /// Create a new target (tab)
-    pub(crate) async fn create_target(&self, url: &str) -> Result<String> {
+    /// Create a new target (tab), in `browser_context` when given.
+    pub(crate) async fn create_target(
+        &self,
+        url: &str,
+        browser_context: Option<&str>,
+    ) -> Result<String> {
         let result: TargetCreateTargetResult = self
             .transport
             .send(
                 "Target.createTarget",
                 &TargetCreateTarget {
-                    url: url.to_string(),
-                    width: None,
-                    height: None,
+                    url,
+                    browser_context_id: browser_context,
                 },
             )
             .await?;
         Ok(result.target_id)
+    }
+
+    /// Create an isolated browser context (its own cookies, storage and
+    /// cache) and return its id.
+    pub(crate) async fn create_browser_context(&self) -> Result<String> {
+        let result: serde_json::Value = self
+            .transport
+            .send("Target.createBrowserContext", &serde_json::json!({}))
+            .await?;
+        result["browserContextId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                Error::cdp_msg("Target.createBrowserContext returned no browserContextId")
+            })
+    }
+
+    /// Dispose of a browser context, closing its pages.
+    pub(crate) async fn dispose_browser_context(&self, browser_context: &str) -> Result<()> {
+        self.transport
+            .send::<_, serde_json::Value>(
+                "Target.disposeBrowserContext",
+                &serde_json::json!({ "browserContextId": browser_context }),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Attach to a target and get a session
@@ -209,21 +238,16 @@ impl Connection {
                 },
             )
             .await;
-        match result {
+        let closed = match result {
             Ok(result) => {
                 if result.success {
                     remove_target_state(&self.targets, target_id).await;
                 }
-                cleanup?;
                 Ok(result.success)
             }
-            Err(primary) => Err(match cleanup {
-                Ok(()) => primary,
-                Err(cleanup) => crate::Error::cdp_msg(format!(
-                    "Target close: {primary}; recording cleanup: {cleanup}"
-                )),
-            }),
-        }
+            Err(primary) => Err(primary),
+        };
+        combine_teardown("Target close", closed, cleanup)
     }
 
     /// Get all targets (tabs)
@@ -424,7 +448,7 @@ impl Session {
             monitor.wait(idle, timeout).await
         })
         .await
-        .map_err(|_| crate::Error::timeout("Network did not become idle before the deadline"))?
+        .map_err(|_| crate::Error::timeout(super::network_idle::NOT_IDLE))?
     }
 
     pub(crate) async fn attach_frame_target(&self, target_id: &str) -> Result<Session> {
@@ -466,9 +490,11 @@ impl Session {
     }
 }
 
-fn combine_teardown(context: &str, primary: Result<()>, cleanup: Result<()>) -> Result<()> {
+/// The primary result, unless cleanup failed; both errors when both failed.
+fn combine_teardown<T>(context: &str, primary: Result<T>, cleanup: Result<()>) -> Result<T> {
     match (primary, cleanup) {
-        (Ok(()), result) | (result, Ok(())) => result,
+        (primary, Ok(())) => primary,
+        (Ok(_), Err(cleanup)) => Err(cleanup),
         (Err(primary), Err(cleanup)) => Err(crate::Error::cdp_msg(format!(
             "{context}: {primary}; recording cleanup: {cleanup}"
         ))),

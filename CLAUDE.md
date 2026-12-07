@@ -84,6 +84,8 @@ src/
 ├── browser.rs          # Browser API, tabs and session setup
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
 ├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
+├── browser/context.rs  # BrowserContext: isolated storage inside one Chrome (Target.createBrowserContext)
+├── browser/pool.rs     # BrowserPool: browsers launched ahead of time, refilled in the background
 ├── page.rs             # Page abstraction
 ├── page/evaluate.rs    # Eval builder behind Page::eval/eval_fn (frames, no_await, json, discard)
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation
@@ -161,7 +163,11 @@ cleanup. Through `act` and `Locator`, click/type/key/submit/drag require an expl
 expectation. Page and Element shorthand for those actions returns `ActionCall`
 (`src/action/call.rs`), which runs through `explore`: a plain `.await` proves dispatch
 only (`OutcomeUnknown`), `.expecting(..)` proves one call and `.timeout(Duration)`
-sets its deadline (1ms..=24h; sub-millisecond rounds up). Human clicks/hovers use
+sets its deadline (1ms..=24h; sub-millisecond rounds up). A click without an
+expectation watches up to 250ms after dispatch (`src/action/effects.rs`: CDP
+navigation/window events plus an isolated-world MutationObserver and input
+listeners split at the first trusted press) and names what it saw in
+`ActionReceipt::effect`, keeping `OutcomeUnknown`. Human clicks/hovers use
 `Action::{Click,Hover} { human: true }`. `type_text` requires an editable focus. Page handles carry
 `ActionDefaults` (`with_action_defaults`; `action_options()` returns them as
 `ActionOptions`) and never an expectation. Element handles
@@ -180,119 +186,10 @@ native values and unsupported input actions fail before dispatch.
 `properties.js` rule in the same world and do not imply enabled state or hit testing. Browser regressions for these cases
 live in `tests/integration/page_coverage.rs`.
 
-## Public API Overview
+## Public API
 
-### Browser
-- `Browser::launch()` / `Browser::launch_with_config(config)`
-- `Browser::launch_with(|config| { ... })` - Inline tweaks to default stealth config
-- `browser.new_page(url)` - Create page and navigate
-- `browser.tabs()` - List all open tabs (returns `Vec<TabInfo>`)
-- `browser.activate_tab(id)` - Focus a tab
-- `browser.close_tab(id)` - Close a specific tab
-- `browser.close()`
-- `browser.serve_cdp(CdpProxyOptions)` - Experimental loopback CDP endpoint for Playwright/Puppeteer/Browser Use; client pages get eoka's identity (`RuntimeMode::Emulate` keeps `Runtime.enable` off Chrome)
-
-### Page - Finding Elements
-- `page.find(selector)` / `page.find_all(selector)` - By CSS selector (first match / all, document order)
-- `page.find_by_text(text)` - By visible text, case-insensitive contains (interactive first, then the innermost static match)
-- `page.exists(selector)` - Check existence
-- No text form of `find_all`: `page.locator_text(text).nth(i)` reaches the i-th match, but only interactive matches when any exist (static ones are then unreachable); `Locator` has no count (`nth(i).state()` is `None` past the end). Exact text needs `LocatorQuery::Text { exact: true }` built directly; starts-with/ends-with matching is gone
-
-### Page - Navigation
-- `page.goto(url)` - Navigate to URL
-- `page.goto_with_referrer(url, referrer)` - Navigate with custom Referer
-- `page.goto_with_headers(url, headers)` - Target-serialized temporary headers; clears to empty after success/error/cancellation. Cleanup survives cancellation for up to five seconds. Later commands wait and retain failures until successful `clear_extra_headers()` recovery on the original session. Raw transport calls bypass this coordination.
-- `page.reload()` - Reload the page
-- `page.back()` / `page.forward()` - History navigation; no entry fails before dispatch with `history_unavailable`
-
-### Page - Clicking
-- `page.click(selector)` - Returns `ActionCall`: `.await` proves dispatch only, `.expecting(..)` proves the result
-- `page.click_at(x, y)` - Click at coordinates
-- Human or by-text clicks, fills and hovers: `page.act(Action::Click { human: true, .. })`, `page.locator_text(text)`, `InputMode::Human`
-- `page.click_shadow(selector)` / `page.click_shadow_in_frame(frame_id, selector)` - Click through closed shadow roots (top frame or any child frame); maps frame-local coordinates and uses human-like movement
-
-### Page - Form Filling
-- `page.fill(selector, value)` - Clear and type
-- `page.type_text(text)` - Type into focused element (`ActionCall`)
-- `page.type_into(selector, text)` - Type without clearing (`ActionCall`)
-
-### Page - Waiting
-- `page.wait_for(selector, timeout)` - Wait for element in DOM; every wait/retry timing is a `std::time::Duration`
-- `page.wait_for_visible(selector, timeout)` - Wait for a rendered element with visible CSS and a nonzero box
-- `page.wait_for_hidden(selector, timeout)` - Wait for element to disappear
-- `page.wait_for_text(text, timeout)` - Wait for text to appear
-- `page.wait_for_url_contains(pattern, timeout)` - Wait for URL pattern
-- `page.wait_for_network_idle(idle, timeout)` - Private CDP tracking of the loaded top document's fetch/XHR requests through body completion, including preexisting requests. Excludes workers/subframes/WebSockets. Previously untracked attached tabs need full navigation/reload; same-document navigation is insufficient. Tracking failures/disconnection return errors; the entire wait obeys the timeout.
-- `page.wait(duration)` - Fixed delay
-
-### Page - Info & Debug
-- `page.url()` / `page.title()` / `page.content()` / `page.text()`
-- `page.target_id()` - Get tab identifier (for multi-tab)
-- `page.screenshot()` / `page.screenshot_jpeg(quality)`
-- `page.screenshot_with_options(&ScreenshotOptions)` - Typed PNG/JPEG/WebP, document-relative CSS crop or full page; PNG rejects quality, JPEG/WebP accept 0–100. Crop and full page conflict; viewport DPR is the single render scale.
-- `page.start_recording(NativeRecordingOptions)` - Native Chrome MP4 handle; stop, read chunks up to 64 KiB through EOF, close; explicit cancel and bounded best-effort Drop cleanup. Active/ready page and one recorder per target; unsupported fails without fallback.
-- `page.set_viewport(width, height, device_scale_factor)` - CSS viewport dimensions and finite positive DPR; `640, 360, 2.0` captures 1280×720 physical pixels. Non-live sessions apply configured viewport/DPR at setup; live attachment preserves existing metrics.
-- `page.reset_viewport()` - Clear emulation and restore native window content dimensions/DPR, not the launch override. Overrides and resets affect all handles to the same tab and persist across navigation.
-- `page.debug_state()` - Returns `PageState` with element counts
-- `page.debug_screenshot(prefix)` - Timestamped screenshot
-
-### Page - JavaScript & Frames
-- `page.eval::<T>(js)` / `page.eval_fn::<T>(f, &args)` - Run JavaScript; returns an `Eval` builder, awaited
-- `.no_await()` - Don't await promises; `.discard()` - discard the result (`Eval<()>`); `.json(max_bytes)` - strict JSON with an in-browser byte limit
-- `.frame(Frame::Selector(css))` / `.frame(Frame::Id(id))` - JS in an iframe (runs in an isolated world, CSP-safe)
-- `page.frames()` - List all frames
-
-### Page - File Uploads
-- `page.upload_file(selector, path)` - Upload single file
-- `page.upload_files(selector, &[paths])` - Upload multiple files
-
-### Page - Select/Dropdowns
-- `page.select(selector, value)` - Select by value
-- `page.select_by_text(selector, text)` - Select by visible text
-- `page.select_multiple(selector, &[values])` - Multi-select
-
-### Page - Hover
-- `page.hover(selector)` - Move mouse to element (reveal menus)
-
-### Page - Keyboard
-- `page.press_key(key)` - Press key with modifiers (`Enter`, `Ctrl+A`, `Cmd+C`); returns `ActionCall`
-- `page.select_all()` / `page.copy()` / `page.paste()` - Platform-aware clipboard (`ActionCall`)
-
-### Page - Network & Cookies
-- `page.fetch_bounded(&BoundedFetchRequest)` - Credentialed streaming text inspection, default 8192 raw bytes, maximum 16 MiB; binary MIME bodies skipped, zero means headers only. Original `Page::fetch` is unchanged.
-- `browser.watch_downloads(staging_directory)` - Owned-browser exclusive native GUID events, popup ancestry and cancellation. Subscribe before triggering, await `stop()` to restore download settings while keeping shared target discovery active; failed restoration blocks reuse. File/job policy belongs to eoka-tools. `page.navigate_for_download(url, referrer)` tolerates attachment navigation, but completion requires native events and file verification. Regression: `cargo test --lib download::`.
-- `page.capture_state()` / `page.restore_state(state)` - Like `storageState`: all sites' cookies in the page's browser context, current origin's storage; restore replaces the jar except on live sessions, which merge
-- `page.cookies()` (current URL) / `page.all_cookies()` (all sites in the page's browser context) / `page.set_cookie(name, value, domain, path)` / `page.delete_cookie(name, domain)`
-- `BrowserSession::cookies_for_url(url)` / `cookie_header_for(url)` - RFC 6265 scoped, exact values, `invalid_url` on ambiguous URLs; `save` writes `0600` atomically
-- `page.clear_all_cookies()` / `page.set_cookies_bulk(cookies)` - Bulk operations
-- `page.set_extra_headers(headers)` / `page.clear_extra_headers()` - Custom HTTP headers
-- `page.capture_requests(RequestCaptureOptions)` - Page-scoped bounded `RequestCapture`: `requests`, `get`, `drain_completed`, `wait_for`, `stats`, `response_body`, `stop`. Never sends `Network.disable` (that drops extra headers)
-- `page.get_response_body(request_id)` - Get captured response body
-
-### Page - Configuration
-- `page.set_bypass_csp(enabled)` - Disable CSP enforcement
-- `page.set_javascript_enabled(enabled)` - Enable/disable JS execution (must be called before navigation)
-- `page.set_user_agent(ua)` - Override User-Agent
-- `page.ignore_cert_errors(ignore)` - Skip TLS verification
-
-### Page - Dialogs
-- `page.accept_dialog(prompt_text)` - Accept alert/confirm/prompt
-- `page.dismiss_dialog()` - Dismiss dialog
-
-### Page - Utilities
-- `page.with_retry(attempts, delay, operation)` - Retry flaky operations
-
-### Element
-- `elem.click()` / `elem.human_click()` - Click (`ActionCall`)
-- `elem.center()` - Get center coordinates
-- `elem.type_text(text)` (`ActionCall`) / `elem.focus()` - Input
-- `elem.is_visible()` - Check if rendered (returns `Result<bool>`)
-- `elem.bounding_box()` - Get position/size (handles rotated elements)
-- `elem.get_attribute(name)` - Get attribute (reads run in eoka's isolated world)
-- `elem.tag_name()` / `elem.value()` / `elem.text()` / `elem.outer_html()`
-- `elem.is_enabled()` / `elem.is_checked()` - State
-- `elem.css(property)` - Computed style
-- `elem.scroll_into_view()` - Scroll into viewport
+README's `## API` section is the reference, and the `pub use` block in
+`src/lib.rs` is the whole surface. Document a new public method in README.
 
 ## Key Design Decisions
 
@@ -352,18 +249,26 @@ parsed; unparseable binaries are refused). Linux cache:
 
 ### Evasion Shape
 Evasions patch interface prototypes through the prelude helpers
-`_eoka_patchMethod`/`_eoka_patchGetter` (native name, length, `toString`,
-non-constructible, receiver checks) and only where Chrome reports something
+`_eoka_patchMethod`/`_eoka_patchGetter`, which install proxies over the
+native functions (`_eoka_proxy`: native name, length, `toString` in every
+realm, non-constructible, receiver checks, cyclic prototypes refused, and `toString` on an object inheriting from one throws from a `Function.toString` frame as natively) and only where Chrome reports something
 wrong; `window.chrome`, plugins, permissions, `webdriver` and connection are
 native in supported Chrome (current stable and the two majors before it), so
 no repair script ships for them. An evasion stays only if a probe shows it
 changes something on a supported Chrome. Timezone comes only from
 `Emulation.setTimezoneOverride`. Never define properties on instances.
-Each page auto-attaches its out-of-process iframes and dedicated workers
-(`Session::set_up_children`): iframes get the page's overrides and evasion
-script (`runImmediately`, after `Page.enable`), workers the CPU override and
-`build_worker_evasion_script`. A lagging listener toggles auto-attach to
-release paused children.
+Each page auto-attaches its out-of-process iframes, dedicated workers and
+service workers (`Session::set_up_children`): iframes get the page's overrides
+and evasion script (`runImmediately`, after `Page.enable`), workers the CPU
+and user-agent overrides and `build_worker_evasion_script`. Every setup
+command is queued before `Runtime.runIfWaitingForDebugger`: a paused service
+worker answers nothing until it resumes, then runs the queue before its own
+script. Shared workers belong to no page: a browser-level auto-attach
+(`set_up_shared_workers`) gives them the same worker setup. While it is on,
+Chrome holds every new page, popups included, until an attached client
+resumes it (whatever `waitForDebuggerOnStart` says), so its filter includes
+pages and resumes each at once. A lagging listener toggles
+auto-attach to release paused children.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
@@ -378,6 +283,8 @@ Background tabs run at full speed (`--disable-background-timer-throttling`,
 `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`):
 stock throttling fires a hidden tab's timers ~1/s, which stalls tabs driven side
 by side. A page could notice unthrottled timers in a hidden tab.
+Headed launches add `--enable-unsafe-swiftshader`: without a usable GPU
+(Xvfb, VMs) headed Chrome otherwise has no WebGL; headless already falls back.
 `--disable-dev-shm-usage` is added only when `/dev/shm` is under 512 MiB
 (containers); `--use-mock-keychain` only on macOS. A flag stays only if its
 switch exists in Chrome or a check shows its effect where it acts.
@@ -396,6 +303,10 @@ updates it. macOS identities claim Apple-silicon renderers and `arm`.
 and text locators, in the isolated world:
 1. Interactive elements: `a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]`
 2. Otherwise the innermost static match among `div, span, p, label, h1-h6, li, td, th`
+Locator queries (`src/action/resolve.js`) search the document and every open
+shadow root in composed order; role and label queries compute implicit ARIA
+roles and a simplified accessible name there, skipping elements hidden from
+assistive technology.
 Arguments reach page scripts as JSON, never spliced into source.
 
 ### Error Handling
@@ -449,9 +360,10 @@ at compile time, so no runtime file reads are needed.
 | Script | Purpose |
 |--------|---------|
 | `NATIVE_TOSTRING_EVASION` | Prelude: patch helpers and native `toString` |
-| `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, hardware |
+| `NAVIGATOR_PROPS_EVASION` | languages (one cached frozen array), platform, device memory; pages and workers |
 | `BATTERY_EVASION` | navigator.getBattery() |
-| `WEBGL_EVASION` / `CANVAS_EVASION` / `AUDIO_EVASION` | Gated together by `fingerprint_spoofing`; WebGL and canvas (HTML and `OffscreenCanvas`) also run in workers |
+| `WEBGL_EVASION` | WebGL vendor/renderer, gated by `fingerprint_spoofing` (default on); also in workers |
+| `CANVAS_EVASION` / `AUDIO_EVASION` | Noise gated by `fingerprint_noise` (default off: CreepJS catches it); canvas (HTML and `OffscreenCanvas`) also in workers |
 | `SPEECH_EVASION` | speechSynthesis.getVoices() |
 | `MEDIA_DEVICES_EVASION` | mediaDevices.enumerateDevices() |
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |
@@ -475,7 +387,6 @@ at compile time, so no runtime file reads are needed.
 1. Add method to `impl Page` in `src/page.rs` or the matching `src/page/` module
 2. Pass values to page scripts as `callFunctionOn` arguments or JSON literals; no DOM mutation
 3. Update README.md API reference
-4. Update this file
 
 ### Test detection bypass
 ```bash
@@ -504,7 +415,7 @@ Minimal by design:
 Modules are private (`#![deny(unnameable_types)]` keeps every public type
 nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
-`Browser`, `Page`, `Eval`, `Frame`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
+`Browser`, `Page`, `Eval`, `Frame`, `FrameSession`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,

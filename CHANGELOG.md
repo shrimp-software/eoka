@@ -4,6 +4,188 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Next release: 0.23.1.
+
+### Fixed
+
+- Shared workers get the page's identity. They belong to no page, so only a
+  browser-level auto-attach reaches them; it now pauses each one and applies
+  the worker setup before its script runs. With browser-level auto-attach on,
+  Chrome holds every new page (a click-opened popup included) until an
+  attached client resumes it, so pages are attached too and resumed at once;
+  excluding them left popups held and the opener's click hanging.
+- A click whose handler closes its own window (`window.open(..);
+  window.close()`) no longer fails when the window's session ends before
+  Chrome answers the mouse release: the press landed, so the click counts as
+  dispatched and its expectation decides the outcome.
+- An action with an expectation no longer fails before dispatch when the
+  page's context is replaced while it checks whether the expectation already
+  holds (seen on a fresh page's first click). The check runs again within the
+  action's deadline; nothing was sent yet.
+
+## [0.23.0] - 2026-12-07
+
+CreepJS now reports 0% headless, 0%
+stealth and no lies in both headless and headed launches (was 33% and
+20-40%, with lies on 22 APIs), and Sannysoft passes every row headed as well
+as headless (it failed both WebGL rows headed).
+
+### Changed
+
+- **Breaking:** canvas and audio noise is off by default, behind the new
+  `StealthConfig::fingerprint_noise` field (a struct literal needs it, or
+  `..Default::default()`). CreepJS catches the noise (pixels that do not read
+  back as drawn, a zero-frequency oscillator that is not silent,
+  `getChannelData` and `copyFromChannel` disagreeing) and counts it as a lie,
+  while unnoised values are shared by every browser on the same hardware.
+  `fingerprint_spoofing` now gates only the WebGL vendor/renderer. Set
+  `fingerprint_noise = true` for the old behaviour.
+- **Breaking:** `StealthConfig`, `Proxy`, `Fingerprint` and `Platform` are
+  `#[non_exhaustive]`, so the next setting, identity field or platform is not
+  a breaking change. Struct literals no longer compile outside eoka: start
+  from `StealthConfig::default()` (or `minimal()`, `visible()`, `live()`) and
+  set fields, configure inside `Browser::launch_with`, and build a `Proxy`
+  with `Proxy::new(..).with_credentials(..)`. A `match` on `Platform` needs a
+  wildcard arm.
+
+### Fixed
+
+- Service workers get the page's identity. eoka set up only dedicated
+  workers, so a service worker reported the host's platform, CPU count,
+  memory, client hints and WebGL renderer; CreepJS reads its worker values
+  from a service worker and scored the mismatch as stealth (and, with
+  SwiftShader, as headless). The setup commands are queued before the paused
+  worker resumes, so they apply before the worker's own script runs.
+- Replaced members no longer show their JavaScript source to another realm.
+  A fresh iframe's own `Function.prototype.toString` printed the source of
+  every eoka replacement (`toString` itself included), which CreepJS counts
+  as a lie on each patched API and which turned `navigator.webdriver` into a
+  "webdriver is on" verdict. Replacements are now proxies over the native
+  functions, which every realm prints as native code; a cyclic prototype
+  chain is still refused as for a real function. `toString` called on an
+  object that inherits from a replacement throws from a frame named
+  `Function.toString`, as in Chrome (V8 stops at a Proxy and named it
+  `Object.toString`); CreepJS counted that as a lie on every patched API,
+  so its lie list drops from 22 APIs to canvas and audio noise.
+- Headed launches add `--enable-unsafe-swiftshader`. Headed Chrome on a host
+  without a usable GPU (Xvfb, a VM, a server) refused the software fallback
+  and had no WebGL at all, which no real desktop lacks; Sannysoft failed its
+  WebGL vendor and renderer rows. Headless already fell back, and a machine
+  with a GPU never takes the fallback.
+
+## [0.22.0] - 2026-12-07
+
+### Added
+
+- **Breaking:** `ActionReceipt::effect`. A click without an expectation
+  (`page.click(..).await`, `Element::click`, `explore`) now watches the page
+  for up to 250ms after dispatch and names what it visibly did: `navigation`,
+  `new_tab`, `download`, `form_submit`, `same_document_navigation`,
+  `value_change`, `dom_change` or `none`. It ends early on a strong effect.
+  DOM changes count only when the page was quiet before the input, so a
+  page's own timers are not credited to the click. The outcome stays
+  `OutcomeUnknown` and `verification` stays empty: an effect is a hint for
+  exploration, not proof. A click with no visible effect now takes about
+  250ms longer; one with an expectation is unchanged.
+- **Breaking:** `Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
+  `DispatchState`, `Destination`, `Expectation`, `InputMode`, `LocatorQuery`
+  and `LocatorSpec` are `#[non_exhaustive]`, so later fields and variants
+  (like `effect`) no longer need a breaking release. Struct literals become
+  `ActionOptions::expecting(..)`/`default()` with `with_timeout_ms`,
+  `with_destination`, `with_wait_for_target`, `with_expect` and
+  `with_observer`; `LocatorSpec::new(query)` with `in_frame` and `nth`; and
+  `ActionReceipt::new(action, target_id)`. A `match` on these enums needs a
+  wildcard arm; enum variants are still built as before.
+- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
+  storage and cache in the same Chrome, with the browser's identity and proxy
+  credentials. Opening one takes about 0.1s and needs no new process.
+- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
+  `acquire` returns at once and a replacement launches in the background.
+
+## [0.21.1] - 2026-12-06
+
+### Added
+
+- `Page::frame_sessions()` returns every frame of a page, in tree order, with
+  the CDP session that owns its document (`FrameSession`). Out-of-process
+  iframes stay attached while a returned value of theirs is alive. Callers
+  can read each frame's accessibility tree and pin its nodes with
+  `LocatorSpec { frame_id, .. }`, which agent tools need for cookie banners,
+  logins and payment forms inside cross-site iframes.
+
+### Fixed
+
+- Pointer actions on a pinned node inside a closed shadow root no longer fail
+  with "target covered": the hit test descends into the closed roots that hold
+  the target (the target can reach them from inside), as it already did for
+  open roots. Applies to actions, human aim and iframe owner checks.
+
+## [0.21.0] - 2026-12-06
+
+### Added
+
+- **Breaking:** `LocatorQuery::Role` gains `name: Option<String>` and
+  `exact: bool` (both default in JSON, so `{"kind":"role","role":"button"}`
+  still parses). Role locators match implicit HTML roles (`a[href]` is a link,
+  `button` and submit inputs are buttons, text inputs textboxes, `select` a
+  combobox, `h1`..`h6` headings, ...) as well as the `role` attribute, filter
+  by accessible name, and skip elements hidden from assistive technology, so a
+  hidden duplicate no longer makes a match ambiguous.
+- **Breaking:** `LocatorQuery::Label { text, exact }` finds a form control by
+  its `<label>`, `aria-label` or `aria-labelledby` text.
+- `LocatorSpec::role`, `role_named` and `label`; `Page::locator_role`,
+  `locator_role_named` and `locator_label`; `Locator::all` and
+  `Locator::count`.
+
+### Changed
+
+- **Breaking (behavior):** locators, `find`, `find_all`, `find_by_text`,
+  waits and expectations search open shadow roots too, in composed order (a
+  host's shadow matches follow the host). A selector that matched one element
+  in the light DOM can now be ambiguous when a component's shadow tree holds
+  another match; use `.first()`, `.nth(i)` or a narrower selector.
+  Selectors still match within one root, so a combinator cannot cross a
+  shadow boundary; closed roots stay out of reach.
+- Internal cleanup of the action engine with no public API change:
+  `run_action` is split into its retry loop and its intrinsic verification,
+  click and hover share one aiming helper, inline page scripts became named
+  constants, and the engine's pure logic gained unit tests.
+- Internal cleanup of the transport, CDP session and launch code with no
+  public API change: command params are serialized once, iframe/worker setup
+  is built once per browser instead of per page, a durable profile's
+  `SingletonLock` is read once, and the viewport/screenshot commands share
+  one task path. A failed close of the temporary geo-alignment tab now logs a
+  warning.
+
+### Fixed
+
+- DevTools HTTP discovery rejects a `Content-Length` that would overflow
+  instead of panicking.
+- Removing a runtime directory retries only on "directory not empty" (by
+  `ErrorKind`), no longer on Linux's unrelated `EREMOTE`.
+- `a_motion_moves_whole_pixels_and_never_repeats_a_position` no longer fails
+  when its random start and end share a pixel.
+
+## [0.20.0] - 2026-12-06
+
+### Removed
+
+- **Breaking:** `Fingerprint::fonts`, `screen_width`, `screen_height` and
+  `color_depth`, and the platform font and screen-resolution tables behind
+  them. Nothing read them: no evasion uses the font list since 0.19.0, the
+  screen a page sees comes from the viewport, and Chrome reports its own
+  color depth. Stored `.eoka-fingerprint.json` identities still load (the
+  extra keys are ignored); eoka 0.19 cannot read an identity 0.20 writes.
+
+### Changed
+
+- Pages and dedicated workers run one navigator script, so the worker's
+  `languages`, `language`, `platform` and `deviceMemory` come from the same
+  code as the page's. `navigator.vendor` is no longer overridden: Chrome
+  reports "Google Inc." natively, so the override changed nothing.
+- `navigator.languages` is filled as JSON, like the other list placeholders.
+- The patcher builds its marker matcher once with `LazyLock`.
+
 ### Added
 
 - CI checks the public API with `cargo-semver-checks` against the newest
@@ -14,6 +196,11 @@ All notable changes to this project will be documented in this file.
 - README and CLAUDE.md document `InputMode::Human`'s real pace (about 240ms
   a character) and that a long human fill can outrun the default 30s action
   deadline.
+- The 0.19.0 notes and `base_fonts_for` no longer say eoka bundles the Linux
+  identity's fonts; eoka installs none, so a host without one measures it as
+  its fallback.
+- CLAUDE.md's API list defers to README, which gained the methods only the
+  list had.
 
 ## [0.19.0] - 2026-12-01
 
@@ -35,8 +222,8 @@ measurement.
 
 ### Changed
 
-- The Linux identity's `Fingerprint::fonts` is the set eoka's own engine
-  bundles (Liberation Sans/Serif/Mono, DejaVu Sans, Noto Sans, Noto Serif,
+- The Linux identity's `Fingerprint::fonts` is one fixed desktop set
+  (Liberation Sans/Serif/Mono, DejaVu Sans, Noto Sans, Noto Serif,
   Noto Sans Mono, Noto Sans Arabic, Noto Color Emoji, Cantarell, Carlito,
   Caladea, Droid Sans Fallback, Droid Sans Thai), no longer rotated or
   trimmed per identity. No evasion reads the list.

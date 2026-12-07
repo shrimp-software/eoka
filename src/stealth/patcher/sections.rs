@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
 
@@ -25,20 +25,9 @@ use crate::error::{Error, Result};
 /// `Navigator.prototype.webdriver` accessor name from that literal.
 static PATCH_PATTERNS: &[&[u8]] = &[b"$cdc_", b"$wdc_", b"$chromeDriver"];
 
-static PATTERN_MATCHER: OnceLock<AhoCorasick> = OnceLock::new();
-
-pub(super) fn pattern_matcher() -> Result<&'static AhoCorasick> {
-    if let Some(ac) = PATTERN_MATCHER.get() {
-        return Ok(ac);
-    }
-    let ac = AhoCorasick::new(PATCH_PATTERNS).map_err(|e| {
-        Error::patching(
-            "init",
-            format!("Failed to build Aho-Corasick automaton: {e}"),
-        )
-    })?;
-    Ok(PATTERN_MATCHER.get_or_init(|| ac))
-}
+pub(super) static PATTERN_MATCHER: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasick::new(PATCH_PATTERNS).expect("three short literal patterns always build")
+});
 
 /// Read the whole executable and count the markers the patcher would rewrite.
 pub(super) fn count_patchable_in_file(path: &Path) -> Result<usize> {
@@ -271,8 +260,7 @@ fn pe_data_ranges(data: &[u8]) -> Option<Vec<Range<usize>>> {
 /// Pattern matches that lie entirely inside a data section.
 fn patchable_matches(data: &[u8]) -> Result<Vec<Range<usize>>> {
     let ranges = data_ranges(data)?;
-    let matcher = pattern_matcher()?;
-    Ok(matcher
+    Ok(PATTERN_MATCHER
         .find_iter(data)
         .map(|m| m.range())
         .filter(|m| {

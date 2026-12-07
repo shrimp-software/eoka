@@ -11,7 +11,8 @@ use crate::StealthConfig;
 /// noise PRNG step (`_eoka_lcg`).
 pub const NATIVE_TOSTRING_EVASION: &str = include_str!("evasions/scripts/native_tostring.js");
 
-/// Navigator properties (languages, platform, hardware) filled from the fingerprint.
+/// Navigator properties (languages, platform, device memory) filled from the
+/// fingerprint, for pages and dedicated workers alike.
 pub const NAVIGATOR_PROPS_EVASION: &str = include_str!("evasions/scripts/navigator_props.js");
 
 /// Battery API fix - Proxy over the real BatteryManager with spoofed values.
@@ -20,13 +21,10 @@ pub const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
 /// WebGL vendor/renderer spoof, gated by `StealthConfig::fingerprint_spoofing`.
 pub const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
 
-/// Worker navigator values matching the page's.
-pub(crate) const WORKER_PROPS_EVASION: &str = include_str!("evasions/scripts/worker_props.js");
-
-/// Canvas readback/export noise, gated by `StealthConfig::fingerprint_spoofing`.
+/// Canvas readback/export noise, gated by `StealthConfig::fingerprint_noise`.
 pub const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js");
 
-/// Audio buffer noise, gated by `StealthConfig::fingerprint_spoofing`.
+/// Audio buffer noise, gated by `StealthConfig::fingerprint_noise`.
 pub const AUDIO_EVASION: &str = include_str!("evasions/scripts/audio.js");
 
 /// Combined fingerprint evasion (WebGL + Canvas + Audio).
@@ -70,20 +68,31 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
     ];
 
     if config.fingerprint_spoofing {
-        scripts.extend([WEBGL_EVASION, CANVAS_EVASION, AUDIO_EVASION]);
+        scripts.push(WEBGL_EVASION);
+    }
+    if config.fingerprint_noise {
+        scripts.extend([CANVAS_EVASION, AUDIO_EVASION]);
     }
 
-    fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
+    assemble(&scripts, fp)
 }
 
 /// The evasions that apply inside a dedicated worker: the shared prelude,
-/// WorkerNavigator values and (when enabled) WebGL and canvas noise on
-/// `OffscreenCanvas`.
+/// WorkerNavigator values and (when enabled) the WebGL identity and canvas
+/// noise on `OffscreenCanvas`.
 pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerprint) -> String {
-    let mut scripts = vec![NATIVE_TOSTRING_EVASION, WORKER_PROPS_EVASION];
+    let mut scripts = vec![NATIVE_TOSTRING_EVASION, NAVIGATOR_PROPS_EVASION];
     if config.fingerprint_spoofing {
-        scripts.extend([WEBGL_EVASION, CANVAS_EVASION]);
+        scripts.push(WEBGL_EVASION);
     }
+    if config.fingerprint_noise {
+        scripts.push(CANVAS_EVASION);
+    }
+    assemble(&scripts, fp)
+}
+
+/// Join `scripts` into one IIFE and fill every placeholder from `fp`.
+fn assemble(scripts: &[&str], fp: &Fingerprint) -> String {
     fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
 }
 
@@ -113,35 +122,23 @@ fn escape_js_string(s: &str) -> String {
 }
 
 fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
-    let languages_json = format!(
-        "[{}]",
-        fp.languages
-            .iter()
-            .map(|l| format!("'{}'", escape_js_string(l)))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let language = fp.languages.first().cloned().unwrap_or_default();
-    let noise_seed = fp.noise_seed;
+    let language = fp.languages.first().map_or("", String::as_str);
 
     // Single fill-point: every placeholder value comes from the fingerprint
     // (or config). No placeholder may survive this fold — guarded by
     // `test_placeholders_are_filled`.
     let placeholders: Vec<(&str, String)> = vec![
         ("__EOKA_PLATFORM__", escape_js_string(fp.nav_platform())),
-        ("__EOKA_LANGUAGES__", languages_json),
-        ("__EOKA_LANGUAGE__", escape_js_string(&language)),
+        ("__EOKA_LANGUAGES__", json(&fp.languages, "[]")),
+        ("__EOKA_LANGUAGE__", escape_js_string(language)),
         ("__EOKA_MEM__", fp.device_memory.to_string()),
         ("__EOKA_WEBGL_VENDOR__", escape_js_string(&fp.webgl_vendor)),
         (
             "__EOKA_WEBGL_RENDERER__",
             escape_js_string(&fp.webgl_renderer),
         ),
-        ("__EOKA_NOISE_SEED__", noise_seed.to_string()),
-        (
-            "__EOKA_SPEECH_VOICES__",
-            serde_json::to_string(&fp.voices).unwrap_or_else(|_| "[]".to_string()),
-        ),
+        ("__EOKA_NOISE_SEED__", fp.noise_seed.to_string()),
+        ("__EOKA_SPEECH_VOICES__", json(&fp.voices, "[]")),
         ("__EOKA_MEDIA_DEVICES__", fp.media_devices_json()),
         ("__EOKA_KEYBOARD_MAP__", fp.keyboard_map_json()),
     ];
@@ -150,6 +147,11 @@ fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
         .fold(script.to_owned(), |acc, (placeholder, value)| {
             acc.replace(placeholder, &value)
         })
+}
+
+/// `value` as a JSON (and so JavaScript) literal, or `fallback`.
+fn json(value: &impl serde::Serialize, fallback: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| fallback.to_string())
 }
 
 /// Build the complete evasion script based on config.

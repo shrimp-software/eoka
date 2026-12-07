@@ -129,18 +129,23 @@ pub(super) fn fail_pending(pending: &PendingMap, context: &str) -> usize {
 const SESSION_GONE_CODE: i64 = -32001;
 const SESSION_GONE_MESSAGE: &str = "Session with given id not found.";
 
-/// Fail the pending requests sent to a detached session, returning the number drained.
-pub(super) fn fail_session_pending(pending: &PendingMap, session: &str) -> usize {
-    let requests: Vec<PendingRequest> = {
-        let mut pending = pending.lock_unpoisoned();
-        let ids: Vec<u64> = pending
-            .iter()
-            .filter(|(_, request)| request.session.as_deref() == Some(session))
-            .map(|(id, _)| *id)
-            .collect();
-        ids.iter().filter_map(|id| pending.remove(id)).collect()
-    };
-    let count = requests.len();
+/// Remove the pending requests sent to `session` that `matches` selects.
+fn take_session_requests(
+    pending: &mut HashMap<u64, PendingRequest>,
+    session: &str,
+    matches: impl Fn(&PendingRequest) -> bool,
+) -> Vec<PendingRequest> {
+    let ids: Vec<u64> = pending
+        .iter()
+        .filter(|(_, request)| request.session.as_deref() == Some(session) && matches(request))
+        .map(|(id, _)| *id)
+        .collect();
+    ids.iter().filter_map(|id| pending.remove(id)).collect()
+}
+
+/// Fail the pending requests sent to a detached session.
+pub(super) fn fail_session_pending(pending: &PendingMap, session: &str) {
+    let requests = take_session_requests(&mut pending.lock_unpoisoned(), session, |_| true);
     for request in requests {
         drop(request.sender.send(Err(Error::cdp_parts(
             None,
@@ -148,7 +153,6 @@ pub(super) fn fail_session_pending(pending: &PendingMap, session: &str) -> usize
             SESSION_GONE_MESSAGE,
         ))));
     }
-    count
 }
 
 /// What the reader knows about each session's renderer. Locked only while
@@ -240,20 +244,13 @@ pub(super) fn target_crashed() -> Error {
 /// Mark `session` crashed and fail its pending commands that its renderer
 /// would have answered: they never will be.
 pub(super) fn crash_session(pending: &PendingMap, sessions: &Sessions, session: &str) {
-    let requests: Vec<PendingRequest> = {
+    let requests = {
         let mut pending = pending.lock_unpoisoned();
         sessions
             .lock_unpoisoned()
             .crashed
             .insert(Arc::from(session));
-        let ids: Vec<u64> = pending
-            .iter()
-            .filter(|(_, request)| {
-                request.session.as_deref() == Some(session) && !request.survives_crash
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        ids.iter().filter_map(|id| pending.remove(id)).collect()
+        take_session_requests(&mut pending, session, |request| !request.survives_crash)
     };
     for request in requests {
         drop(request.sender.send(Err(target_crashed())));

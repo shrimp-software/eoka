@@ -15,8 +15,7 @@ use serde_json::json;
 
 mod catalog;
 use catalog::{
-    base_fonts_for, default_voices_for, platform_screen, platform_version, platform_webgl,
-    CHROME_VERSIONS, US_LAYOUT_ENTRIES,
+    default_voices_for, platform_version, platform_webgl, CHROME_VERSIONS, US_LAYOUT_ENTRIES,
 };
 
 const PERSISTED_FINGERPRINT_FILE: &str = ".eoka-fingerprint.json";
@@ -107,6 +106,7 @@ pub fn random_user_agent() -> String {
 }
 
 /// Browser fingerprint data — a single coherent identity.
+#[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fingerprint {
     /// Full User-Agent string.
@@ -119,14 +119,6 @@ pub struct Fingerprint {
     pub chrome_full_version: String,
     /// Client-hint OS version, e.g. "15.0.0".
     pub platform_version: String,
-    /// Stored for compatibility only. The screen a page sees comes from the
-    /// viewport (`StealthConfig::viewport_width`/`viewport_height`), never
-    /// from this field.
-    pub screen_width: u32,
-    /// Stored for compatibility only; see `screen_width`.
-    pub screen_height: u32,
-    /// Screen color depth in bits.
-    pub color_depth: u8,
     /// `navigator.hardwareConcurrency` (logical CPU count).
     pub hardware_concurrency: u8,
     /// `navigator.deviceMemory` in gigabytes.
@@ -148,13 +140,10 @@ pub struct Fingerprint {
     /// Fake `mediaDevices.enumerateDevices()` hardware counts when the real
     /// list is empty.
     pub media_devices: MediaDevicesSpec,
-    /// System fonts this identity claims. No evasion reads them: stock
-    /// `document.fonts.check` reports every family the page did not register
-    /// as available, and text measurement shows the host's real fonts.
-    pub fonts: Vec<String>,
 }
 
 /// Operating system platform for a fingerprint.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Platform {
     /// macOS.
@@ -183,16 +172,12 @@ impl Fingerprint {
     fn build(platform: Platform, chrome_major: String, chrome_full_version: String) -> Self {
         let (webgl_vendor, webgl_renderer) = platform_webgl(platform);
         let platform_version = platform_version(platform);
-        let (screen_width, screen_height) = platform_screen(platform);
         Self {
             user_agent: ua_for(platform, &chrome_full_version),
             platform,
             chrome_major,
             chrome_full_version,
             platform_version,
-            screen_width,
-            screen_height,
-            color_depth: 24,
             hardware_concurrency: *choose(&[4, 8, 10, 12, 16]),
             // Chrome reports deviceMemory capped at 8 (spec: one of
             // 0.25..8); 16/32 are impossible values and an instant tell.
@@ -204,10 +189,6 @@ impl Fingerprint {
             noise_seed: random_noise_seed(),
             voices: default_voices_for(platform),
             media_devices: MediaDevicesSpec::for_platform(platform),
-            fonts: base_fonts_for(platform)
-                .iter()
-                .map(|f| (*f).to_string())
-                .collect(),
         }
     }
 

@@ -46,7 +46,7 @@ async fn cancelled_drags_release_before_next_interaction() {
             tokio::pin!(drag);
             tokio::select! {
                 _ = &mut drag => panic!("drag finished before cancellation"),
-                _ = wait_for_press(&page) => {}
+                () = wait_for_press(&page) => {}
             }
         }
         human.finish_drag_cleanup().await.unwrap();
@@ -94,7 +94,7 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
         tokio::pin!(drag);
         tokio::select! {
             _ = &mut drag => panic!("drag ended too early"),
-            _ = wait_for_press(&page) => {}
+            () = wait_for_press(&page) => {}
         }
         let mut events = page.session().transport().subscribe();
         browser.close_tab(page.target_id()).await.unwrap();

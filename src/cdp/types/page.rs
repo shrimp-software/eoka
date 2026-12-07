@@ -27,10 +27,6 @@ pub(crate) type PageEnable = Empty;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageAddScriptToEvaluateOnNewDocument {
     pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub include_command_line_api: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

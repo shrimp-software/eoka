@@ -27,6 +27,17 @@ pub struct Locator {
 }
 
 impl Locator {
+    /// Every current match, in composed document order, as pinned handles.
+    /// Ignores the index; never ambiguous.
+    pub async fn all(&self) -> Result<Vec<Element>> {
+        all_elements(&self.page, &self.spec).await
+    }
+
+    /// How many elements match right now.
+    pub async fn count(&self) -> Result<usize> {
+        Ok(self.all().await?.len())
+    }
+
     /// Inspect the current match without dispatching input or generating a selector.
     pub async fn state(&self) -> Result<Option<ControlState>> {
         let Some(node) = resolve(&self.page, &self.spec).await? else {
@@ -164,6 +175,20 @@ impl Page {
     pub fn locator_text(&self, text: &str) -> Locator {
         self.locator_spec(LocatorSpec::text(text))
     }
+    /// Create a lazy ARIA role locator: explicit or implicit roles, any name.
+    pub fn locator_role(&self, role: &str) -> Locator {
+        self.locator_spec(LocatorSpec::role(role))
+    }
+    /// Create a lazy ARIA role locator whose accessible name contains `name`,
+    /// case-insensitively.
+    pub fn locator_role_named(&self, role: &str, name: &str) -> Locator {
+        self.locator_spec(LocatorSpec::role_named(role, name))
+    }
+    /// Create a lazy locator for the form control labelled `text`
+    /// (case-insensitive substring of its label).
+    pub fn locator_label(&self, text: &str) -> Locator {
+        self.locator_spec(LocatorSpec::label(text))
+    }
     /// Bind a serializable locator to this page.
     pub fn locator_spec(&self, spec: LocatorSpec) -> Locator {
         Locator {
@@ -187,6 +212,7 @@ pub(super) struct Node {
     group: String,
     attached: bool,
     hover_observer: Option<String>,
+    effect_probe: Option<String>,
 }
 
 impl Node {
@@ -225,9 +251,45 @@ impl Node {
         Ok(properties)
     }
 
+    /// Starts recording what the page does in this node's document once
+    /// trusted input arrives; see [`super::effects`].
+    pub(super) async fn arm_effects(&mut self) -> Result<()> {
+        let result: Value = self
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
+            "functionDeclaration":super::effects::ARM}),
+            )
+            .await?;
+        self.effect_probe = result["result"]["objectId"].as_str().map(Into::into);
+        Ok(())
+    }
+
+    /// What the armed probe has recorded so far, or `None` without one.
+    pub(super) async fn read_effects(&self) -> Result<Option<Value>> {
+        let Some(probe) = &self.effect_probe else {
+            return Ok(None);
+        };
+        let result: Value = self
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({"objectId":probe,"functionDeclaration":super::effects::READ,"returnByValue":true}),
+            )
+            .await?;
+        call_value(&result).map(Some)
+    }
+
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
-        let result: Value = self.session.send("Runtime.callFunctionOn", &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
-            "functionDeclaration":"function(){const target=this;const state={seen:false};const doc=this.ownerDocument;const handler=e=>{if(e.isTrusted && (e.target===target || target.contains(e.target))){state.seen=true;state.dispose()}};const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}"})).await?;
+        let result: Value = self
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
+            "functionDeclaration":ARM_HOVER}),
+            )
+            .await?;
         self.hover_observer = Some(
             result["result"]["objectId"]
                 .as_str()
@@ -243,10 +305,10 @@ impl Drop for Node {
         let session = self.session.clone();
         let group = std::mem::take(&mut self.group);
         let attached = self.attached;
-        let observer = self.hover_observer.take();
+        let observers = [self.hover_observer.take(), self.effect_probe.take()];
         crate::util::spawn_detached(async move {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                if let Some(observer)=observer {
+                for observer in observers.into_iter().flatten() {
                     let _=session.send::<_,Value>("Runtime.callFunctionOn",&json!({"objectId":observer,"functionDeclaration":"function(){this.dispose()}"})).await;
                 }
                 let _ = session
@@ -288,14 +350,14 @@ pub(crate) async fn call_on(
 }
 
 /// `spec` with an explicit first index, so several matches are not ambiguous.
-fn first(mut spec: LocatorSpec) -> LocatorSpec {
+fn with_first_index(mut spec: LocatorSpec) -> LocatorSpec {
     spec.index = Some(0);
     spec
 }
 
 /// The first element `spec` matches, without the strict-uniqueness check.
 pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Option<Element>> {
-    let spec = &first(spec);
+    let spec = &with_first_index(spec);
     in_one_document(page, |document| async move {
         match resolve(page, spec).await? {
             Some(node) => Ok(Some(node.element(page, document).await?)),
@@ -342,7 +404,7 @@ pub(crate) async fn first_visibility(
     spec: LocatorSpec,
     element: bool,
 ) -> Result<Visibility> {
-    let spec = &first(spec);
+    let spec = &with_first_index(spec);
     in_one_document(page, |document| async move {
         let Some(node) = resolve(page, spec).await? else {
             return Ok(Visibility::Missing);
@@ -388,17 +450,24 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
         .collect();
     indexed.sort_unstable_by_key(|(index, _)| *index);
     // `node` stays alive, keeping the objects, until every id is described.
-    let elements =
-        futures_util::future::try_join_all(indexed.into_iter().map(|(_, object)| async {
-            Ok::<_, Error>(Element {
-                page: page.clone(),
-                backend_node_id: describe(&node.session, object).await?,
-                document,
-            })
-        }))
-        .await?;
+    let elements = futures_util::future::try_join_all(
+        indexed
+            .into_iter()
+            .map(|(_, object)| element(page, &node.session, object, document)),
+    )
+    .await?;
     drop(node);
     Ok(elements)
+}
+
+/// A handle pinned to the backend id of `object`, in the page document
+/// `document` counted before the object was found.
+async fn element(page: &Page, session: &Session, object: &str, document: u64) -> Result<Element> {
+    Ok(Element {
+        page: page.clone(),
+        backend_node_id: describe(session, object).await?,
+        document,
+    })
 }
 
 /// The backend node id of a remote object.
@@ -415,11 +484,7 @@ impl Node {
     /// A handle pinned to this node's backend id, in the page document
     /// `document` counted before the node was found. Top frame only.
     async fn element(&self, page: &Page, document: u64) -> Result<Element> {
-        Ok(Element {
-            page: page.clone(),
-            backend_node_id: describe(&self.session, &self.object).await?,
-            document,
-        })
+        element(page, &self.session, &self.object, document).await
     }
 }
 
@@ -434,6 +499,7 @@ async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
         group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
         attached: false,
         hover_observer: None,
+        effect_probe: None,
     };
     // Locators always run in an isolated world, so page scripts can neither
     // observe them nor patch the DOM APIs they use. A page target's main
@@ -492,12 +558,6 @@ where
     }
 }
 
-/// Whether an error says the world's context itself is gone. Lost objects
-/// and nodes from another document are not: the world may be fine.
-fn stale_context(error: &Error) -> bool {
-    classify::is_stale_world(error)
-}
-
 /// The `DOM.resolveNode` parameters for a pinned query, or `None`.
 fn pinned(spec: &LocatorSpec) -> Option<Value> {
     match spec.query {
@@ -506,8 +566,14 @@ fn pinned(spec: &LocatorSpec) -> Option<Value> {
         LocatorQuery::Css { .. }
         | LocatorQuery::Text { .. }
         | LocatorQuery::Placeholder { .. }
-        | LocatorQuery::Role { .. } => None,
+        | LocatorQuery::Role { .. }
+        | LocatorQuery::Label { .. } => None,
     }
+}
+
+/// Whether `spec` pins a node (from an element handle) rather than querying.
+pub(super) fn is_pinned(spec: &LocatorSpec) -> bool {
+    pinned(spec).is_some()
 }
 
 pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<Node>> {
@@ -614,7 +680,9 @@ async fn pinned_object(
         let group = node.group.clone();
         async move {
             let resolved = match session.send::<_, Value>("DOM.resolveNode", &params).await {
-                Err(error) if stale_context(&error) => return Ok(Attempt::Stale(Some(error))),
+                Err(error) if classify::is_stale_world(&error) => {
+                    return Ok(Attempt::Stale(Some(error)))
+                }
                 // Chrome gives this both for a node this world cannot reach
                 // and for a context that no longer exists. A world created
                 // for this attempt, or one whose token still answers, is
@@ -646,7 +714,7 @@ async fn pinned_object(
                     "Runtime.callFunctionOn",
                     &json!({
                         "objectId":object,"returnByValue":true,
-                        "functionDeclaration":"function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}const view=this.ownerDocument.defaultView;return {connected:this.isConnected===true,own:this.ownerDocument===document,framed:view!==null&&view!==window}}",
+                        "functionDeclaration":CHECK_WORLD,
                         "arguments":[{"value":world.token},{"value":WORLD_MISMATCH}],
                     }),
                 )
@@ -742,7 +810,7 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
         let session = node.session.clone();
         async move {
             match session.send::<_, Value>("Runtime.evaluate", &params).await {
-                Err(error) if stale_context(&error) => Ok(Attempt::Stale(Some(error))),
+                Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
                 Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
                 result => result.map(Attempt::Done),
             }
@@ -773,6 +841,13 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
 
 const AMBIGUOUS: &str = "eoka: ambiguous locator";
 const WORLD_MISMATCH: &str = "eoka: stale isolated world";
+/// Returns an observer whose `seen` turns true on the first trusted
+/// `mousemove` or `mouseover` at the target; `dispose` (or 30s) removes it.
+const ARM_HOVER: &str = "function(){const target=this;const state={seen:false};const doc=this.ownerDocument;const handler=e=>{if(e.isTrusted && (e.target===target || target.contains(e.target))){state.seen=true;state.dispose()}};const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}";
+/// Throws `stale` unless the world's token is `token`; otherwise reports
+/// whether the node is connected, in this world's document, or in another
+/// frame's document.
+const CHECK_WORLD: &str = "function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}const view=this.ownerDocument.defaultView;return {connected:this.isConnected===true,own:this.ownerDocument===document,framed:view!==null&&view!==window}}";
 
 #[derive(Clone, Copy)]
 struct World {
@@ -878,6 +953,81 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn property_sorts_only_selected_values() {
+        let properties = json!({"selected": ["b", "a", "c"], "files": ["b", "a"]});
+        assert_eq!(
+            Node::property(&properties, "selected"),
+            json!(["a", "b", "c"])
+        );
+        assert_eq!(Node::property(&properties, "files"), json!(["b", "a"]));
+        assert_eq!(Node::property(&properties, "missing"), Value::Null);
+        // A non-array `selected` is returned as it is.
+        assert_eq!(
+            Node::property(&json!({"selected": "a"}), "selected"),
+            json!("a")
+        );
+    }
+
+    #[test]
+    fn world_mismatch_reads_only_the_exception_description() {
+        let reply = |description: &str| json!({"exceptionDetails": {"exception": {"description": description}}});
+        assert!(world_mismatch(&reply(&format!(
+            "Error: {WORLD_MISMATCH}\n    at x"
+        ))));
+        assert!(!world_mismatch(&reply("Error: something else")));
+        assert!(!world_mismatch(
+            &json!({"result": {"value": WORLD_MISMATCH}})
+        ));
+        assert!(!world_mismatch(&json!({})));
+    }
+
+    #[test]
+    fn only_node_and_backend_node_queries_are_pinned() {
+        let spec = |query| LocatorSpec {
+            query,
+            frame_id: None,
+            index: None,
+        };
+        let backend = spec(LocatorQuery::BackendNode { id: 7 });
+        assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
+        assert!(is_pinned(&backend));
+        let node = spec(LocatorQuery::Node { id: 3 });
+        assert_eq!(pinned(&node), Some(json!({"nodeId": 3})));
+        assert!(is_pinned(&node));
+        for query in [
+            LocatorQuery::Css {
+                selector: "a".into(),
+            },
+            LocatorQuery::Text {
+                text: "a".into(),
+                exact: false,
+            },
+            LocatorQuery::Placeholder { text: "a".into() },
+            LocatorQuery::Role {
+                role: "button".into(),
+                name: None,
+                exact: false,
+            },
+            LocatorQuery::Label {
+                text: "a".into(),
+                exact: false,
+            },
+        ] {
+            let spec = spec(query);
+            assert_eq!(pinned(&spec), None);
+            assert!(!is_pinned(&spec));
+        }
+    }
+
+    #[test]
+    fn with_first_index_overrides_any_index() {
+        let mut spec = LocatorSpec::css("p");
+        assert_eq!(with_first_index(spec.clone()).index, Some(0));
+        spec.index = Some(4);
+        assert_eq!(with_first_index(spec).index, Some(0));
     }
 
     /// The context id of the page's cached top-frame world, if any.
@@ -1118,12 +1268,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Chrome"]
     async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
-        let browser = crate::Browser::launch_with(|config| {
-            config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
-            config.cdp_timeout = Duration::from_secs(5);
-        })
-        .await
-        .unwrap();
+        let browser = launch().await;
         let page = browser
             .new_page("data:text/html,<p>a</p><p>b</p>")
             .await

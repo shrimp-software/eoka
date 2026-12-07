@@ -156,12 +156,12 @@ async fn response_survives_immediate_nested_frame_removal() {
             page.eval::<bool>(
                 "(document.querySelector('button').dataset.path='/data-binary',true)",
             )
-            .frame(Frame::Id(id.to_string()))
+            .frame(Frame::Id(id.clone()))
             .await
             .unwrap();
         }
         page.eval::<bool>("(document.querySelector('button').click(),true)")
-            .frame(Frame::Id(id.to_string()))
+            .frame(Frame::Id(id.clone()))
             .await
             .unwrap();
         let expected = if binary { BINARY } else { PAYLOAD };
@@ -219,7 +219,7 @@ async fn limits_scope_and_metadata_only_are_explicit() {
                 .discard()
                 .await
                 .unwrap();
-            page.eval::<bool>("(document.body.setAttribute('keep',''),document.querySelector('button').click(),true)").frame(Frame::Id(id.to_string())).await.unwrap();
+            page.eval::<bool>("(document.body.setAttribute('keep',''),document.querySelector('button').click(),true)").frame(Frame::Id(id.clone())).await.unwrap();
             received(&page).await;
         }
         let report = capture.stop().await;
@@ -248,7 +248,7 @@ async fn cancellation_releases_paused_responses_and_sessions() {
     let fixture = Fixture::start(true).await;
     let (browser, page, id) = open(&fixture).await;
     let capture = page.capture_frame_responses(&id, options()).await.unwrap();
-    page.eval::<bool>("(document.querySelector('button').dataset.path='/slow',document.querySelector('button').click(),true)").frame(Frame::Id(id.to_string())).await.unwrap();
+    page.eval::<bool>("(document.querySelector('button').dataset.path='/slow',document.querySelector('button').click(),true)").frame(Frame::Id(id.clone())).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), fixture.slow_started.notified())
         .await
         .unwrap();
@@ -291,7 +291,7 @@ async fn allowlisted_headers_are_captured_without_debug_leakage() {
     opts.response_headers = vec!["Set-Cookie".into(), "Content-Type".into()];
     let capture = page.capture_frame_responses(&id, opts).await.unwrap();
     page.eval::<bool>("(document.querySelector('button').click(),true)")
-        .frame(Frame::Id(id.to_string()))
+        .frame(Frame::Id(id.clone()))
         .await
         .unwrap();
     received(&page).await;

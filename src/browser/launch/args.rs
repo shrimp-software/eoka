@@ -107,6 +107,12 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         // Headless places the window at (10,10), which pushes a full-width
         // window past the right edge of the screen.
         args.push("--window-position=0,0".into());
+    } else {
+        // Headed Chrome without a usable GPU (Xvfb, a VM, a server) refuses
+        // the SwiftShader fallback and so has no WebGL at all, which real
+        // desktops never lack (Sannysoft fails its WebGL rows). Headless
+        // already falls back. Machines with a GPU never take the fallback.
+        args.push("--enable-unsafe-swiftshader".into());
     }
 
     // Named profile within user_data_dir
@@ -248,6 +254,16 @@ mod tests {
         assert!(!visible
             .iter()
             .any(|arg| arg.starts_with("--window-position")));
+    }
+
+    // Regression: headed Chrome on a GPU-less host (Xvfb in CI) had no WebGL,
+    // so Sannysoft failed its WebGL vendor and renderer rows.
+    #[test]
+    fn only_headed_launches_allow_software_webgl() {
+        let fingerprint = Fingerprint::resolve(None, None);
+        let flag = "--enable-unsafe-swiftshader".to_string();
+        assert!(stealth_args(&StealthConfig::visible(), &fingerprint).contains(&flag));
+        assert!(!stealth_args(&StealthConfig::default(), &fingerprint).contains(&flag));
     }
 
     #[test]

@@ -6,14 +6,12 @@ use eoka::{
 use std::time::{Duration, Instant};
 
 fn expected_text(selector: &str, value: &str) -> ActionOptions {
-    ActionOptions {
-        timeout_ms: 2000,
-        ..ActionOptions::expecting(Expectation::Text {
-            target: LocatorSpec::css(selector),
-            value: value.into(),
-            contains: false,
-        })
-    }
+    ActionOptions::expecting(Expectation::Text {
+        target: LocatorSpec::css(selector),
+        value: value.into(),
+        contains: false,
+    })
+    .with_timeout_ms(2000)
 }
 
 #[tokio::test]
@@ -138,13 +136,15 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
     let first = page.clone();
     let task = tokio::spawn(async move {
         let mut options = expected_text("#result", "done");
-        options.timeout_ms = 4000;
+        options.timeout_ms = 10_000;
         first.locator("#go").click(options).await
     });
     page.wait_for_text("Go", Duration::from_millis(1000))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    // A fresh browser's first frame can take seconds on a loaded runner, and
+    // the first click waits for one; the holder keeps the queue for 10s.
+    tokio::time::timeout(Duration::from_secs(8), async {
         while page.eval::<u32>("window.hits").await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -159,7 +159,11 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched)
     );
-    assert!(task.await.unwrap().is_err());
+    page.eval("document.querySelector('#result').textContent='done'")
+        .discard()
+        .await
+        .unwrap();
+    task.await.unwrap().unwrap();
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
@@ -180,10 +184,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
                     human: true,
                     double: false,
                 },
-                ActionOptions {
-                    timeout_ms: 10_000,
-                    ..expected_text("#result", "done")
-                },
+                expected_text("#result", "done").with_timeout_ms(10_000),
             )
             .await
     });
@@ -253,14 +254,12 @@ async fn framed_actions_wait_for_parent_interception() {
     .await
     .unwrap();
     let locator = page.locator("button").in_frame(frame.clone());
-    let options = ActionOptions {
-        timeout_ms: 2000,
-        ..ActionOptions::expecting(Expectation::Text {
-            target: locator.specification(),
-            value: "1".into(),
-            contains: false,
-        })
-    };
+    let options = ActionOptions::expecting(Expectation::Text {
+        target: locator.specification(),
+        value: "1".into(),
+        contains: false,
+    })
+    .with_timeout_ms(2000);
     page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
         .discard()
         .await
@@ -268,7 +267,7 @@ async fn framed_actions_wait_for_parent_interception() {
     locator.click(options).await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('button').textContent")
-            .frame(Frame::Id(frame.to_string()))
+            .frame(Frame::Id(frame.clone()))
             .await
             .unwrap(),
         "1"
@@ -416,10 +415,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
             human: true,
             double: false,
         },
-        ActionOptions {
-            timeout_ms: 10_000,
-            ..expected_text("#result", "done")
-        },
+        expected_text("#result", "done").with_timeout_ms(10_000),
     )
     .await
     .unwrap();
@@ -448,10 +444,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
                 human: true,
                 double: false,
             },
-            ActionOptions {
-                timeout_ms: 10_000,
-                ..ActionOptions::default()
-            },
+            ActionOptions::default().with_timeout_ms(10_000),
         )
         .await
         .unwrap();
@@ -481,10 +474,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
             target: LocatorSpec::css("#result"),
             human: true,
         },
-        ActionOptions {
-            timeout_ms: 10_000,
-            ..ActionOptions::default()
-        },
+        ActionOptions::default().with_timeout_ms(10_000),
     )
     .await
     .unwrap();
@@ -526,10 +516,7 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
     page.eval("document.body.innerHTML=\"<button id=go style='margin:400px' onclick=\\\"document.querySelector('#result').textContent='done'\\\">Go</button><p id=result>pending</p>\"").discard().await.unwrap();
     page.mouse_move(5.0, 5.0).await.unwrap();
     let count = std::sync::Arc::new(Count::default());
-    let mut options = ActionOptions {
-        timeout_ms: 10_000,
-        ..expected_text("#result", "done")
-    };
+    let mut options = expected_text("#result", "done").with_timeout_ms(10_000);
     options.observer = Some(count.clone());
     page.act(
         Action::Click {
@@ -558,10 +545,7 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML=\"<style>#go{margin:200px;width:160px;height:60px;transition:transform .1s}#go:hover{transform:scale(1.15)}</style><button id=go onclick='window.hits++'>Go</button>\";window.hits=0").discard().await.unwrap();
-    let options = || ActionOptions {
-        timeout_ms: 10_000,
-        ..ActionOptions::default()
-    };
+    let options = || ActionOptions::default().with_timeout_ms(10_000);
     for _ in 0..4 {
         page.explore(
             Action::Click {

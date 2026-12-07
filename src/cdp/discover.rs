@@ -152,7 +152,11 @@ pub(crate) fn http_get(host: &str, port: u16, path: &str) -> Result<String> {
     let body_start = header_end + 4;
 
     if let Some(content_length) = content_length {
-        let body_end = body_start + content_length;
+        let body_end = body_start.checked_add(content_length).ok_or_else(|| {
+            Error::transport(format!(
+                "HTTP {path} from Chrome at {addr}: invalid Content-Length"
+            ))
+        })?;
         while buf.len() < body_end {
             if read_more(&mut stream, &mut buf, &mut chunk, deadline)? == 0 {
                 return Err(Error::transport(
@@ -377,6 +381,26 @@ mod http_get_regression_tests {
         assert!(
             matches!(&result, Ok(Err(error)) if error.code() == crate::ErrorCode::Timeout),
             "continuous progress must not reset the HTTP discovery deadline: {result:?}"
+        );
+    }
+
+    #[test]
+    fn http_get_rejects_overflowing_content_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", usize::MAX);
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let error = http_get("127.0.0.1", port, "/json/version").unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.code(), crate::ErrorCode::Transport);
+        assert!(
+            error.to_string().contains("invalid Content-Length"),
+            "{error}"
         );
     }
 

@@ -4,6 +4,7 @@
 use crate::support;
 
 use serde_json::Value;
+use std::time::Duration;
 use support::{launch, HttpFixture, Response};
 
 const PROBE: &str = r#"(async () => {
@@ -352,6 +353,297 @@ async fn patched_apis_keep_native_shape() {
         serde_json::json!(["TypeError", "TypeError", "TypeError"])
     );
     assert_eq!(v["crossRealmExport"], true);
+}
+
+// Pages and dedicated workers run one navigator script, so a worker reports
+// the page's identity and its getters keep the native shape.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn worker_navigator_matches_the_page() {
+    const PROBE: &str = r#"(async () => {
+  const read = () => {
+    const proto = typeof WorkerNavigator === 'undefined' ? Navigator.prototype : WorkerNavigator.prototype;
+    const d = Object.getOwnPropertyDescriptor(proto, 'platform');
+    return {
+      languages: navigator.languages, language: navigator.language,
+      platform: navigator.platform, deviceMemory: navigator.deviceMemory,
+      frozen: Object.isFrozen(navigator.languages),
+      getter: Function.prototype.toString.call(d.get),
+    };
+  };
+  const source = 'postMessage((' + read + ')())';
+  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+  const fromWorker = await new Promise(resolve => { worker.onmessage = e => resolve(e.data); });
+  worker.terminate();
+  return { page: read(), worker: fromWorker };
+})()"#;
+    let fixture = blank_fixture().await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval(PROBE).await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    assert_eq!(v["page"]["platform"], "Win32", "{v}");
+    assert_eq!(v["page"]["frozen"], true, "{v}");
+    assert_eq!(
+        v["page"]["getter"], "function get platform() { [native code] }",
+        "{v}"
+    );
+    assert_eq!(v["worker"], v["page"], "{v}");
+}
+
+// Regression: headed Chrome on a host without a usable GPU (Xvfb in CI)
+// refused the SwiftShader fallback and had no WebGL, so Sannysoft failed its
+// WebGL vendor and renderer rows. Real desktops always have WebGL.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn headed_launch_has_webgl() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|c| c.headless = false).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let renderer: Value = page
+        .eval(
+            "(() => { const gl = document.createElement('canvas').getContext('webgl'); \
+             const d = gl && gl.getExtension('WEBGL_debug_renderer_info'); \
+             return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : null; })()",
+        )
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+    let renderer = renderer.as_str().expect("headed WebGL context");
+    assert!(!renderer.contains("SwiftShader"), "{renderer}");
+}
+
+// Regression: CreepJS reads its worker values from a service worker. eoka set
+// up only dedicated workers, so a service worker reported the host's
+// platform, CPU count, memory, client hints and WebGL renderer, and the
+// mismatch with the page scored as headless and stealth. Values read while
+// the worker's own script first runs must match too.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn service_worker_matches_the_page() {
+    const INFO: &str = r#"const info = () => {
+  let gl = null;
+  try {
+    const c = new OffscreenCanvas(1, 1).getContext('webgl');
+    const d = c && c.getExtension('WEBGL_debug_renderer_info');
+    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
+  } catch (e) {}
+  return {
+    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
+    uaPlatform: navigator.userAgentData.platform,
+    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
+  };
+};"#;
+    const PAGE: &str = r#"<!doctype html><title>sw</title><script>
+window.result = (async () => {
+  await navigator.serviceWorker.register('/sw.js');
+  const registration = await navigator.serviceWorker.ready;
+  const channel = new MessageChannel();
+  registration.active.postMessage('go', [channel.port2]);
+  const worker = await new Promise(r => channel.port1.onmessage = e => r(e.data));
+  return { page: info(), worker: worker.late, early: worker.early };
+})();
+</script>"#;
+    let fixture = HttpFixture::start(|request| async move {
+        if request.target == "/sw.js" {
+            Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "text/javascript".into())],
+                body: format!(
+                    "{INFO} const early = info(); \
+                     self.addEventListener('install', () => self.skipWaiting()); \
+                     self.onmessage = e => e.ports[0].postMessage({{ early, late: info() }});"
+                )
+                .into_bytes(),
+                body_gate: None,
+            }
+        } else {
+            Response::html(&PAGE.replace("<script>", &format!("<script>{INFO}")))
+        }
+    })
+    .await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval("window.result").await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    assert_eq!(v["page"]["platform"], "Win32", "{v}");
+    assert_eq!(v["page"]["uaPlatform"], "Windows", "{v}");
+    assert_eq!(v["worker"], v["page"], "{v}");
+    assert_eq!(v["early"], v["page"], "{v}");
+}
+
+// Regression: shared workers belong to no page, so page-level auto-attach
+// never reached them and they reported the host machine (CreepJS reads them
+// when no service worker answers).
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn shared_worker_matches_the_page() {
+    const INFO: &str = r#"const info = () => {
+  let gl = null;
+  try {
+    const c = new OffscreenCanvas(1, 1).getContext('webgl');
+    const d = c && c.getExtension('WEBGL_debug_renderer_info');
+    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
+  } catch (e) {}
+  return {
+    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
+    uaPlatform: navigator.userAgentData.platform,
+    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
+  };
+};"#;
+    const PAGE: &str = r#"<!doctype html><title>shared</title><script>
+window.result = new Promise(resolve => {
+  const worker = new SharedWorker('/shared.js');
+  worker.port.onmessage = e => resolve({ page: info(), worker: e.data.late, early: e.data.early });
+  worker.port.start();
+  worker.port.postMessage('go');
+});
+</script>"#;
+    let fixture = HttpFixture::start(|request| async move {
+        if request.target == "/shared.js" {
+            Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "text/javascript".into())],
+                body: format!(
+                    "{INFO} const early = info(); \
+                     onconnect = e => {{ const port = e.ports[0]; \
+                     port.onmessage = () => port.postMessage({{ early, late: info() }}); }};"
+                )
+                .into_bytes(),
+                body_gate: None,
+            }
+        } else {
+            Response::html(&PAGE.replace("<script>", &format!("<script>{INFO}")))
+        }
+    })
+    .await;
+    let browser = launch(|c| {
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval("window.result").await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    assert_eq!(v["page"]["platform"], "Win32", "{v}");
+    assert_eq!(v["worker"], v["page"], "{v}");
+    assert_eq!(v["early"], v["page"], "{v}");
+}
+
+// Regression: with browser-level auto-attach on (the shared-worker setup),
+// Chrome holds every new page until an attached client resumes it. Excluding
+// pages from the filter left a click-opened popup held forever, and the
+// opener's click never completed.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn click_opened_popups_open_with_shared_worker_setup() {
+    let fixture = HttpFixture::start(|request| async move {
+        Response::html(if request.target == "/popup" {
+            "<!doctype html><title>popup</title><p>popup</p>"
+        } else {
+            "<!doctype html><button id=open onclick=\"window.open('/popup')\">Open</button>"
+        })
+    })
+    .await;
+    let browser = launch(|_| {}).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), page.click("#open"))
+        .await
+        .expect("the click completes")
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let tabs = browser.tabs().await.unwrap();
+        if tabs.iter().any(|tab| tab.url.ends_with("/popup")) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "popup never loaded: {tabs:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    browser.close().await.unwrap();
+}
+
+// Regression: a fresh iframe's own (unpatched) Function.prototype.toString
+// printed the source of every eoka replacement, Function.prototype.toString
+// included. Replacements are proxies over the natives, which any realm prints
+// as native code. The iframe is created the way CreepJS creates it. Then
+// `Object.create(replacement).toString()` threw from a frame named
+// `Object.toString` where Chrome names it `Function.toString`.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn replacements_look_native_from_another_realm() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|c| {
+        c.fingerprint_noise = true;
+        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page
+        .eval(
+            r#"(() => {
+  const count = self.length;
+  const fragment = new DocumentFragment();
+  const holder = document.createElement('div');
+  fragment.appendChild(holder);
+  holder.innerHTML = '<iframe></iframe>';
+  document.body.appendChild(fragment);
+  const toString = self[count].Function.prototype.toString;
+  const members = {
+    toString: Function.prototype.toString,
+    getParameter: WebGLRenderingContext.prototype.getParameter,
+    toDataURL: HTMLCanvasElement.prototype.toDataURL,
+    getBattery: Navigator.prototype.getBattery,
+    platform: Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform').get,
+  };
+  const out = {};
+  for (const [key, fn] of Object.entries(members)) out[key] = toString.call(fn);
+  const frame = (spawn) => { try { spawn(); return 'no error'; } catch (e) { return e.stack.split('\n')[1].trim(); } };
+  out.frames = Object.values(members).map(fn => [
+    frame(() => Object.create(fn).toString()),
+    frame(() => Object.create(new Proxy(fn, {})).toString()),
+  ]);
+  out.cycle = (() => {
+    const fn = Function.prototype.toString;
+    try { Object.setPrototypeOf(fn, Object.create(fn)); return 'accepted'; }
+    catch (e) { return e.constructor.name; }
+  })();
+  return out;
+})()"#,
+        )
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+    for key in [
+        "toString",
+        "getParameter",
+        "toDataURL",
+        "getBattery",
+        "platform",
+    ] {
+        assert_eq!(v[key], "function () { [native code] }", "{key}: {v}");
+    }
+    assert_eq!(v["cycle"], "TypeError", "{v}");
+    // V8 names the frame after the receiver's constructor and stops at a
+    // Proxy; CreepJS expects `Function` for the API and `Object` once it
+    // wraps the API in its own Proxy.
+    for pair in v["frames"].as_array().unwrap() {
+        assert_eq!(pair[0], "at Function.toString (<anonymous>)", "{v}");
+        assert_eq!(pair[1], "at Object.toString (<anonymous>)", "{v}");
+    }
 }
 
 // Regression: the fonts.check hook reported families the page registered

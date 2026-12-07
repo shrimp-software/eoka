@@ -8,6 +8,7 @@ use crate::Result;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LocatorQuery {
     /// Resolve a pinned frontend node from an Element handle.
     Node {
@@ -32,10 +33,25 @@ pub enum LocatorQuery {
         /// Text to match or insert.
         text: String,
     },
-    /// Match an explicit ARIA role.
+    /// Match an ARIA role, explicit or implicit (a `<button>` is a button),
+    /// among elements exposed to assistive technology.
     Role {
-        /// Explicit ARIA role to match.
+        /// ARIA role to match, such as `button`, `link` or `textbox`.
         role: String,
+        #[serde(default)]
+        /// Accessible name to match, case-insensitively as a substring unless `exact`.
+        name: Option<String>,
+        #[serde(default)]
+        /// Require the whole accessible name, with case.
+        exact: bool,
+    },
+    /// Match a form control by its `<label>`, `aria-label` or `aria-labelledby` text.
+    Label {
+        /// Label text to match, case-insensitively as a substring unless `exact`.
+        text: String,
+        #[serde(default)]
+        /// Require the whole label text, with case.
+        exact: bool,
     },
     /// Resolve a pinned node without retargeting a replacement.
     BackendNode {
@@ -47,6 +63,7 @@ pub enum LocatorQuery {
 /// A serializable locator. Frame identifiers and backend nodes are pinned identities.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LocatorSpec {
     /// Query used to resolve the target.
     pub query: LocatorQuery,
@@ -81,6 +98,56 @@ impl LocatorSpec {
             index: None,
         }
     }
+
+    /// Create a strict ARIA role locator specification, any accessible name.
+    pub fn role(role: impl Into<String>) -> Self {
+        Self::new(LocatorQuery::Role {
+            role: role.into(),
+            name: None,
+            exact: false,
+        })
+    }
+
+    /// Create a strict ARIA role locator whose accessible name contains
+    /// `name`, case-insensitively.
+    pub fn role_named(role: impl Into<String>, name: impl Into<String>) -> Self {
+        Self::new(LocatorQuery::Role {
+            role: role.into(),
+            name: Some(name.into()),
+            exact: false,
+        })
+    }
+
+    /// Create a strict label locator specification (case-insensitive substring).
+    pub fn label(text: impl Into<String>) -> Self {
+        Self::new(LocatorQuery::Label {
+            text: text.into(),
+            exact: false,
+        })
+    }
+
+    /// Create a strict locator specification for `query` in the main frame.
+    pub fn new(query: LocatorQuery) -> Self {
+        Self {
+            query,
+            frame_id: None,
+            index: None,
+        }
+    }
+
+    /// Resolve in the frame `frame_id` instead of the main frame.
+    #[must_use]
+    pub fn in_frame(mut self, frame_id: impl Into<String>) -> Self {
+        self.frame_id = Some(frame_id.into());
+        self
+    }
+
+    /// Take the zero-based `index`th match instead of requiring a unique one.
+    #[must_use]
+    pub fn nth(mut self, index: usize) -> Self {
+        self.index = Some(index);
+        self
+    }
 }
 
 /// An observable completion condition. Values are not copied into receipts, and
@@ -88,6 +155,7 @@ impl LocatorSpec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Expectation {
     /// Wait for the document to be interactive or complete, without claiming application readiness.
     DocumentReady,
@@ -202,6 +270,7 @@ impl Expectation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum InputMode {
     /// Deliver one native input event per Unicode scalar.
     #[default]
@@ -209,7 +278,9 @@ pub enum InputMode {
     /// Insert the whole string in one native input event.
     Bulk,
     /// Type like a person: a `keydown`/`keyup` pair per character (US layout
-    /// codes where one exists) at irregular 50–150ms intervals.
+    /// codes where one exists) at irregular intervals averaging about 240ms,
+    /// so text past roughly 100 characters needs more than the 30s default
+    /// `timeout_ms`.
     Human,
 }
 
@@ -217,6 +288,7 @@ pub enum InputMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Destination {
     /// Only the originating page.
     Current,
@@ -232,6 +304,7 @@ pub enum Destination {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Action {
     /// Navigate by a relative history offset; zero reloads the current document.
     History {
@@ -450,6 +523,7 @@ pub trait DispatchObserver: Send + Sync {
 /// One deadline includes queueing, preparation, dispatch and verification.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ActionOptions {
     /// Scope of the completion expectation. Does not change the input target.
     #[serde(default)]
@@ -549,7 +623,7 @@ impl Default for ActionOptions {
     fn default() -> Self {
         Self {
             destination: Destination::default(),
-            wait_for_target: true,
+            wait_for_target: wait_for_target(),
             timeout_ms: default_timeout(),
             expect: None,
             observer: None,
@@ -565,12 +639,48 @@ impl ActionOptions {
             ..Self::default()
         }
     }
+
+    /// Set the total deadline in milliseconds (1 to 86400000).
+    #[must_use]
+    pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.timeout_ms = timeout_ms;
+        self
+    }
+
+    /// Set where the expectation may be observed.
+    #[must_use]
+    pub fn with_destination(mut self, destination: Destination) -> Self {
+        self.destination = destination;
+        self
+    }
+
+    /// Wait for target actionability (the default), or fail at once.
+    #[must_use]
+    pub fn with_wait_for_target(mut self, wait_for_target: bool) -> Self {
+        self.wait_for_target = wait_for_target;
+        self
+    }
+
+    /// Set the completion condition.
+    #[must_use]
+    pub fn with_expect(mut self, expect: Option<Expectation>) -> Self {
+        self.expect = expect;
+        self
+    }
+
+    /// Set the durable intent hook, invoked before mutation.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn DispatchObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// Whether completion is proven, uncertain, or undispatched.
+#[non_exhaustive]
 pub enum ActionOutcome {
     /// No primary command was sent; preparation may have occurred.
     NotDispatched,
@@ -584,6 +694,7 @@ pub enum ActionOutcome {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// Transport evidence for the primary action commands.
+#[non_exhaustive]
 pub enum DispatchState {
     /// No primary command reached transport dispatch.
     NotSent,
@@ -596,6 +707,7 @@ pub enum DispatchState {
 /// Evidence about an action, deliberately excluding input values and page text.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ActionReceipt {
     /// Page that satisfied the completion expectation, if known.
     #[serde(default)]
@@ -624,6 +736,35 @@ pub struct ActionReceipt {
     pub already_satisfied: bool,
     /// Whether input release is continuing after return.
     pub cleanup_pending: bool,
+    /// What a click without an expectation visibly did in a short window
+    /// after dispatch: `navigation`, `new_tab`, `download`, `form_submit`,
+    /// `same_document_navigation`, `value_change`, `dom_change` or `none`.
+    /// A hint for exploration, never proof of completion; absent otherwise.
+    #[serde(default)]
+    pub effect: Option<String>,
+}
+
+impl ActionReceipt {
+    /// A receipt for `action` on the page `target_id` that has not dispatched
+    /// anything yet; callers fill in the rest.
+    pub fn new(action: impl Into<String>, target_id: impl Into<String>) -> Self {
+        Self {
+            destination_target_id: None,
+            started_at_ms: 0,
+            finished_at_ms: 0,
+            download_guid: None,
+            action: action.into(),
+            target_id: target_id.into(),
+            outcome: ActionOutcome::NotDispatched,
+            dispatch: DispatchState::NotSent,
+            preparation_may_have_executed: false,
+            verification: None,
+            elapsed_ms: 0,
+            already_satisfied: false,
+            cleanup_pending: false,
+            effect: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for ActionOptions {
@@ -670,8 +811,35 @@ impl Action {
 }
 
 #[cfg(test)]
-mod duration_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn role_and_label_queries_default_to_any_name_and_substring_matching() {
+        let role: LocatorQuery =
+            serde_json::from_str(r#"{"kind":"role","role":"button"}"#).unwrap();
+        assert_eq!(
+            role,
+            LocatorQuery::Role {
+                role: "button".into(),
+                name: None,
+                exact: false
+            }
+        );
+        let label: LocatorQuery =
+            serde_json::from_str(r#"{"kind":"label","text":"Email"}"#).unwrap();
+        assert_eq!(label, LocatorSpec::label("Email").query);
+        assert_eq!(
+            LocatorSpec::role_named("link", "Docs").query,
+            LocatorQuery::Role {
+                role: "link".into(),
+                name: Some("Docs".into()),
+                exact: false
+            }
+        );
+        let spec = LocatorSpec::role("textbox");
+        assert_eq!((spec.frame_id, spec.index), (None, None));
+    }
 
     #[test]
     fn action_timeouts_round_sub_millisecond_up_and_saturate() {
@@ -691,5 +859,155 @@ mod duration_tests {
         };
         assert_eq!(defaults.options().timeout_ms, 1);
         assert_eq!(ActionDefaults::default().timeout, Duration::from_secs(30));
+    }
+
+    /// One action of every variant, with its expected kind, whether it has a
+    /// target, requires an expectation and navigates.
+    fn every_action() -> Vec<(Action, &'static str, bool, bool, bool)> {
+        let t = || LocatorSpec::css("a");
+        vec![
+            (Action::History { delta: -1 }, "history", false, false, true),
+            (
+                Action::SelectOption {
+                    target: t(),
+                    value: "v".into(),
+                },
+                "select_option",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::NavigateWithHeaders {
+                    url: "u".into(),
+                    headers: Default::default(),
+                },
+                "navigate",
+                false,
+                false,
+                true,
+            ),
+            (
+                Action::Drag {
+                    target: t(),
+                    dx: 1.0,
+                    dy: 1.0,
+                },
+                "drag",
+                true,
+                true,
+                false,
+            ),
+            (
+                Action::InsertText { text: "x".into() },
+                "insert_text",
+                false,
+                true,
+                false,
+            ),
+            (
+                Action::SelectText {
+                    target: t(),
+                    text: "x".into(),
+                },
+                "select_text",
+                true,
+                false,
+                false,
+            ),
+            (Action::click(t(), false), "click", true, true, false),
+            (
+                Action::Click {
+                    target: t(),
+                    human: true,
+                    double: true,
+                },
+                "double_click",
+                true,
+                true,
+                false,
+            ),
+            (Action::fill(t(), "x"), "fill", true, false, false),
+            (Action::type_text(t(), "x"), "type", true, true, false),
+            (
+                Action::Select {
+                    target: t(),
+                    values: vec![],
+                },
+                "select",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::Upload {
+                    target: t(),
+                    files: vec![],
+                },
+                "upload",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::PressKey {
+                    key: "Enter".into(),
+                },
+                "press_key",
+                false,
+                true,
+                false,
+            ),
+            (Action::Submit { target: t() }, "submit", true, true, false),
+            (Action::hover(t()), "hover", true, false, false),
+            (Action::Focus { target: t() }, "focus", true, false, false),
+            (
+                Action::ScrollIntoView { target: t() },
+                "scroll_into_view",
+                true,
+                false,
+                false,
+            ),
+            (
+                Action::Navigate {
+                    url: "u".into(),
+                    referrer: None,
+                },
+                "navigate",
+                false,
+                false,
+                true,
+            ),
+            (Action::Reload, "reload", false, false, true),
+            (Action::Back, "back", false, false, true),
+            (Action::Forward, "forward", false, false, true),
+        ]
+    }
+
+    #[test]
+    fn action_kind_target_expectation_and_navigation() {
+        for (action, kind, targeted, requires, navigates) in every_action() {
+            assert_eq!(action.kind(), kind);
+            assert_eq!(
+                action.target(),
+                targeted.then(|| LocatorSpec::css("a")).as_ref(),
+                "{kind}"
+            );
+            assert_eq!(action.requires_expectation(), requires, "{kind}");
+            assert_eq!(action.is_navigation(), navigates, "{kind}");
+        }
+    }
+
+    #[test]
+    fn default_options_wait_for_the_target_for_thirty_seconds() {
+        let options = ActionOptions::default();
+        assert!(options.wait_for_target);
+        assert_eq!(options.timeout_ms, 30_000);
+        assert_eq!(options.destination, Destination::CurrentOrNew);
+        assert!(options.expect.is_none() && options.observer.is_none());
+        // Deserialized defaults agree with `Default`.
+        let parsed: ActionOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.wait_for_target, options.wait_for_target);
+        assert_eq!(parsed.timeout_ms, options.timeout_ms);
     }
 }
