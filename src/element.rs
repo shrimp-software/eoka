@@ -44,6 +44,9 @@ impl BoundingBox {
 pub struct Element {
     pub(crate) page: Page,
     pub(crate) backend_node_id: i64,
+    /// The frame whose document holds the node, when it is not the top
+    /// frame's; out-of-process frames number their nodes separately.
+    pub(crate) frame_id: Option<String>,
     /// The page's document count when the node was found.
     pub(crate) document: u64,
 }
@@ -83,22 +86,49 @@ impl Element {
             query: LocatorQuery::BackendNode {
                 id: self.backend_node_id,
             },
-            frame_id: None,
+            frame_id: self.frame_id.clone(),
             index: None,
         }
     }
 
+    /// The content box in top-level viewport coordinates. An
+    /// out-of-process frame's node is measured on its own session and mapped
+    /// out of the frame; the top session already reports a same-process
+    /// frame's node in viewport coordinates.
     async fn box_model(&self) -> Result<crate::cdp::types::BoxModel> {
         self.live()?;
-        let result: crate::cdp::types::DOMGetBoxModelResult = self.still_live(
-            self.page
-                .session
+        let frame = match &self.frame_id {
+            Some(id) => self
+                .page
+                .frame_sessions()
+                .await?
+                .into_iter()
+                .find(|frame| frame.info.id == *id && frame.is_out_of_process()),
+            None => None,
+        };
+        let session = frame
+            .as_ref()
+            .map_or(&self.page.session, |frame| frame.session());
+        let mut result: crate::cdp::types::DOMGetBoxModelResult = self.still_live(
+            session
                 .send(
                     "DOM.getBoxModel",
                     &json!({ "backendNodeId": self.backend_node_id }),
                 )
                 .await,
         )?;
+        if let Some(frame) = &frame {
+            let mut mapped = Vec::with_capacity(result.model.content.len());
+            for point in result.model.content.chunks_exact(2) {
+                let [x, y] = point else { continue };
+                let (x, y) = self
+                    .page
+                    .frame_point_to_viewport(&frame.info.id, *x, *y)
+                    .await?;
+                mapped.extend([x, y]);
+            }
+            result.model.content = mapped;
+        }
         Ok(result.model)
     }
 
@@ -133,17 +163,8 @@ impl Element {
 
     /// Get outer HTML
     pub async fn outer_html(&self) -> Result<String> {
-        self.live()?;
-        let result: Value = self.still_live(
-            self.page
-                .session
-                .send(
-                    "DOM.getOuterHTML",
-                    &json!({ "backendNodeId": self.backend_node_id }),
-                )
-                .await,
-        )?;
-        Ok(result["outerHTML"].as_str().unwrap_or_default().to_owned())
+        self.eval_str("function(){return this.outerHTML}", &[])
+            .await
     }
 
     /// Get the element's `textContent` (empty when it has none).
