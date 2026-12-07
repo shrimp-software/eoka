@@ -78,11 +78,27 @@ page.locator_label("email").fill("a@b.c", ActionOptions::default()).await?; // <
 page.locator("button").all().await?;            // every match as Element handles
 ```
 
-Locators and finders see into open shadow roots: CSS, text, role, label and
-placeholder queries search the document and every open shadow root, in
-composed order (a host's shadow matches follow the host). A CSS selector is
-matched within one root at a time, so a combinator cannot cross a shadow
-boundary. Closed shadow roots stay out of reach.
+Locators, finders and expectations see into shadow roots and frames: CSS,
+text, role, label and placeholder queries search the document and every
+shadow root, open or closed, in composed order (a host's shadow matches
+follow the host). A CSS selector is matched within one root at a time, so a
+combinator cannot cross a shadow boundary.
+
+The search widens only when it finds nothing, so a page whose top document
+matches pays for nothing more:
+
+1. the top document and its open shadow roots;
+2. the same with its closed shadow roots, which eoka hands to its isolated
+   world through CDP;
+3. each child frame in tree order, same-process and out-of-process alike,
+   searched the same two ways. The first frame with a match answers alone.
+
+So `page.locator_text("Claim coupon")` reaches a button inside an iframe, and
+`Expectation::Visible { target: "text:Claimed!".parse()? }` verifies a click
+there. A strict query is ambiguous only within the frame that answers: a
+match in the top document hides any in a frame. Use `in_frame(frame_id)` to
+search one frame only (no fallback to others), and `Page::frame_sessions` to
+list them. An `Element` found in a frame stays pinned to that frame.
 
 Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
 element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
