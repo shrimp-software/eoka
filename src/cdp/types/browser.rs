@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TargetCreateTarget {
-    pub url: String,
+pub(crate) struct TargetCreateTarget<'a> {
+    pub url: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_context_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

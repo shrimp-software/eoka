@@ -84,6 +84,8 @@ src/
 ├── browser.rs          # Browser API, tabs and session setup
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
 ├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
+├── browser/context.rs  # BrowserContext: isolated storage inside one Chrome (Target.createBrowserContext)
+├── browser/pool.rs     # BrowserPool: browsers launched ahead of time, refilled in the background
 ├── page.rs             # Page abstraction
 ├── page/evaluate.rs    # Eval builder behind Page::eval/eval_fn (frames, no_await, json, discard)
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation

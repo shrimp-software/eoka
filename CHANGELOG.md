@@ -26,6 +26,11 @@ Next release: 0.21.1.
 
 ### Added
 
+- `Browser::new_context` returns a `BrowserContext`: isolated cookies,
+  storage and cache in the same Chrome, with the browser's identity and proxy
+  credentials. Opening one takes about 0.1s and needs no new process.
+- `BrowserPool` keeps browsers launched with one `StealthConfig` ready, so
+  `acquire` returns at once and a replacement launches in the background.
 - **Breaking:** `LocatorQuery::Role` gains `name: Option<String>` and
   `exact: bool` (both default in JSON, so `{"kind":"role","role":"button"}`
   still parses). Role locators match implicit HTML roles (`a[href]` is a link,
