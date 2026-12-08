@@ -1,6 +1,22 @@
 <!-- Generated from docs/*.md by src/guides.rs; do not edit. Regenerate: EOKA_UPDATE_GUIDES=1 cargo test --lib guides -->
 
-docs/actions.md:64
+docs/actions.md:31
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.click("#save").expecting(Expectation::Visible { target: LocatorSpec::css("#saved") }).await?;
+assert_eq!(receipt.action, ActionKind::Click);
+assert_eq!(receipt.verification, Some(Evidence::Visible));
+println!("took {:?}", receipt.elapsed);
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:87
 
 ```rust,no_run
 #![allow(unused)]
@@ -26,7 +42,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:157
+docs/actions.md:180
 
 ```rust,no_run
 #![allow(unused)]
@@ -34,7 +50,7 @@ use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page, frame_id: String, options: eoka::ScreenshotOptions) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
-if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
+if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
 // By visible text and with human-like mouse movement (human: true; Action::Hover
 // takes it too). explore proves dispatch only; act requires an expectation.
 // page.action_options() is the handle's defaults (with_action_defaults) as options.
@@ -71,7 +87,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:200
+docs/actions.md:223
 
 ```rust,no_run
 #![allow(unused)]
@@ -92,7 +108,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:230
+docs/actions.md:253
 
 ```rust,no_run
 #![allow(unused)]
@@ -112,7 +128,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:252
+docs/actions.md:275
 
 ```rust,no_run
 #![allow(unused)]
@@ -139,7 +155,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:283
+docs/actions.md:306
 
 ```rust,no_run
 #![allow(unused)]
@@ -171,7 +187,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:314
+docs/actions.md:337
 
 ```rust,no_run
 #![allow(unused)]
@@ -190,7 +206,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:334
+docs/actions.md:357
 
 ```rust,no_run
 #![allow(unused)]

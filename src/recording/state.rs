@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use super::{RecordingError, RecordingSlot, COMMAND_LIMIT};
+use super::{error, RecordingSlot, COMMAND_LIMIT};
 use crate::cdp::transport::CdpEvent;
 use crate::cdp::types::{Empty, IoClose, ScreenRecordingResult};
 use crate::cdp::Transport;
@@ -28,7 +28,7 @@ pub(super) struct Lifecycle {
     pub(super) start_dispatched: bool,
     pub(super) stop_attempted: bool,
     pub(super) stopped: bool,
-    pub(super) failure: Option<RecordingError>,
+    pub(super) failure: Option<Error>,
 }
 
 impl Lifecycle {
@@ -43,12 +43,12 @@ impl Lifecycle {
         }
     }
 
-    pub(super) fn begin_stop(&mut self) -> Result<bool, RecordingError> {
+    pub(super) fn begin_stop(&mut self) -> Result<bool, Error> {
         match self.phase {
             Phase::Streaming | Phase::Eof => Ok(false),
-            Phase::Closed => Err(RecordingError::InvalidState("recording is closed".into())),
+            Phase::Closed => Err(error::invalid_state("recording is closed".into())),
             _ if self.stop_attempted => Err(self.failure.clone().unwrap_or_else(|| {
-                RecordingError::CleanupUncertain("stop completion was not acknowledged".into())
+                error::cleanup_uncertain("stop completion was not acknowledged".into())
             })),
             _ => {
                 self.stop_attempted = true;
@@ -63,14 +63,14 @@ pub(crate) struct RecordingState {
     pub(super) session_id: String,
     pub(super) target_id: String,
     pub(super) lifecycle: tokio::sync::Mutex<Lifecycle>,
-    pub(super) loss: watch::Sender<Option<RecordingError>>,
+    pub(super) loss: watch::Sender<Option<Error>>,
     pub(super) finished: AtomicBool,
     pub(super) cleanup_requested: AtomicBool,
     pub(super) read_in_flight: AtomicBool,
 }
 
 impl RecordingState {
-    pub(super) async fn command<C, R>(&self, method: &str, params: &C) -> Result<R, RecordingError>
+    pub(super) async fn command<C, R>(&self, method: &str, params: &C) -> Result<R, Error>
     where
         C: serde::Serialize,
         R: serde::de::DeserializeOwned,
@@ -85,10 +85,9 @@ impl RecordingState {
         )
         .await
         .map_err(|_| Error::timeout(format!("{method} did not complete within 10 seconds")))?
-        .map_err(RecordingError::Core)
     }
 
-    pub(super) fn check_loss(&self) -> Result<(), RecordingError> {
+    pub(super) fn check_loss(&self) -> Result<(), Error> {
         if let Some(error) = self.loss.borrow().as_ref() {
             return Err(error.clone());
         }
@@ -97,15 +96,15 @@ impl RecordingState {
             .upgrade()
             .is_none_or(|transport| transport.is_closed())
         {
-            return Err(Error::transport("Recording connection disconnected").into());
+            return Err(Error::transport("Recording connection disconnected"));
         }
         Ok(())
     }
 
-    pub(super) fn check_operable(&self) -> Result<(), RecordingError> {
+    pub(super) fn check_operable(&self) -> Result<(), Error> {
         self.check_loss()?;
         if self.cleanup_requested.load(Ordering::Acquire) {
-            return Err(RecordingError::InvalidState(
+            return Err(error::invalid_state(
                 "recording cleanup has been requested".into(),
             ));
         }
@@ -127,9 +126,7 @@ impl RecordingState {
                     .upgrade()
                     .is_none_or(|transport| transport.is_closed())
                 {
-                    Some(RecordingError::Core(Error::transport(
-                        "Recording connection disconnected",
-                    )))
+                    Some(Error::transport("Recording connection disconnected"))
                 } else {
                     match event.as_ref().map(|event| event.as_deref()) {
                         Ok(Ok(CdpEvent {
@@ -145,12 +142,12 @@ impl RecordingState {
                                 "Inspector.detached" | "Inspector.targetCrashed"
                             ) && session_id.as_deref() == Some(state.session_id.as_str())) =>
                         {
-                            Some(RecordingError::Precondition(format!(
+                            Some(error::precondition(format!(
                                 "recording target lost: {method}"
                             )))
                         }
                         Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                            Some(RecordingError::CleanupUncertain(
+                            Some(error::cleanup_uncertain(
                                 "Recording target event observation lagged".into(),
                             ))
                         }
@@ -177,10 +174,7 @@ impl RecordingState {
         }
     }
 
-    pub(super) async fn stop_locked(
-        &self,
-        lifecycle: &mut Lifecycle,
-    ) -> Result<(), RecordingError> {
+    pub(super) async fn stop_locked(&self, lifecycle: &mut Lifecycle) -> Result<(), Error> {
         if !lifecycle.begin_stop()? {
             return Ok(());
         }
@@ -197,9 +191,8 @@ impl RecordingState {
             }
             Err(error) => {
                 lifecycle.phase = Phase::Broken;
-                let error = RecordingError::CleanupUncertain(format!(
-                    "stop was dispatched exactly once: {error}"
-                ));
+                let error =
+                    error::cleanup_uncertain(format!("stop was dispatched exactly once: {error}"));
                 lifecycle.failure = Some(error.clone());
                 Err(error)
             }
@@ -210,7 +203,7 @@ impl RecordingState {
         &self,
         lifecycle: &mut Lifecycle,
         slot: &RecordingSlot,
-    ) -> Result<(), RecordingError> {
+    ) -> Result<(), Error> {
         if lifecycle.phase == Phase::Closed {
             return Ok(());
         }
@@ -231,7 +224,7 @@ impl RecordingState {
             let closed: Result<serde_json::Value, _> =
                 self.command("IO.close", &IoClose { handle }).await;
             if let Err(error) = closed {
-                failure = Some(RecordingError::CleanupUncertain(match failure {
+                failure = Some(error::cleanup_uncertain(match failure {
                     Some(previous) => format!("{previous}; IO.close: {error}"),
                     None => format!("IO.close: {error}"),
                 }));

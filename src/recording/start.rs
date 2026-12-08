@@ -5,21 +5,19 @@ use tokio::sync::watch;
 
 use super::handle::owned;
 use super::state::{Lifecycle, Phase};
-use super::{
-    NativeRecording, NativeRecordingOptions, RecordingError, RecordingSlot, RecordingState,
-};
+use super::{error, NativeRecording, NativeRecordingOptions, RecordingSlot, RecordingState};
 use crate::cdp::types::{RuntimeEvaluate, RuntimeEvaluateResult, ScreenRecordingResult};
 use crate::util::LockExt;
 use crate::{Error, Page};
 
-fn classify_start(error: Error) -> RecordingError {
+fn classify_start(error: Error) -> Error {
     use crate::error::classify::{recording_start_failure, RecordingStartFailure};
     let message = || error.message().to_owned();
     match recording_start_failure(&error) {
-        Some(RecordingStartFailure::Unsupported) => RecordingError::Unsupported(message()),
-        Some(RecordingStartFailure::AlreadyActive) => RecordingError::AlreadyActive,
-        Some(RecordingStartFailure::Precondition) => RecordingError::Precondition(message()),
-        None => RecordingError::Core(error),
+        Some(RecordingStartFailure::Unsupported) => error::unsupported(message()),
+        Some(RecordingStartFailure::AlreadyActive) => error::already_active(),
+        Some(RecordingStartFailure::Precondition) => error::precondition(message()),
+        None => error,
     }
 }
 
@@ -28,11 +26,11 @@ async fn abandon(
     state: &RecordingState,
     lifecycle: &mut Lifecycle,
     slot: &RecordingSlot,
-    error: RecordingError,
-) -> RecordingError {
+    error: Error,
+) -> Error {
     match state.cleanup_locked(lifecycle, slot).await {
         Ok(()) => error,
-        Err(cleanup) => RecordingError::CleanupUncertain(format!("start: {error}; {cleanup}")),
+        Err(cleanup) => error::cleanup_uncertain(format!("start: {error}; {cleanup}")),
     }
 }
 
@@ -43,13 +41,13 @@ impl Page {
     pub async fn start_recording(
         &self,
         options: NativeRecordingOptions,
-    ) -> Result<NativeRecording, RecordingError> {
+    ) -> Result<NativeRecording, Error> {
         let params = options.params()?;
         let slot = self.session.recording_slot();
         let (state, transport) = {
             let mut active = slot.lock_unpoisoned();
             if active.is_some() {
-                return Err(RecordingError::AlreadyActive);
+                return Err(error::already_active());
             }
             let transport = Arc::clone(self.session.transport());
             let (loss, _) = watch::channel(None);
@@ -70,7 +68,7 @@ impl Page {
         owned(async move {
             let mut lifecycle = state.lifecycle.lock().await;
             if lifecycle.phase != Phase::Starting {
-                return Err(RecordingError::InvalidState(
+                return Err(error::invalid_state(
                     "start was cancelled before native dispatch".into(),
                 ));
             }
@@ -95,7 +93,7 @@ impl Page {
                         .as_ref()
                         .is_none_or(|value| value["ready"] != true || value["top"] != true)
                 {
-                    Err(RecordingError::Precondition(
+                    Err(error::precondition(
                         "document must be complete and top-level".into(),
                     ))
                 } else {
@@ -123,7 +121,7 @@ impl Page {
                         transport,
                     })
                 }
-                Err(RecordingError::Core(error)) if error.cdp_context().is_some() => {
+                Err(error) if error.cdp_context().is_some() => {
                     // Chromium resets media_recorder_ on every failed Start result.
                     state.finish_locked(&mut lifecycle, &slot);
                     Err(classify_start(error))

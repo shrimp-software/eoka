@@ -1,46 +1,36 @@
-use crate::Error;
+//! Native recording failures, as [`Error`]s with their codes.
 
-/// Native recording failures, including uncertain native cleanup.
-#[derive(Debug, Clone, thiserror::Error)]
-#[non_exhaustive]
-pub enum RecordingError {
-    /// This Chrome build does not support native recording.
-    #[error("Native recording unsupported: {0}")]
-    Unsupported(String),
-    /// The target is not a ready, active top-level page, or was lost.
-    #[error("Recording precondition failed: {0}")]
-    Precondition(String),
-    /// This target already has an owned recorder or uncertain cleanup.
-    #[error("A native recording is already active on this target")]
-    AlreadyActive,
-    /// Options cannot be represented by native CDP recording parameters.
-    #[error("Invalid recording options: {0}")]
-    InvalidOptions(String),
-    /// The requested operation is invalid for the handle's current state.
-    #[error("Invalid recording state: {0}")]
-    InvalidState(String),
-    /// Cleanup was not acknowledged; the target reservation remains held.
-    #[error("Native recording cleanup uncertain: {0}")]
-    CleanupUncertain(String),
-    /// An underlying protocol, transport or decode failure.
-    #[error(transparent)]
-    Core(#[from] Error),
+use crate::{Error, ErrorCode};
+
+/// This Chrome build does not support native recording.
+pub(crate) fn unsupported(message: String) -> Error {
+    Error::coded(ErrorCode::Unsupported, message)
 }
 
-impl From<RecordingError> for Error {
-    /// Folds a recording failure into the crate error so `?` composes.
-    /// Protocol failures pass through; the rest become [`Error::coded`] errors.
-    fn from(error: RecordingError) -> Self {
-        use crate::ErrorCode;
-        let code = match &error {
-            RecordingError::Core(inner) => return inner.clone(),
-            RecordingError::Unsupported(_) => ErrorCode::Unsupported,
-            RecordingError::Precondition(_) => ErrorCode::PreconditionFailed,
-            RecordingError::AlreadyActive => ErrorCode::Busy,
-            RecordingError::InvalidOptions(_) => ErrorCode::InvalidArgument,
-            RecordingError::InvalidState(_) => ErrorCode::InvalidState,
-            RecordingError::CleanupUncertain(_) => ErrorCode::CleanupUncertain,
-        };
-        Error::coded(code, error.to_string())
-    }
+/// The target is not a ready, active top-level page, or was lost.
+pub(crate) fn precondition(message: String) -> Error {
+    Error::coded(ErrorCode::PreconditionFailed, message)
+}
+
+/// This target already has an owned recorder or uncertain cleanup.
+pub(crate) fn already_active() -> Error {
+    Error::coded(
+        ErrorCode::Busy,
+        "a native recording is already active on this target",
+    )
+}
+
+/// Options cannot be represented by native CDP recording parameters.
+pub(crate) fn invalid_options(message: String) -> Error {
+    Error::coded(ErrorCode::InvalidArgument, message)
+}
+
+/// The requested operation is invalid for the handle's current state.
+pub(crate) fn invalid_state(message: String) -> Error {
+    Error::coded(ErrorCode::InvalidState, message)
+}
+
+/// Cleanup was not acknowledged; the target reservation remains held.
+pub(crate) fn cleanup_uncertain(message: String) -> Error {
+    Error::coded(ErrorCode::CleanupUncertain, message)
 }

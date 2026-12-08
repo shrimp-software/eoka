@@ -20,6 +20,29 @@ result for click, typing, key and drag actions; shorthand methods such as
 `page.click` make it optional. Successful actions and action errors (`Error::receipt()`) carry
 receipts distinguishing not dispatched, unknown outcome and verified completion.
 No action is replayed after dispatch.
+
+A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
+that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
+`effect` a plain click's `ClickEffect`, `started_at`/`finished_at` are
+`SystemTime`s and `elapsed` a `Duration`. Serialized, each enum is its
+`snake_case` name and the times are `started_at_ms`, `finished_at_ms` and
+`elapsed_ms`.
+
+```rust
+let receipt = page.click("#save").expecting(Expectation::Visible { target: LocatorSpec::css("#saved") }).await?;
+assert_eq!(receipt.action, ActionKind::Click);
+assert_eq!(receipt.verification, Some(Evidence::Visible));
+println!("took {:?}", receipt.elapsed);
+```
+
+Errors branch on `Error::code()`, which is derived from `Error::detail()`, so
+the two never disagree: `Detail::Code(code)` carries no more context, and every
+other variant owns its codes (`Detail::JavaScript` is `javascript_error`, a page
+exception with its line and column, apart from `cdp_error` protocol failures).
+eoka raises its errors itself; a crate built on it wraps `eoka::Error` in its own
+error type rather than constructing one. A `DispatchObserver` refuses a command by
+returning any boxed error, which the action reports as a `transport` error whose
+`source()` is that error.
 Durable operation IDs and download recovery are provided by eoka-tools.
 
 For an agent exploring an unfamiliar page, `page.explore(action, options)` uses
@@ -38,7 +61,7 @@ The action types (`Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
 `LocatorSpec`) are `#[non_exhaustive]`, so new fields and variants arrive in
 minor releases: build options with `ActionOptions::expecting`/`default` and the
 `with_*` methods, specs with `LocatorSpec::new`/`css`/`text`/`role`/`label`
-plus `in_frame` and `nth`, receipts with `ActionReceipt::new`, and give a
+plus `in_frame` and `nth`, and give a
 `match` on these enums a wildcard arm.
 
 A `LocatorSpec` also has a one-line form, the same one eoka-tools' CLI, MCP
@@ -148,7 +171,7 @@ A plain `.await` checks that the target is actionable and dispatches the input.
 disabled targets are errors, and an action is never replayed after dispatch.
 
 A click without an expectation also watches the page for up to 250ms and names
-what it visibly did in `receipt.effect`: `navigation`, `new_tab`, `download`,
+what it visibly did in `receipt.effect`, a `ClickEffect`: `navigation`, `new_tab`, `download`,
 `form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
 on a page that was quiet before the click) or `none`. It is a hint for
 choosing the next step, such as trying another target after `none`, not proof:
@@ -156,7 +179,7 @@ the outcome stays `OutcomeUnknown`.
 
 ```rust
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
-if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
+if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
 // By visible text and with human-like mouse movement (human: true; Action::Hover
 // takes it too). explore proves dispatch only; act requires an expectation.
 // page.action_options() is the handle's defaults (with_action_defaults) as options.

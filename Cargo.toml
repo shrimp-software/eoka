@@ -28,9 +28,6 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Error handling
-thiserror = "2"
-
 # Logging
 tracing = "0.1"
 
@@ -49,6 +46,9 @@ libc = "0.2"
 
 [features]
 schema = ["dep:schemars"]
+# Error and receipt fixtures for downstream tests (`eoka::testing`); not
+# part of the supported API.
+test-util = []
 
 [dependencies.schemars]
 version = "1.0"
