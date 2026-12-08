@@ -8,6 +8,10 @@ pub(crate) mod classify;
 mod code;
 pub use code::ErrorCode;
 
+/// Chrome's protocol error code for a command sent to a session (page,
+/// frame or worker) that no longer exists.
+pub(crate) const SESSION_NOT_FOUND: i64 = -32001;
+
 /// Result type for eoka operations
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -23,6 +27,27 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Only eoka raises these errors: there are no public constructors besides
 /// the `From` conversions for io and JSON errors. Crates built on eoka wrap
 /// it in their own error type.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::{Detail, ErrorCode, Expectation};
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// match page.click("#pay").expect(Expectation::visible("#paid")).await {
+///     Ok(receipt) => println!("paid in {:?}", receipt.elapsed),
+///     Err(error) if error.code() == ErrorCode::TargetUnavailable => {
+///         println!("no pay button: {}", error.message());
+///     }
+///     Err(error) if error.is_retryable() => println!("safe to retry: {error}"),
+///     Err(error) => {
+///         if let Detail::Action { receipt, .. } = error.detail() {
+///             println!("dispatch: {:?}", receipt.dispatch);
+///         }
+///         return Err(error);
+///     }
+/// }
+/// # Ok(()) }
+/// ```
 #[derive(Debug, Clone)]
 pub struct Error {
     message: String,
@@ -34,6 +59,20 @@ pub struct Error {
 /// [`Error::code`] is [`Detail::code`].
 ///
 /// `#[non_exhaustive]`: match with a `_ =>` arm.
+///
+/// # Examples
+///
+/// ```
+/// # fn describe(error: &eoka::Error) -> String {
+/// use eoka::Detail;
+/// match error.detail() {
+///     Detail::ElementNotFound { selector } => format!("missing {selector}"),
+///     Detail::Cdp { method: Some(method), .. } => format!("Chrome refused {method}"),
+///     Detail::JavaScript { line, column } => format!("page threw at {line}:{column}"),
+///     _ => error.to_string(),
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Detail {
@@ -42,7 +81,8 @@ pub enum Detail {
     Code(ErrorCode),
     /// A `cdp_error`: a Chrome protocol error or an eoka-internal invariant.
     /// `method`/`code` carry command context when the error came from a
-    /// command response, and are `None` otherwise.
+    /// command response, and are `None` otherwise. Chrome's `-32001`
+    /// ("Session with given id not found") is `target_closed` instead.
     Cdp {
         /// CDP command method that failed, if known.
         method: Option<String>,
@@ -114,6 +154,10 @@ impl Detail {
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::Code(code) | Self::Action { code, .. } => *code,
+            Self::Cdp {
+                code: Some(SESSION_NOT_FOUND),
+                ..
+            } => ErrorCode::TargetClosed,
             Self::Cdp { .. } => ErrorCode::CdpError,
             Self::JavaScript { .. } => ErrorCode::JavaScript,
             Self::ElementNotFound { .. } => ErrorCode::ElementNotFound,
@@ -412,6 +456,10 @@ impl Error {
     }
 
     /// An [`ErrorCode::Patching`] error.
+    #[cfg_attr(
+        not(any(feature = "patcher", feature = "test-util", test)),
+        expect(dead_code, reason = "only the patcher raises it")
+    )]
     pub(crate) fn patching(operation: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(
             message,
@@ -435,7 +483,8 @@ impl Error {
     /// The message as raised: a coded error's text, Chrome's CDP message or
     /// a transport error's context, which `Display` prefixes with the code or
     /// a fixed wording. An element error's message is its full text (the
-    /// selector is in [`Detail::Element`]); `value_mismatch` and
+    /// selector is in [`Detail::ElementNotFound`] or
+    /// [`Detail::ElementNotVisible`]); `value_mismatch` and
     /// `result_too_large` carry a fixed phrase. An action or exhausted retry
     /// returns its cause's message.
     pub fn message(&self) -> &str {

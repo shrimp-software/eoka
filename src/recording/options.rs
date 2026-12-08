@@ -4,6 +4,7 @@ use crate::Error;
 
 /// Options for Chrome's experimental native screen recorder (without audio).
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct NativeRecordingOptions {
     /// Maximum frame width, in pixels; Chrome chooses its default when omitted.
     pub max_width: Option<u32>,
@@ -47,9 +48,18 @@ impl NativeRecordingOptions {
 
 /// A bounded decoded stream chunk. The final chunk may contain bytes and EOF.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecordingChunk {
     /// At most 64 KiB; never a whole-video allocation.
     pub data: Vec<u8>,
     /// True only when Chrome reports end of stream.
     pub eof: bool,
+}
+
+impl RecordingChunk {
+    /// A chunk, for test doubles of a recorder; eoka's own come from
+    /// [`NativeRecording::read_chunk`](crate::NativeRecording::read_chunk).
+    pub fn new(data: Vec<u8>, eof: bool) -> Self {
+        Self { data, eof }
+    }
 }

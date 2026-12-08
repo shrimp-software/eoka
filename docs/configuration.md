@@ -4,6 +4,7 @@ Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an as
 
 - [Config](#config)
 - [Managed launch and ownership](#managed-launch-and-ownership)
+- [Cargo features](#cargo-features)
 
 ## Config
 
@@ -33,9 +34,9 @@ let browser = Browser::launch_with(|config| {
 | `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`; ignored when connecting |
 | `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
 | `proxy` | `Option<Proxy>` | proxy server and credentials |
-| `cdp_timeout` | `Duration` | CDP command and connection timeout |
+| `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |
 | `ignore_cert_errors` | `bool` | ignore TLS errors from each page's creation |
-| `debug_dir` | `Option<PathBuf>` | where `debug_screenshot` writes |
+| `debug_dir` | `Option<PathBuf>` | where `Page::debug_snapshot` writes |
 
 `Mode::Stealth` gives every page a fingerprint, the evasion scripts and the
 configured viewport, and filters detectable CDP commands. Its `Stealth`
@@ -145,3 +146,24 @@ if let Some(stealth) = config.stealth_mut() {
 
 let browser = Browser::launch().config(config).await?;
 ```
+
+## Cargo features
+
+Three subsystems are on by default and can be left out:
+
+| Feature | Enables |
+|---|---|
+| `patcher` | Binary patching: `Stealth::patch_binary` and `eoka::stealth::ChromePatcher` (pulls in `aho-corasick` and `memmap2`) |
+| `cdp-proxy` | `Browser::serve_cdp` and `eoka::cdp::{CdpProxy, CdpProxyOptions, RuntimeMode}` |
+| `recording` | Native recording: `Page::start_recording`, `NativeRecording`, `NativeRecordingOptions`, `RecordingChunk` |
+
+```toml
+eoka = { version = "0.27", default-features = false, features = ["recording"] }
+```
+
+With a feature off its API is not compiled. `Stealth::patch_binary` stays (so
+configs keep building), but a launch that sets it without `patcher` fails with
+a `launch` error before Chrome starts rather than run an unpatched binary.
+The opt-in `schema` feature adds `schemars::JsonSchema` to the action types,
+and `test-util` exposes unsupported error and receipt fixtures
+(`eoka::testing`) for downstream tests.

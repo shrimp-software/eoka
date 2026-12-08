@@ -23,12 +23,17 @@ async fn test_held_input_and_release_all() {
         .center()
         .await
         .expect("Target is not visible");
-    page.mouse_move(x, y).await.expect("Failed to move");
-    page.mouse_down(x, y, MouseButton::Left)
+    page.mouse().move_to(x, y).await.expect("Failed to move");
+    page.mouse()
+        .down(x, y, MouseButton::Left)
         .await
         .expect("Failed to press mouse");
-    page.mouse_move(x + 20.0, y).await.expect("Failed to drag");
-    page.mouse_up(x + 20.0, y, MouseButton::Left)
+    page.mouse()
+        .move_to(x + 20.0, y)
+        .await
+        .expect("Failed to drag");
+    page.mouse()
+        .up(x + 20.0, y, MouseButton::Left)
         .await
         .expect("Failed to release mouse");
     page.find("#input")
@@ -37,7 +42,10 @@ async fn test_held_input_and_release_all() {
         .focus()
         .await
         .expect("Failed to focus input");
-    page.key_down("Shift").await.expect("Failed to press shift");
+    page.keyboard()
+        .down("Shift")
+        .await
+        .expect("Failed to press shift");
     page.release_all_inputs()
         .await
         .expect("Failed to release held inputs");
@@ -85,14 +93,16 @@ async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_s
         .center()
         .await
         .expect("Target is not visible");
-    page.mouse_down(x, y, MouseButton::Right)
+    page.mouse()
+        .down(x, y, MouseButton::Right)
         .await
         .expect("Failed to hold right mouse button");
 
     let clone = page.clone();
     assert!(clone.hover("#target").await.is_err());
     clone
-        .mouse_move(x, y)
+        .mouse()
+        .move_to(x, y)
         .await
         .expect("Failed to move held pointer");
     clone
@@ -124,7 +134,8 @@ async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_s
         .expect("human click must preserve held right on left release: {events:?}");
     assert!(down < up, "events: {events:?}");
 
-    page.mouse_up(x, y, MouseButton::Right)
+    page.mouse()
+        .up(x, y, MouseButton::Right)
         .await
         .expect("Failed to release right mouse button");
     browser.close().await.expect("Failed to close browser");
@@ -155,11 +166,13 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
         .await
         .expect("Target is not visible");
     first
-        .mouse_down(x, y, MouseButton::Left)
+        .mouse()
+        .down(x, y, MouseButton::Left)
         .await
         .expect("Failed to hold left mouse button");
     second
-        .mouse_move(x, y)
+        .mouse()
+        .move_to(x, y)
         .await
         .expect("Second Page failed to move held pointer");
     let pointer_events: Vec<String> = first
@@ -171,7 +184,8 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
         "pointer events: {pointer_events:?}"
     );
     first
-        .mouse_up(x, y, MouseButton::Left)
+        .mouse()
+        .up(x, y, MouseButton::Left)
         .await
         .expect("Failed to release left mouse button");
 
@@ -183,19 +197,23 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
         .await
         .expect("Failed to focus input");
     first
-        .key_down("Ctrl")
+        .keyboard()
+        .down("Ctrl")
         .await
         .expect("Failed to press control");
     second
-        .key_down("a")
+        .keyboard()
+        .down("a")
         .await
         .expect("Second Page failed to press a");
     second
-        .key_up("a")
+        .keyboard()
+        .up("a")
         .await
         .expect("Second Page failed to release a");
     first
-        .key_up("Ctrl")
+        .keyboard()
+        .up("Ctrl")
         .await
         .expect("Failed to release control");
     let key_events: Vec<String> = first
@@ -233,7 +251,8 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .center()
         .await
         .expect("Target is not visible");
-    page.mouse_down(x, y, MouseButton::Right)
+    page.mouse()
+        .down(x, y, MouseButton::Right)
         .await
         .expect("Failed to hold right mouse button");
     // This is the source-compatible public constructor. Its moves must share
@@ -253,7 +272,8 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         pointer_events.iter().any(|event| event == "move:2"),
         "pointer events: {pointer_events:?}"
     );
-    page.mouse_up(x, y, MouseButton::Right)
+    page.mouse()
+        .up(x, y, MouseButton::Right)
         .await
         .expect("Failed to release right mouse button");
 
@@ -263,7 +283,8 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .focus()
         .await
         .expect("Failed to focus input");
-    page.key_down("Ctrl")
+    page.keyboard()
+        .down("Ctrl")
         .await
         .expect("Failed to press control");
     page.human()
@@ -271,7 +292,8 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .press_key("a")
         .await
         .expect("Human key press failed");
-    page.key_up("Ctrl")
+    page.keyboard()
+        .up("Ctrl")
         .await
         .expect("Failed to release control");
     let key_events: Vec<String> = page
@@ -311,8 +333,8 @@ async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
         .expect("Target is not visible");
     let other_page = page.clone();
     let (left, right) = tokio::join!(
-        page.mouse_down(x, y, MouseButton::Left),
-        other_page.mouse_down(x, y, MouseButton::Right)
+        page.mouse().down(x, y, MouseButton::Left),
+        other_page.mouse().down(x, y, MouseButton::Right)
     );
     left.expect("Failed to press left mouse button");
     right.expect("Failed to press right mouse button");
@@ -334,14 +356,16 @@ async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
         .focus()
         .await
         .expect("Failed to focus input");
-    page.key_down("Ctrl")
+    page.keyboard()
+        .down("Ctrl")
         .await
         .expect("Failed to press control");
-    page.key_down("a").await.expect("Failed to press a");
-    page.key_up("Ctrl")
+    page.keyboard().down("a").await.expect("Failed to press a");
+    page.keyboard()
+        .up("Ctrl")
         .await
         .expect("Failed to release control");
-    page.key_up("a").await.expect("Failed to release a");
+    page.keyboard().up("a").await.expect("Failed to release a");
     let key_events: Vec<String> = page
         .eval("window.keyEvents")
         .await

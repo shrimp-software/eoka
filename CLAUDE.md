@@ -15,6 +15,7 @@ cargo run --example detection_test   # Bot detection tests (sannysoft, browserle
 cargo run --example rebrowser_test   # Rebrowser bot detector test
 cargo run --example detection_test -- --visible  # Visible browser
 cargo run --example request_capture  # HTTP request capture demo
+cargo run --example cart             # Add-to-cart flow against a local fixture
 cargo run --release --example bench  # Performance: startup, actions, memory, throughput (--quick, --json, --only)
 ```
 
@@ -50,10 +51,36 @@ cargo fmt --all --check
 cargo clippy --all-features --all-targets --locked -- -D warnings
 cargo test --all-features --locked
 cargo build --examples --locked
+cargo check --no-default-features --lib --locked
+cargo clippy --no-default-features --lib --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
 cargo +1.85.0 check --lib --all-features --locked
 cargo semver-checks check-release --all-features   # needs cargo-semver-checks
 xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignored --test-threads=1
 ```
+
+### Features and the public API snapshot
+
+`patcher` (stealth/patcher*, `aho-corasick`, `memmap2`), `cdp-proxy`
+(cdp/proxy*, `Browser::serve_cdp`) and `recording` (src/recording/,
+`NativeRecording`, `Page::start_recording`) are default features. Gate new
+code of those subsystems with `#[cfg(feature = "...")]`; without `recording`,
+`src/recording/disabled.rs` stands in for the per-target slot so
+`cdp/connection.rs` needs no cfg. `Stealth::patch_binary` stays without
+`patcher` and fails the launch. CI builds and lints `--no-default-features`.
+
+`public-api.txt` is the whole public surface (CI job "Public API snapshot").
+After a public API change, regenerate and commit it:
+
+```bash
+rustup toolchain install nightly-2026-12-07 --profile minimal
+cargo install cargo-public-api --version 0.53.0 --locked
+cargo +nightly-2026-12-07 public-api --all-features -s \
+  --omit blanket-impls,auto-trait-impls,auto-derived-impls > public-api.txt
+```
+
+Growing public structs and enums are `#[non_exhaustive]`; give a struct users
+build a constructor or `Default` (fields stay public for assignment).
 
 CI's Semver job runs `cargo semver-checks` against the newest eoka on
 crates.io: a breaking public API change needs a minor bump (0.x) in
@@ -67,7 +94,7 @@ eoka-tools port of unreleased breaking changes on eoka-tools' `eoka-next`
 branch (the downstream job builds it when present).
 
 Pull requests run only the fast checks (fmt, clippy, Linux unit tests, semver,
-examples, MSRV, cargo-deny); the merge queue and pushes to main also run the
+public-API snapshot, examples, no-default-features, rustdoc, MSRV, cargo-deny); the merge queue and pushes to main also run the
 browser suites, downstream eoka-tools and macOS/Windows unit tests. A
 `downstream-breaking` label on the PR lets the queue merge with downstream red.
 CI pins Chrome for Testing in `.github/chrome-version` (156.0.8078.80), runs
@@ -99,20 +126,22 @@ src/
 ├── page.rs             # Page abstraction
 ├── page/evaluate.rs    # Eval builder behind Page::eval/eval_fn (frames, no_await, json, discard)
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation
-├── page/frames/shadow.rs # Clicking inside (closed) shadow roots
-├── page/text_candidates.js # The one text matcher (find_by_text, text locators)
+├── page/text_candidates.js # The one text matcher (text locators)
 ├── element.rs          # Element handles, pinned to backend node ids
 ├── network.rs          # Captured request types; network/{capture,store}.rs (RequestCapture)
+├── recording.rs        # Native MP4 recording (feature `recording`); recording/disabled.rs stands in without it
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
 ├── error.rs            # Error struct + Detail; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
+├── ids.rs              # TargetId, FrameId, SessionId, RequestId, BrowserContextId, BackendNodeId (transparent newtypes)
 ├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after, Redacted, without_query, write_private
 ├── action/             # Action engine: runner, perform, locator, destination
 ├── cdp/
 │   ├── transport.rs    # WebSocket commands, cancellation and routes
 │   ├── transport/      # Connect, pending commands, reader, writer task, Fetch interception, shutdown, Chrome process lifecycle
+│   ├── command.rs      # Public typed escape hatch: `Command` + `Session::execute`/`Transport::execute`
 │   ├── connection.rs   # Connection and shared target/session state
 │   ├── connection/     # Session commands grouped by page/network/document/input
-│   ├── proxy.rs        # Browser::serve_cdp loopback endpoint; proxy/runtime.rs emulates Runtime.enable
+│   ├── proxy.rs        # Browser::serve_cdp loopback endpoint (feature `cdp-proxy`); proxy/runtime.rs emulates Runtime.enable
 │   ├── headers.rs      # Target-scoped temporary header cleanup and recovery
 │   ├── network_idle.rs # Private CDP request tracking, independent of capture
 │   ├── discover.rs     # DevTools HTTP discovery (/json/version, /json)
@@ -122,7 +151,7 @@ src/
 └── stealth/
     ├── evasions.rs     # Script selection and fingerprint substitution
     ├── evasions/scripts/ # JavaScript assets, embedded at compile time
-    ├── patcher.rs      # Opt-in binary patching; patcher/{sections,cache,macos}.rs
+    ├── patcher.rs      # Opt-in binary patching (feature `patcher`); patcher/{sections,cache,macos}.rs
     ├── human.rs        # Human facade (moves, clicks, typing, drags); human/profile.rs is the one timing profile
     ├── fingerprint.rs  # Fingerprint generation and persistence
     └── fingerprint/catalog.rs # Platform defaults and lookup tables
@@ -135,12 +164,12 @@ It preserves actionability, one deadline, durable dispatch hooks and
 cleanup. Without intrinsic or explicit completion evidence, `Ok(receipt)` has
 `OutcomeUnknown`; inspect the receipt. `Page::act` remains strict.
 
-Text fill/type use `InputMode::Sequential` by default and check the original
+Text fill/type use `InputMode::Sequential` by default and check (`input_target.js`, no layout reads) the original
 input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Human input has one profile
 (`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
-`Pace::Human` (at `Normal`), `InputMode::Human` and shadow clicks
+`Pace::Human` (at `Normal`) and `InputMode::Human`
 take their paths, click timing and key rhythm from it, and every input event
 is built by `page/input/coordinated.rs`. Human typing averages ~240ms a
 character inside the action's one deadline (30s default), so a human fill past
@@ -151,11 +180,14 @@ sourced; click timing, overshoot and the speed factors are choices (the
 CHANGELOG lists which). Human clicks aim inside the target, typed
 capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
-Locators, finders (`find`, `find_all`, `find_by_text`), waits and `Element`
+Locators, finders (`find`, `find_all`, `exists`), waits and `Element`
 reads all resolve in one cached isolated world per frame
 (`src/action/locator.rs`), never in the page's main world; pinned `Element`
-nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `find_by_text` take the first match and are never
-ambiguous. Waits and `wait_for_expectation` share one poll loop
+nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `exists` take the first match and are never
+ambiguous; `exists` returns `Result<bool>`. Waiting has one entry,
+`Page::wait_until(Expectation)` (a `WaitUntil` builder with `.timeout`,
+default the page's action deadline), plus `wait_for_network_idle`; there is
+no sleep helper. Waits and action expectations share one poll loop
 (`src/page/wait.rs`: 10/20/50ms backoff, one deadline, a navigation race or
 lost context is "not yet").
 `Expectation::DocumentReady`, `Enabled` and `All` express readiness within one
@@ -175,11 +207,16 @@ Every action method on `Page`, `Locator` and `Element` returns one builder,
 `.human()` sets `Pace::Human` (click/hover) or `InputMode::Human` (fill/type)
 and refuses other actions, `.timeout(Duration)` sets its deadline (1ms..=24h;
 sub-millisecond rounds up), `.strict()` requires an expectation for
-click/type/key/submit/drag, and `.options(..)` replaces all options. A plain
+click/type/key/submit/drag, `.referrer(..)`/`.headers(..)` edit a `goto`
+(other actions refuse them when awaited), and `.options(..)` replaces all
+options. Arguments that can never work (an unknown key name, a role no
+element can have, a non-UTF-8 upload path) fail with `invalid_argument`
+before dispatch. No method name carries a pace (`.human()` does). A plain
 `.await` runs like `explore`: it proves dispatch only (`OutcomeUnknown`) unless
 the action verifies itself. `Page::locator`, `find` and the action methods
-take `impl Into<LocatorSpec>` (a selector string is CSS, or a one-line
-locator when it is not valid CSS). `Page::act(Action, ActionOptions)` is the
+take `impl Into<LocatorSpec>` (a string with a one-line prefix is that
+locator unless it reads as CSS, decided once in `From<&str>`; otherwise CSS.
+`LocatorSpec::css` never guesses). `Page::act(Action, ActionOptions)` is the
 strict serialized entry, `Page::explore` the lenient one; both give receipts,
 strict execution-time resolution, actionability checks, one deadline,
 per-target serialization and bounded held-input cleanup. `Action` has 13 kinds
@@ -198,7 +235,7 @@ requires an editable focus. Page handles carry
 stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scroll
 and navigation verify intrinsic results; an aborted navigation fails at once with
 `navigation_aborted`, and post-dispatch checks treat a destroyed context as
-"not yet". `with_retry` retries only `Error::is_retryable` errors, so it never
+"not yet". `eoka::with_retry` (a free function) retries only `Error::is_retryable` errors, so it never
 replays input that may have landed. An action error (`Detail::Action`, with
 `Error::receipt()` and `Error::cause()`) distinguishes not dispatched, uncertain, and verified outcomes. Low-level input, JavaScript and CDP remain primitives.
 `src/action/` owns this engine; persistence and file policy remain in eoka-tools.
@@ -220,8 +257,10 @@ doctest: `src/guides.rs` wraps each fragment in an async fn (parameters
 `page`, `browser`, `config`, `frame_id`, ... for names it uses) and writes
 `tests/guide_snippets.md`, which `cargo test --doc` compiles. After editing a
 guide run `EOKA_UPDATE_GUIDES=1 cargo test --lib guides` and commit the
-regenerated file; `cargo test --lib` fails while it is stale. Examples wait on
-page state (`wait_for_*`, expectations), never `page.wait` sleeps.
+regenerated file; `cargo test --lib` fails while it is stale. Types that derive `JsonSchema` (`Action`, `Expectation`,
+`LocatorSpec`, `ActionReceipt`, ...) keep `# Examples` on their `impl` block, not
+the type: the type doc becomes the schema description agents read. Examples wait on
+page state (`wait_until`, expectations, network idle), never sleeps.
 
 ## Key Design Decisions
 
@@ -245,7 +284,12 @@ record their session and fail with Chrome's `-32001` on detach. On
 `Inspector.targetCrashed` they fail with `target_crashed`, and the session
 refuses the commands the dead renderer would answer until
 `Inspector.targetReloadedAfterCrash` (`pending::survives_crash` lists the
-browser-side ones, probed on Chrome 156; navigation recovers the page). Header
+browser-side ones, probed on Chrome 156; navigation recovers the page). A
+renderer-side command (not in `survives_crash`) that has waited 5s sends its
+session a `Runtime.evaluate("0")` probe (`Transport::wait_probed`); no answer in
+5s fails it with `unresponsive`, as does reaching `cdp_timeout` on a live
+socket (`transport` means the connection is gone). Chrome's `-32001` reply is
+`target_closed` (`Detail::Cdp` maps it). Header
 cleanup on a crashed page loads `about:blank` first (Chrome keeps the
 headers for the next renderer). The reader also counts main-frame
 `Page.frameNavigated` (and crash recoveries) per session
@@ -301,8 +345,9 @@ script. Shared workers belong to no page: a browser-level auto-attach
 (`set_up_shared_workers`) gives them the same worker setup. While it is on,
 Chrome holds every new page, popups included, until an attached client
 resumes it (whatever `waitForDebuggerOnStart` says), so its filter includes
-pages and resumes each at once. A lagging listener toggles
-auto-attach to release paused children.
+pages and resumes each at once. These listeners read
+`Transport::subscribe_attachments` (only attach/detach events, unbounded), not
+the broadcast channel, so they never wake for other events and never lag.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
@@ -339,8 +384,8 @@ an explicitly configured user agent must match it; the detected Chrome version
 updates it. macOS identities claim Apple-silicon renderers and `arm`.
 
 ### Text Finding Priority
-`src/page/text_candidates.js` is shared by `find_by_text`, `wait_for_text`
-and text locators, in the isolated world:
+`src/page/text_candidates.js` is shared by every text locator (`find`,
+`wait_until`, actions), in the isolated world:
 1. Interactive elements: `a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]`
 2. Otherwise the innermost static match among `div, span, p, label, h1-h6, li, td, th`
 Locator queries (`src/action/resolve.js`) search the document and every
@@ -356,7 +401,7 @@ Arguments reach page scripts as JSON, never spliced into source.
 Chrome reports lifecycle conditions only as message text. The shared
 classification (session gone, context lost, node gone, not rendered) lives in
 `src/error/classify.rs`: `CdpFailure` plus the narrower checks frame discovery,
-shadow clicks, navigation races and recording start need. Add Chrome text
+navigation races and recording start need. Add Chrome text
 there, never at a call site; eoka's own conditions match on `ErrorCode`.
 CDP "box model" errors count as an unavailable element.
 Classification gates on `Error::raised_by_chrome()` (a `cdp_error` or
@@ -411,7 +456,7 @@ Receipts (`src/action/types/receipt.rs`) are typed: `ActionKind`, `Evidence`,
 
 ## Evasion Scripts
 
-JavaScript lives in `src/stealth/evasions/scripts/`; public constants and script
+JavaScript lives in `src/stealth/evasions/scripts/`; the constants and script
 assembly remain in `src/stealth/evasions.rs`. `include_str!` embeds these assets
 at compile time, so no runtime file reads are needed.
 
@@ -427,11 +472,14 @@ at compile time, so no runtime file reads are needed.
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |
 | `KEYBOARD_EVASION` | navigator.keyboard.getLayoutMap() |
 
-`FINGERPRINT_EVASION` is WebGL + canvas + audio.
+The constants are crate-private; `eoka::stealth` exports only the assembled
+`build_evasion_script`/`build_evasion_script_for`.
 
 ## Common Tasks
 
 ### Add new CDP command
+Callers can send any command themselves through `eoka::cdp::Command` and
+`Session::execute`; eoka's own schemas stay crate-private.
 1. Add types to the matching domain in `src/cdp/types/`
 2. Add the `Session` method to the matching module in `src/cdp/connection/`
 3. Check whether the command should be blocked in `transport.rs`; keep Fetch routing policy in `transport/interception.rs`
@@ -461,8 +509,8 @@ Minimal by design:
 - `libc` - Unix process handling
 - `schemars` - optional JSON schemas (`schema` feature)
 - `serde`/`serde_json` - serialization
-- `aho-corasick` - binary patching (opt-in)
-- `memmap2` - memory-mapped file I/O
+- `aho-corasick` - binary patching (feature `patcher`)
+- `memmap2` - memory-mapped file I/O for the patcher (feature `patcher`)
 - `fastrand` - human simulation randomness
 - `base64` - screenshot/response encoding
 - `tracing` - logging
@@ -470,14 +518,19 @@ Minimal by design:
 ## Exported Types
 
 Modules are private (`#![deny(unnameable_types)]` keeps every public type
-nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
-`eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
+nameable); the `pub use` block in `src/lib.rs` (grouped by task: launch and
+config, pages, locate and act, network, capture and recording, errors) is the
+API, plus the flat `eoka::cdp` escape hatch (with the typed `Command`) and
+`eoka::stealth` (`Human`, `HumanSpeed`, `Fingerprint` and its field types,
+`find_chrome`, `build_evasion_script(_for)`, `random_user_agent`,
+`ChromePatcher`). Highlights:
 `Browser`, `Page`, `Eval`, `Frame`, `FrameSession`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `ActionKind`, `Evidence`, `ClickEffect`, `ObserverFuture`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
-`NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
+`NativeRecording`, `Screenshot` (with `ScreenshotExtent`), `WaitUntil`,
+`Mouse`, `Keyboard`, `DialogResponse`, `with_retry`, `Fingerprint`, `HumanSpeed` and
 `BrowserConfig` (with `Mode`, `Stealth`, `LaunchOptions`, `Profile`,
-`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
+`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `Command`, `CdpProxy`, `CdpProxyOptions` and
 `RuntimeMode`.

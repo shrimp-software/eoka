@@ -94,7 +94,8 @@ pub(super) fn from_event(message: &CdpEvent, session: &str, main_frame: &str) ->
         session_id,
     } = message;
     if method == "Browser.downloadWillBegin"
-        || (method == "Page.downloadWillBegin" && session_id.as_deref() == Some(session))
+        || (method == "Page.downloadWillBegin"
+            && session_id.as_ref().map(crate::SessionId::as_str) == Some(session))
     {
         return if params["frameId"] == main_frame {
             Effect::Download
@@ -102,7 +103,7 @@ pub(super) fn from_event(message: &CdpEvent, session: &str, main_frame: &str) ->
             Effect::None
         };
     }
-    if session_id.as_deref() != Some(session) {
+    if session_id.as_ref().map(crate::SessionId::as_str) != Some(session) {
         return Effect::None;
     }
     match method.as_str() {

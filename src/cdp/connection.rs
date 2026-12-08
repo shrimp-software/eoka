@@ -19,6 +19,7 @@ use super::types::*;
 use crate::error::{Error, Result};
 use crate::page::HeldInputState;
 use crate::util::LockExt;
+use crate::{SessionId, TargetId};
 
 type TargetRegistry = Arc<Mutex<HashMap<String, Arc<TargetState>>>>;
 
@@ -60,8 +61,8 @@ async fn attach_session(
     let session_id = transport.attach_to_target(target_id).await?;
     Ok(Session {
         transport: Arc::clone(transport),
-        session_id,
-        target_id: target_id.to_string(),
+        session_id: session_id.into(),
+        target_id: target_id.into(),
         target: state_for_target(targets, target_id, transport),
         targets: Arc::clone(targets),
     })
@@ -144,6 +145,7 @@ impl Connection {
 
     /// A check for whether eoka has attached a target itself. Holds the
     /// registry weakly, so it never outlives the connection's state.
+    #[cfg(feature = "cdp-proxy")]
     pub(crate) fn target_lookup(&self) -> impl Fn(&str) -> bool + Send + Sync + 'static {
         let targets = Arc::downgrade(&self.targets);
         move |target_id| {
@@ -154,6 +156,7 @@ impl Connection {
     }
 
     /// Drop eoka's state for a target, as if Chrome had destroyed it.
+    #[cfg(feature = "cdp-proxy")]
     pub(crate) async fn forget_target(&self, target_id: &str) {
         remove_target_state(&self.targets, target_id).await;
     }
@@ -379,14 +382,15 @@ impl Connection {
 pub struct Session {
     transport: Arc<Transport>,
     #[expect(clippy::struct_field_names, reason = "the CDP sessionId")]
-    session_id: String,
-    target_id: String,
+    session_id: SessionId,
+    target_id: TargetId,
     /// Per-target native input state shared by Page and Human helpers.
     target: Arc<TargetState>,
     targets: TargetRegistry,
 }
 
 impl Session {
+    #[cfg(feature = "recording")]
     pub(crate) fn recording_slot(&self) -> crate::recording::RecordingSlot {
         Arc::clone(&self.target.recording)
     }
@@ -399,7 +403,7 @@ impl Session {
     ) -> Result<serde_json::Value> {
         self.target.headers.wait().await?;
         self.transport
-            .send_to_session_with_dispatch(&self.session_id, method, params, dispatch)
+            .send_to_session_with_dispatch(self.session_id.as_str(), method, params, dispatch)
             .await
     }
     pub(crate) async fn navigation_guard(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
@@ -410,12 +414,12 @@ impl Session {
         self.target.actions.clone()
     }
     /// Get the session ID
-    pub fn session_id(&self) -> &str {
+    pub fn session_id(&self) -> &SessionId {
         &self.session_id
     }
 
     /// Get the target ID
-    pub fn target_id(&self) -> &str {
+    pub fn target_id(&self) -> &TargetId {
         &self.target_id
     }
 
@@ -435,8 +439,12 @@ impl Session {
         // replace it. Dropping the old one detaches its private session.
         if monitor.as_ref().is_none_or(|monitor| monitor.failed()) {
             *monitor = Some(Arc::new(
-                super::network_idle::NetworkMonitor::start(&self.transport, &self.target_id, fresh)
-                    .await?,
+                super::network_idle::NetworkMonitor::start(
+                    &self.transport,
+                    self.target_id.as_str(),
+                    fresh,
+                )
+                .await?,
             ));
         }
         Ok(())
@@ -465,7 +473,7 @@ impl Session {
     pub(crate) async fn detach(&self) -> Result<()> {
         let transport = Arc::clone(&self.transport);
         let slot = Arc::clone(&self.target.recording);
-        let session_id = self.session_id.clone();
+        let session_id = self.session_id.as_str().to_owned();
         owned_teardown(async move {
             let cleanup = crate::recording::cancel_owned_slot(&slot, &transport, Some(&session_id))
                 .await
@@ -486,7 +494,7 @@ impl Session {
     {
         self.target.headers.wait().await?;
         self.transport
-            .send_to_session(&self.session_id, method, params)
+            .send_to_session(self.session_id.as_str(), method, params)
             .await
     }
 

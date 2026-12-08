@@ -35,7 +35,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:112
+docs/actions.md:116
 
 ```rust,no_run
 #![allow(unused)]
@@ -45,9 +45,9 @@ async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error
 page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
 page.find_all(".item").await?;                  // all matches
-page.find_by_text("Sign In").await?;            // by visible text, interactive first
+page.find("text:Sign In").await?;               // by visible text, interactive first
 page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
-page.exists("#popup").await;                    // bool
+page.exists("#popup").await?;                   // Ok(false) on a miss; errors propagate
 
 // What a person or screen reader sees: implicit ARIA roles and accessible names.
 page.locator("role:button:save")                  // <button>Save draft</button>
@@ -62,13 +62,13 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:205
+docs/actions.md:210
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(page: eoka::Page, frame_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(page: eoka::Page, frame_id: eoka::FrameId) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
 if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
 // By visible text, with human-like mouse movement (hover takes .human() too).
@@ -81,27 +81,27 @@ page.click("#button")
     .timeout(Duration::from_secs(5))
     .await?;
 
-// Closed shadow roots (including widgets inside cross-origin frames): the
-// selector is searched through the frame's light DOM and every shadow root.
-// The node's center is mapped to viewport coordinates and clicked with
-// human-like movement.
-page.click_shadow("#consent").await?;                       // top frame
-page.click_shadow_in_frame(&frame_id, "input[type='checkbox']").await?;
+// Closed shadow roots, in any frame: locators search every shadow root, open
+// or closed, so a plain locator click reaches them.
+page.locator("#consent").click().human().await?;              // top frame first
+page.locator(LocatorSpec::css("input[type='checkbox']").in_frame(&frame_id))
+    .click()
+    .await?;
 
-page.click_at(120.0, 80.0).await?;                          // raw click at viewport coordinates
-
-// Native held pointer input for drags. Call release_all_inputs before close
-// if an operation is interrupted.
-page.mouse_move(100.0, 100.0).await?;
-page.mouse_down(100.0, 100.0, eoka::MouseButton::Left).await?;
-page.mouse_move(300.0, 100.0).await?;
-page.mouse_up(300.0, 100.0, eoka::MouseButton::Left).await?;
+// Raw pointer input at viewport coordinates. Call release_all_inputs before
+// close if an operation is interrupted.
+let mouse = page.mouse();
+mouse.click(120.0, 80.0).await?;
+mouse.move_to(100.0, 100.0).await?;
+mouse.down(100.0, 100.0, eoka::MouseButton::Left).await?;
+mouse.move_to(300.0, 100.0).await?;
+mouse.up(300.0, 100.0, eoka::MouseButton::Left).await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:242
+docs/actions.md:247
 
 ```rust,no_run
 #![allow(unused)]
@@ -110,7 +110,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.fill("#email", "user@example.com").await?;     // clear + type + verify
 page.fill("#volume", "50").await?;                    // range: validates, sets, input/change
-page.type_into("#search", "query").await?;           // append; proves dispatch only
+page.locator("#search").type_text("query").await?;   // append; proves dispatch only
 page.type_text("more").await?;                       // into the focused control
 // Key events at irregular pacing (InputMode::Human on a serialized action).
 page.fill("#email", "user@example.com").human().await?;
@@ -119,27 +119,33 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:268
+docs/actions.md:279
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let t = Duration::from_secs(10);
-page.wait_for("#results", t).await?;                // in DOM
-page.wait_for_visible("#email", t).await?;          // visible CSS + nonzero box
-page.wait_for_hidden(".loading", Duration::from_secs(5)).await?;
-page.wait_for_text("Success", t).await?;
-page.wait_for_url_contains("dashboard", t).await?;
-page.wait_for_expectation(&Expectation::Url { value: "/done".into(), contains: true }, t).await?;
+page.wait_until(Expectation::visible("#email")).await?;     // visible CSS + nonzero box
+page.wait_until(Expectation::hidden(".loading"))
+    .timeout(Duration::from_secs(5))
+    .await?;
+page.wait_until(Expectation::visible("text:Success")).await?;
+page.wait_until(Expectation::url_contains("dashboard")).await?;
+page.wait_until(Expectation::all([
+    Expectation::url_contains("/done"),
+    Expectation::DocumentReady,
+    Expectation::enabled("role:button:Continue"),
+]))
+.timeout(Duration::from_secs(10))
+.await?;
 page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:290
+docs/actions.md:307
 
 ```rust,no_run
 #![allow(unused)]
@@ -150,7 +156,7 @@ let elem = page.find("#btn").await?;
 elem.click().await?;
 elem.click().human().await?;        // human-like mouse movement
 elem.is_visible().await?;           // Result<bool>
-elem.bounding_box().await;          // Option<BoundingBox>; handles rotated elements
+elem.bounding_box().await?;         // Option<BoundingBox>: None when not rendered; handles rotated elements
 elem.center().await?;               // (x, y) viewport coordinates
 elem.get_attribute("href").await?;  // Option<String>
 elem.tag_name().await?;
@@ -166,7 +172,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:321
+docs/actions.md:340
 
 ```rust,no_run
 #![allow(unused)]
@@ -174,15 +180,12 @@ use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.press_key("Enter").await?;
-page.dispatch_key("Ctrl+A").await?; // raw primitive for manual input sequences
-page.key_down("Shift").await?; // held across calls, with browser-native CDP input
-page.key_down("ArrowRight").await?;
-page.key_up("ArrowRight").await?;
-page.key_up("Shift").await?;
+page.press_key("ControlOrMeta+A").await?;  // select all; +C copies, +V pastes
+let keyboard = page.keyboard();            // held across calls, browser-native CDP input
+keyboard.down("Shift").await?;
+keyboard.press("ArrowRight").await?;       // down + up while Shift is held
+keyboard.up("Shift").await?;
 page.release_all_inputs().await?; // cleanup interrupted held input
-page.select_all().await?;
-page.copy().await?;
-page.paste().await?;
 
 page.hover("#menu").await?;
 page.hover("#menu").human().await?;
@@ -191,14 +194,14 @@ page.select("#country", ["US"]).await?;                       // by value
 page.locator("#country").select_by_label(["United States"]).await?;
 page.select("#tags", ["rust", "cdp"]).await?;                 // a multiple select
 
-page.upload("input[type='file']", ["/path/to/file.pdf"]).await?;
+page.upload("input[type='file']", ["/path/to/file.pdf"]).await?;   // any AsRef<Path>
 page.upload("input[type='file']", ["/a.pdf", "/b.pdf"]).await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:352
+docs/actions.md:368
 
 ```rust,no_run
 #![allow(unused)]
@@ -217,7 +220,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:372
+docs/actions.md:389
 
 ```rust,no_run
 #![allow(unused)]
@@ -234,7 +237,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:14
+docs/browser.md:15
 
 ```rust,no_run
 #![allow(unused)]
@@ -261,7 +264,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:34
+docs/browser.md:35
 
 ```rust,no_run
 #![allow(unused)]
@@ -277,7 +280,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:48
+docs/browser.md:56
 
 ```rust,no_run
 #![allow(unused)]
@@ -298,13 +301,13 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:83
+docs/browser.md:91
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, page: eoka::Page, target_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, page: eoka::Page, target_id: eoka::TargetId) -> std::result::Result<(), Box<dyn std::error::Error>> {
 // Start Chrome yourself: chrome --remote-debugging-port=9222
 let browser = Browser::connect(9222).await?;                // HTTP discovery
 // or the ws:// URL from http://localhost:9222/json/version:
@@ -320,7 +323,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:123
+docs/browser.md:141
 
 ```rust,no_run
 #![allow(unused)]
@@ -334,7 +337,36 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:16
+docs/browser.md:165
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+#[derive(serde::Serialize)]
+struct GetHistogram<'a> {
+    name: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+struct Histogram {
+    histogram: serde_json::Value,
+}
+
+impl eoka::cdp::Command for GetHistogram<'_> {
+    const METHOD: &'static str = "Browser.getHistogram";
+    type Response = Histogram;
+}
+
+let startup = browser.execute(&GetHistogram { name: "Startup.FirstWebContents.NonEmptyPaint3" }).await?;
+println!("{}", startup.histogram);
+Ok(())
+}
+fn main() {}
+```
+
+docs/configuration.md:17
 
 ```rust,no_run
 #![allow(unused)]
@@ -355,7 +387,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:100
+docs/configuration.md:101
 
 ```rust,no_run
 #![allow(unused)]
@@ -375,7 +407,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:138
+docs/configuration.md:139
 
 ```rust,no_run
 #![allow(unused)]
@@ -419,7 +451,7 @@ page.set_cookies_bulk(saved_cookies).await?;
 
 // Persistent extra headers for every request from this tab.
 page.set_extra_headers(headers).await?;
-page.clear_extra_headers().await?;
+page.set_extra_headers(std::collections::HashMap::new()).await?;   // clear
 
 // Page-scoped, bounded capture; oldest requests are evicted first.
 let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
@@ -435,7 +467,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:50
+docs/network.md:51
 
 ```rust,no_run
 #![allow(unused)]
@@ -450,7 +482,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:58
+docs/network.md:59
 
 ```rust,no_run
 #![allow(unused)]
@@ -471,10 +503,12 @@ docs/pages.md:15
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(page: eoka::Page, headers: std::collections::HashMap<String, String>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.goto("https://example.com").await?;
-page.goto_with_referrer("https://example.com", "https://google.com").await?;
-page.goto_with_headers("https://example.com", headers).await?;
+page.goto("https://example.com")
+    .referrer("https://google.com")
+    .headers([("X-Request-Id", "42")])     // this navigation only
+    .await?;
 page.reload().await?;
 page.back().await?;
 page.forward().await?;
@@ -483,28 +517,27 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:37
+docs/pages.md:39
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(page: eoka::Page, options: eoka::ScreenshotOptions) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.url().await?;
 page.title().await?;
 page.content().await?;              // full HTML
 page.text().await?;                 // visible text
-page.screenshot().await?;           // PNG bytes
-page.screenshot_jpeg(80).await?;    // JPEG at quality 80
-page.screenshot_with_options(&options).await?; // typed format/crop/full-page bytes
-page.debug_state().await?;          // PageState with element counts
-page.debug_screenshot("step1").await?; // timestamped screenshot
+page.screenshot().await?;           // PNG bytes of the viewport
+page.screenshot().jpeg(80).await?;  // JPEG at quality 80; see Typed screenshots
+let state = page.debug_snapshot("step1").await?; // element counts + a timestamped PNG
+println!("{} inputs, saved {}", state.input_count, state.screenshot.display());
 Ok(())
 }
 fn main() {}
 ```
 
-docs/pages.md:51
+docs/pages.md:52
 
 ```rust,no_run
 #![allow(unused)]
@@ -534,7 +567,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:116
+docs/pages.md:120
 
 ```rust,no_run
 #![allow(unused)]
@@ -545,14 +578,15 @@ page.set_bypass_csp(true).await?;           // disable CSP
 page.set_javascript_enabled(false).await?;  // disable JS entirely (before navigation)
 page.set_user_agent("custom UA").await?;
 page.ignore_cert_errors(true).await?;
-page.accept_dialog(None).await?;            // accept alert/confirm
-page.dismiss_dialog().await?;               // dismiss dialog
+page.handle_dialog(DialogResponse::Accept).await?;                // alert/confirm OK
+page.handle_dialog(DialogResponse::Prompt("Ada".into())).await?;  // prompt() text, OK
+page.handle_dialog(DialogResponse::Dismiss).await?;               // Cancel
 Ok(())
 }
 fn main() {}
 ```
 
-docs/pages.md:133
+docs/pages.md:138
 
 ```rust,no_run
 #![allow(unused)]
@@ -567,31 +601,29 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:164
+docs/pages.md:169
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-use eoka::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+use eoka::{ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 
-let webp = page.screenshot_with_options(&ScreenshotOptions {
-    format: ScreenshotFormat::Webp,
-    quality: Some(90),
-    clip: Some(ScreenshotClip { x: 20.0, y: 100.0, width: 320.0, height: 180.0 }),
-    full_page: false,
-}).await?;
-let full_png = page.screenshot_with_options(&ScreenshotOptions {
-    full_page: true,
-    ..Default::default()
-}).await?;
+let webp = page
+    .screenshot()
+    .format(ScreenshotFormat::Webp)
+    .quality(90)
+    .extent(ScreenshotExtent::Clip(ScreenshotClip { x: 20.0, y: 100.0, width: 320.0, height: 180.0 }))
+    .await?;
+let full_png = page.screenshot().full_page().await?;
+let full_jpeg = page.screenshot().jpeg(80).full_page().await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/pages.md:197
+docs/pages.md:201
 
 ```rust,no_run
 #![allow(unused)]
@@ -601,11 +633,11 @@ async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error
 use eoka::NativeRecordingOptions;
 use std::io::Write;
 
-let recording = page.start_recording(NativeRecordingOptions {
-    max_width: Some(1280),
-    max_height: Some(720),
-    fps: Some(30.0),
-}).await?;
+let mut options = NativeRecordingOptions::default();
+options.max_width = Some(1280);
+options.max_height = Some(720);
+options.fps = Some(30.0);
+let recording = page.start_recording(options).await?;
 // Drive the page while recording, then explicitly finalize.
 recording.stop().await?;
 let mut file = std::fs::OpenOptions::new()

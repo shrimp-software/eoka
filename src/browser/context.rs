@@ -7,6 +7,7 @@ use super::{discard_target, open_blank_page, SessionSetup};
 use crate::cdp::Connection;
 use crate::error::Result;
 use crate::page::Page;
+use crate::BrowserContextId;
 
 /// An isolated browser context, created by [`Browser::new_context`]
 /// (Chrome's `Target.createBrowserContext`).
@@ -28,15 +29,35 @@ use crate::page::Page;
 ///
 /// [`Browser::new_context`]: crate::Browser::new_context
 /// [`Browser::watch_downloads`]: crate::Browser::watch_downloads
+///
+/// # Examples
+///
+/// ```no_run
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let browser = eoka::Browser::launch().await?;
+/// let context = browser.new_context().await?;
+/// let page = context.new_page("data:text/html,<p>isolated cookies</p>").await?;
+/// # drop(page);
+/// context.close().await?; // its pages close, its storage is discarded
+/// browser.close().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Dropping an open context schedules `Target.disposeBrowserContext` on a
+/// background task (needs a Tokio runtime; failures are logged at debug level),
+/// which closes its pages. Nothing is sent once the browser's connection has
+/// closed. Use [`close`](Self::close) to learn whether disposal succeeded.
 pub struct BrowserContext {
-    id: String,
+    id: BrowserContextId,
     connection: Connection,
     setup: SessionSetup,
     disposed: AtomicBool,
 }
 
 impl BrowserContext {
-    pub(super) fn new(id: String, connection: Connection, setup: SessionSetup) -> Self {
+    pub(super) fn new(id: BrowserContextId, connection: Connection, setup: SessionSetup) -> Self {
         Self {
             id,
             connection,
@@ -46,7 +67,7 @@ impl BrowserContext {
     }
 
     /// Chrome's id for this context (`browserContextId`).
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &BrowserContextId {
         &self.id
     }
 
@@ -56,7 +77,7 @@ impl BrowserContext {
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
         if let Err(error) = page.goto(url).await {
-            discard_target(&self.connection, page.target_id()).await;
+            discard_target(&self.connection, page.target_id().as_str()).await;
             return Err(error);
         }
         Ok(page)
@@ -64,13 +85,15 @@ impl BrowserContext {
 
     /// Create a page in this context without navigation (at about:blank).
     pub async fn new_blank_page(&self) -> Result<Page> {
-        open_blank_page(&self.connection, &self.setup, Some(&self.id)).await
+        open_blank_page(&self.connection, &self.setup, Some(self.id.as_str())).await
     }
 
     /// Dispose of the context: its pages close and its storage is discarded.
     pub async fn close(self) -> Result<()> {
         self.disposed.store(true, Ordering::Release);
-        self.connection.dispose_browser_context(&self.id).await
+        self.connection
+            .dispose_browser_context(self.id.as_str())
+            .await
     }
 }
 
@@ -88,7 +111,7 @@ impl Drop for BrowserContext {
             return;
         }
         let connection = self.connection.clone();
-        let id = std::mem::take(&mut self.id);
+        let id = std::mem::replace(&mut self.id, String::new().into()).into_string();
         crate::util::spawn_detached(async move {
             if let Err(error) = connection.dispose_browser_context(&id).await {
                 tracing::debug!("Failed to dispose dropped browser context {id}: {error}");

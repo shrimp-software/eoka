@@ -11,12 +11,15 @@ use store::RequestStore;
 
 use std::collections::HashMap;
 
+use crate::RequestId;
+
 /// A captured HTTP request with its response. `Debug` omits header values, the
 /// request body and URL queries.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct CapturedRequest {
-    /// CDP request ID (use with `get_response_body`).
-    pub request_id: String,
+    /// CDP request ID (use with [`RequestCapture::response_body`]).
+    pub request_id: RequestId,
     /// Request URL.
     pub url: String,
     /// HTTP method.
@@ -64,6 +67,7 @@ impl std::fmt::Debug for CapturedRequest {
 }
 
 /// Response body - either text or binary. `Debug` prints only the length.
+#[non_exhaustive]
 pub enum ResponseBody {
     /// Textual response body.
     Text(String),

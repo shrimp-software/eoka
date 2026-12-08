@@ -8,6 +8,7 @@ Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an as
 - [Connect to an existing Chrome](#connect-to-an-existing-chrome)
 - [Browser ownership and debugging ports](#browser-ownership-and-debugging-ports)
 - [Driving eoka from Playwright, Puppeteer or Browser Use (experimental)](#driving-eoka-from-playwright-puppeteer-or-browser-use-experimental)
+- [Raw CDP](#raw-cdp)
 
 ## Launching and closing
 
@@ -37,6 +38,13 @@ let page2 = browser.new_page("https://b.com").await?;
 browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 ```
+
+Tab ids are `TargetId`s (`TabInfo::id`, `Page::target_id`), a type of their
+own like `FrameId`, `SessionId`, `RequestId`, `BrowserContextId` and
+`BackendNodeId`, so one kind of id cannot be passed where another goes. Each
+serializes as the bare string (or number) and converts from one:
+`browser.attach_page(&TargetId::from(id))` for an id read from `/json` or a
+file.
 
 Each page eoka opens gets its own window, so pages driven at the same time
 all render (a background tab gets no animation frames, and actions on it
@@ -112,7 +120,17 @@ When Chrome exits or the `DevTools` socket drops, pending and later calls fail
 promptly with `ErrorCode::Transport`, and `browser.is_connected()` turns
 `false`. A connection never reopens: launch or connect a new `Browser`. A
 crashed tab fails its calls with `target_crashed` and recovers on navigation;
-the rest of the browser keeps working.
+a tab closed underneath you (by the site, the user or a crash of its window)
+fails with `target_closed`; the rest of the browser keeps working.
+
+A page whose main thread is stuck (a script that never yields, an open
+`alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.
+After a command has waited 5s, eoka sends the page a trivial
+`Runtime.evaluate`; if that also goes unanswered for 5s, the command fails with
+`ErrorCode::Unresponsive`. A busy page that still answers keeps waiting up to
+`cdp_timeout`, and a command that reaches `cdp_timeout` on a live connection is
+`unresponsive` too, not `transport`. Other tabs keep working, and
+`browser.close_tab` closes the stuck one.
 
 A profile lock (`SingletonLock`) whose owner has exited, is a zombie, or was
 recorded on another host (a container restarted under a new hostname) is
@@ -132,3 +150,34 @@ clients need; console and page-error events are not delivered. Set
 `options.runtime = RuntimeMode::Forward` to get them, at the cost of a
 `Runtime.enable` detectors can see. Run
 `cargo run --example cdp_proxy` for a ready endpoint.
+
+`serve_cdp` needs the `cdp-proxy` cargo feature (on by default).
+
+## Raw CDP
+
+eoka's own CDP schemas are private. For a command eoka does not wrap, define
+it as an `eoka::cdp::Command` (parameters, method name, response type) and
+send it with `page.session().execute(..)` (the page's target) or
+`browser.execute(..)` (the browser target). `session().send(method, params)`
+is the untyped form. Stealth browsers still refuse detectable commands such as
+`Runtime.enable`.
+
+```rust
+#[derive(serde::Serialize)]
+struct GetHistogram<'a> {
+    name: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+struct Histogram {
+    histogram: serde_json::Value,
+}
+
+impl eoka::cdp::Command for GetHistogram<'_> {
+    const METHOD: &'static str = "Browser.getHistogram";
+    type Response = Histogram;
+}
+
+let startup = browser.execute(&GetHistogram { name: "Startup.FirstWebContents.NonEmptyPaint3" }).await?;
+println!("{}", startup.histogram);
+```

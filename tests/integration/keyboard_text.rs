@@ -124,10 +124,10 @@ async fn printable_keys_emit_native_text_once() {
 async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics() {
     let (browser, page) = fixture().await;
     let attached = browser.attach_page(page.target_id()).await.unwrap();
-    page.key_down("Shift").await.unwrap();
-    attached.dispatch_key("o").await.unwrap();
-    attached.key_up("Shift").await.unwrap();
-    page.dispatch_key("o").await.unwrap();
+    page.keyboard().down("Shift").await.unwrap();
+    attached.keyboard().press("o").await.unwrap();
+    attached.keyboard().up("Shift").await.unwrap();
+    page.press_key("o").await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()
@@ -135,13 +135,7 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
             .unwrap(),
         "Oo"
     );
-    page.dispatch_key(if cfg!(target_os = "macos") {
-        "Cmd+A"
-    } else {
-        "Ctrl+A"
-    })
-    .await
-    .unwrap();
+    page.press_key("ControlOrMeta+A").await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()
@@ -149,7 +143,7 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
             .unwrap(),
         "Oo"
     );
-    page.dispatch_key("Backspace").await.unwrap();
+    page.press_key("Backspace").await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()
@@ -157,8 +151,8 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
             .unwrap(),
         ""
     );
-    page.key_down("o").await.unwrap();
-    assert!(attached.key_down("o").await.is_err());
+    page.keyboard().down("o").await.unwrap();
+    assert!(attached.keyboard().down("o").await.is_err());
     attached.release_all_inputs().await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
@@ -168,7 +162,7 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
         "o"
     );
     page.eval("document.querySelector('#field').value='';events=[];document.addEventListener('keydown',event=>{if(event.key==='q')event.preventDefault()})").no_await().discard().await.unwrap();
-    page.dispatch_key("q").await.unwrap();
+    page.press_key("q").await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()
@@ -372,9 +366,9 @@ async fn human_capitals_press_shift_around_the_key() {
         .discard()
         .await
         .unwrap();
-    page.key_down("Shift").await.unwrap();
+    page.keyboard().down("Shift").await.unwrap();
     page.human().type_text("A").await.unwrap();
-    page.key_up("Shift").await.unwrap();
+    page.keyboard().up("Shift").await.unwrap();
     let held: Vec<Value> = page.eval("events").no_await().await.unwrap();
     assert_eq!(
         keys(&held),

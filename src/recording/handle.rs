@@ -16,6 +16,30 @@ use crate::Error;
 /// Owned target-bound recorder. Stop, read to EOF, then close to release Chrome's
 /// temporary stream storage. Dropping schedules bounded best-effort cancellation.
 /// No file policy, transcoding, fallback engine, or whole-video buffering is used.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::io::Write;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let mut options = eoka::NativeRecordingOptions::default();
+/// options.fps = Some(30.0);
+/// let recording = page.start_recording(options).await?;
+/// page.click("#play").await?;
+/// recording.stop().await?;
+/// let mut file = std::fs::File::create("capture.mp4")?;
+/// loop {
+///     let chunk = recording.read_chunk().await?;
+///     file.write_all(&chunk.data)?;
+///     if chunk.eof {
+///         break;
+///     }
+/// }
+/// recording.close().await?;
+/// # Ok(()) }
+/// ```
+///
+/// Needs the `recording` cargo feature (on by default).
 pub struct NativeRecording {
     pub(super) state: Arc<RecordingState>,
     pub(super) slot: RecordingSlot,
@@ -181,14 +205,25 @@ impl NativeRecording {
     }
 
     /// Wait for target/session loss or connection failure while capture is running.
+    ///
+    /// Always ends: with the loss error when the target, session or
+    /// connection goes away (browser exit and page close included, observed
+    /// within about 100ms), or with an `invalid_state` error once this
+    /// recording has been closed or cancelled without a failure. Cancel-safe.
     pub async fn wait_for_failure(&self) -> Error {
         let mut loss = self.state.loss.subscribe();
         loop {
             if let Some(error) = loss.borrow_and_update().clone() {
                 return error;
             }
-            if loss.changed().await.is_err() {
-                return Error::transport("Recording health observer closed");
+            if self.state.finished.load(Ordering::Acquire) {
+                return error::invalid_state("recording closed without a failure".into());
+            }
+            // The health monitor stops once the recording finishes, so poll
+            // that flag too rather than wait on a sender that never fires.
+            match tokio::time::timeout(Duration::from_millis(100), loss.changed()).await {
+                Ok(Ok(())) | Err(_) => {}
+                Ok(Err(_)) => return Error::transport("Recording health observer closed"),
             }
         }
     }

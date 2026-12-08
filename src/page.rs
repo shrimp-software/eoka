@@ -12,8 +12,12 @@ mod network;
 mod response_capture;
 mod wait;
 
-pub use diagnostics::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+pub(crate) use diagnostics::ScreenshotOptions;
+pub use diagnostics::{Screenshot, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 pub use evaluate::{Eval, Frame};
+pub use input::{Keyboard, Mouse};
+pub use navigation::DialogResponse;
+pub use wait::{with_retry, WaitUntil};
 
 pub use response_capture::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,
@@ -24,7 +28,7 @@ use std::sync::Arc;
 
 use crate::cdp::Session;
 use crate::error::Result;
-use crate::BrowserConfig;
+use crate::{BrowserConfig, FrameId, TargetId};
 
 pub(crate) use input::{
     coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
@@ -33,11 +37,13 @@ pub(crate) use input::{
 };
 
 use crate::element::Element;
+pub(crate) use elements::upload_call;
 pub(crate) use navigation::{classify_navigation, NavigationStart};
 pub(crate) use wait::poll;
 
 /// A mouse button used by held pointer input methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MouseButton {
     /// Primary (usually left) mouse button.
     Left,
@@ -53,6 +59,30 @@ pub enum MouseButton {
 
 /// A browser page with stealth capabilities. Cheap to clone (`Arc`-backed
 /// shared state) — clones refer to the same tab.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::Expectation;
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let browser = eoka::Browser::launch().await?;
+/// let page = browser
+///     .new_page("data:text/html,<input id=q><p id=out></p><button onclick=\"out.textContent=q.value\">Go</button>")
+///     .await?;
+/// page.fill("#q", "rust").await?;
+/// page.click("button").expect(Expectation::text("#out", "rust")).await?;
+/// let shown: String = page.eval("document.getElementById('out').textContent").await?;
+/// assert_eq!(shown, "rust");
+/// browser.close().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Dropping a `Page` (or every clone of it) does not close the tab: it stays
+/// open until [`Browser::close_tab`](crate::Browser::close_tab) or the browser
+/// closes. Per-page state (held input, temporary headers, the action gate) is
+/// shared by clones and released with the tab.
 #[derive(Clone)]
 pub struct Page {
     pub(crate) session: Session,
@@ -126,7 +156,7 @@ impl Page {
     pub(crate) fn document(&self) -> u64 {
         self.session
             .transport()
-            .document_epoch(self.session.session_id())
+            .document_epoch(self.session.session_id().as_str())
     }
 
     /// Get the underlying CDP session
@@ -135,16 +165,17 @@ impl Page {
     }
 
     /// Get the target ID for this page (tab identifier)
-    pub fn target_id(&self) -> &str {
+    pub fn target_id(&self) -> &TargetId {
         self.session.target_id()
     }
 }
 
 /// Information about a frame/iframe
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FrameInfo {
     /// Frame ID
-    pub id: String,
+    pub id: FrameId,
     /// Frame URL
     pub url: String,
     /// Frame name (if any)
@@ -158,7 +189,7 @@ pub struct FrameSession {
     /// The frame.
     pub info: FrameInfo,
     /// The parent frame's id; `None` for the page's main frame.
-    pub parent_id: Option<String>,
+    pub parent_id: Option<FrameId>,
     session: Session,
     attachment: Option<std::sync::Arc<frames::AttachedFrame>>,
 }
@@ -186,25 +217,9 @@ impl std::fmt::Debug for FrameSession {
     }
 }
 
-/// Result of clicking an element found through a shadow root.
-///
-/// Coordinates are top-level viewport CSS pixels, the same space used by
-/// [`Page::click_at`]. The selector is evaluated in the frame's light DOM and
-/// in every shadow root in that document, including closed roots.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShadowClickReceipt {
-    /// Frame that owned the clicked node.
-    pub frame_id: String,
-    /// Selector that matched the node.
-    pub selector: String,
-    /// Viewport x coordinate of the click.
-    pub x: f64,
-    /// Viewport y coordinate of the click.
-    pub y: f64,
-}
-
-/// Debug information about page state
+/// What [`Page::debug_snapshot`] saw.
 #[derive(Debug, Clone, serde::Deserialize)]
+#[non_exhaustive]
 pub struct PageState {
     /// Current page URL.
     pub url: String,
@@ -218,4 +233,7 @@ pub struct PageState {
     pub link_count: u32,
     /// Number of `<form>` elements.
     pub form_count: u32,
+    /// Where the viewport screenshot was saved.
+    #[serde(skip)]
+    pub screenshot: std::path::PathBuf,
 }

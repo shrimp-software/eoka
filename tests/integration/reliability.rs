@@ -109,7 +109,7 @@ async fn destination_survives_the_origin_window_closing() {
                 .with_expect(Some(Expectation::Visible {
                     target: LocatorSpec::css("#ready"),
                 }))
-                .with_timeout_ms(4000),
+                .with_timeout(std::time::Duration::from_secs(4)),
         )
         .strict()
         .await;
@@ -121,7 +121,7 @@ async fn destination_survives_the_origin_window_closing() {
     let receipt = result.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     let destination = browser
-        .attach_page(receipt.destination_target_id.as_deref().unwrap())
+        .attach_page(receipt.destination_target_id.as_ref().unwrap())
         .await
         .unwrap();
     assert!(destination.url().await.unwrap().ends_with("/ready"));
@@ -130,7 +130,7 @@ async fn destination_survives_the_origin_window_closing() {
         .await
         .unwrap()
         .iter()
-        .any(|tab| tab.id == origin.target_id()));
+        .any(|tab| tab.id == *origin.target_id()));
     browser.close().await.unwrap();
 }
 
@@ -242,7 +242,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
                 value: "x".into(),
                 input_mode: InputMode::Sequential,
             },
-            ActionOptions::default().with_timeout_ms(100),
+            ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)),
         )
         .await
         .unwrap_err();
@@ -254,7 +254,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
                 value: "x".repeat(5000),
                 input_mode: InputMode::Sequential,
             },
-            ActionOptions::default().with_timeout_ms(100),
+            ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)),
         )
         .await
         .unwrap_err();
@@ -340,7 +340,7 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
                         },
                     ],
                 }))
-                .with_timeout_ms(3000)
+                .with_timeout(std::time::Duration::from_secs(3))
                 .with_destination(Destination::CurrentOrNew),
         )
         .strict()
@@ -348,12 +348,12 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_ne!(
-        receipt.destination_target_id.as_deref(),
+        receipt.destination_target_id.as_ref(),
         Some(page.target_id())
     );
     assert_eq!(page.url().await.unwrap(), "about:blank");
     let destination = browser
-        .attach_page(receipt.destination_target_id.as_deref().unwrap())
+        .attach_page(receipt.destination_target_id.as_ref().unwrap())
         .await
         .unwrap();
     assert!(destination

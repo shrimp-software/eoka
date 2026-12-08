@@ -39,9 +39,9 @@ async fn clicks_inside_nested_closed_shadow_roots() {
         ))
         .await
         .unwrap();
-    let receipt = page.click_shadow("button#deep").await.unwrap();
-    assert_eq!(receipt.selector, "button#deep");
-    assert!(receipt.x.is_finite() && receipt.y.is_finite());
+    // Locators reach closed shadow roots; human pacing as a person would click.
+    let receipt = page.locator("button#deep").click().human().await.unwrap();
+    assert_eq!(receipt.dispatch, eoka::DispatchState::Acknowledged);
     assert_eq!(wait_for_title(&page, "clicked", 20).await, "clicked");
     browser.close().await.unwrap();
 }
@@ -78,11 +78,10 @@ async fn clicks_inside_closed_shadow_root_of_child_frame() {
         .into_iter()
         .find(|frame| frame.id != top_id && frame.url.starts_with("data:text/html"))
         .expect("child frame");
-    let receipt = page
-        .click_shadow_in_frame(&frame.id, "button#inner")
+    page.locator(eoka::LocatorSpec::css("button#inner").in_frame(&frame.id))
+        .click()
         .await
         .unwrap();
-    assert_eq!(receipt.frame_id, frame.id);
     assert_eq!(
         wait_for_title(&page, "frame-clicked", 20).await,
         "frame-clicked"
@@ -101,10 +100,16 @@ async fn missing_shadow_selector_times_out() {
         .await
         .unwrap();
     let error = page
-        .click_shadow_with_timeout(None, "#missing", Duration::from_millis(300))
+        .locator("#missing")
+        .click()
+        .timeout(Duration::from_millis(300))
         .await
         .unwrap_err();
-    assert_eq!(error.code(), eoka::ErrorCode::Timeout, "got {error:?}");
+    assert_eq!(
+        error.code(),
+        eoka::ErrorCode::ActionTimeout,
+        "got {error:?}"
+    );
     browser.close().await.unwrap();
 }
 
@@ -115,13 +120,14 @@ async fn element_handles_survive_a_shadow_click() {
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<p id=a data-q=\"it&#39;s\">alpha</p><div id=host></div>';const r=document.querySelector('#host').attachShadow({mode:'closed'});r.innerHTML='<button id=b>B</button>'").discard().await.unwrap();
     let element = page.find("#a").await.unwrap();
-    page.click_shadow("#b").await.unwrap();
-    // click_shadow re-requests the document, which invalidates frontend node ids.
+    page.locator("#b").click().await.unwrap();
+    // Reaching a closed root goes through CDP's DOM, which must not invalidate
+    // the handles' node ids.
     assert_eq!(element.text().await.unwrap(), "alpha");
     assert_eq!(
         element.get_attribute("data-q").await.unwrap().as_deref(),
         Some("it's")
     );
-    assert!(element.bounding_box().await.is_some());
+    assert!(element.bounding_box().await.unwrap().is_some());
     browser.close().await.unwrap();
 }

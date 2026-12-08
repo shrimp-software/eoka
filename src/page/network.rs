@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use super::Page;
 use crate::error::{Error, Result};
 use crate::fetch::{BrowserFetchOutcome, BrowserFetchRequest, BrowserFetchResponse};
-use crate::network::ResponseBody;
 use crate::session::{BrowserState, SessionCookie};
 
 fn session_cookie(c: crate::cdp::types::Cookie) -> SessionCookie {
@@ -241,15 +240,16 @@ impl Page {
     }
 
     /// Set extra HTTP headers sent with every subsequent request from this page.
-    /// Pass an empty map to clear.
+    ///
+    /// An empty map clears them, and also retries a failed cleanup of a
+    /// navigation's temporary headers ([`ActionCall::headers`](crate::ActionCall::headers))
+    /// on its original CDP session, which recovers the target.
     pub async fn set_extra_headers(&self, headers: HashMap<String, String>) -> Result<()> {
-        self.session.set_extra_headers(headers).await
-    }
-
-    /// Remove all extra HTTP headers set via `set_extra_headers`.
-    /// Also retries failed temporary-header cleanup on its original CDP session.
-    pub async fn clear_extra_headers(&self) -> Result<()> {
-        self.session.clear_extra_headers().await
+        if headers.is_empty() {
+            self.session.clear_extra_headers().await
+        } else {
+            self.session.set_extra_headers(headers).await
+        }
     }
 
     /// Start recording this page's requests and responses. Subscribe before
@@ -275,22 +275,5 @@ impl Page {
         options: crate::network::RequestCaptureOptions,
     ) -> Result<crate::network::RequestCapture> {
         crate::network::RequestCapture::start(self, options).await
-    }
-
-    /// Get the response body for a request, by
-    /// [`CapturedRequest::request_id`](crate::CapturedRequest::request_id).
-    /// Needs the Network domain enabled (an active capture) and a finished response.
-    pub async fn get_response_body(&self, request_id: &str) -> Result<ResponseBody> {
-        let (body, base64_encoded) = self.session.get_response_body(request_id).await?;
-
-        if base64_encoded {
-            use base64::Engine;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&body)
-                .map_err(|e| Error::decode(e.to_string()))?;
-            Ok(ResponseBody::Binary(bytes))
-        } else {
-            Ok(ResponseBody::Text(body))
-        }
     }
 }

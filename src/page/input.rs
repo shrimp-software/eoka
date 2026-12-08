@@ -43,35 +43,102 @@ impl MouseButton {
         }
     }
 }
-impl Page {
-    /// Click at coordinates with the primary mouse button.
-    pub async fn click_at(&self, x: f64, y: f64) -> Result<()> {
-        self.mouse_down(x, y, MouseButton::Left).await?;
+/// Raw mouse input at viewport coordinates: what [`Page::mouse`] returns.
+///
+/// These are primitives: they verify nothing and are not serialized with
+/// actions beyond the shared held-input coordinator. Prefer locator actions.
+#[derive(Clone, Copy)]
+pub struct Mouse<'a> {
+    session: &'a Session,
+}
+
+impl Mouse<'_> {
+    /// Click at viewport coordinates with the primary button.
+    pub async fn click(self, x: f64, y: f64) -> Result<()> {
+        self.down(x, y, MouseButton::Left).await?;
         tokio::time::sleep(INTERACTION_DELAY).await;
-        self.mouse_up(x, y, MouseButton::Left).await
+        self.up(x, y, MouseButton::Left).await
     }
 
-    /// Press and hold a mouse button at viewport coordinates.
+    /// Press and hold `button` at viewport coordinates.
     ///
-    /// The press remains held until [`Page::mouse_up`] or
+    /// The press remains held until [`Mouse::up`] or
     /// [`Page::release_all_inputs`]. If this future is cancelled while CDP is
     /// in flight, its reservation is retained for `release_all_inputs`.
-    /// Calling this twice for the same button returns an [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
-    pub async fn mouse_down(&self, x: f64, y: f64, button: MouseButton) -> Result<()> {
-        coordinated_mouse_down(&self.session, x, y, button).await
+    /// Pressing a button that is already held returns an
+    /// [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
+    pub async fn down(self, x: f64, y: f64, button: MouseButton) -> Result<()> {
+        coordinated_mouse_down(self.session, x, y, button).await
     }
 
-    /// Move the mouse to viewport coordinates, preserving any held buttons.
-    pub async fn mouse_move(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_move(&self.session, x, y).await
+    /// Move the pointer to viewport coordinates, preserving held buttons.
+    pub async fn move_to(self, x: f64, y: f64) -> Result<()> {
+        coordinated_mouse_move(self.session, x, y).await
     }
 
     /// Release a held mouse button at viewport coordinates.
     ///
     /// Local held state is cleared even if CDP rejects the release, so it
     /// cannot remain permanently tracked after a transport error.
-    pub async fn mouse_up(&self, x: f64, y: f64, button: MouseButton) -> Result<()> {
-        coordinated_mouse_up(&self.session, x, y, button).await
+    pub async fn up(self, x: f64, y: f64, button: MouseButton) -> Result<()> {
+        coordinated_mouse_up(self.session, x, y, button).await
+    }
+}
+
+/// Raw key input that can hold keys across calls: what [`Page::keyboard`]
+/// returns. For one key press, use [`Page::press_key`].
+#[derive(Clone, Copy)]
+pub struct Keyboard<'a> {
+    session: &'a Session,
+}
+
+impl Keyboard<'_> {
+    /// Press and hold a key, optionally including modifiers in `key`.
+    ///
+    /// For example, `down("Ctrl+A")` dispatches `A` with the Control
+    /// modifier. To hold a modifier across calls, use `down("Ctrl")`,
+    /// then `down("A")`. Printable key-downs can insert text; key-up and
+    /// cleanup never insert text. A literal `"A"` means uppercase, while `"a"`
+    /// means lowercase unless Shift is held. An unknown key name fails with
+    /// `invalid_argument` before anything is sent; holding a key that is
+    /// already held returns an [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
+    pub async fn down(self, key: &str) -> Result<()> {
+        crate::keyboard::validate_key_combo(key)?;
+        coordinated_key_down(self.session, key).await
+    }
+
+    /// Press and release `key` (`down` then `up`) as a raw primitive that,
+    /// unlike [`Page::press_key`], runs while other keys or buttons are held,
+    /// so held modifiers apply. It verifies nothing and returns no receipt.
+    pub async fn press(self, key: &str) -> Result<()> {
+        self.down(key).await?;
+        self.up(key).await
+    }
+
+    /// Release a key held with [`Keyboard::down`].
+    ///
+    /// Local held state is cleared even if CDP rejects the release.
+    pub async fn up(self, key: &str) -> Result<()> {
+        crate::keyboard::validate_key_combo(key)?;
+        coordinated_key_up(self.session, key).await
+    }
+}
+
+impl Page {
+    /// Raw mouse input at viewport coordinates, sharing this page's
+    /// held-input coordinator.
+    pub fn mouse(&self) -> Mouse<'_> {
+        Mouse {
+            session: &self.session,
+        }
+    }
+
+    /// Raw key input that can hold keys across calls, sharing this page's
+    /// held-input coordinator.
+    pub fn keyboard(&self) -> Keyboard<'_> {
+        Keyboard {
+            session: &self.session,
+        }
     }
 
     /// Release every held key and mouse button.
@@ -92,7 +159,9 @@ impl Page {
         Ok(())
     }
 
-    /// Type text into the focused element. Awaiting proves dispatch only; see [`ActionCall`].
+    /// Type text into the focused editable element; to focus a target first,
+    /// use [`Locator::type_text`](crate::Locator::type_text). Awaiting proves
+    /// dispatch only; see [`ActionCall`].
     pub fn type_text(&self, text: impl Into<String>) -> ActionCall {
         ActionCall::new(self, crate::Action::insert_text(text))
     }
@@ -104,68 +173,20 @@ impl Page {
         Human::new(&self.session)
     }
 
-    /// Press key with optional modifiers (e.g., "Enter", "Ctrl+A", "Cmd+Shift+S").
+    /// Press a key with optional modifiers (e.g., "Enter", "Ctrl+A",
+    /// "Cmd+Shift+S"). `ControlOrMeta` is Cmd on macOS and Ctrl elsewhere, so
+    /// `ControlOrMeta+A` selects all, `+C` copies and `+V` pastes on any platform.
     ///
     /// Printable keys retain their case and carry text on key-down, so Chrome
     /// generates native editing events unless the page cancels the default action.
     /// Shift uses US-keyboard ASCII mappings; other single Unicode characters are
-    /// sent literally. Control, Alt and Meta suppress text. For complete strings
-    /// or composed text, use [`Page::type_text`] rather than a key combination.
-    /// Awaiting proves dispatch only; see [`ActionCall`].
+    /// sent literally. Control, Alt and Meta suppress text. An unknown key name
+    /// (`"Entr"`) fails with `invalid_argument` before anything is sent. For
+    /// complete strings or composed text, use [`Page::type_text`] rather than a
+    /// key combination. Like every action it is refused while input is held;
+    /// to press a key with modifiers held by [`Keyboard::down`], use
+    /// [`Keyboard::press`]. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn press_key(&self, key: impl Into<String>) -> ActionCall {
         ActionCall::new(self, crate::Action::press_key(key))
-    }
-
-    /// Dispatch a key-down/up sequence without verifying an application outcome.
-    /// This primitive preserves manually held modifiers. Use `act` for consequential actions.
-    pub async fn dispatch_key(&self, key: &str) -> Result<()> {
-        self.key_down(key).await?;
-        self.key_up(key).await
-    }
-
-    /// Press and hold a key, optionally including modifiers in `key`.
-    ///
-    /// For example, `key_down("Ctrl+A")` dispatches `A` with the Control
-    /// modifier. To hold a modifier across calls, use `key_down("Ctrl")`,
-    /// then call `key_down("A")`. Printable key-downs can insert text; key-up and
-    /// cleanup never insert text. A literal `"A"` means uppercase, while `"a"`
-    /// means lowercase unless Shift is held. Duplicate key-down calls return
-    /// an [`ErrorCode::InputState`](crate::ErrorCode::InputState) error.
-    pub async fn key_down(&self, key: &str) -> Result<()> {
-        coordinated_key_down(&self.session, key).await
-    }
-
-    /// Release a key previously held with [`Page::key_down`].
-    ///
-    /// Local held state is cleared even if CDP rejects the release.
-    pub async fn key_up(&self, key: &str) -> Result<()> {
-        coordinated_key_up(&self.session, key).await
-    }
-
-    /// Platform-aware select all (Cmd+A on Mac, Ctrl+A elsewhere)
-    pub fn select_all(&self) -> ActionCall {
-        self.press_key(if cfg!(target_os = "macos") {
-            "Cmd+A"
-        } else {
-            "Ctrl+A"
-        })
-    }
-
-    /// Platform-aware copy (Cmd+C on Mac, Ctrl+C elsewhere)
-    pub fn copy(&self) -> ActionCall {
-        self.press_key(if cfg!(target_os = "macos") {
-            "Cmd+C"
-        } else {
-            "Ctrl+C"
-        })
-    }
-
-    /// Platform-aware paste (Cmd+V on Mac, Ctrl+V elsewhere)
-    pub fn paste(&self) -> ActionCall {
-        self.press_key(if cfg!(target_os = "macos") {
-            "Cmd+V"
-        } else {
-            "Ctrl+V"
-        })
     }
 }

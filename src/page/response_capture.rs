@@ -16,11 +16,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::Page;
 use crate::util::LockExt;
-use crate::{cdp::Session, Error, Result};
+use crate::{cdp::Session, Error, FrameId, Result};
 
 /// Bounded, opt-in response interception for one frame, not its descendants.
 /// Matching responses briefly pause while captured, then continue unchanged.
 /// Body limits bound retention, not transient CDP messages or decoded bodies.
+#[non_exhaustive]
 pub struct FrameResponseCaptureOptions {
     /// CDP Fetch wildcard URL patterns; defaults to all URLs. Must be nonempty.
     pub url_patterns: Vec<String>,
@@ -57,6 +58,7 @@ impl Default for FrameResponseCaptureOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Why a requested body could not be captured. Raw CDP errors are not retained.
+#[non_exhaustive]
 pub enum CaptureBodyError {
     /// No body is available (including redirects, failed requests, or CDP errors).
     Unavailable,
@@ -69,6 +71,7 @@ pub enum CaptureBodyError {
 #[derive(Clone)]
 /// Response captured before delivery to the frame. Debug omits body contents.
 /// Headers are opt-in. Explicitly reading bodies or header values may expose secrets.
+#[non_exhaustive]
 pub struct CapturedFrameResponse {
     /// HTTP(S) URL without credentials, query, or fragment; at most 4096 bytes.
     pub url: String,
@@ -117,6 +120,7 @@ impl fmt::Debug for CapturedFrameResponse {
 
 #[derive(Debug, Clone, Default)]
 /// Retained evidence and explicit loss counters. Debug does not print bodies.
+#[non_exhaustive]
 pub struct FrameResponseCaptureReport {
     /// Retained responses in capture order.
     pub responses: Vec<CapturedFrameResponse>,
@@ -181,7 +185,7 @@ impl Lease {
         if let Some(session) = &self.0 {
             session
                 .transport()
-                .remove_response_route(session.session_id());
+                .remove_response_route(session.session_id().as_str());
             let _ = session.detach().await;
         }
         self.0 = None;
@@ -193,7 +197,7 @@ impl Drop for Lease {
         if let Some(session) = self.0.take() {
             session
                 .transport()
-                .remove_response_route(session.session_id());
+                .remove_response_route(session.session_id().as_str());
             crate::util::spawn_detached(async move {
                 let _ = session.detach().await;
             });
@@ -208,11 +212,11 @@ impl Page {
     /// Initialization remains owned until completion if this future is canceled.
     pub async fn capture_frame_responses(
         &self,
-        frame_id: &str,
+        frame_id: &FrameId,
         options: FrameResponseCaptureOptions,
     ) -> Result<FrameResponseCapture> {
         let page = self.clone();
-        let frame_id = frame_id.to_owned();
+        let frame_id = frame_id.as_str().to_owned();
         let (result, received) = oneshot::channel();
         tokio::spawn(async move {
             let capture = page.start_frame_response_capture(&frame_id, options).await;
@@ -238,9 +242,11 @@ impl Page {
         let lease = Lease(Some(session.clone()));
         let (events, receiver) = mpsc::channel(64);
         let dropped = Arc::new(AtomicU64::new(0));
-        session
-            .transport()
-            .install_response_route(session.session_id(), events, dropped.clone());
+        session.transport().install_response_route(
+            session.session_id().as_str(),
+            events,
+            dropped.clone(),
+        );
         let patterns: Vec<_> = options
             .url_patterns
             .iter()

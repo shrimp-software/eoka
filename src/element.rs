@@ -41,6 +41,19 @@ impl BoundingBox {
 /// crash or a cross-site navigation) numbers its nodes from scratch, so the old
 /// id may name a different node. While the page is crashed, uses fail with
 /// `target_crashed`.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let link = page.find("a.details").await?;
+/// let href = link.get_attribute("href").await?;
+/// if link.is_visible().await? {
+///     link.click().await?;
+/// }
+/// println!("{href:?}");
+/// # Ok(()) }
+/// ```
 pub struct Element {
     pub(crate) page: Page,
     pub(crate) backend_node_id: i64,
@@ -76,9 +89,9 @@ impl Element {
     fn action_target(&self) -> LocatorSpec {
         LocatorSpec {
             query: LocatorQuery::BackendNode {
-                id: self.backend_node_id,
+                id: self.backend_node_id.into(),
             },
-            frame_id: self.frame_id.clone(),
+            frame_id: self.frame_id.clone().map(crate::FrameId::from),
             index: None,
         }
     }
@@ -137,13 +150,14 @@ impl Element {
         self.action(Action::click(self.action_target()))
     }
 
-    /// Drag horizontally from this element's center using human-like motion.
-    /// See [`crate::stealth::Human::drag_by`] for ownership and cleanup semantics.
-    pub fn human_drag_by(&self, dx: f64) -> ActionCall {
+    /// Drag this element by a viewport offset in CSS pixels, with human-like
+    /// motion. See [`crate::stealth::Human::drag_by`] for ownership and
+    /// cleanup semantics.
+    pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
         self.action(Action::Drag {
             target: self.action_target(),
             dx,
-            dy: 0.0,
+            dy,
         })
     }
 
@@ -200,19 +214,33 @@ impl Element {
         self.still_live(crate::action::is_visible(&self.page, &self.action_target()).await)
     }
 
-    /// Get the element's bounding box
+    /// The element's content box in top-level viewport CSS pixels.
     ///
-    /// Returns None if the element is not visible/rendered.
-    pub async fn bounding_box(&self) -> Option<BoundingBox> {
-        let model = self.box_model().await.ok()?;
-        let (min_x, min_y, max_x, max_y) =
-            crate::cdp::types::Quad::from_slice(&model.content)?.bounds();
-        Some(BoundingBox {
+    /// `Ok(None)` when the element is not rendered (no box); other failures,
+    /// such as a node that left the document or a lost connection, are errors.
+    pub async fn bounding_box(&self) -> Result<Option<BoundingBox>> {
+        let model = match self.box_model().await {
+            Ok(model) => model,
+            Err(error)
+                if crate::error::classify::is(
+                    &error,
+                    crate::error::classify::CdpFailure::NotRendered,
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(quad) = crate::cdp::types::Quad::from_slice(&model.content) else {
+            return Ok(None);
+        };
+        let (min_x, min_y, max_x, max_y) = quad.bounds();
+        Ok(Some(BoundingBox {
             x: min_x,
             y: min_y,
             width: max_x - min_x,
             height: max_y - min_y,
-        })
+        }))
     }
 
     /// Get an attribute value

@@ -1,0 +1,238 @@
+//! Completion conditions: [`Expectation`].
+
+use serde::{Deserialize, Serialize};
+
+use super::{Evidence, LocatorSpec};
+
+/// An observable completion condition. Values are not copied into receipts, and
+/// `Debug` prints only the kind.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Expectation {
+    /// Wait for the document to be interactive or complete, without claiming application readiness.
+    DocumentReady,
+    /// Require every supplied condition in the same observation pass.
+    All {
+        /// Conditions that must all hold.
+        conditions: Vec<Expectation>,
+    },
+    /// Wait for a visible control to become enabled or disabled.
+    Enabled {
+        /// Control to inspect.
+        target: LocatorSpec,
+        /// Required enabled state.
+        enabled: bool,
+    },
+    /// Observe a new native download originating from this page.
+    DownloadStarted,
+    /// Wait for a target to hold focus.
+    Focused {
+        /// Target that must receive focus.
+        target: LocatorSpec,
+    },
+    /// Wait for the page URL.
+    Url {
+        /// Expected or requested value.
+        value: String,
+        #[serde(default)]
+        /// Accept a substring instead of an exact match.
+        contains: bool,
+    },
+    /// Wait for a rendered target.
+    Visible {
+        /// Locator resolved at execution time.
+        target: LocatorSpec,
+    },
+    /// Wait for a target to disappear or stop rendering.
+    Hidden {
+        /// Locator resolved at execution time.
+        target: LocatorSpec,
+    },
+    /// Match element text.
+    Text {
+        /// Locator resolved at execution time.
+        target: LocatorSpec,
+        /// Expected or requested value.
+        value: String,
+        #[serde(default)]
+        /// Accept a substring instead of an exact match.
+        contains: bool,
+    },
+    /// Wait for a form value.
+    Value {
+        /// Locator resolved at execution time.
+        target: LocatorSpec,
+        /// Expected or requested value.
+        value: String,
+    },
+    /// Wait for a checked state.
+    Checked {
+        /// Locator resolved at execution time.
+        target: LocatorSpec,
+        /// Expected checked state.
+        checked: bool,
+    },
+    /// Wait for selected option values.
+    Selected {
+        /// Locator resolved at execution time.
+        target: LocatorSpec,
+        /// Requested option values.
+        values: Vec<String>,
+    },
+}
+
+impl std::fmt::Debug for Expectation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Expectation")
+            .field("kind", &self.kind())
+            .finish_non_exhaustive()
+    }
+}
+
+/// # Examples
+///
+/// ```no_run
+/// use eoka::Expectation;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// // One condition that must become true after the click.
+/// page.click("#save").expect(Expectation::text("#status", "Saved")).await?;
+/// // Several at once, within the action's one deadline.
+/// page.click("text:Next")
+///     .expect(Expectation::all([
+///         Expectation::url_contains("/step-2"),
+///         Expectation::visible("h1"),
+///     ]))
+///     .await?;
+/// # Ok(()) }
+/// ```
+impl Expectation {
+    /// Return the stable kind name without sensitive values.
+    pub fn kind(&self) -> &'static str {
+        self.evidence().as_str()
+    }
+
+    /// The receipt evidence this expectation gives when it holds.
+    pub(crate) fn evidence(&self) -> Evidence {
+        match self {
+            Self::DocumentReady => Evidence::DocumentReady,
+            Self::All { .. } => Evidence::All,
+            Self::Enabled { .. } => Evidence::Enabled,
+            Self::DownloadStarted => Evidence::DownloadStarted,
+            Self::Focused { .. } => Evidence::Focused,
+            Self::Url { .. } => Evidence::Url,
+            Self::Visible { .. } => Evidence::Visible,
+            Self::Hidden { .. } => Evidence::Hidden,
+            Self::Text { .. } => Evidence::Text,
+            Self::Value { .. } => Evidence::Value,
+            Self::Checked { .. } => Evidence::Checked,
+            Self::Selected { .. } => Evidence::Selected,
+        }
+    }
+
+    /// `target` is rendered.
+    pub fn visible(target: impl Into<LocatorSpec>) -> Self {
+        Self::Visible {
+            target: target.into(),
+        }
+    }
+
+    /// `target` is gone or no longer rendered.
+    pub fn hidden(target: impl Into<LocatorSpec>) -> Self {
+        Self::Hidden {
+            target: target.into(),
+        }
+    }
+
+    /// `target` holds focus.
+    pub fn focused(target: impl Into<LocatorSpec>) -> Self {
+        Self::Focused {
+            target: target.into(),
+        }
+    }
+
+    /// `target` is a visible, enabled control.
+    pub fn enabled(target: impl Into<LocatorSpec>) -> Self {
+        Self::Enabled {
+            target: target.into(),
+            enabled: true,
+        }
+    }
+
+    /// `target` is a visible, disabled control.
+    pub fn disabled(target: impl Into<LocatorSpec>) -> Self {
+        Self::Enabled {
+            target: target.into(),
+            enabled: false,
+        }
+    }
+
+    /// The page URL is exactly `url`.
+    pub fn url(url: impl Into<String>) -> Self {
+        Self::Url {
+            value: url.into(),
+            contains: false,
+        }
+    }
+
+    /// The page URL contains `part`.
+    pub fn url_contains(part: impl Into<String>) -> Self {
+        Self::Url {
+            value: part.into(),
+            contains: true,
+        }
+    }
+
+    /// The text of `target` is exactly `text` (trimmed).
+    pub fn text(target: impl Into<LocatorSpec>, text: impl Into<String>) -> Self {
+        Self::Text {
+            target: target.into(),
+            value: text.into(),
+            contains: false,
+        }
+    }
+
+    /// The text of `target` contains `text`.
+    pub fn text_contains(target: impl Into<LocatorSpec>, text: impl Into<String>) -> Self {
+        Self::Text {
+            target: target.into(),
+            value: text.into(),
+            contains: true,
+        }
+    }
+
+    /// The form control `target` holds `value`.
+    pub fn value(target: impl Into<LocatorSpec>, value: impl Into<String>) -> Self {
+        Self::Value {
+            target: target.into(),
+            value: value.into(),
+        }
+    }
+
+    /// The checkbox or radio `target` is checked (`true`) or unchecked.
+    pub fn checked(target: impl Into<LocatorSpec>, checked: bool) -> Self {
+        Self::Checked {
+            target: target.into(),
+            checked,
+        }
+    }
+
+    /// The select control `target` has exactly these option values selected.
+    pub fn selected<V: Into<String>>(
+        target: impl Into<LocatorSpec>,
+        values: impl IntoIterator<Item = V>,
+    ) -> Self {
+        Self::Selected {
+            target: target.into(),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// Every condition holds in the same observation pass.
+    pub fn all(conditions: impl IntoIterator<Item = Expectation>) -> Self {
+        Self::All {
+            conditions: conditions.into_iter().collect(),
+        }
+    }
+}

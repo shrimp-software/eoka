@@ -3,8 +3,11 @@
 //! Run with: cargo run --example basic
 //! Or visible: cargo run --example basic -- --visible
 
-use eoka::{Browser, Result};
-use std::time::Duration;
+use eoka::{Browser, Expectation, Result};
+
+const PAGE: &str = "data:text/html,<title>Basic</title><h1>Greeter</h1>\
+    <input id=who><button onclick=\"greeting.textContent='Hello, '+who.value+'!'\">Greet</button>\
+    <p id=greeting></p>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -23,32 +26,27 @@ async fn main() -> Result<()> {
     let version = browser.version().await?;
     println!("Browser version: {version}");
 
-    // Create a new page and navigate to example.com. new_page (like goto)
-    // returns once the navigation has committed and the document is interactive, so
-    // no sleep is needed; to wait for content that arrives later, wait for
-    // that content (wait_for_text, wait_for_visible, wait_for_expectation).
-    println!("Creating page and navigating to example.com...");
-    let page = browser.new_page("https://example.com").await?;
-    page.wait_for_text("Example Domain", Duration::from_secs(10))
+    // Create a page on a data: URL, so the example needs no network. new_page
+    // (like goto) returns once the navigation has committed and the document
+    // is interactive, so no sleep is needed; for content that arrives later,
+    // wait on page state, such as an action's `.expect(..)`.
+    println!("Creating page...");
+    let page = browser.new_page(PAGE).await?;
+
+    // Act, and prove the page reacted.
+    page.fill("#who", "eoka").await?;
+    page.click("button")
+        .expect(Expectation::text("#greeting", "Hello, eoka!"))
         .await?;
 
     // Get page info
-    let url = page.url().await?;
     let title = page.title().await?;
-    println!("URL: {url}");
     println!("Title: {title}");
-
-    // Get page text
     let text = page.text().await?;
     println!(
         "Page text (first 200 chars): {}",
         text.chars().take(200).collect::<String>()
     );
-
-    // Take a screenshot
-    let screenshot = page.screenshot().await?;
-    std::fs::write("example_screenshot.png", screenshot)?;
-    println!("Screenshot saved to example_screenshot.png");
 
     // Clean up
     println!("Closing browser...");

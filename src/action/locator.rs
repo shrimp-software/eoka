@@ -9,8 +9,19 @@ use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
 use crate::util::LockExt;
 use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
 
+mod batch;
+mod closed;
+#[cfg(test)]
+mod tests;
+mod world;
+
+use batch::*;
+use closed::*;
+use world::*;
+
 /// A read-only observation of a resolved control, without its input value.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ControlState {
     /// Whether the node is attached to the document.
     pub connected: bool,
@@ -78,7 +89,7 @@ impl Locator {
         self
     }
     /// Restrict resolution to a pinned frame identifier.
-    pub fn in_frame(mut self, frame_id: impl Into<String>) -> Self {
+    pub fn in_frame(mut self, frame_id: impl Into<crate::FrameId>) -> Self {
         self.spec.frame_id = Some(frame_id.into());
         self
     }
@@ -92,6 +103,18 @@ impl Locator {
     }
 
     /// Click once.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use eoka::Expectation;
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// page.locator("role:button:Add to cart")
+    ///     .click()
+    ///     .expect(Expectation::text("#cart-count", "1"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     pub fn click(&self) -> ActionCall {
         self.call(Action::click(&self.spec))
     }
@@ -144,12 +167,13 @@ impl Locator {
             target: self.spec.clone(),
         })
     }
-    /// Set the file input's files and verify their names and sizes.
-    pub fn upload<P: Into<String>>(&self, files: impl IntoIterator<Item = P>) -> ActionCall {
-        self.call(Action::Upload {
-            target: self.spec.clone(),
-            files: files.into_iter().map(Into::into).collect(),
-        })
+    /// Set the file input's files and verify their names and sizes. A path
+    /// that is not valid UTF-8 fails when awaited, before anything is sent.
+    pub fn upload<P: AsRef<std::path::Path>>(
+        &self,
+        files: impl IntoIterator<Item = P>,
+    ) -> ActionCall {
+        crate::page::upload_call(&self.page, self.spec.clone(), files)
     }
     /// Drag the target by a viewport offset in CSS pixels.
     pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
@@ -397,40 +421,6 @@ where
     }
 }
 
-/// The first match's visibility, by the rule `properties.js` gives actions.
-pub(crate) enum Visibility {
-    /// Nothing matches.
-    Missing,
-    /// The first match is not visible.
-    Hidden,
-    /// The first match is visible; a handle to it when one was asked for.
-    Visible(Option<Element>),
-}
-
-/// The visibility of the first element `spec` matches, read from the same
-/// resolved node. With `element`, a visible match comes with its handle.
-pub(crate) async fn first_visibility(
-    page: &Page,
-    spec: LocatorSpec,
-    element: bool,
-) -> Result<Visibility> {
-    let spec = &with_first_index(spec);
-    in_one_document(page, |document| async move {
-        let Some(node) = resolve(page, spec).await? else {
-            return Ok(Visibility::Missing);
-        };
-        if node.properties().await?["visible"] != true {
-            return Ok(Visibility::Hidden);
-        }
-        Ok(Visibility::Visible(if element {
-            Some(node.element(page, document).await?)
-        } else {
-            None
-        }))
-    })
-    .await
-}
-
 /// Every element `spec` matches, in document (or text-priority) order.
 pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<Element>> {
     in_one_document(page, |document| all_elements_in(page, spec, document)).await
@@ -440,6 +430,19 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
     let Some(node) = query(page, spec, Pick::All).await? else {
         return Ok(Vec::new());
     };
+    if let Some(ids) = batched_backend_ids(&node).await? {
+        let elements = ids
+            .into_iter()
+            .map(|backend_node_id| Element {
+                page: page.clone(),
+                backend_node_id,
+                frame_id: node.frame_id.clone(),
+                document,
+            })
+            .collect();
+        drop(node);
+        return Ok(elements);
+    }
     // Indexed properties of the isolated-world array, in its object group so
     // dropping `node` releases them too. An empty array has none.
     let properties: Value = node
@@ -484,7 +487,10 @@ async fn element(page: &Page, node: &Node, object: &str, document: u64) -> Resul
 /// The backend node id of a remote object.
 async fn describe(session: &Session, object: &str) -> Result<i64> {
     let described: Value = session
-        .send("DOM.describeNode", &json!({ "objectId": object }))
+        .send(
+            "DOM.describeNode",
+            &json!({ "objectId": object, "depth": 0 }),
+        )
         .await?;
     described["node"]["backendNodeId"]
         .as_i64()
@@ -502,20 +508,24 @@ impl Node {
 /// A fresh node with its own object group, on the session that owns
 /// `spec`'s frame, and that frame's id.
 async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
-    let mut node = Node::new(page.session().clone(), spec.frame_id.clone(), None);
+    let mut node = Node::new(
+        page.session().clone(),
+        spec.frame_id.clone().map(String::from),
+        None,
+    );
     // Locators always run in an isolated world, so page scripts can neither
     // observe them nor patch the DOM APIs they use. A page target's main
     // frame id is its target id.
     let frame_id = match &spec.frame_id {
         Some(frame_id) => {
-            let target = page.frame_target_id(frame_id).await?;
-            if target != page.target_id() {
+            let target = page.frame_target_id(frame_id.as_str()).await?;
+            if *page.target_id() != target {
                 node.session = page.session().attach_frame_target(&target).await?;
                 node.attached = true;
             }
-            frame_id.clone()
+            frame_id.as_str().to_owned()
         }
-        None => page.target_id().to_owned(),
+        None => page.target_id().as_str().to_owned(),
     };
     Ok((node, frame_id))
 }
@@ -772,20 +782,6 @@ async fn owner_frame(session: &Session, object: &str, group: &str) -> Result<Opt
     Ok(described["node"]["frameId"].as_str().map(str::to_owned))
 }
 
-/// The one-line locator a CSS-only string meant, when it is not CSS:
-/// `text:Log in`, `label:Email`, `role:button:Save` or `css:#save`. A string
-/// that parses as CSS never gets here, so it keeps its CSS meaning.
-fn one_line_form(spec: &LocatorSpec) -> Option<LocatorSpec> {
-    let LocatorQuery::Css { selector } = &spec.query else {
-        return None;
-    };
-    let meant = selector.parse::<LocatorSpec>().ok()?;
-    (meant.query != spec.query).then(|| LocatorSpec {
-        query: meant.query,
-        ..spec.clone()
-    })
-}
-
 /// Names the locator that did not parse.
 fn invalid_query(spec: &LocatorSpec) -> String {
     match &spec.query {
@@ -817,16 +813,11 @@ pub(super) enum Pick {
 /// first frame with a match answers alone: a strict query is ambiguous only
 /// within that frame.
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
+    if let LocatorQuery::Role { role, .. } = &spec.query {
+        super::types::validate_role(role)?;
+    }
     let (node, frame_id) = start(page, spec).await?;
     match query_frame(node, &frame_id, spec, pick).await {
-        Err(error) if error.code() == ErrorCode::InvalidArgument => {
-            // A string that is not CSS but is a one-line locator
-            // (`page.click("text:Log in")`) means that locator.
-            match one_line_form(spec) {
-                Some(meant) => Box::pin(query(page, &meant, pick)).await,
-                None => Err(error),
-            }
-        }
         Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
         result => result,
     }
@@ -835,7 +826,7 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
 /// The first of the page's child frames, in tree order, where `spec` matches.
 async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     for frame in page.frame_sessions().await?.into_iter().skip(1) {
-        let frame_id = frame.info.id.clone();
+        let frame_id = frame.info.id.as_str().to_owned();
         let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
         match query_frame(node, &frame_id, spec, pick).await {
             Ok(None) => {}
@@ -950,192 +941,6 @@ async fn run_query(
     }
 }
 
-/// Levels of the DOM one `DOM.describeNode` call returns while looking for
-/// closed shadow roots. Each level nests the reply's JSON twice, so this keeps
-/// a reply well inside `serde_json`'s 128-level limit; deeper documents are
-/// walked in more calls instead of failing.
-const DESCRIBE_DEPTH: u32 = 40;
-
-/// The parts of a described node the closed-root walk reads; every other
-/// field (attributes, names, values, frame documents) is skipped unbuilt.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TreeNode {
-    #[serde(default)]
-    backend_node_id: i64,
-    #[serde(default)]
-    child_node_count: u64,
-    #[serde(default)]
-    shadow_root_type: Option<String>,
-    #[serde(default)]
-    shadow_roots: Vec<TreeNode>,
-    children: Option<Vec<TreeNode>>,
-}
-
-#[derive(serde::Deserialize)]
-struct Described {
-    node: TreeNode,
-}
-
-impl TreeNode {
-    /// Collect closed roots into `roots` and, into `cut`, nodes whose
-    /// children the depth limit left out.
-    fn collect(&self, roots: &mut Vec<i64>, cut: &mut Vec<i64>) {
-        for root in &self.shadow_roots {
-            if root.shadow_root_type.as_deref() == Some("closed") {
-                roots.push(root.backend_node_id);
-            }
-            root.collect(roots, cut);
-        }
-        match &self.children {
-            Some(children) => {
-                for child in children {
-                    child.collect(roots, cut);
-                }
-            }
-            None if self.child_node_count > 0 => cut.push(self.backend_node_id),
-            None => {}
-        }
-        // `contentDocument` is another frame's: not followed.
-    }
-}
-
-/// The closed shadow roots of the world's document, nested ones included,
-/// as objects in the world (and the node's object group). Child frames'
-/// documents are left to their own worlds.
-async fn closed_shadow_roots(node: &Node, world: World) -> Result<Vec<String>> {
-    let document: Value = node
-        .session
-        .send(
-            "Runtime.evaluate",
-            &json!({"expression":"document","contextId":world.context,"objectGroup":node.group}),
-        )
-        .await?;
-    let Some(document) = document["result"]["objectId"].as_str() else {
-        return Ok(Vec::new());
-    };
-    let key = (
-        node.session.session_id().to_owned(),
-        world.context,
-        world.token,
-    );
-    let cached = closed_scans()
-        .get(&key)
-        .filter(|scan| scan.reusable())
-        .map(|scan| scan.ids.clone());
-    let ids = if let Some(ids) = cached {
-        ids
-    } else {
-        let started = Instant::now();
-        let ids = scan_closed_roots(node, document).await?;
-        let scan = ClosedScan {
-            finished: Instant::now(),
-            cost: started.elapsed(),
-            ids: ids.clone(),
-        };
-        let mut scans = closed_scans();
-        if scans.len() >= 512 {
-            scans.clear();
-        }
-        scans.insert(key, scan);
-        ids
-    };
-    let mut roots = Vec::with_capacity(ids.len());
-    for id in ids {
-        let resolved: Value = match node
-            .session
-            .send(
-                "DOM.resolveNode",
-                &json!({"backendNodeId":id,"executionContextId":world.context,"objectGroup":node.group}),
-            )
-            .await
-        {
-            Ok(resolved) => resolved,
-            Err(error) if classify::is_stale_world(&error) => return Err(error),
-            // A root removed since the scan.
-            Err(_) => continue,
-        };
-        roots.extend(resolved["object"]["objectId"].as_str().map(str::to_owned));
-    }
-    Ok(roots)
-}
-
-/// One scan of a world's document for closed shadow roots.
-///
-/// Describing the whole document costs Chrome tens of milliseconds on a large
-/// page, and a wait for a missing target would otherwise repeat it on every
-/// poll, keeping the page's renderer busy. A scan that cost at least
-/// [`CLOSED_SCAN_SLOW`] is reused for five times its cost (at most
-/// [`CLOSED_SCAN_REUSE`]), so scanning takes at most about a sixth of a
-/// wait; a closed root attached meanwhile is found by the next scan. Cheap
-/// scans are never reused.
-struct ClosedScan {
-    finished: Instant,
-    cost: Duration,
-    ids: Vec<i64>,
-}
-
-const CLOSED_SCAN_SLOW: Duration = Duration::from_millis(20);
-const CLOSED_SCAN_REUSE: Duration = Duration::from_millis(500);
-
-impl ClosedScan {
-    fn reusable(&self) -> bool {
-        self.cost >= CLOSED_SCAN_SLOW
-            && self.finished.elapsed() < (self.cost * 5).min(CLOSED_SCAN_REUSE)
-    }
-}
-
-/// The last closed-root scan of each world, keyed by (session id, world
-/// context, world token).
-type ClosedScans = HashMap<(String, i64, u64), ClosedScan>;
-
-fn closed_scans() -> MutexGuard<'static, ClosedScans> {
-    static SCANS: OnceLock<Mutex<ClosedScans>> = OnceLock::new();
-    SCANS.get_or_init(Default::default).lock_unpoisoned()
-}
-
-/// Backend ids of the closed shadow roots under `document`, walked in
-/// [`DESCRIBE_DEPTH`]-level calls.
-async fn scan_closed_roots(node: &Node, document: &str) -> Result<Vec<i64>> {
-    let mut ids = Vec::new();
-    let mut cut = Vec::new();
-    describe_subtree(node, json!({"objectId":document}), DESCRIBE_DEPTH)
-        .await?
-        .collect(&mut ids, &mut cut);
-    // Deeper than one call reaches: continue from each cut node, a level of
-    // cut nodes at a time.
-    while !cut.is_empty() {
-        let described = futures_util::future::try_join_all(
-            cut.drain(..)
-                .map(|id| describe_subtree(node, json!({"backendNodeId":id}), DESCRIBE_DEPTH)),
-        )
-        .await?;
-        for tree in &described {
-            tree.collect(&mut ids, &mut cut);
-        }
-    }
-    Ok(ids)
-}
-
-/// Describe `target` (an `objectId` or `backendNodeId`) `depth` levels
-/// down, piercing shadow roots. A reply nested too deeply to parse (shadow
-/// roots and frame documents don't use up depth) is asked for again at half
-/// the depth; the cut nodes it leaves are walked by the caller.
-async fn describe_subtree(node: &Node, mut target: Value, mut depth: u32) -> Result<TreeNode> {
-    loop {
-        target["depth"] = json!(depth);
-        target["pierce"] = json!(true);
-        match node
-            .session
-            .send::<_, Described>("DOM.describeNode", &target)
-            .await
-        {
-            Err(error) if error.code() == ErrorCode::Serialization && depth > 1 => depth /= 2,
-            result => return result.map(|described| described.node),
-        }
-    }
-}
-
 /// What the page holds when a locator matches nothing.
 pub(super) struct Miss {
     /// Whether the document has finished loading (`readyState` complete).
@@ -1172,514 +977,4 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
         loaded: value["loaded"].as_bool().unwrap_or(true),
         similar,
     })
-}
-
-const AMBIGUOUS: &str = "eoka: ambiguous locator";
-const WORLD_MISMATCH: &str = "eoka: stale isolated world";
-/// Returns an observer whose `seen` turns true on the first trusted
-/// `mousemove` or `mouseover` at the target; `dispose` (or 30s) removes it.
-const ARM_HOVER: &str = "function(){const target=this;const state={seen:false};const doc=this.ownerDocument;const handler=e=>{if(e.isTrusted && (e.target===target || target.contains(e.target))){state.seen=true;state.dispose()}};const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}";
-/// Throws `stale` unless the world's token is `token`; otherwise reports
-/// whether the node is connected, in this world's document, or in another
-/// frame's document.
-const CHECK_WORLD: &str = "function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}const view=this.ownerDocument.defaultView;return {connected:this.isConnected===true,own:this.ownerDocument===document,framed:view!==null&&view!==window}}";
-
-#[derive(Clone, Copy)]
-struct World {
-    context: i64,
-    token: u64,
-    /// Created by this lookup rather than taken from the cache.
-    fresh: bool,
-}
-
-/// Whether `world` still exists and is eoka's: its token answers.
-async fn world_answers(session: &Session, world: World) -> bool {
-    session
-        .send::<_, Value>(
-            "Runtime.evaluate",
-            &json!({"expression":"globalThis.__eoka_world","contextId":world.context,"returnByValue":true}),
-        )
-        .await
-        .is_ok_and(|reply| reply["result"]["value"].as_u64() == Some(world.token))
-}
-
-/// Cached worlds keyed by (session id, frame id).
-fn worlds() -> MutexGuard<'static, HashMap<(String, String), World>> {
-    static WORLDS: OnceLock<Mutex<HashMap<(String, String), World>>> = OnceLock::new();
-    WORLDS.get_or_init(Default::default).lock_unpoisoned()
-}
-
-/// The cached eoka isolated world for a frame, created on first use.
-///
-/// Creating a world per poll grew Chrome's world list on every 25ms retry.
-/// A navigation destroys the world; callers detect that through the token
-/// check or a lost-context error and call [`forget_isolated_world`]. The
-/// token, set inside the world, also catches a reused context id.
-async fn isolated_world(session: &Session, frame_id: &str) -> Result<World> {
-    let key = (session.session_id().to_owned(), frame_id.to_owned());
-    if let Some(world) = worlds().get(&key).copied() {
-        return Ok(world);
-    }
-    let context = session.create_isolated_world(frame_id).await?;
-    let token = fastrand::u64(1..u64::MAX >> 11);
-    session
-        .send::<_, Value>(
-            "Runtime.evaluate",
-            &json!({"expression":format!("globalThis.__eoka_world={token}"),"contextId":context}),
-        )
-        .await?;
-    let world = World {
-        context,
-        token,
-        fresh: false,
-    };
-    let mut cache = worlds();
-    if cache.len() >= 512 {
-        cache.clear();
-    }
-    cache.insert(key, world);
-    Ok(World {
-        fresh: true,
-        ..world
-    })
-}
-
-fn forget_isolated_world(session: &Session, frame_id: &str) {
-    worlds().remove(&(session.session_id().to_owned(), frame_id.to_owned()));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn a_selector_that_is_a_one_line_locator_means_that_locator() {
-        let meant = |selector: &str| one_line_form(&LocatorSpec::css(selector).nth(1));
-        let text = meant("text:Log in").unwrap();
-        assert_eq!(text.to_string(), "text:Log in [match 1]");
-        assert_eq!(
-            meant("css:#save").unwrap().to_string(),
-            "css:#save [match 1]"
-        );
-        assert_eq!(
-            meant("label:Email").unwrap().to_string(),
-            "label:Email [match 1]"
-        );
-        assert!(meant("#save").is_none());
-        assert_eq!(
-            invalid_query(&LocatorSpec::css("a[[")),
-            "invalid CSS selector \"a[[\""
-        );
-    }
-
-    /// A local HTTP server answering every GET with `page(path)` as HTML.
-    async fn serve(page: fn(&str) -> String) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                tokio::spawn(async move {
-                    let mut request = vec![0u8; 4096];
-                    let read = stream.read(&mut request).await.unwrap_or(0);
-                    let request = String::from_utf8_lossy(&request[..read]);
-                    let path = request.split_whitespace().nth(1).unwrap_or("/");
-                    let body = page(path);
-                    let _ = stream
-                        .write_all(
-                            format!(
-                                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                                body.len()
-                            )
-                            .as_bytes(),
-                        )
-                        .await;
-                });
-            }
-        });
-        base
-    }
-
-    async fn launch() -> crate::Browser {
-        crate::Browser::launch_with(|config| {
-            config.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
-            config.cdp_timeout = Duration::from_secs(5);
-        })
-        .await
-        .unwrap()
-    }
-
-    #[test]
-    fn property_sorts_only_selected_values() {
-        let properties = json!({"selected": ["b", "a", "c"], "files": ["b", "a"]});
-        assert_eq!(
-            Node::property(&properties, "selected"),
-            json!(["a", "b", "c"])
-        );
-        assert_eq!(Node::property(&properties, "files"), json!(["b", "a"]));
-        assert_eq!(Node::property(&properties, "missing"), Value::Null);
-        // A non-array `selected` is returned as it is.
-        assert_eq!(
-            Node::property(&json!({"selected": "a"}), "selected"),
-            json!("a")
-        );
-    }
-
-    #[test]
-    fn world_mismatch_reads_only_the_exception_description() {
-        let reply = |description: &str| json!({"exceptionDetails": {"exception": {"description": description}}});
-        assert!(world_mismatch(&reply(&format!(
-            "Error: {WORLD_MISMATCH}\n    at x"
-        ))));
-        assert!(!world_mismatch(&reply("Error: something else")));
-        assert!(!world_mismatch(
-            &json!({"result": {"value": WORLD_MISMATCH}})
-        ));
-        assert!(!world_mismatch(&json!({})));
-    }
-
-    #[test]
-    fn only_node_and_backend_node_queries_are_pinned() {
-        let spec = |query| LocatorSpec {
-            query,
-            frame_id: None,
-            index: None,
-        };
-        let backend = spec(LocatorQuery::BackendNode { id: 7 });
-        assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
-        assert!(is_pinned(&backend));
-        let node = spec(LocatorQuery::Node { id: 3 });
-        assert_eq!(pinned(&node), Some(json!({"nodeId": 3})));
-        assert!(is_pinned(&node));
-        for query in [
-            LocatorQuery::Css {
-                selector: "a".into(),
-            },
-            LocatorQuery::Text {
-                text: "a".into(),
-                exact: false,
-            },
-            LocatorQuery::Placeholder { text: "a".into() },
-            LocatorQuery::Role {
-                role: "button".into(),
-                name: None,
-                exact: false,
-            },
-            LocatorQuery::Label {
-                text: "a".into(),
-                exact: false,
-            },
-        ] {
-            let spec = spec(query);
-            assert_eq!(pinned(&spec), None);
-            assert!(!is_pinned(&spec));
-        }
-    }
-
-    #[test]
-    fn with_first_index_overrides_any_index() {
-        let mut spec = LocatorSpec::css("p");
-        assert_eq!(with_first_index(spec.clone()).index, Some(0));
-        spec.index = Some(4);
-        assert_eq!(with_first_index(spec).index, Some(0));
-    }
-
-    /// The context id of the page's cached top-frame world, if any.
-    fn cached_world(page: &Page) -> Option<i64> {
-        let key = (
-            page.session().session_id().to_owned(),
-            page.target_id().to_owned(),
-        );
-        worlds().get(&key).map(|world| world.context)
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Chrome"]
-    async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
-        let base = serve(|path| format!("<p id=p>{}</p>", path.trim_start_matches('/'))).await;
-        let browser = launch().await;
-        let page = browser.new_page(&format!("{base}/old")).await.unwrap();
-        let old = page.find("p").await.unwrap();
-        assert_eq!(old.text().await.unwrap(), "old");
-        let dead = cached_world(&page).expect("the first find caches a world");
-        page.goto(format!("{base}/new")).await.unwrap();
-
-        // A live node of the new document, pinned before any locator ran
-        // there: the cached world died with the old document, so the read
-        // replaces it once and succeeds.
-        let new = Element {
-            page: page.clone(),
-            backend_node_id: backend_id_in_frames(&page, "p").await,
-            frame_id: None,
-            document: page.document(),
-        };
-        assert_eq!(new.text().await.unwrap(), "new");
-        let world = cached_world(&page).expect("the replacement world is cached");
-        assert_ne!(world, dead);
-
-        // The old node is stale at once.
-        let start = std::time::Instant::now();
-        let error = old.text().await.unwrap_err();
-        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
-        assert_eq!(cached_world(&page), Some(world));
-        // Later reads keep that world: no new world per read, no waiting.
-        for _ in 0..3 {
-            assert_eq!(old.text().await.unwrap_err().code(), ErrorCode::TargetStale);
-            assert_eq!(
-                old.is_visible().await.unwrap_err().code(),
-                ErrorCode::TargetStale
-            );
-        }
-        assert_eq!(cached_world(&page), Some(world));
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            start.elapsed()
-        );
-        // A wait on the pinned node fails at once instead of polling.
-        let pinned = LocatorSpec {
-            query: LocatorQuery::BackendNode {
-                id: old.backend_node_id,
-            },
-            frame_id: None,
-            index: None,
-        };
-        let start = std::time::Instant::now();
-        let error = page
-            .wait_for_expectation(
-                &crate::Expectation::Visible { target: pinned },
-                Duration::from_secs(10),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
-        // The new document resolves in the same world.
-        assert_eq!(page.find("p").await.unwrap().text().await.unwrap(), "new");
-        assert_eq!(cached_world(&page), Some(world));
-        browser.close().await.unwrap();
-    }
-
-    /// The backend node id of the element with `id` anywhere in the page,
-    /// child frames included, once it exists.
-    async fn backend_id_in_frames(page: &Page, id: &str) -> i64 {
-        fn find(node: &Value, id: &str) -> Option<i64> {
-            let attributes = node["attributes"].as_array();
-            if attributes.is_some_and(|a| a.chunks(2).any(|pair| pair[0] == "id" && pair[1] == id))
-            {
-                return node["backendNodeId"].as_i64();
-            }
-            let children = node["children"].as_array().into_iter().flatten();
-            children
-                .chain(node.get("contentDocument"))
-                .find_map(|child| find(child, id))
-        }
-        for _ in 0..100 {
-            let document: Value = page
-                .session()
-                .send("DOM.getDocument", &json!({"depth":-1,"pierce":true}))
-                .await
-                .unwrap();
-            if let Some(found) = find(&document["root"], id) {
-                return found;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("no element #{id} in any frame");
-    }
-
-    /// An Element pinned by backend id with no frame, as eoka-tools builds
-    /// from accessibility refs, works inside a child frame: reads run in that
-    /// frame's isolated world and a click lands on the element, not at its
-    /// frame-local coordinates.
-    async fn pinned_frame_element_works(page: &Page) {
-        let button = Element {
-            page: page.clone(),
-            backend_node_id: backend_id_in_frames(page, "go").await,
-            frame_id: None,
-            document: page.document(),
-        };
-        let field = Element {
-            page: page.clone(),
-            backend_node_id: backend_id_in_frames(page, "field").await,
-            frame_id: None,
-            document: page.document(),
-        };
-        assert!(button.is_visible().await.unwrap());
-        assert_eq!(button.text().await.unwrap(), "go");
-        assert_eq!(
-            button.get_attribute("id").await.unwrap().as_deref(),
-            Some("go")
-        );
-        assert_eq!(field.value().await.unwrap(), "inner");
-        let receipt = button
-            .click()
-            .expect(crate::Expectation::Text {
-                target: LocatorSpec {
-                    query: LocatorQuery::BackendNode {
-                        id: button.backend_node_id,
-                    },
-                    frame_id: None,
-                    index: None,
-                },
-                value: "clicked".into(),
-                contains: false,
-            })
-            .timeout(Duration::from_secs(5))
-            .await
-            .unwrap();
-        assert_eq!(receipt.outcome, crate::ActionOutcome::VerifiedComplete);
-        assert_eq!(button.text().await.unwrap(), "clicked");
-        // The top frame's own clicks were not hit.
-        assert_eq!(page.eval::<u32>("window.topClicks").await.unwrap(), 0);
-    }
-
-    fn framed_page(inner: &str) -> String {
-        format!(
-            "<body onclick='window.topClicks++'><script>window.topClicks=0</script>\
-             <div style='margin:200px 0 0 300px'><iframe src='{inner}' style='width:300px;height:150px'></iframe></div></body>"
-        )
-    }
-
-    /// Pages for nested-frame layouts; the query carries the next URL, so
-    /// one router serves every origin.
-    fn frames_router(path: &str) -> String {
-        if let Some(next) = path.strip_prefix("/top?") {
-            framed_page(next)
-        } else if let Some(next) = path.strip_prefix("/mid?") {
-            format!("<iframe src='{next}' style='margin:10px;width:260px;height:120px'></iframe>")
-        } else if let Some(other) = path.strip_prefix("/two?") {
-            format!(
-                "<body onclick='window.topClicks++'><script>window.topClicks=0</script>\
-                 <iframe src='{other}/blank'></iframe>\
-                 <div style='margin:100px 0 0 300px'><iframe src='{other}/inner' style='width:300px;height:150px'></iframe></div></body>"
-            )
-        } else if path == "/blank" {
-            "<p>blank</p>".into()
-        } else {
-            inner_page()
-        }
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Chrome"]
-    async fn chrome_a_pinned_node_resolves_in_its_own_frame_among_nested_and_sibling_frames() {
-        let a = serve(frames_router).await;
-        let b = serve(frames_router).await;
-        let browser = launch().await;
-        // Top a, child b, grandchild a: the top world can wrap the node but
-        // cannot see its frame owner, which sits in b's document.
-        let page = browser
-            .new_page(&format!("{a}/top?{b}/mid?{a}/inner"))
-            .await
-            .unwrap();
-        pinned_frame_element_works(&page).await;
-        // Two b siblings under a: the first sibling's world can wrap the
-        // second's node, but the node belongs to the second.
-        page.goto(format!("{a}/two?{b}")).await.unwrap();
-        pinned_frame_element_works(&page).await;
-        browser.close().await.unwrap();
-    }
-
-    fn inner_page() -> String {
-        "<button id=go style='margin:40px' onclick=\"this.textContent='clicked'\">go</button><input id=field value=inner>".into()
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Chrome"]
-    async fn chrome_a_pinned_node_in_a_same_origin_frame_resolves_in_its_frame() {
-        let base = serve(|path| {
-            if path == "/inner" {
-                inner_page()
-            } else {
-                framed_page("/inner")
-            }
-        })
-        .await;
-        let browser = launch().await;
-        let page = browser.new_page(&format!("{base}/")).await.unwrap();
-        pinned_frame_element_works(&page).await;
-        browser.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Chrome"]
-    async fn chrome_a_pinned_node_in_a_cross_origin_frame_resolves_in_its_frame() {
-        // Another port on the same host is cross-origin but same-site, so
-        // the frame stays in the page's process and session.
-        let inner = serve(|_| inner_page()).await;
-        let base = serve(|path| framed_page(path.strip_prefix("/?").unwrap_or_default())).await;
-        let browser = launch().await;
-        let page = browser
-            .new_page(&format!("{base}/?{inner}/"))
-            .await
-            .unwrap();
-        pinned_frame_element_works(&page).await;
-        browser.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Chrome"]
-    async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
-        let browser = launch().await;
-        let page = browser
-            .new_page("data:text/html,<p>a</p><p>b</p>")
-            .await
-            .unwrap();
-        let node = query(&page, &LocatorSpec::css("p"), Pick::All)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            all_elements(&page, &LocatorSpec::css("p"))
-                .await
-                .unwrap()
-                .len(),
-            2
-        );
-        let session = node.session.clone();
-        let array = node.object.clone();
-        // An element object derived from the array, as all_elements gets them.
-        let properties: Value = session
-            .send(
-                "Runtime.getProperties",
-                &json!({"objectId":array,"ownProperties":true}),
-            )
-            .await
-            .unwrap();
-        let element = properties["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|property| property["name"] == "0")
-            .and_then(|property| property["value"]["objectId"].as_str())
-            .unwrap()
-            .to_owned();
-        let call = |object: String| {
-            let session = session.clone();
-            async move {
-                session
-                    .send::<_, Value>(
-                        "Runtime.callFunctionOn",
-                        &json!({"objectId":object,"functionDeclaration":"function(){return 1}","returnByValue":true}),
-                    )
-                    .await
-            }
-        };
-        call(element.clone()).await.unwrap();
-        drop(node);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while call(element.clone()).await.is_ok() || call(array.clone()).await.is_ok() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("dropping the node must release the array and its element objects");
-        browser.close().await.unwrap();
-    }
 }

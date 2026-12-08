@@ -7,7 +7,20 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 /// Speed mode for human simulation
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::HumanSpeed;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// // Actions use the profile at Normal speed through `.human()`.
+/// page.click("#next").human().await?;
+/// // The low-level facade takes a speed.
+/// page.human().with_speed(HumanSpeed::Slow).move_to(200.0, 300.0).await?;
+/// # Ok(()) }
+/// ```
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub enum HumanSpeed {
     /// Fast mode - minimal delays
     Fast,

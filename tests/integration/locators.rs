@@ -8,7 +8,7 @@ fn expect_text(selector: &str, value: &str) -> ActionOptions {
         value: value.into(),
         contains: false,
     })
-    .with_timeout_ms(3000)
+    .with_timeout(std::time::Duration::from_secs(3))
 }
 
 async fn value(page: &eoka::Page, selector: &str) -> String {
@@ -159,7 +159,9 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
         .strict()
         .await
         .unwrap();
-    page.find_by_text("Deep action").await.unwrap();
+    page.find(eoka::LocatorSpec::text("Deep action"))
+        .await
+        .unwrap();
     assert_eq!(
         page.locator(LocatorSpec::role_named("button", "deep"))
             .count()
@@ -192,7 +194,7 @@ async fn missing_target_fails_fast_with_similar_locators_but_late_ones_resolve()
     let error = page
         .locator("placeholder:Search".parse::<LocatorSpec>().unwrap())
         .fill("x")
-        .options(ActionOptions::default().with_missing_target_ms(1000))
+        .options(ActionOptions::default().with_missing_target(std::time::Duration::from_secs(1)))
         .strict()
         .await
         .unwrap_err();
@@ -265,7 +267,7 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
         ActionOptions::expecting(Expectation::Visible {
             target: spec.parse().unwrap(),
         })
-        .with_timeout_ms(5000)
+        .with_timeout(std::time::Duration::from_secs(5))
     };
 
     // Inside the closed shadow root of the top document.
@@ -307,9 +309,12 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
         .strict()
         .await
         .unwrap();
-    let subscribed = page.find_by_text("Subscribed!").await.unwrap();
+    let subscribed = page
+        .find(eoka::LocatorSpec::text("Subscribed!"))
+        .await
+        .unwrap();
     assert!(subscribed.is_visible().await.unwrap());
-    assert!(subscribed.bounding_box().await.is_some());
+    assert!(subscribed.bounding_box().await.unwrap().is_some());
     assert!(subscribed
         .outer_html()
         .await
@@ -354,7 +359,81 @@ async fn a_miss_in_a_very_deep_document_fails_alone_and_deep_closed_roots_resolv
         panic!("#absent matched");
     };
     assert_eq!(missing.code(), eoka::ErrorCode::ElementNotFound);
-    let button = page.find_by_text("Deep inside").await.unwrap();
+    let button = page
+        .find(eoka::LocatorSpec::text("Deep inside"))
+        .await
+        .unwrap();
     assert_eq!(button.tag_name().await.unwrap(), "button");
+    browser.close().await.unwrap();
+}
+
+/// Items spread over light DOM (with whitespace, comments, inputs whose
+/// user-agent shadow roots sit beside them, SVG, a template), an open shadow
+/// root and, for `data-c`, a closed one. `data-i` numbers the open matches in
+/// composed order.
+const MANY: &str = r#"<main id="m"></main><div id="closed-host"></div><script>
+const m = document.getElementById('m');
+let n = 0;
+const item = (tag) => { const e = document.createElement(tag); e.setAttribute('data-i', n++); return e; };
+const list = document.createElement('ul');
+m.appendChild(list);
+for (let i = 0; i < 60; i++) {
+  list.appendChild(document.createTextNode('\n  '));
+  list.appendChild(document.createComment('c' + i));
+  if (i % 7 === 0) list.appendChild(document.createElement('input'));
+  const li = item('li');
+  li.textContent = 'Item ' + i;
+  list.appendChild(li);
+}
+const tpl = document.createElement('template');
+tpl.innerHTML = '<p data-i="no">x</p>';
+m.appendChild(tpl);
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+for (let i = 0; i < 10; i++) {
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+  g.setAttribute('data-i', n++);
+  svg.appendChild(g);
+}
+m.appendChild(svg);
+const host = document.createElement('section');
+m.appendChild(host);
+const root = host.attachShadow({mode: 'open'});
+const deep = document.createElement('div');
+root.appendChild(document.createTextNode(' '));
+root.appendChild(deep);
+for (let i = 0; i < 40; i++) { const s = item('span'); s.textContent = 's' + i; deep.appendChild(s); }
+const closed = document.getElementById('closed-host').attachShadow({mode: 'closed'});
+for (let i = 0; i < 40; i++) {
+  const b = document.createElement('b');
+  b.setAttribute('data-c', i);
+  closed.appendChild(document.createTextNode(' '));
+  closed.appendChild(b);
+}
+</script>"#;
+
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn find_all_pins_every_match_through_shadow_roots_in_order() {
+    let server = support::HttpFixture::html(MANY).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let items = page.find_all("[data-i]").await.unwrap();
+    assert_eq!(items.len(), 110);
+    for (index, item) in items.iter().enumerate() {
+        assert_eq!(
+            item.get_attribute("data-i").await.unwrap().as_deref(),
+            Some(index.to_string().as_str())
+        );
+    }
+    assert_eq!(items[0].text().await.unwrap(), "Item 0");
+    assert_eq!(items[109].text().await.unwrap(), "s39");
+    let closed = page.find_all("[data-c]").await.unwrap();
+    assert_eq!(closed.len(), 40);
+    for (index, item) in closed.iter().enumerate() {
+        assert_eq!(
+            item.get_attribute("data-c").await.unwrap().as_deref(),
+            Some(index.to_string().as_str())
+        );
+    }
     browser.close().await.unwrap();
 }

@@ -1,6 +1,6 @@
 use crate::support;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use support::{HttpFixture, Response};
 use tokio::sync::{mpsc, Semaphore};
 
@@ -28,10 +28,8 @@ async fn headers_clear_after_success_error_timeout_and_task_abort() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let headers = || HashMap::from([("X-Fixture-Secret".into(), "fixture-only".into())]);
-    page.goto_with_headers(&fixture.url, headers())
-        .await
-        .unwrap();
+    let headers = || [("X-Fixture-Secret", "fixture-only")];
+    page.goto(&fixture.url).headers(headers()).await.unwrap();
     assert!(page.text().await.unwrap().contains("fixture-only"));
     assert_eq!(
         page.eval::<String>("fetch('/check').then(r=>r.text())")
@@ -40,7 +38,8 @@ async fn headers_clear_after_success_error_timeout_and_task_abort() {
         "absent"
     );
     assert!(page
-        .goto_with_headers("invalid-protocol://failure", headers())
+        .goto("invalid-protocol://failure")
+        .headers(headers())
         .await
         .is_err());
     page.goto(&fixture.url).await.unwrap();
@@ -52,14 +51,11 @@ async fn headers_clear_after_success_error_timeout_and_task_abort() {
         let task_headers = headers();
         let task = tokio::spawn(async move {
             if abort {
-                task_page
-                    .goto_with_headers(&url, task_headers)
-                    .await
-                    .unwrap();
+                task_page.goto(&url).headers(task_headers).await.unwrap();
             } else {
                 assert!(tokio::time::timeout(
                     Duration::from_millis(200),
-                    task_page.goto_with_headers(&url, task_headers)
+                    task_page.goto(&url).headers(task_headers)
                 )
                 .await
                 .is_err());
@@ -116,11 +112,9 @@ async fn duplicate_attachments_serialize_navigation_and_header_changes() {
         let page = page.clone();
         let url = format!("{}slow", fixture.url);
         async move {
-            page.goto_with_headers(
-                &url,
-                HashMap::from([("X-Fixture-Secret".into(), "temporary".into())]),
-            )
-            .await
+            page.goto(&url)
+                .headers([("X-Fixture-Secret", "temporary")])
+                .await
         }
     });
     received.recv().await.unwrap();

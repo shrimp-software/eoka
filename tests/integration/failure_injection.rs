@@ -66,7 +66,12 @@ async fn killing_chrome_fails_pending_and_later_calls_promptly() {
     let element = page.find("#p").await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
-        async move { page.wait_for("#never", NEVER).await.map(drop) }
+        async move {
+            page.wait_until(eoka::Expectation::visible("#never"))
+                .timeout(NEVER)
+                .await
+                .map(drop)
+        }
     });
     let evaluating = tokio::spawn({
         let page = page.clone();
@@ -108,7 +113,12 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     let identity: Value = page.eval(IDENTITY).await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
-        async move { page.wait_for("#never", NEVER).await.map(drop) }
+        async move {
+            page.wait_until(eoka::Expectation::visible("#never"))
+                .timeout(NEVER)
+                .await
+                .map(drop)
+        }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -176,8 +186,9 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     kill_renderer(&page).await;
     let headers = std::collections::HashMap::from([("x-fixture".to_owned(), "1".to_owned())]);
     let error = prompt(
-        "goto_with_headers",
-        page.goto_with_headers(&fixture.url, headers.clone())
+        "goto with headers",
+        page.goto(&fixture.url)
+            .headers(headers.clone())
             .into_future(),
     )
     .await
@@ -187,7 +198,7 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         .await
         .expect("goto after crash hung")
         .unwrap();
-    page.goto_with_headers(&fixture.url, headers).await.unwrap();
+    page.goto(&fixture.url).headers(headers).await.unwrap();
     page.wait_for_network_idle(Duration::from_millis(200), Duration::from_secs(10))
         .await
         .unwrap();
@@ -354,7 +365,12 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     let element = page.find("#p").await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
-        async move { page.wait_for("#never", NEVER).await.map(drop) }
+        async move {
+            page.wait_until(eoka::Expectation::visible("#never"))
+                .timeout(NEVER)
+                .await
+                .map(drop)
+        }
     });
     let evaluating = tokio::spawn({
         let page = page.clone();
@@ -433,7 +449,8 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
     .unwrap();
     tokio::time::timeout(
         Duration::from_secs(20),
-        page.wait_for_text("here", Duration::from_secs(15)),
+        page.wait_until(eoka::Expectation::visible(eoka::LocatorSpec::text("here")))
+            .timeout(Duration::from_secs(15)),
     )
     .await
     .expect("wait under an event flood hung")
@@ -633,4 +650,40 @@ async fn a_lock_recorded_on_another_host_does_not_block_launch() {
     browser.new_page("about:blank").await.unwrap();
     browser.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&profile);
+}
+
+/// A page whose script never yields fails each call with `unresponsive` once
+/// a liveness probe goes unanswered (~10s), not at the 30s command deadline,
+/// and other tabs and closing the tab still work.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_hung_page_fails_unresponsive_and_other_tabs_keep_working() {
+    let browser = support::browser().await;
+    let hung = browser.new_page("about:blank").await.unwrap();
+    let other = browser.new_page("about:blank").await.unwrap();
+    hung.eval::<()>("setTimeout(() => { for (;;) {} }, 0)")
+        .discard()
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = tokio::time::timeout(NEVER, hung.eval::<i64>("1 + 1").into_future())
+        .await
+        .expect("a hung page waited out the command deadline")
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Unresponsive, "{error:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        prompt("other tab", other.eval::<i64>("2 + 2").into_future())
+            .await
+            .unwrap(),
+        4
+    );
+    prompt("close the hung tab", browser.close_tab(hung.target_id()))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
 }

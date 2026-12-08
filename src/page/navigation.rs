@@ -1,5 +1,4 @@
 use crate::action::ActionCall;
-use std::collections::HashMap;
 
 use super::Page;
 use crate::error::{Error, Result};
@@ -30,19 +29,19 @@ impl Page {
     /// Navigate and verify a navigation commit and an interactive document.
     /// The full operation, including the target queue, obeys the configured deadline.
     /// Use an explicit expectation when application readiness requires more than document readiness.
+    /// Add [`ActionCall::referrer`] or [`ActionCall::headers`] to send a
+    /// `Referer` or extra headers with this navigation only.
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// page.goto("https://example.com/account")
+    ///     .referrer("https://example.com/")
+    ///     .headers([("X-Trace", "1")])
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     pub fn goto(&self, url: impl Into<String>) -> ActionCall {
         ActionCall::new(self, crate::Action::navigate(url))
-    }
-
-    /// Navigate an auxiliary tab to an attachment URL. Native events, not this
-    /// acknowledgment, determine whether a download actually started.
-    pub async fn navigate_for_download(&self, url: &str, referrer: Option<&str>) -> Result<()> {
-        let result = self.session.navigate(url, referrer).await?;
-        classify_navigation(
-            result.is_download == Some(true),
-            result.error_text.as_deref(),
-        )
-        .map(|_| ())
     }
 
     /// Reload the page
@@ -64,44 +63,6 @@ impl Page {
     pub async fn url(&self) -> Result<String> {
         let frame_tree = self.session.get_frame_tree().await?;
         Ok(frame_tree.frame.url)
-    }
-
-    /// Navigate to `url` while sending custom HTTP headers.
-    /// Headers are set before navigation and cleared to an empty map afterward,
-    /// including on error or cancellation; previous headers are not restored.
-    /// Navigation and header changes on the same target are serialized.
-    /// Cancelled cleanup continues in the background for up to five seconds.
-    /// Later commands wait for it and report any failure until a successful
-    /// `clear_extra_headers` explicitly recovers the target.
-    pub fn goto_with_headers(
-        &self,
-        url: impl Into<String>,
-        headers: HashMap<String, String>,
-    ) -> ActionCall {
-        ActionCall::new(
-            self,
-            crate::Action::Navigate {
-                url: url.into(),
-                referrer: None,
-                headers,
-            },
-        )
-    }
-
-    /// Navigate to `url` with a custom Referer header.
-    pub fn goto_with_referrer(
-        &self,
-        url: impl Into<String>,
-        referrer: impl Into<String>,
-    ) -> ActionCall {
-        ActionCall::new(
-            self,
-            crate::Action::Navigate {
-                url: url.into(),
-                referrer: Some(referrer.into()),
-                headers: HashMap::new(),
-            },
-        )
     }
 
     /// Disable CSP enforcement for the current page.
@@ -126,14 +87,24 @@ impl Page {
         self.session.set_ignore_cert_errors(ignore).await
     }
 
-    /// Accept a pending JS dialog (alert / confirm / prompt).
-    /// For `prompt()` dialogs, provide `prompt_text` to fill the input.
-    pub async fn accept_dialog(&self, prompt_text: Option<&str>) -> Result<()> {
-        self.session.handle_dialog(true, prompt_text).await
+    /// Answer the pending JavaScript dialog (alert, confirm, prompt or
+    /// beforeunload).
+    pub async fn handle_dialog(&self, response: DialogResponse) -> Result<()> {
+        match response {
+            DialogResponse::Accept => self.session.handle_dialog(true, None).await,
+            DialogResponse::Prompt(text) => self.session.handle_dialog(true, Some(&text)).await,
+            DialogResponse::Dismiss => self.session.handle_dialog(false, None).await,
+        }
     }
+}
 
-    /// Dismiss a pending JS dialog (cancel / close).
-    pub async fn dismiss_dialog(&self) -> Result<()> {
-        self.session.handle_dialog(false, None).await
-    }
+/// How [`Page::handle_dialog`] answers a JavaScript dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogResponse {
+    /// Press OK.
+    Accept,
+    /// Enter this text in a `prompt()` and press OK.
+    Prompt(String),
+    /// Press Cancel, or close an alert.
+    Dismiss,
 }

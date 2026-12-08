@@ -55,7 +55,7 @@ impl RequestStore {
                     self.evicted += 1;
                 }
                 let request = CapturedRequest {
-                    request_id: e.request_id.clone(),
+                    request_id: e.request_id.as_str().into(),
                     url: e.request.url,
                     method: e.request.method,
                     headers: e.request.headers,
@@ -171,7 +171,11 @@ mod tests {
     }
 
     fn ids(store: &RequestStore) -> Vec<String> {
-        store.all().into_iter().map(|r| r.request_id).collect()
+        store
+            .all()
+            .into_iter()
+            .map(|r| r.request_id.into_string())
+            .collect()
     }
 
     /// Regression: eviction removed an arbitrary `HashMap` entry instead of the

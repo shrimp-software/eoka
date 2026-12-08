@@ -29,7 +29,7 @@ async fn main() -> Result<()> {
 
     // Wait for tests to complete
     println!("Waiting for tests to run...");
-    page.wait(Duration::from_secs(8)).await;
+    settle(&page, Duration::from_secs(16)).await;
 
     // Take screenshot
     let screenshot = page.screenshot().await?;
@@ -89,4 +89,15 @@ async fn main() -> Result<()> {
     println!("\n=== Test Complete ===");
 
     Ok(())
+}
+
+/// Let the page's own checks finish: wait until its requests have been idle
+/// for a second, giving up after `limit` (some pages poll forever).
+async fn settle(page: &eoka::Page, limit: Duration) {
+    if let Err(error) = page
+        .wait_for_network_idle(Duration::from_secs(1), limit)
+        .await
+    {
+        println!("  (network still busy: {error})");
+    }
 }

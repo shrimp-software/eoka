@@ -23,15 +23,14 @@ const SNIPPETS_PATH: &str = "tests/guide_snippets.md";
 const SNIPPETS: &str = include_str!("../tests/guide_snippets.md");
 
 /// Names a fragment may use without defining, and their types.
-const BINDINGS: [(&str, &str); 8] = [
+const BINDINGS: [(&str, &str); 7] = [
     ("browser", "eoka::Browser"),
     ("config", "eoka::BrowserConfig"),
     ("page", "eoka::Page"),
-    ("frame_id", "String"),
-    ("target_id", "String"),
+    ("frame_id", "eoka::FrameId"),
+    ("target_id", "eoka::TargetId"),
     ("headers", "std::collections::HashMap<String, String>"),
     ("saved_cookies", "Vec<eoka::SessionCookie>"),
-    ("options", "eoka::ScreenshotOptions"),
 ];
 
 fn uses_word(code: &str, word: &str) -> bool {

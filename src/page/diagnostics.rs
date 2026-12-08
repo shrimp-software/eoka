@@ -4,6 +4,7 @@ use crate::error::Result;
 /// Encoding used for a screenshot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ScreenshotFormat {
     /// Lossless PNG (the default).
     #[default]
@@ -27,17 +28,97 @@ pub struct ScreenshotClip {
     pub height: f64,
 }
 
-/// Screenshot encoding and extent. The default captures the visible viewport as PNG.
+/// What a screenshot covers. One value, so a crop and a full-page capture
+/// cannot both be asked for.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct ScreenshotOptions {
+#[non_exhaustive]
+pub enum ScreenshotExtent {
+    /// The visible viewport (the default).
+    #[default]
+    Viewport,
+    /// The complete CSS document content.
+    FullPage,
+    /// A document-relative crop in CSS pixels.
+    Clip(ScreenshotClip),
+}
+
+/// Screenshot encoding and extent, as built by [`Screenshot`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct ScreenshotOptions {
     /// Image encoding.
     pub format: ScreenshotFormat,
     /// JPEG/WebP quality from 0 through 100; invalid for PNG.
     pub quality: Option<u8>,
-    /// Document-relative CSS crop, mutually exclusive with `full_page`.
-    pub clip: Option<ScreenshotClip>,
-    /// Capture the complete CSS document content rather than the visible viewport.
-    pub full_page: bool,
+    /// What the image covers.
+    pub extent: ScreenshotExtent,
+}
+
+/// A screenshot, captured when awaited: what [`Page::screenshot`] returns.
+/// The default is the visible viewport as PNG, at the viewport's device pixel
+/// ratio; no second render scale is applied.
+///
+/// Capture shares the tab's viewport coordinator and preserves emulated
+/// metrics and scrolling. Invalid settings (a quality above 100, quality for
+/// PNG, a crop that is not finite, negative or empty) fail before any CDP
+/// command.
+///
+/// ```no_run
+/// use eoka::{ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let png = page.screenshot().await?;
+/// let jpeg = page.screenshot().jpeg(80).full_page().await?;
+/// let crop = page
+///     .screenshot()
+///     .format(ScreenshotFormat::Webp)
+///     .extent(ScreenshotExtent::Clip(ScreenshotClip { x: 0.0, y: 0.0, width: 320.0, height: 200.0 }))
+///     .await?;
+/// # Ok(()) }
+/// ```
+#[must_use = "a screenshot is taken only when awaited"]
+pub struct Screenshot<'a> {
+    page: &'a Page,
+    options: ScreenshotOptions,
+}
+
+impl Screenshot<'_> {
+    /// Encode as `format` (PNG by default).
+    pub fn format(mut self, format: ScreenshotFormat) -> Self {
+        self.options.format = format;
+        self
+    }
+
+    /// JPEG or WebP quality, from 0 through 100.
+    pub fn quality(mut self, quality: u8) -> Self {
+        self.options.quality = Some(quality);
+        self
+    }
+
+    /// Encode as JPEG with `quality` from 0 through 100.
+    pub fn jpeg(self, quality: u8) -> Self {
+        self.format(ScreenshotFormat::Jpeg).quality(quality)
+    }
+
+    /// Capture `extent`: the viewport, the full page or a crop.
+    pub fn extent(mut self, extent: ScreenshotExtent) -> Self {
+        self.options.extent = extent;
+        self
+    }
+
+    /// Capture the complete CSS document content; the same as
+    /// `.extent(ScreenshotExtent::FullPage)`.
+    pub fn full_page(self) -> Self {
+        self.extent(ScreenshotExtent::FullPage)
+    }
+}
+
+impl<'a> std::future::IntoFuture for Screenshot<'a> {
+    type Output = Result<Vec<u8>>;
+    type IntoFuture =
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.page.session.capture_screenshot(&self.options).await })
+    }
 }
 
 impl ScreenshotOptions {
@@ -51,10 +132,7 @@ impl ScreenshotOptions {
                 return Err(invalid("PNG does not accept quality"));
             }
         }
-        if self.full_page && self.clip.is_some() {
-            return Err(invalid("clip and full_page are mutually exclusive"));
-        }
-        if let Some(clip) = self.clip {
+        if let ScreenshotExtent::Clip(clip) = self.extent {
             if !clip.x.is_finite() || !clip.y.is_finite() || clip.x < 0.0 || clip.y < 0.0 {
                 return Err(invalid("clip positions must be finite and nonnegative"));
             }
@@ -89,58 +167,21 @@ impl Page {
         self.eval("document.body?.innerText || ''").no_await().await
     }
 
-    /// Capture the visible viewport as PNG bytes at its current device pixel ratio.
-    pub async fn screenshot(&self) -> Result<Vec<u8>> {
-        self.screenshot_with_options(&ScreenshotOptions::default())
-            .await
+    /// Take a screenshot: PNG of the visible viewport unless the returned
+    /// [`Screenshot`] builder says otherwise.
+    pub fn screenshot(&self) -> Screenshot<'_> {
+        Screenshot {
+            page: self,
+            options: ScreenshotOptions::default(),
+        }
     }
 
-    /// Capture the visible viewport as JPEG, with quality from 0 through 100.
-    pub async fn screenshot_jpeg(&self, quality: u8) -> Result<Vec<u8>> {
-        self.screenshot_with_options(&ScreenshotOptions {
-            format: ScreenshotFormat::Jpeg,
-            quality: Some(quality),
-            ..Default::default()
-        })
-        .await
-    }
-
-    /// Capture PNG, JPEG or WebP with an optional CSS document crop or full-page extent.
-    ///
-    /// Only the viewport device pixel ratio scales the output; no second render
-    /// scale is applied. Capture shares the tab's viewport coordinator and preserves
-    /// emulated metrics and scrolling. Invalid options fail before any CDP command.
-    pub async fn screenshot_with_options(&self, options: &ScreenshotOptions) -> Result<Vec<u8>> {
-        self.session.capture_screenshot(options).await
-    }
-
-    /// Take a debug screenshot and save it with a timestamp
-    ///
-    /// Saves to `BrowserConfig::debug_dir` if set, otherwise current directory.
-    /// Useful during development to understand page state.
-    pub async fn debug_screenshot(&self, prefix: &str) -> Result<String> {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-
-        let name = format!("{prefix}_{timestamp}.png");
-        let path = match &self.config.debug_dir {
-            Some(dir) => {
-                std::fs::create_dir_all(dir)?;
-                dir.join(name)
-            }
-            None => std::path::PathBuf::from(name),
-        };
-
-        let screenshot = self.screenshot().await?;
-        std::fs::write(&path, screenshot)?;
-        Ok(path.display().to_string())
-    }
-
-    /// Log the current page state for debugging
-    pub async fn debug_state(&self) -> Result<PageState> {
-        let state: PageState = self
+    /// Read the page's URL, title and control counts, and save a PNG of the
+    /// viewport named `{prefix}_{unix ms}.png` in
+    /// [`BrowserConfig::debug_dir`](crate::BrowserConfig) (else the current
+    /// directory). Any failure is returned; nothing is filled in.
+    pub async fn debug_snapshot(&self, prefix: &str) -> Result<PageState> {
+        let mut state: PageState = self
             .eval(
                 r"({
                 url: location.href,
@@ -151,22 +192,28 @@ impl Page {
                 form_count: document.querySelectorAll('form').length
             })",
             )
-            .await
-            .unwrap_or_else(|_| PageState {
-                url: "unknown".to_string(),
-                title: "unknown".to_string(),
-                input_count: 0,
-                button_count: 0,
-                link_count: 0,
-                form_count: 0,
-            });
+            .await?;
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let name = format!("{prefix}_{timestamp}.png");
+        let path = match &self.config.debug_dir {
+            Some(dir) => {
+                std::fs::create_dir_all(dir)?;
+                dir.join(name)
+            }
+            None => std::path::PathBuf::from(name),
+        };
+        std::fs::write(&path, self.screenshot().await?)?;
+        state.screenshot = path;
         Ok(state)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+    use super::{ScreenshotClip, ScreenshotExtent, ScreenshotFormat, ScreenshotOptions};
 
     #[test]
     fn screenshot_quality_boundaries_and_encoding_combinations() {
@@ -202,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_clip_rejects_invalid_geometry_and_full_page_conflicts() {
+    fn screenshot_clip_rejects_invalid_geometry() {
         let valid = ScreenshotClip {
             x: 0.0,
             y: 0.5,
@@ -210,24 +257,17 @@ mod tests {
             height: 1.0,
         };
         assert!(ScreenshotOptions {
-            clip: Some(valid),
+            extent: ScreenshotExtent::Clip(valid),
             ..Default::default()
         }
         .validate()
         .is_ok());
         assert!(ScreenshotOptions {
-            full_page: true,
+            extent: ScreenshotExtent::FullPage,
             ..Default::default()
         }
         .validate()
         .is_ok());
-        assert!(ScreenshotOptions {
-            clip: Some(valid),
-            full_page: true,
-            ..Default::default()
-        }
-        .validate()
-        .is_err());
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
             for clip in [
                 ScreenshotClip { x: value, ..valid },
@@ -243,7 +283,7 @@ mod tests {
             ] {
                 assert!(
                     ScreenshotOptions {
-                        clip: Some(clip),
+                        extent: ScreenshotExtent::Clip(clip),
                         ..Default::default()
                     }
                     .validate()
@@ -263,7 +303,7 @@ mod tests {
             },
         ] {
             assert!(ScreenshotOptions {
-                clip: Some(clip),
+                extent: ScreenshotExtent::Clip(clip),
                 ..Default::default()
             }
             .validate()

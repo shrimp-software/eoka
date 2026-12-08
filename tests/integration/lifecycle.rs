@@ -57,8 +57,8 @@ async fn test_multi_tab() {
     assert!(tabs.len() >= 2);
 
     // Find our tabs
-    let tab1_found = tabs.iter().any(|t| t.id == page1.target_id());
-    let tab2_found = tabs.iter().any(|t| t.id == page2.target_id());
+    let tab1_found = tabs.iter().any(|t| t.id == *page1.target_id());
+    let tab2_found = tabs.iter().any(|t| t.id == *page2.target_id());
     assert!(tab1_found, "Tab 1 not found in tabs list");
     assert!(tab2_found, "Tab 2 not found in tabs list");
 
@@ -78,7 +78,7 @@ async fn test_multi_tab() {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let tabs = browser.tabs().await.expect("Failed to list tabs");
-            if !tabs.iter().any(|t| t.id == page2.target_id()) {
+            if !tabs.iter().any(|t| t.id == *page2.target_id()) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

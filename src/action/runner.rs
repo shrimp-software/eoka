@@ -70,6 +70,14 @@ impl Cleanup {
 impl Page {
     /// Resolve, prepare and execute an action once, then verify its result.
     /// The returned error retains a receipt when completion is uncertain.
+    ///
+    /// # Cancellation
+    ///
+    /// Dropping the future ends the action as described for
+    /// [`ActionCall`](crate::ActionCall#cancellation): unsent input is
+    /// discarded, sent input is not recalled, and held input is released in
+    /// the background (bounded, holding the page's action gate) before the
+    /// next action on the page runs.
     pub async fn act(&self, action: Action, options: ActionOptions) -> Result<ActionReceipt> {
         self.run_action(action, options, false, None).await
     }
@@ -110,7 +118,7 @@ impl Page {
                 self.frames()
                     .await?
                     .into_iter()
-                    .map(|f| f.id)
+                    .map(|f| f.id.into_string())
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()
@@ -152,7 +160,7 @@ impl Page {
                 let target = self
                     .await_expectation(expect, destination_watch.as_mut(), &seen)
                     .await?;
-                receipt.destination_target_id = Some(target);
+                receipt.destination_target_id = Some(target.into());
                 receipt.verification = Some(expect.evidence());
             }
             cleanup.input()?.cleanup().await?;
@@ -195,6 +203,7 @@ impl Page {
         cleanup: &mut Cleanup,
     ) -> Result<Option<DestinationWatch>> {
         validate_timeout_ms(options.timeout_ms, "action")?;
+        action.validate()?;
         if action.requires_expectation() && options.expect.is_none() && !exploratory {
             return Err(Error::coded(
                 ErrorCode::ExpectationRequired,
@@ -232,7 +241,7 @@ impl Page {
             }),
             Err(error) if error.code() == ErrorCode::TargetCrashed && action.is_navigation() => {
                 Ok(MainFrame {
-                    id: self.target_id().to_owned(),
+                    id: self.target_id().as_str().to_owned(),
                     loader: None,
                 })
             }
@@ -350,7 +359,7 @@ impl Page {
     ) -> Effect {
         let start = tokio::time::Instant::now();
         let window = effects::WINDOW.min(deadline.saturating_duration_since(start) / 2);
-        let session = self.session().session_id().to_owned();
+        let session = self.session().session_id().as_str().to_owned();
         let mut best = Effect::None;
         let mut first_seen = None;
         let mut probe_alive = true;
@@ -428,7 +437,7 @@ impl Page {
                 params,
                 session_id,
             } = &*event;
-            if session_id.as_deref() != Some(self.session().session_id()) {
+            if session_id.as_ref() != Some(self.session().session_id()) {
                 continue;
             }
             if (method == "Page.frameNavigated"
@@ -442,7 +451,7 @@ impl Page {
             }
         }
         while !self.check_settling(&Expectation::DocumentReady).await? {
-            pause_for_progress(events, self.session().session_id()).await;
+            pause_for_progress(events, self.session().session_id().as_str()).await;
         }
         Ok(())
     }
@@ -459,7 +468,7 @@ impl Page {
             let target = if let Some(watch) = watch.as_deref_mut() {
                 watch.check(expect, seen).await?
             } else if self.settled(expect, seen).await? {
-                Some(self.target_id().into())
+                Some(self.target_id().as_str().to_owned())
             } else {
                 None
             };
@@ -605,27 +614,9 @@ impl Page {
         }
     }
 
-    /// Wait for observable page state without dispatching input or replaying an action.
-    ///
-    /// The timeout must be between 1ms and 24h; a sub-millisecond remainder
-    /// rounds up to a whole millisecond.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use eoka::{Expectation, LocatorSpec};
-    /// use std::time::Duration;
-    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-    /// let loaded = Expectation::All {
-    ///     conditions: vec![
-    ///         Expectation::Url { value: "/dashboard".into(), contains: true },
-    ///         Expectation::Visible { target: LocatorSpec::role("main") },
-    ///     ],
-    /// };
-    /// page.wait_for_expectation(&loaded, Duration::from_secs(10)).await?;
-    /// # Ok(()) }
-    /// ```
-    pub async fn wait_for_expectation(
+    /// Wait for observable page state without dispatching input; see
+    /// [`Page::wait_until`].
+    pub(crate) async fn wait_for_expectation(
         &self,
         expectation: &Expectation,
         timeout: Duration,
@@ -885,7 +876,7 @@ async fn pause_for_progress(events: &mut Events, session: &str) {
                     let CdpEvent {
                         method, session_id, ..
                     } = &*event;
-                    if session_id.as_deref() == Some(session)
+                    if session_id.as_ref().map(crate::SessionId::as_str) == Some(session)
                         && matches!(
                             method.as_str(),
                             "Page.domContentEventFired"

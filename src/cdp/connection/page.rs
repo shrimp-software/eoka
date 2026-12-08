@@ -68,7 +68,7 @@ impl ViewportState {
         let session_id: Arc<str> = if self.controller.is_some() {
             let attached = session
                 .transport
-                .attach_to_target(&session.target_id)
+                .attach_to_target(session.target_id.as_str())
                 .await?;
             self.metrics = None;
             attached.into()
@@ -149,23 +149,6 @@ impl Session {
     /// Enable page events
     pub(crate) async fn page_enable(&self) -> Result<()> {
         self.send_void("Page.enable", &PageEnable {}).await
-    }
-
-    /// Navigate to a URL, optionally with a custom Referer header
-    pub(crate) async fn navigate(
-        &self,
-        url: &str,
-        referrer: Option<&str>,
-    ) -> Result<PageNavigateResult> {
-        let _scope = self.target.headers.lock().await?;
-        self.send(
-            "Page.navigate",
-            &PageNavigate {
-                url: url.to_string(),
-                referrer: referrer.map(String::from),
-            },
-        )
-        .await
     }
 
     /// Bypass CSP enforcement for the current page.
@@ -311,13 +294,13 @@ impl Session {
     /// children get the same treatment for their own children.
     pub(crate) async fn set_up_children(&self, setup: Arc<ChildSetup>) -> Result<()> {
         // Subscribe first: attach events can arrive before the reply.
-        let events = self.transport().subscribe();
+        let events = self.transport().subscribe_attachments();
         self.send_void("Target.setAutoAttach", &auto_attach(true))
             .await?;
         tokio::spawn(child_listener(
             events,
             Arc::downgrade(self.transport()),
-            self.session_id().to_owned(),
+            self.session_id().as_str().to_owned(),
             setup,
         ));
         Ok(())
@@ -379,7 +362,7 @@ impl Session {
     /// Capture a screenshot without adding a second scale to the viewport DPR.
     pub(crate) async fn capture_screenshot(
         &self,
-        options: &crate::ScreenshotOptions,
+        options: &crate::page::ScreenshotOptions,
     ) -> Result<Vec<u8>> {
         options.validate()?;
         let options = *options;
@@ -387,8 +370,9 @@ impl Session {
             "Screenshot exceeded its deadline; native completion is pending",
             "Screenshot task",
             move |viewport, transport, session_id| async move {
+                use crate::ScreenshotExtent;
                 use base64::Engine;
-                let clip = if let Some(clip) = options.clip {
+                let clip = if let ScreenshotExtent::Clip(clip) = options.extent {
                     Some(PageViewport {
                         x: clip.x,
                         y: clip.y,
@@ -396,7 +380,7 @@ impl Session {
                         height: clip.height,
                         scale: 1.0,
                     })
-                } else if options.full_page {
+                } else if options.extent == ScreenshotExtent::FullPage {
                     let layout = layout_metrics(&transport, &session_id).await?;
                     Some(PageViewport {
                         x: layout.css_content_size.x,
@@ -425,7 +409,7 @@ impl Session {
                         format: Some(options.format),
                         quality: options.quality,
                         clip,
-                        capture_beyond_viewport: Some(options.full_page || options.clip.is_some()),
+                        capture_beyond_viewport: Some(options.extent != ScreenshotExtent::Viewport),
                     },
                 )
                 .await?;
@@ -504,22 +488,21 @@ impl ChildKind {
 /// Set up each child that attaches to the root session or one of its
 /// iframes, until the root detaches.
 pub(super) async fn child_listener(
-    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpEvent>>,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
     root: String,
     setup: Arc<ChildSetup>,
 ) {
     use crate::cdp::CdpEvent;
-    use tokio::sync::broadcast::error::RecvError;
     let parents: Parents = Arc::new(Mutex::new(HashSet::from([root.clone()])));
     loop {
         match events.recv().await.as_deref() {
-            Ok(CdpEvent {
+            Some(CdpEvent {
                 method,
                 params,
                 session_id: Some(source),
             }) if method == "Target.attachedToTarget"
-                && parents.lock_unpoisoned().contains(source) =>
+                && parents.lock_unpoisoned().contains(source.as_str()) =>
             {
                 let Some(child) = params["sessionId"].as_str().map(str::to_owned) else {
                     continue;
@@ -537,7 +520,7 @@ pub(super) async fn child_listener(
                     Arc::clone(&parents),
                 ));
             }
-            Ok(CdpEvent { method, params, .. }) if method == "Target.detachedFromTarget" => {
+            Some(CdpEvent { method, params, .. }) if method == "Target.detachedFromTarget" => {
                 let Some(session) = params["sessionId"].as_str() else {
                     continue;
                 };
@@ -546,15 +529,8 @@ pub(super) async fn child_listener(
                 }
                 parents.lock_unpoisoned().remove(session);
             }
-            Ok(_) => {}
-            Err(RecvError::Lagged(skipped)) => {
-                tracing::warn!("Child setup listener lagged by {skipped} events; re-attaching");
-                let Some(transport) = transport.upgrade() else {
-                    break;
-                };
-                tokio::spawn(reattach_children(transport, Arc::clone(&parents)));
-            }
-            Err(RecvError::Closed) => break,
+            Some(_) => {}
+            None => break,
         }
     }
 }
@@ -574,7 +550,7 @@ pub(crate) async fn set_up_shared_workers(
     setup: Arc<ChildSetup>,
 ) -> Result<()> {
     // Subscribe first: attach events can arrive before the reply.
-    let events = transport.subscribe();
+    let events = transport.subscribe_attachments();
     transport
         .send::<_, serde_json::Value>("Target.setAutoAttach", &shared_worker_attach(true))
         .await?;
@@ -600,16 +576,15 @@ fn shared_worker_attach(enabled: bool) -> serde_json::Value {
 }
 
 async fn shared_worker_listener(
-    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpEvent>>,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
     setup: Arc<ChildSetup>,
 ) {
     use crate::cdp::CdpEvent;
-    use tokio::sync::broadcast::error::RecvError;
     let parents: Parents = Arc::default();
     loop {
         match events.recv().await.as_deref() {
-            Ok(CdpEvent {
+            Some(CdpEvent {
                 method,
                 params,
                 session_id: None,
@@ -630,7 +605,7 @@ async fn shared_worker_listener(
                     Arc::clone(&parents),
                 ));
             }
-            Ok(CdpEvent {
+            Some(CdpEvent {
                 method,
                 params,
                 session_id: None,
@@ -651,42 +626,8 @@ async fn shared_worker_listener(
                         .await;
                 });
             }
-            Ok(_) => {}
-            Err(RecvError::Lagged(skipped)) => {
-                tracing::warn!("Shared worker listener lagged by {skipped} events; re-attaching");
-                let Some(transport) = transport.upgrade() else {
-                    break;
-                };
-                tokio::spawn(async move {
-                    for enabled in [false, true] {
-                        let _ = transport
-                            .send::<_, serde_json::Value>(
-                                "Target.setAutoAttach",
-                                &shared_worker_attach(enabled),
-                            )
-                            .await;
-                    }
-                });
-            }
-            Err(RecvError::Closed) => break,
-        }
-    }
-}
-
-/// A missed attach would leave that child paused. Turning auto-attach off
-/// detaches (and so releases) every child; turning it back on re-attaches
-/// them for setup.
-async fn reattach_children(transport: Arc<Transport>, parents: Parents) {
-    let sessions: Vec<String> = parents.lock_unpoisoned().iter().cloned().collect();
-    for session in sessions {
-        for enabled in [false, true] {
-            let _ = transport
-                .send_to_session::<_, serde_json::Value>(
-                    &session,
-                    "Target.setAutoAttach",
-                    &auto_attach(enabled),
-                )
-                .await;
+            Some(_) => {}
+            None => break,
         }
     }
 }

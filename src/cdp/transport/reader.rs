@@ -60,7 +60,7 @@ impl Incoming {
         Self::Event(CdpEvent {
             method,
             params,
-            session_id: message.session_id,
+            session_id: message.session_id.map(crate::SessionId::from),
         })
     }
 }
@@ -89,6 +89,7 @@ impl Transport {
             reason,
             shutdown,
             lifecycle,
+            attach_routes,
             sessions,
             writer_failed,
         } = completion_state;
@@ -119,7 +120,7 @@ impl Transport {
                 params,
                 session_id,
             } = &mut event;
-            let session = session_id.as_deref();
+            let session = session_id.as_ref().map(crate::SessionId::as_str);
             // Before private routing, which consumes monitor-session events.
             session_lifecycle(&pending, &sessions, &lifecycle, method, session, params);
             if network_idle::route_event(&idle_routes, session, method, params) {
@@ -128,7 +129,18 @@ impl Transport {
             match interception.on_event(method, session, params) {
                 EventAction::Consumed => {}
                 // Ignore "no active receivers" errors.
-                EventAction::Forward => drop(event_tx.send(Arc::new(event))),
+                EventAction::Forward => {
+                    let event = Arc::new(event);
+                    if matches!(
+                        event.method.as_str(),
+                        "Target.attachedToTarget" | "Target.detachedFromTarget"
+                    ) {
+                        attach_routes
+                            .lock_unpoisoned()
+                            .retain(|route| route.send(Arc::clone(&event)).is_ok());
+                    }
+                    drop(event_tx.send(event));
+                }
                 EventAction::Reply { method, params } => {
                     auto_id = wrapping_next(auto_id, AUTO_ID_MIN, AUTO_ID_MAX);
                     #[expect(clippy::expect_used, reason = "the reply holds only JSON values")]
@@ -152,6 +164,7 @@ impl Transport {
         // can be indefinitely blocked while the retained sink owns the socket.
         drop(shutdown);
         lifecycle.lock_unpoisoned().take();
+        attach_routes.lock_unpoisoned().clear();
         interception.shutdown();
 
         // Drain all pending requests so callers fail immediately instead of

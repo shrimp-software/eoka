@@ -20,6 +20,7 @@ use matching::{domain_matches, header_safe, path_matches, RequestTarget};
 /// A `domain` with a leading dot is a domain cookie that also covers
 /// subdomains; without one the cookie is host-only, as Chrome reports it.
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SessionCookie {
     /// Cookie name.
     pub name: String,
@@ -43,8 +44,33 @@ pub struct SessionCookie {
     pub partition_key: Option<CookiePartitionKey>,
 }
 
+impl SessionCookie {
+    /// A host-only session cookie for `domain` on path `/`; set the other
+    /// public fields afterwards (`secure`, `expires`, `partition_key`, ...).
+    ///
+    /// ```
+    /// let mut cookie = eoka::SessionCookie::new("sid", "abc", ".example.com");
+    /// cookie.secure = true;
+    /// assert_eq!(cookie.path, "/");
+    /// ```
+    pub fn new(
+        name: impl Into<String>,
+        value: impl Into<String>,
+        domain: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+            domain: domain.into(),
+            path: "/".into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// The partition a `Partitioned` (CHIPS) cookie is stored under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CookiePartitionKey {
     /// Top-level site the cookie was set under, such as `https://example.com`.
     pub top_level_site: String,
@@ -54,6 +80,15 @@ pub struct CookiePartitionKey {
 }
 
 impl CookiePartitionKey {
+    /// The partition of `top_level_site` (such as `https://example.com`),
+    /// without a cross-site ancestor.
+    pub fn new(top_level_site: impl Into<String>) -> Self {
+        Self {
+            top_level_site: top_level_site.into(),
+            has_cross_site_ancestor: false,
+        }
+    }
+
     /// Whether a top-level request to `target` would use this partition.
     /// Fails closed: anything not provably the same site is a mismatch.
     fn matches_top_level(&self, target: &RequestTarget<'_>) -> bool {
@@ -77,7 +112,22 @@ impl CookiePartitionKey {
 }
 
 /// Exported browser session. `Debug` omits cookie values, header values and URL queries.
-#[derive(Clone, Serialize, Deserialize)]
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let user_agent: String = page.eval("navigator.userAgent").await?;
+/// let session = eoka::BrowserSession::new(page.cookies().await?, user_agent, page.url().await?);
+/// session.save("session.json")?;
+/// // Later, outside the browser: replay the cookies over plain HTTP.
+/// let saved = eoka::BrowserSession::load("session.json")?;
+/// let header = saved.cookie_header_for("https://example.com/account")?;
+/// # drop(header);
+/// # Ok(()) }
+/// ```
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BrowserSession {
     /// All cookies from the browser
     pub cookies: Vec<SessionCookie>,
@@ -92,8 +142,11 @@ pub struct BrowserSession {
 
 /// Complete browser state for restoring an authenticated browser session.
 /// `Debug` omits cookie values, storage contents and URL queries.
-#[derive(Clone, Serialize, Deserialize)]
+///
+/// Start from [`BrowserState::default`] to build one by hand.
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct BrowserState {
     /// Every cookie in the browser context, for all sites, including `HttpOnly`
     /// cookies. Treat a saved state as a credential for all of those sites.
@@ -165,16 +218,16 @@ impl BrowserSession {
     /// On Unix it is readable only by its owner (`0600`), including when it
     /// replaces a file with broader permissions. The write is atomic, so a failure
     /// leaves any existing file intact. Elsewhere the directory's ACLs apply.
-    pub fn save(&self, path: &str) -> Result<()> {
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         write_private(
-            Path::new(path),
+            path.as_ref(),
             serde_json::to_string_pretty(self)?.as_bytes(),
         )?;
         Ok(())
     }
 
     /// Load session from JSON file
-    pub fn load(path: &str) -> Result<Self> {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let json = std::fs::read_to_string(path)?;
         let session = serde_json::from_str(&json)?;
         Ok(session)

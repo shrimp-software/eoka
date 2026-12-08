@@ -3,24 +3,6 @@
 use super::Empty;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PageNavigate {
-    pub url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub referrer: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PageNavigateResult {
-    /// Whether Chrome converted this navigation into a download.
-    #[serde(default)]
-    pub is_download: Option<bool>,
-    #[serde(default)]
-    pub error_text: Option<String>,
-}
-
 pub(crate) type PageEnable = Empty;
 
 #[derive(Debug, Clone, Serialize)]

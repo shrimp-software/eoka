@@ -28,6 +28,12 @@ fn scroll_origin(pointer: Option<Point>, viewport: Point) -> Point {
 }
 
 /// Human-like interaction helpers
+///
+/// # Drop
+///
+/// `Human` holds no browser resources of its own. A drag future dropped while
+/// the button is held spawns a task that releases it; the next drag through
+/// the same `Human` waits for that release first and reports if it failed.
 pub struct Human<'a> {
     session: &'a Session,
     speed: HumanSpeed,
@@ -239,7 +245,11 @@ impl<'a> Human<'a> {
     }
 
     /// Press a key through the session's held-key coordinator.
+    ///
+    /// An unknown key name, or two non-modifier keys, fails with
+    /// `invalid_argument` before any input is sent.
     pub async fn press_key(&self, key: &str) -> Result<()> {
+        crate::keyboard::validate_key_combo(key)?;
         coordinated_key_down(self.session, key).await?;
         profile::key_hold().await;
         coordinated_key_up(self.session, key).await

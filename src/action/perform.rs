@@ -212,7 +212,7 @@ pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Re
         .zip(props["y"].as_f64())
         .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
     if let Some(frame) = &node.frame_id {
-        page.frame_point_for_input(frame, x, y).await
+        page.map_frame_point(frame, x, y, true).await
     } else {
         Ok((x, y))
     }
@@ -284,18 +284,18 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
         .await?;
     if result["result"]["value"] != true {
         return Err(Error::input_state(
-            "No editable element has focus; focus one, or use type_into",
+            "No editable element has focus; focus one, or type into a locator",
         ));
     }
     Ok(())
 }
 
+/// Checked before every typed character, so it reads only what it needs:
+/// `input_target.js` is the connected/focused/editable part of
+/// `properties.js`, without the layout reads that would force a layout per
+/// character.
 async fn require_focused_editable(node: &Node) -> Result<()> {
-    let properties = node.properties().await?;
-    if properties["connected"] != true
-        || properties["focused"] != true
-        || properties["editable"] != true
-    {
+    if node.call(include_str!("input_target.js"), vec![]).await? != true {
         return Err(actionability_changed(
             "input target detached, lost focus or became readonly",
         ));
@@ -821,7 +821,7 @@ mod tests {
         // nothing to prepare.
         for pinned in [
             LocatorQuery::Node { id: 1 },
-            LocatorQuery::BackendNode { id: 1 },
+            LocatorQuery::BackendNode { id: 1.into() },
         ] {
             assert!(!retryable_preparation(&focus(pinned), &changed()));
         }

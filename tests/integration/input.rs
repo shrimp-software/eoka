@@ -28,9 +28,6 @@ async fn test_click_element() {
         .await
         .expect("Failed to click");
 
-    // Wait a bit for the click to process
-    page.wait(Duration::from_millis(100)).await;
-
     // Check that the button text changed
     let content = page.content().await.expect("Failed to get content");
     assert!(content.contains("Clicked!"));
@@ -51,9 +48,6 @@ async fn test_hover() {
     page.goto("data:text/html,<div id='target' style='width:100px;height:100px;background:blue'></div><script>window.hovered=false;document.getElementById('target').onmouseenter=()=>{window.hovered=true};</script>")
         .await
         .expect("Failed to navigate");
-
-    // Small delay for page to render
-    page.wait(Duration::from_millis(200)).await;
 
     // Hover over the element
     page.hover("#target").await.expect("Failed to hover");
@@ -92,7 +86,10 @@ async fn test_press_key() {
     .expect("Failed to navigate");
 
     // Wait for autofocus
-    page.wait(Duration::from_millis(100)).await;
+    page.wait_until(Expectation::focused("#input"))
+        .timeout(Duration::from_secs(5))
+        .await
+        .expect("autofocus");
 
     // Press Enter
     page.press_key("Enter")
