@@ -75,9 +75,6 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         // The window is the viewport plus Chrome's own toolbar area, so
         // `outerHeight` exceeds `innerHeight` as it does in a real browser.
         format!("--window-size={window_width},{window_height}"),
-        // New headless mode otherwise reports a fixed 800x600 screen. The
-        // screen must contain the window, so it cannot equal the viewport.
-        format!("--ozone-override-screen-size={screen_width},{screen_height}"),
         // Xvfb and headless sessions have no pointing device, so Blink
         // reports `(pointer: none)` and `(hover: none)`. Desktop bot checks
         // (Cloudflare Turnstile included) cross-check the pointer/hover media
@@ -86,6 +83,18 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         // JS, which leaves a detectable proxy/identity behind.
         "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2".into(),
     ];
+    // New headless mode otherwise reports a fixed 800x600 screen. The
+    // screen must contain the window, so it cannot equal the viewport. Ozone
+    // (Linux) takes the size for headless and headed windows alike; macOS and
+    // Windows headless take `--screen-info` (Chrome 142+), and headed windows
+    // there report the real display.
+    if cfg!(target_os = "linux") {
+        args.push(format!(
+            "--ozone-override-screen-size={screen_width},{screen_height}"
+        ));
+    } else if launch.headless {
+        args.push(format!("--screen-info={{{screen_width}x{screen_height}}}"));
+    }
     if !launch.sandbox {
         args.push("--no-sandbox".into());
     }
@@ -254,7 +263,12 @@ mod tests {
         let fingerprint = Fingerprint::resolve(None, None);
         let args = stealth_args(&config, &fingerprint);
         assert!(args.contains(&"--window-size=1920,1167".to_string()));
-        assert!(args.contains(&"--ozone-override-screen-size=1920,1200".to_string()));
+        let screen = if cfg!(target_os = "linux") {
+            "--ozone-override-screen-size=1920,1200"
+        } else {
+            "--screen-info={1920x1200}"
+        };
+        assert!(args.contains(&screen.to_string()));
         assert!(args.contains(&"--window-position=0,0".to_string()));
 
         let visible = stealth_args(&BrowserConfig::visible(), &fingerprint);

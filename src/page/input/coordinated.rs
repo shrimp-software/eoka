@@ -254,6 +254,19 @@ pub(super) async fn type_char(
     Ok(())
 }
 
+/// `nativeVirtualKeyCode` for a Windows virtual-key code. Chrome reads it as
+/// the platform's own key code: on macOS that is a different numbering, and a
+/// modifier-only keydown carrying any native code matched a menu item with no
+/// key equivalent (a held Shift opened `chrome://settings/help`). macOS gets
+/// none; pages read `keyCode` from `windowsVirtualKeyCode` either way.
+fn native_key_code(virtual_key: Option<i32>) -> Option<i32> {
+    if cfg!(target_os = "macos") {
+        None
+    } else {
+        virtual_key
+    }
+}
+
 /// The keydown/keyup pair a keyboard sends for `ch`. A newline is Enter
 /// (Chrome inserts it only as `"\r"`); uppercase and shifted symbols carry
 /// Shift. Control, Alt and Meta suppress the inserted text.
@@ -284,7 +297,7 @@ pub(super) fn char_key_events(
         key: Some(key),
         code: Some(code),
         windows_virtual_key_code: Some(virtual_key),
-        native_virtual_key_code: Some(virtual_key),
+        native_virtual_key_code: native_key_code(Some(virtual_key)),
     };
     let up = crate::cdp::InputDispatchKeyEventFull {
         r#type: KeyEventType::KeyUp,
@@ -452,7 +465,7 @@ pub(super) fn key_event(
         text,
         unmodified_text,
         windows_virtual_key_code: held_key.virtual_key_code,
-        native_virtual_key_code: held_key.virtual_key_code,
+        native_virtual_key_code: native_key_code(held_key.virtual_key_code),
     }
 }
 
@@ -516,16 +529,27 @@ mod tests {
             ('\n', "Enter", "Enter", "\r", 13, 0),
         ] {
             let (down, up) = char_key_events(ch, 0);
+            let native = |mut event: serde_json::Value| {
+                if cfg!(target_os = "macos") {
+                    event
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("nativeVirtualKeyCode");
+                }
+                event
+            };
             assert_eq!(
                 serde_json::to_value(down).unwrap(),
-                json!({"type":"keyDown","key":key,"code":code,"text":text,"unmodifiedText":text,
-                    "windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk,"modifiers":modifiers}),
+                native(
+                    json!({"type":"keyDown","key":key,"code":code,"text":text,"unmodifiedText":text,
+                    "windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk,"modifiers":modifiers})
+                ),
                 "{ch:?}"
             );
             assert_eq!(
                 serde_json::to_value(up).unwrap(),
-                json!({"type":"keyUp","key":key,"code":code,
-                    "windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk,"modifiers":modifiers}),
+                native(json!({"type":"keyUp","key":key,"code":code,
+                    "windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk,"modifiers":modifiers})),
                 "{ch:?}"
             );
         }
