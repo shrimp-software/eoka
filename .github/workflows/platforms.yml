@@ -50,7 +50,7 @@ jobs:
             --output "$dir/chrome.zip"
           unzip -q "$dir/chrome.zip" -d "$dir"
           rm "$dir/chrome.zip"
-          if [ "$RUNNER_OS" = Windows ]; then icacls "$(cygpath -w "$dir")" /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q; fi
+          if [ "$RUNNER_OS" = Windows ]; then MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$dir")" /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q; fi
       - name: Run browser tests
         shell: bash
         env:

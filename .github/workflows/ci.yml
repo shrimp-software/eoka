@@ -284,7 +284,7 @@ jobs:
             # Chrome's Windows sandbox reads its executable as an app
             # container; grant that read as Chrome's installer does.
             if [ "$RUNNER_OS" = Windows ]; then
-              icacls "$(cygpath -w "$dir")" /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q
+              MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$dir")" /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q
             fi
           fi
           echo "EOKA_TEST_CHROME_PATH=$dir/$CHROME" >> "$GITHUB_ENV"
