@@ -183,6 +183,13 @@ fn is_blocked(method: &str) -> bool {
 }
 
 /// CDP transport with owned request-pause routing and automatic continuation.
+///
+/// # Drop
+///
+/// Dropping the last handle closes the socket, stops the reader and writer
+/// tasks, fails pending commands, and, when this transport launched Chrome,
+/// kills that Chrome and removes its runtime directory. A Chrome it only
+/// connected to keeps running.
 pub struct Transport {
     target_discovery: tokio::sync::OnceCell<()>,
     /// The Chrome child process (None when connecting to an existing instance
