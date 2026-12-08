@@ -48,8 +48,10 @@ settings exist only in that mode, so a plain session cannot carry them:
 - `user_agent` and `timezone` pin the identity's values.
 - `geo_align` (default false) aligns timezone and `navigator.languages` with
   the browser's apparent public IP via a one-shot lookup before the first real
-  navigation. Ignored when `timezone` is set.
-- `patch_binary` (default false), see below.
+  navigation. Setting it together with `timezone`, or on `Browser::connect`,
+  fails with `invalid_argument`.
+- `patch_binary` (default false), see below. It fails with `invalid_argument`
+  with a durable profile or on `Browser::connect`.
 
 `Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,
 evasions or viewport override, and full CDP access. It is the default of

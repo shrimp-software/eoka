@@ -119,6 +119,16 @@ impl Locator {
     /// A miss is `Ok(false)`; a failure to look (a closed connection, an
     /// invalid selector) is an error. Cheaper than [`count`](Self::count),
     /// which pins every match.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// if page.locator("#cookie-banner").exists().await? {
+    ///     page.locator("#cookie-banner button").click().await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
     pub async fn exists(&self) -> Result<bool> {
         Ok(first_element(&self.page, self.spec.clone())
             .await?
@@ -197,6 +207,15 @@ impl Locator {
         self.call(Action::hover(&self.spec))
     }
     /// Replace the target's value and verify it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let receipt = page.locator("#search").fill("rust").await?;
+    /// assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    /// # Ok(()) }
+    /// ```
     pub fn fill(&self, value: impl Into<String>) -> ActionCall {
         self.call(Action::fill(&self.spec, value))
     }

@@ -568,6 +568,15 @@ impl Browser {
     /// Create a new page and navigate to URL. Navigation is verified the
     /// same way as [`Page::goto`]. When setup or navigation fails, the new
     /// tab is closed before the error is returned.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(browser: eoka::Browser) -> eoka::Result<()> {
+    /// let page = browser.new_page("https://example.com").await?;
+    /// println!("{}", page.title().await?);
+    /// # Ok(()) }
+    /// ```
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
         if let Err(error) = page.goto(url).await {
@@ -668,6 +677,16 @@ impl Browser {
     /// Gracefully close an owned browser, including owned live-session launches.
     /// Attached browsers are only disconnected, regardless of configuration.
     /// Chrome has a bounded opportunity to flush state before forced termination.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(_unused: ()) -> eoka::Result<()> {
+    /// let browser = eoka::Browser::launch().await?;
+    /// // ... drive pages ...
+    /// browser.close().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn close(self) -> Result<()> {
         if self.reused {
             self.connection.disconnect().await
