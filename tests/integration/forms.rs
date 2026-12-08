@@ -152,10 +152,9 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         .await
         .expect("Failed to install range listener");
     assert!(page
-        .with_action_defaults(eoka::ActionDefaults {
-            timeout: Duration::from_millis(300),
-            ..Default::default()
-        })
+        .with_action_defaults(
+            eoka::ActionDefaults::default().with_timeout(Duration::from_millis(300))
+        )
         .fill("#range", "8")
         .await
         .is_err());

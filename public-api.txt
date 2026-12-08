@@ -3,7 +3,7 @@ pub mod eoka::cdp
 #[non_exhaustive] pub enum eoka::cdp::RuntimeMode
 pub eoka::cdp::RuntimeMode::Emulate
 pub eoka::cdp::RuntimeMode::Forward
-pub struct eoka::cdp::CdpEvent
+#[non_exhaustive] pub struct eoka::cdp::CdpEvent
 pub eoka::cdp::CdpEvent::method: alloc::string::String
 pub eoka::cdp::CdpEvent::params: serde_json::value::Value
 pub eoka::cdp::CdpEvent::session_id: core::option::Option<eoka::SessionId>
@@ -483,7 +483,7 @@ pub eoka::MouseButton::Forward
 pub eoka::MouseButton::Left
 pub eoka::MouseButton::Middle
 pub eoka::MouseButton::Right
-pub enum eoka::NativeDownloadState
+#[non_exhaustive] pub enum eoka::NativeDownloadState
 pub eoka::NativeDownloadState::Canceled
 pub eoka::NativeDownloadState::Completed
 pub eoka::NativeDownloadState::InProgress
@@ -510,11 +510,11 @@ pub fn eoka::ResponseBody::as_bytes(&self) -> &[u8]
 pub fn eoka::ResponseBody::as_text(&self) -> core::option::Option<&str>
 impl core::fmt::Debug for eoka::ResponseBody
 pub fn eoka::ResponseBody::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub enum eoka::ScreenshotExtent
+#[non_exhaustive] pub enum eoka::ScreenshotExtent
 pub eoka::ScreenshotExtent::Clip(eoka::ScreenshotClip)
 pub eoka::ScreenshotExtent::FullPage
 pub eoka::ScreenshotExtent::Viewport
-pub enum eoka::ScreenshotFormat
+#[non_exhaustive] pub enum eoka::ScreenshotFormat
 pub eoka::ScreenshotFormat::Jpeg
 pub eoka::ScreenshotFormat::Png
 pub eoka::ScreenshotFormat::Webp
@@ -532,10 +532,14 @@ impl core::future::into_future::IntoFuture for eoka::ActionCall
 pub type eoka::ActionCall::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<eoka::ActionReceipt, eoka::Error>> + core::marker::Send)>>
 pub type eoka::ActionCall::Output = core::result::Result<eoka::ActionReceipt, eoka::Error>
 pub fn eoka::ActionCall::into_future(self) -> Self::IntoFuture
-pub struct eoka::ActionDefaults
+#[non_exhaustive] pub struct eoka::ActionDefaults
 pub eoka::ActionDefaults::observer: core::option::Option<alloc::rcs::arc::Arc<dyn eoka::DispatchObserver>>
 pub eoka::ActionDefaults::timeout: core::time::Duration
 pub eoka::ActionDefaults::wait_for_target: bool
+impl eoka::ActionDefaults
+pub fn eoka::ActionDefaults::fail_fast(self) -> Self
+pub fn eoka::ActionDefaults::with_observer(self, alloc::rcs::arc::Arc<dyn eoka::DispatchObserver>) -> Self
+pub fn eoka::ActionDefaults::with_timeout(self, core::time::Duration) -> Self
 impl core::default::Default for eoka::ActionDefaults
 pub fn eoka::ActionDefaults::default() -> Self
 impl core::fmt::Debug for eoka::ActionDefaults
@@ -673,12 +677,18 @@ pub fn eoka::BrowserContextId::as_str(&self) -> &str
 pub fn eoka::BrowserContextId::into_string(self) -> alloc::string::String
 impl core::borrow::Borrow<str> for eoka::BrowserContextId
 pub fn eoka::BrowserContextId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&eoka::BrowserContextId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &&eoka::BrowserContextId) -> bool
+impl core::cmp::PartialEq<&eoka::BrowserContextId> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::eq(&self, &&eoka::BrowserContextId) -> bool
 impl core::cmp::PartialEq<&str> for eoka::BrowserContextId
 pub fn eoka::BrowserContextId::eq(&self, &&str) -> bool
 impl core::cmp::PartialEq<alloc::string::String> for eoka::BrowserContextId
 pub fn eoka::BrowserContextId::eq(&self, &alloc::string::String) -> bool
 impl core::cmp::PartialEq<eoka::BrowserContextId> for &str
 pub fn &str::eq(&self, &eoka::BrowserContextId) -> bool
+impl core::cmp::PartialEq<eoka::BrowserContextId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &eoka::BrowserContextId) -> bool
 impl core::cmp::PartialEq<eoka::BrowserContextId> for str
 pub fn str::eq(&self, &eoka::BrowserContextId) -> bool
 impl core::cmp::PartialEq<str> for eoka::BrowserContextId
@@ -687,6 +697,8 @@ impl core::convert::AsRef<str> for eoka::BrowserContextId
 pub fn eoka::BrowserContextId::as_ref(&self) -> &str
 impl core::convert::From<&alloc::string::String> for eoka::BrowserContextId
 pub fn eoka::BrowserContextId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::BrowserContextId> for alloc::string::String
+pub fn alloc::string::String::from(&eoka::BrowserContextId) -> Self
 impl core::convert::From<&eoka::BrowserContextId> for eoka::BrowserContextId
 pub fn eoka::BrowserContextId::from(&eoka::BrowserContextId) -> Self
 impl core::convert::From<&str> for eoka::BrowserContextId
@@ -747,9 +759,9 @@ impl eoka::BrowserSession
 pub fn eoka::BrowserSession::cookie_header_for(&self, &str) -> eoka::Result<alloc::string::String>
 pub fn eoka::BrowserSession::cookies_for_domain(&self, &str) -> alloc::vec::Vec<&eoka::SessionCookie>
 pub fn eoka::BrowserSession::cookies_for_url(&self, &str) -> eoka::Result<alloc::vec::Vec<&eoka::SessionCookie>>
-pub fn eoka::BrowserSession::load(&str) -> eoka::Result<Self>
+pub fn eoka::BrowserSession::load(impl core::convert::AsRef<std::path::Path>) -> eoka::Result<Self>
 pub fn eoka::BrowserSession::new(alloc::vec::Vec<eoka::SessionCookie>, alloc::string::String, alloc::string::String) -> Self
-pub fn eoka::BrowserSession::save(&self, &str) -> eoka::Result<()>
+pub fn eoka::BrowserSession::save(&self, impl core::convert::AsRef<std::path::Path>) -> eoka::Result<()>
 impl core::fmt::Debug for eoka::BrowserSession
 pub fn eoka::BrowserSession::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct eoka::BrowserState
@@ -818,7 +830,7 @@ pub eoka::DownloadProgress::total_bytes: f64
 pub struct eoka::DownloadWatch
 impl eoka::DownloadWatch
 pub async fn eoka::DownloadWatch::cancel(&self, &str) -> eoka::Result<()>
-pub fn eoka::DownloadWatch::has_opener_ancestor(&self, &str, &str) -> bool
+pub fn eoka::DownloadWatch::has_opener_ancestor(&self, &eoka::TargetId, &eoka::TargetId) -> bool
 pub async fn eoka::DownloadWatch::next_event(&mut self) -> eoka::Result<eoka::DownloadEvent>
 pub async fn eoka::DownloadWatch::next_event_timeout(&mut self, core::time::Duration) -> eoka::Result<core::option::Option<eoka::DownloadEvent>>
 pub async fn eoka::DownloadWatch::stop(self) -> eoka::Result<()>
@@ -903,12 +915,18 @@ pub fn eoka::FrameId::as_str(&self) -> &str
 pub fn eoka::FrameId::into_string(self) -> alloc::string::String
 impl core::borrow::Borrow<str> for eoka::FrameId
 pub fn eoka::FrameId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&eoka::FrameId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &&eoka::FrameId) -> bool
+impl core::cmp::PartialEq<&eoka::FrameId> for eoka::FrameId
+pub fn eoka::FrameId::eq(&self, &&eoka::FrameId) -> bool
 impl core::cmp::PartialEq<&str> for eoka::FrameId
 pub fn eoka::FrameId::eq(&self, &&str) -> bool
 impl core::cmp::PartialEq<alloc::string::String> for eoka::FrameId
 pub fn eoka::FrameId::eq(&self, &alloc::string::String) -> bool
 impl core::cmp::PartialEq<eoka::FrameId> for &str
 pub fn &str::eq(&self, &eoka::FrameId) -> bool
+impl core::cmp::PartialEq<eoka::FrameId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &eoka::FrameId) -> bool
 impl core::cmp::PartialEq<eoka::FrameId> for str
 pub fn str::eq(&self, &eoka::FrameId) -> bool
 impl core::cmp::PartialEq<str> for eoka::FrameId
@@ -917,6 +935,8 @@ impl core::convert::AsRef<str> for eoka::FrameId
 pub fn eoka::FrameId::as_ref(&self) -> &str
 impl core::convert::From<&alloc::string::String> for eoka::FrameId
 pub fn eoka::FrameId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::FrameId> for alloc::string::String
+pub fn alloc::string::String::from(&eoka::FrameId) -> Self
 impl core::convert::From<&eoka::FrameId> for eoka::FrameId
 pub fn eoka::FrameId::from(&eoka::FrameId) -> Self
 impl core::convert::From<&str> for eoka::FrameId
@@ -1184,12 +1204,18 @@ pub fn eoka::RequestId::as_str(&self) -> &str
 pub fn eoka::RequestId::into_string(self) -> alloc::string::String
 impl core::borrow::Borrow<str> for eoka::RequestId
 pub fn eoka::RequestId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&eoka::RequestId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &&eoka::RequestId) -> bool
+impl core::cmp::PartialEq<&eoka::RequestId> for eoka::RequestId
+pub fn eoka::RequestId::eq(&self, &&eoka::RequestId) -> bool
 impl core::cmp::PartialEq<&str> for eoka::RequestId
 pub fn eoka::RequestId::eq(&self, &&str) -> bool
 impl core::cmp::PartialEq<alloc::string::String> for eoka::RequestId
 pub fn eoka::RequestId::eq(&self, &alloc::string::String) -> bool
 impl core::cmp::PartialEq<eoka::RequestId> for &str
 pub fn &str::eq(&self, &eoka::RequestId) -> bool
+impl core::cmp::PartialEq<eoka::RequestId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &eoka::RequestId) -> bool
 impl core::cmp::PartialEq<eoka::RequestId> for str
 pub fn str::eq(&self, &eoka::RequestId) -> bool
 impl core::cmp::PartialEq<str> for eoka::RequestId
@@ -1198,6 +1224,8 @@ impl core::convert::AsRef<str> for eoka::RequestId
 pub fn eoka::RequestId::as_ref(&self) -> &str
 impl core::convert::From<&alloc::string::String> for eoka::RequestId
 pub fn eoka::RequestId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::RequestId> for alloc::string::String
+pub fn alloc::string::String::from(&eoka::RequestId) -> Self
 impl core::convert::From<&eoka::RequestId> for eoka::RequestId
 pub fn eoka::RequestId::from(&eoka::RequestId) -> Self
 impl core::convert::From<&str> for eoka::RequestId
@@ -1248,12 +1276,18 @@ pub fn eoka::SessionId::as_str(&self) -> &str
 pub fn eoka::SessionId::into_string(self) -> alloc::string::String
 impl core::borrow::Borrow<str> for eoka::SessionId
 pub fn eoka::SessionId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&eoka::SessionId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &&eoka::SessionId) -> bool
+impl core::cmp::PartialEq<&eoka::SessionId> for eoka::SessionId
+pub fn eoka::SessionId::eq(&self, &&eoka::SessionId) -> bool
 impl core::cmp::PartialEq<&str> for eoka::SessionId
 pub fn eoka::SessionId::eq(&self, &&str) -> bool
 impl core::cmp::PartialEq<alloc::string::String> for eoka::SessionId
 pub fn eoka::SessionId::eq(&self, &alloc::string::String) -> bool
 impl core::cmp::PartialEq<eoka::SessionId> for &str
 pub fn &str::eq(&self, &eoka::SessionId) -> bool
+impl core::cmp::PartialEq<eoka::SessionId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &eoka::SessionId) -> bool
 impl core::cmp::PartialEq<eoka::SessionId> for str
 pub fn str::eq(&self, &eoka::SessionId) -> bool
 impl core::cmp::PartialEq<str> for eoka::SessionId
@@ -1262,6 +1296,8 @@ impl core::convert::AsRef<str> for eoka::SessionId
 pub fn eoka::SessionId::as_ref(&self) -> &str
 impl core::convert::From<&alloc::string::String> for eoka::SessionId
 pub fn eoka::SessionId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::SessionId> for alloc::string::String
+pub fn alloc::string::String::from(&eoka::SessionId) -> Self
 impl core::convert::From<&eoka::SessionId> for eoka::SessionId
 pub fn eoka::SessionId::from(&eoka::SessionId) -> Self
 impl core::convert::From<&str> for eoka::SessionId
@@ -1295,12 +1331,18 @@ pub fn eoka::TargetId::as_str(&self) -> &str
 pub fn eoka::TargetId::into_string(self) -> alloc::string::String
 impl core::borrow::Borrow<str> for eoka::TargetId
 pub fn eoka::TargetId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&eoka::TargetId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &&eoka::TargetId) -> bool
+impl core::cmp::PartialEq<&eoka::TargetId> for eoka::TargetId
+pub fn eoka::TargetId::eq(&self, &&eoka::TargetId) -> bool
 impl core::cmp::PartialEq<&str> for eoka::TargetId
 pub fn eoka::TargetId::eq(&self, &&str) -> bool
 impl core::cmp::PartialEq<alloc::string::String> for eoka::TargetId
 pub fn eoka::TargetId::eq(&self, &alloc::string::String) -> bool
 impl core::cmp::PartialEq<eoka::TargetId> for &str
 pub fn &str::eq(&self, &eoka::TargetId) -> bool
+impl core::cmp::PartialEq<eoka::TargetId> for alloc::string::String
+pub fn alloc::string::String::eq(&self, &eoka::TargetId) -> bool
 impl core::cmp::PartialEq<eoka::TargetId> for str
 pub fn str::eq(&self, &eoka::TargetId) -> bool
 impl core::cmp::PartialEq<str> for eoka::TargetId
@@ -1309,6 +1351,8 @@ impl core::convert::AsRef<str> for eoka::TargetId
 pub fn eoka::TargetId::as_ref(&self) -> &str
 impl core::convert::From<&alloc::string::String> for eoka::TargetId
 pub fn eoka::TargetId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::TargetId> for alloc::string::String
+pub fn alloc::string::String::from(&eoka::TargetId) -> Self
 impl core::convert::From<&eoka::TargetId> for eoka::TargetId
 pub fn eoka::TargetId::from(&eoka::TargetId) -> Self
 impl core::convert::From<&str> for eoka::TargetId

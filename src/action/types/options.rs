@@ -95,6 +95,7 @@ pub struct ActionOptions {
 /// Deliberately has no expectation: an expectation describes one operation, so
 /// set it per call with [`ActionCall::expect`](crate::ActionCall::expect).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ActionDefaults {
     /// Wait for target actionability; false fails at once when the target is
     /// missing or not actionable, without sending input.
@@ -133,6 +134,34 @@ impl std::fmt::Debug for ActionDefaults {
 }
 
 impl ActionDefaults {
+    /// Defaults with this total action deadline (1ms..=24h).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// let quick = eoka::ActionDefaults::default().with_timeout(Duration::from_secs(5));
+    /// assert_eq!(quick.timeout, Duration::from_secs(5));
+    /// ```
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Fail at once when the target is missing or not actionable, without
+    /// sending input.
+    #[must_use]
+    pub fn fail_fast(mut self) -> Self {
+        self.wait_for_target = false;
+        self
+    }
+
+    /// Invoke `observer` before each action's first mutation.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn DispatchObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
     pub(crate) fn options(&self) -> ActionOptions {
         ActionOptions {
             destination: Destination::default(),

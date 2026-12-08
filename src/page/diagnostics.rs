@@ -4,6 +4,7 @@ use crate::error::Result;
 /// Encoding used for a screenshot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ScreenshotFormat {
     /// Lossless PNG (the default).
     #[default]
@@ -30,6 +31,7 @@ pub struct ScreenshotClip {
 /// What a screenshot covers. One value, so a crop and a full-page capture
 /// cannot both be asked for.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub enum ScreenshotExtent {
     /// The visible viewport (the default).
     #[default]

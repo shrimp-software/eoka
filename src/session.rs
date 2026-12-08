@@ -218,16 +218,16 @@ impl BrowserSession {
     /// On Unix it is readable only by its owner (`0600`), including when it
     /// replaces a file with broader permissions. The write is atomic, so a failure
     /// leaves any existing file intact. Elsewhere the directory's ACLs apply.
-    pub fn save(&self, path: &str) -> Result<()> {
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         write_private(
-            Path::new(path),
+            path.as_ref(),
             serde_json::to_string_pretty(self)?.as_bytes(),
         )?;
         Ok(())
     }
 
     /// Load session from JSON file
-    pub fn load(path: &str) -> Result<Self> {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let json = std::fs::read_to_string(path)?;
         let session = serde_json::from_str(&json)?;
         Ok(session)

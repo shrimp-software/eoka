@@ -2,7 +2,7 @@
 
 use crate::{
     cdp::{transport::CdpEvent, Transport},
-    Error, ErrorCode, Result,
+    Error, ErrorCode, Result, TargetId,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -42,6 +42,7 @@ pub struct DownloadProgress {
 /// Chrome's transfer state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum NativeDownloadState {
     /// Transfer continues.
     InProgress,
@@ -204,13 +205,13 @@ impl DownloadWatch {
 
     /// Whether observed target creation linked this popup to an ancestor target.
     /// Retains ancestry after popup closure; unrelated same-process frames are not targets.
-    pub fn has_opener_ancestor(&self, target_id: &str, ancestor_id: &str) -> bool {
-        let mut target = target_id;
+    pub fn has_opener_ancestor(&self, target_id: &TargetId, ancestor_id: &TargetId) -> bool {
+        let mut target = target_id.as_str();
         for _ in 0..16 {
             let Some(opener) = self.openers.get(target) else {
                 return false;
             };
-            if opener == ancestor_id {
+            if *ancestor_id == **opener {
                 return true;
             }
             target = opener;

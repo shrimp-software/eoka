@@ -4,6 +4,8 @@
 
 use eoka::{Action, ActionOutcome, Browser, DispatchState, Expectation, LocatorSpec, Result};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 #[tokio::main]
 #[expect(clippy::too_many_lines, reason = "a linear demo script")]
@@ -239,17 +241,18 @@ async fn main() -> Result<()> {
     assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
     println!("22. JPEG screenshot: ok ({} bytes)", jpeg.len());
 
-    // === Real page (last because cross-origin nav disrupts CDP) ===
+    // === HTTP page from a local fixture ===
     // goto returns once the navigation commits and the document is interactive.
-    page.goto("https://example.com").await?;
+    let origin = serve_once_per_request().await?;
+    page.goto(&origin).await?;
     let url = page.url().await?;
-    assert!(url.contains("example.com"));
+    assert!(url.starts_with("http://127.0.0.1"));
     let title = page.title().await?;
-    assert!(!title.is_empty());
-    println!("23. Real page: ok (url={url}, title={title})");
+    assert_eq!(title, "Local fixture");
+    println!("23. HTTP page: ok (url={url}, title={title})");
 
     // === Cookies ===
-    page.set_cookie("test_cookie", "test_value", Some("example.com"), Some("/"))
+    page.set_cookie("test_cookie", "test_value", Some("127.0.0.1"), Some("/"))
         .await?;
     let cookies = page.cookies().await?;
     let found = cookies
@@ -261,4 +264,28 @@ async fn main() -> Result<()> {
     browser.close().await?;
     println!("\n=== ALL 24 SMOKE TESTS PASSED ===");
     Ok(())
+}
+
+/// A loopback HTTP server that answers every request with one small page, so
+/// the example needs no network.
+async fn serve_once_per_request() -> Result<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}/", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0u8; 2048];
+                if socket.read(&mut request).await.is_err() {
+                    return;
+                }
+                let body = "<!doctype html><title>Local fixture</title><h1>Hello</h1>";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    Ok(origin)
 }

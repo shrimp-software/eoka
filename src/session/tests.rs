@@ -293,8 +293,8 @@ fn test_save_round_trips_and_leaves_no_temporary_file() {
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("session.json");
     let session = session(vec![cookie("k", "v", "x.test", "/")]);
-    session.save(path.to_str().unwrap()).unwrap();
-    let loaded = BrowserSession::load(path.to_str().unwrap()).unwrap();
+    session.save(&path).unwrap();
+    let loaded = BrowserSession::load(&path).unwrap();
     assert_eq!(loaded.cookies[0].value, "v");
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
     std::fs::remove_dir_all(directory).unwrap();
@@ -309,7 +309,7 @@ fn test_save_is_owner_only_even_when_replacing_a_readable_file() {
     let path = directory.join("session.json");
     std::fs::write(&path, "old").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    session(vec![]).save(path.to_str().unwrap()).unwrap();
+    session(vec![]).save(&path).unwrap();
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     std::fs::remove_dir_all(directory).unwrap();
@@ -323,7 +323,7 @@ fn test_failed_save_keeps_the_existing_file() {
     let path = directory.join("occupied");
     std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("keep"), "keep").unwrap();
-    assert!(session(vec![]).save(path.to_str().unwrap()).is_err());
+    assert!(session(vec![]).save(&path).is_err());
     assert_eq!(std::fs::read_to_string(path.join("keep")).unwrap(), "keep");
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
     std::fs::remove_dir_all(directory).unwrap();

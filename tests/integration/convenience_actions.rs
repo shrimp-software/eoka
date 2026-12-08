@@ -212,10 +212,9 @@ async fn calls_can_move_to_another_task_and_do_nothing_until_awaited() {
 #[ignore = "requires Chrome; local action fixture"]
 async fn handle_defaults_apply_to_shorthand_and_found_elements() {
     let (_server, browser, page) = open().await;
-    let quick = page.with_action_defaults(eoka::ActionDefaults {
-        timeout: Duration::from_millis(300),
-        ..Default::default()
-    });
+    let quick = page.with_action_defaults(
+        eoka::ActionDefaults::default().with_timeout(Duration::from_millis(300)),
+    );
     let started = std::time::Instant::now();
     assert!(quick.click("#missing").await.is_err());
     assert!(quick.fill("#missing", "x").await.is_err());

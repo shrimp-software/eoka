@@ -46,6 +46,17 @@ Next release: 0.27.0.
 
 ### Changed
 
+- `#[non_exhaustive]` on `ScreenshotFormat`, `ScreenshotExtent`,
+  `NativeDownloadState`, `ActionDefaults` and `cdp::CdpEvent`.
+  `ActionDefaults` gains `with_timeout(Duration)`, `fail_fast()` and
+  `with_observer(..)` in place of struct literals.
+- `DownloadWatch::has_opener_ancestor` takes `&TargetId`s;
+  `BrowserSession::save`/`load` take any `AsRef<Path>`.
+- The typed ids also convert into `String` by reference and compare with
+  `String` and `&Id`.
+- `examples/smoke.rs` serves its HTTP page from a loopback fixture instead of
+  example.com.
+
 - **Typed Chrome ids.** New `TargetId`, `FrameId`, `SessionId`, `RequestId`
   and `BrowserContextId` (newtypes over `String`) and `BackendNodeId` (over
   `i64`), so a target id passed where a frame id goes no longer compiles.

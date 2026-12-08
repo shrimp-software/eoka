@@ -247,6 +247,7 @@ impl Default for ProbeTiming {
 
 /// An event Chrome sent, as [`Transport::subscribe`] broadcasts it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CdpEvent {
     /// Event method name (e.g. "Network.requestWillBeSent").
     pub method: String,
