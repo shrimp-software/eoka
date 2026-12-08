@@ -104,9 +104,11 @@ browser.disconnect().await?;                                // leaves Chrome run
 
 ## Browser ownership and debugging ports
 
-Explicit debugging ports are preserved; live launches default to a nonzero port.
+Explicit debugging ports are preserved; `Mode::Plain` launches default to a
+fixed nonzero port, so other tools can attach.
 `close()` gives owned browsers up to five seconds to flush state before termination.
-Attached browsers are only disconnected, regardless of live-mode configuration.
+Browsers eoka attached to (`Browser::connect`) are only disconnected, whatever
+their mode.
 
 ## Crashes and lost connections
 

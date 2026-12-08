@@ -322,7 +322,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:142
+docs/browser.md:144
 
 ```rust,no_run
 #![allow(unused)]
@@ -336,7 +336,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:167
+docs/browser.md:169
 
 ```rust,no_run
 #![allow(unused)]
@@ -439,7 +439,7 @@ let every_site = page.all_cookies().await?; // whole browser context
 // Like Playwright's storageState: cookies for every site in this page's browser
 // context, so protect it like a password. This includes a browser you attached to.
 // Storage covers the current origin only. Restoring replaces all cookies, except
-// on a live session, where saved cookies are merged in and nothing is deleted.
+// in `Mode::Plain`, where saved cookies are merged in and nothing is deleted.
 let state = page.capture_state().await?;
 page.restore_state(&state).await?;
 
