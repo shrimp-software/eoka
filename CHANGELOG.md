@@ -327,6 +327,30 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- macOS: a held modifier (`key_down("Shift")`, a typed capital with
+  `InputMode::Human` or `page.human()`) no longer navigates the tab to
+  `chrome://settings/help`. Key events carried Windows virtual-key codes as
+  macOS native key codes; macOS now gets none.
+- macOS: Cmd shortcuts work. Chrome runs shortcuts such as Cmd+A only for
+  native keyboard input, so `select_all`, copy, cut, paste, undo, redo and the
+  Cmd/Option arrow and Backspace movements now carry their editing command.
+- macOS and Windows headless report a screen that contains the window
+  (1920x1200 by default) instead of a fixed 800x600 screen smaller than the
+  1920x1167 window. `--ozone-override-screen-size` only acts on Linux; the
+  others get `--screen-info`.
+- Windows: Chrome exits when its owner is killed. Every spawned Chrome joins
+  a job object that closes with the owning process (the Unix pipe tether has
+  no Windows equivalent in `std::process`).
+- Windows: a stealth launch no longer waits 30 seconds. `chrome.exe
+  --version` starts the browser instead of printing a version, so every launch
+  ran that probe until its deadline and then had no version for the user
+  agent. Windows reads the version from the `a.b.c.d` directory beside
+  `chrome.exe`.
+- Windows: the `serve_cdp` access token comes from the system CSPRNG
+  (`BCryptGenRandom`) instead of a hash of the time.
+- `find_chrome` finds per-user installs: `%LOCALAPPDATA%` on Windows (the
+  default for installs without admin rights) and `~/Applications` on macOS,
+  and reads `ProgramFiles` instead of assuming `C:`.
 - `NativeRecording::wait_for_failure` no longer waits forever once the
   recording is closed or cancelled: it returns an `invalid_state` error.
 - Pages opened side by side in one browser all render. `new_page` and

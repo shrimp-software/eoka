@@ -79,6 +79,10 @@ pub(crate) struct InputDispatchKeyEventFull {
     pub windows_virtual_key_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_virtual_key_code: Option<i32>,
+    /// Editing commands to run with the key (macOS shortcuts, which Chrome
+    /// only interprets for real keyboard input).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<&'static str>,
 }
 
 /// Modifier flags for key events

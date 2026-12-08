@@ -207,3 +207,20 @@ fn profile_dirs_are_owner_only() {
     );
     std::fs::remove_dir_all(&custom).unwrap();
 }
+
+#[test]
+fn a_windows_install_names_its_version_by_directory() {
+    let install = temp_profile_dir("version-directory");
+    let chrome = install.join("chrome.exe");
+    std::fs::write(&chrome, b"").unwrap();
+    assert_eq!(installed_version_directory(&chrome), None);
+    for name in ["156.0.8078.9", "156.0.8078.80", "Locales", "157.0.1"] {
+        std::fs::create_dir(install.join(name)).unwrap();
+    }
+    std::fs::write(install.join("158.0.0.0"), b"").unwrap();
+    assert_eq!(
+        installed_version_directory(&chrome).as_deref(),
+        Some("156.0.8078.80")
+    );
+    std::fs::remove_dir_all(install).unwrap();
+}

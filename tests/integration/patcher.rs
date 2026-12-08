@@ -47,6 +47,12 @@ fn stock_chrome_needs_no_patching_and_is_not_copied() {
     let patcher = ChromePatcher::with_cache_dir(&chrome, &root).unwrap();
     assert!(!patcher.is_patched());
     assert_eq!(patcher.get_patched_path().unwrap(), chrome);
+    // macOS keeps no record of a clean binary: its stub executable is small
+    // enough to rescan, and its cache holds only signed bundle copies.
+    if cfg!(target_os = "macos") {
+        assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+        return;
+    }
 
     let names: Vec<String> = std::fs::read_dir(&root)
         .unwrap()

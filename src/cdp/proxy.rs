@@ -225,18 +225,25 @@ fn random_token() -> Result<String> {
             .and_then(|mut f| f.read_exact(&mut bytes))
             .map_err(|e| Error::transport_io("read /dev/urandom", e))?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        use std::hash::{BuildHasher, Hasher};
-        for chunk in bytes.chunks_mut(8) {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos(),
-            );
-            chunk.copy_from_slice(&hasher.finish().to_le_bytes()[..chunk.len()]);
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        // SAFETY: a null algorithm handle with the system-preferred flag
+        // fills exactly `bytes.len()` bytes of the live buffer.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                16,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(Error::transport(format!(
+                "BCryptGenRandom failed with NTSTATUS {status:#x}"
+            )));
         }
     }
     Ok(crate::util::hex(&bytes))

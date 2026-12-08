@@ -1,4 +1,5 @@
-//! The bounded `chrome --version` probe.
+//! The bounded `chrome --version` probe (Unix only: on Windows
+//! `chrome.exe --version` starts the browser instead of printing a version).
 
 use super::*;
 
@@ -16,9 +17,7 @@ pub(super) fn probe_version_output(
     cancelled: &AtomicBool,
     timeout: Duration,
 ) -> Option<Vec<u8>> {
-    use std::io::ErrorKind;
-    #[cfg(not(windows))]
-    use std::io::Read;
+    use std::io::{ErrorKind, Read};
     if cancelled.load(Ordering::Acquire) {
         return None;
     }
@@ -36,7 +35,6 @@ pub(super) fn probe_version_output(
     let mut stdout = guard.child.as_mut()?.stdout.take()?;
     // A descendant may inherit stdout after the probe child exits. Never hand
     // this pipe to a detached blocking reader: cancellation must close our end.
-    #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         let fd = stdout.as_raw_fd();
@@ -54,11 +52,7 @@ pub(super) fn probe_version_output(
         if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
             return None;
         }
-        #[cfg(windows)]
-        let output = read_available_version_stdout(&mut stdout, &mut bytes[used..]);
-        #[cfg(not(windows))]
-        let output = stdout.read(&mut bytes[used..]);
-        match output {
+        match stdout.read(&mut bytes[used..]) {
             Ok(0) => return Some(bytes[..used].to_vec()),
             Ok(n) => {
                 used += n;
@@ -74,7 +68,6 @@ pub(super) fn probe_version_output(
 }
 
 /// Wait up to 20ms for output, waking as soon as it arrives.
-#[cfg(unix)]
 fn wait_readable(stdout: &std::process::ChildStdout) {
     use std::os::fd::AsRawFd;
     let mut descriptor = libc::pollfd {
@@ -85,55 +78,4 @@ fn wait_readable(stdout: &std::process::ChildStdout) {
     // SAFETY: one valid pollfd for a descriptor stdout owns; the result only
     // decides whether to read again.
     unsafe { libc::poll(&raw mut descriptor, 1, 20) };
-}
-
-#[cfg(not(unix))]
-fn wait_readable(_stdout: &std::process::ChildStdout) {
-    std::thread::sleep(Duration::from_millis(20));
-}
-
-#[cfg(windows)]
-fn read_available_version_stdout(
-    stdout: &mut std::process::ChildStdout,
-    buffer: &mut [u8],
-) -> std::io::Result<usize> {
-    use std::{ffi::c_void, io::Read, os::windows::io::AsRawHandle};
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn PeekNamedPipe(
-            pipe: *mut c_void,
-            buffer: *mut c_void,
-            buffer_size: u32,
-            bytes_read: *mut u32,
-            bytes_available: *mut u32,
-            bytes_left: *mut u32,
-        ) -> i32;
-    }
-    let mut available = 0;
-    // SAFETY: stdout owns a pipe handle; only the valid available-byte output
-    // pointer is used. No read occurs until bytes are available to this sole reader.
-    let ok = unsafe {
-        PeekNamedPipe(
-            stdout.as_raw_handle(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            &mut available,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        let error = std::io::Error::last_os_error();
-        return if error.raw_os_error() == Some(109) {
-            // ERROR_BROKEN_PIPE: EOF.
-            Ok(0)
-        } else {
-            Err(error)
-        };
-    }
-    if available == 0 {
-        return Err(std::io::ErrorKind::WouldBlock.into());
-    }
-    let count = buffer.len().min(available as usize);
-    stdout.read(&mut buffer[..count])
 }

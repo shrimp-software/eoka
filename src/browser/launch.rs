@@ -4,9 +4,9 @@ mod args;
 mod version_cache;
 
 use super::discovery::find_chrome;
-use crate::cdp::transport::{
-    chrome_version_output, launch_chrome_with_profile_dir, stop_child, RuntimeDirectory,
-};
+#[cfg(unix)]
+use crate::cdp::transport::chrome_version_output;
+use crate::cdp::transport::{launch_chrome_with_profile_dir, stop_child, RuntimeDirectory};
 use crate::stealth::fingerprint::Fingerprint;
 use crate::{BrowserConfig, Error, Result};
 use args::stealth_args;
@@ -359,14 +359,41 @@ fn installed_chrome_user_agent(
     runtime: &Path,
     cancelled: &AtomicBool,
 ) -> Option<String> {
+    #[cfg(unix)]
     let version = version_cache::lookup(chrome_path, || {
         let output = chrome_version_output(chrome_path, runtime, cancelled)?;
         parse_full_version(&String::from_utf8_lossy(&output))
     })?;
+    #[cfg(not(unix))]
+    let version = {
+        let _ = (runtime, cancelled);
+        version_cache::lookup(chrome_path, || installed_version_directory(chrome_path))?
+    };
     Fingerprint::native_chrome_user_agent(&version)
 }
 
+/// The newest `a.b.c.d` directory beside the executable.
+///
+/// A Windows install keeps its binaries in a directory named after the
+/// version next to `chrome.exe`, and `chrome.exe --version` starts the browser
+/// instead of printing a version.
+#[cfg(any(not(unix), test))]
+fn installed_version_directory(chrome_path: &Path) -> Option<String> {
+    std::fs::read_dir(chrome_path.parent()?)
+        .ok()?
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_full_version(name))
+        .max_by_key(|name| {
+            name.split('.')
+                .map(|part| part.parse::<u64>().unwrap_or(0))
+                .collect::<Vec<_>>()
+        })
+}
+
 /// The first `a.b.c.d` token of `chrome --version` output.
+#[cfg(unix)]
 fn parse_full_version(output: &str) -> Option<String> {
     output
         .split_whitespace()

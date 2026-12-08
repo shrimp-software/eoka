@@ -16,14 +16,43 @@ use crate::error::{Error, Result};
 
 /// Find Chrome binary on the system
 pub fn find_chrome() -> Result<PathBuf> {
-    let candidates: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-        ]
+    for path in chrome_candidates() {
+        if path.is_file() {
+            #[cfg(target_os = "linux")]
+            return Ok(resolve_to_elf(&path, false));
+            #[cfg(not(target_os = "linux"))]
+            return Ok(path);
+        }
+    }
+
+    Err(Error::chrome_not_found())
+}
+
+/// Where Chrome installs, most preferred first.
+fn chrome_candidates() -> Vec<PathBuf> {
+    let env = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    if cfg!(target_os = "macos") {
+        const BUNDLES: [&str; 3] = [
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Chromium.app/Contents/MacOS/Chromium",
+            "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+        ];
+        // System-wide installs, then the per-user `~/Applications` that a
+        // drag-install without admin rights uses.
+        let roots = [
+            Some(PathBuf::from("/Applications")),
+            env("HOME").map(|home| home.join("Applications")),
+        ];
+        BUNDLES
+            .iter()
+            .flat_map(|bundle| roots.iter().flatten().map(move |root| root.join(bundle)))
+            .collect()
     } else if cfg!(target_os = "linux") {
-        &[
+        [
             "/usr/bin/google-chrome",
             "/usr/bin/google-chrome-stable",
             "/usr/bin/google-chrome-beta",
@@ -32,26 +61,29 @@ pub fn find_chrome() -> Result<PathBuf> {
             "/usr/bin/chromium-browser",
             "/snap/bin/chromium",
         ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
     } else if cfg!(target_os = "windows") {
-        &[
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ]
+        // Machine-wide installs land in Program Files; installs without
+        // admin rights (the default for a standard user) in LOCALAPPDATA.
+        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(env)
+            .chain([
+                PathBuf::from(r"C:\Program Files"),
+                PathBuf::from(r"C:\Program Files (x86)"),
+            ])
+            .flat_map(|root| {
+                [
+                    root.join(r"Google\Chrome\Application\chrome.exe"),
+                    root.join(r"Chromium\Application\chrome.exe"),
+                ]
+            })
+            .collect()
     } else {
-        &[]
-    };
-
-    for candidate in candidates {
-        let path = Path::new(candidate);
-        if path.exists() {
-            #[cfg(target_os = "linux")]
-            return Ok(resolve_to_elf(path, false));
-            #[cfg(not(target_os = "linux"))]
-            return Ok(path.to_path_buf());
-        }
+        Vec::new()
     }
-
-    Err(Error::chrome_not_found())
 }
 
 /// eoka's per-user cache directory: `$XDG_CACHE_HOME/eoka`, else

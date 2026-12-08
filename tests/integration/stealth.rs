@@ -653,11 +653,17 @@ async fn replacements_look_native_from_another_realm() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn fonts_check_reports_page_registered_fonts() {
-    let font = ["/usr/share/fonts", "/usr/local/share/fonts"]
-        .iter()
-        .flat_map(|root| walk(std::path::Path::new(root)))
-        .find(|path| path.extension().is_some_and(|e| e == "ttf"))
-        .expect("a .ttf system font for the fixture");
+    let font = [
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        "/System/Library/Fonts",
+        "/Library/Fonts",
+        r"C:\Windows\Fonts",
+    ]
+    .iter()
+    .flat_map(|root| walk(std::path::Path::new(root)))
+    .find(|path| path.extension().is_some_and(|e| e == "ttf"))
+    .expect("a .ttf system font for the fixture");
     let bytes = std::fs::read(font).unwrap();
     let fixture = HttpFixture::start(move |request| {
         let bytes = bytes.clone();
@@ -827,7 +833,17 @@ async fn webrtc_bypasses_no_configured_proxy() {
     let page = direct.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval(WEBRTC_PROBE).await.unwrap();
     direct.close().await.unwrap();
-    assert_eq!(v["state"], "open", "WebRTC must work without a proxy: {v}");
+    // macOS resolves the mDNS host candidates only for apps granted Local
+    // Network access, which a headless CI runner never prompts for; there
+    // gathering UDP candidates is the proof that nothing blocks WebRTC.
+    if cfg!(target_os = "macos") {
+        assert!(
+            v["udp"].as_u64() > Some(0),
+            "WebRTC must gather UDP candidates without a proxy: {v}"
+        );
+    } else {
+        assert_eq!(v["state"], "open", "WebRTC must work without a proxy: {v}");
+    }
 
     // Loopback fixtures bypass the (unreachable) proxy, so the page loads.
     let proxied = launch(|c| {

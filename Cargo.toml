@@ -49,6 +49,9 @@ base64 = "0.23"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_JobObjects"] }
+
 [features]
 # Every subsystem is on by default; `default-features = false` drops the
 # ones an application does not use (see docs/configuration.md#cargo-features).

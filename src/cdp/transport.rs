@@ -46,8 +46,10 @@ use pending::{
     CommandResponse, CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, Sessions,
     WithdrawOnDrop, DISPATCH_CLAIMED, DISPATCH_SENT,
 };
+#[cfg(unix)]
+pub(crate) use process::chrome_version_output;
 use process::ChildCleanupGuard;
-pub(crate) use process::{chrome_version_output, launch_chrome_with_profile_dir, stop_child};
+pub(crate) use process::{launch_chrome_with_profile_dir, stop_child};
 pub(crate) use runtime::RuntimeDirectory;
 use shutdown::{duplicate_socket, SocketShutdownGuard};
 
