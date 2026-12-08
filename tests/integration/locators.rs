@@ -146,7 +146,7 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
     let page = browser.new_page(&server.url).await.unwrap();
 
     // Composed order: the shadow items follow their host.
-    let items = page.find_all("li").await.unwrap();
+    let items = page.locator("li").all().await.unwrap();
     let mut texts = Vec::new();
     for item in &items {
         texts.push(item.text().await.unwrap());
@@ -298,7 +298,7 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
         .strict()
         .await
         .unwrap();
-    let promo = page.find_all("#promo").await.unwrap();
+    let promo = page.locator("#promo").all().await.unwrap();
     assert_eq!(promo.len(), 1);
     assert_eq!(promo[0].value().await.unwrap(), "SAVE10");
 
@@ -417,7 +417,7 @@ async fn find_all_pins_every_match_through_shadow_roots_in_order() {
     let server = support::HttpFixture::html(MANY).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    let items = page.find_all("[data-i]").await.unwrap();
+    let items = page.locator("[data-i]").all().await.unwrap();
     assert_eq!(items.len(), 110);
     for (index, item) in items.iter().enumerate() {
         assert_eq!(
@@ -427,7 +427,7 @@ async fn find_all_pins_every_match_through_shadow_roots_in_order() {
     }
     assert_eq!(items[0].text().await.unwrap(), "Item 0");
     assert_eq!(items[109].text().await.unwrap(), "s39");
-    let closed = page.find_all("[data-c]").await.unwrap();
+    let closed = page.locator("[data-c]").all().await.unwrap();
     assert_eq!(closed.len(), 40);
     for (index, item) in closed.iter().enumerate() {
         assert_eq!(

@@ -137,8 +137,7 @@ impl Page {
             let (node, verification) = self
                 .prepare_and_perform(
                     &action,
-                    options
-                        .wait_for_target
+                    (options.target == TargetWait::Wait)
                         .then(|| Duration::from_millis(options.missing_target_ms)),
                     probe,
                     &dispatch,

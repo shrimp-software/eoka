@@ -57,11 +57,6 @@ impl Page {
             .ok_or_else(|| Error::element_not_found(spec.to_string()))
     }
 
-    /// Find all elements matching `target`, in document order.
-    pub async fn find_all(&self, target: impl Into<LocatorSpec>) -> Result<Vec<Element>> {
-        crate::action::all_elements(self, &target.into()).await
-    }
-
     /// Whether anything matches `target` now. A miss is `Ok(false)`; a
     /// failure to look (a closed connection, an invalid selector) is an error.
     pub async fn exists(&self, target: impl Into<LocatorSpec>) -> Result<bool> {

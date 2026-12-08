@@ -540,6 +540,9 @@ pub eoka::ScreenshotExtent::Viewport
 pub eoka::ScreenshotFormat::Jpeg
 pub eoka::ScreenshotFormat::Png
 pub eoka::ScreenshotFormat::Webp
+#[non_exhaustive] pub enum eoka::TargetWait
+pub eoka::TargetWait::FailFast
+pub eoka::TargetWait::Wait
 #[non_exhaustive] pub enum eoka::TextMatch
 pub eoka::TextMatch::Contains
 pub eoka::TextMatch::Exact
@@ -559,8 +562,8 @@ pub type eoka::ActionCall::Output = core::result::Result<eoka::ActionReceipt, eo
 pub fn eoka::ActionCall::into_future(self) -> Self::IntoFuture
 #[non_exhaustive] pub struct eoka::ActionDefaults
 pub eoka::ActionDefaults::observer: core::option::Option<alloc::rcs::arc::Arc<dyn eoka::DispatchObserver>>
+pub eoka::ActionDefaults::target: eoka::TargetWait
 pub eoka::ActionDefaults::timeout: core::time::Duration
-pub eoka::ActionDefaults::wait_for_target: bool
 impl eoka::ActionDefaults
 pub fn eoka::ActionDefaults::fail_fast(self) -> Self
 pub fn eoka::ActionDefaults::with_observer(self, alloc::rcs::arc::Arc<dyn eoka::DispatchObserver>) -> Self
@@ -574,8 +577,8 @@ pub eoka::ActionOptions::destination: eoka::Destination
 pub eoka::ActionOptions::expect: core::option::Option<eoka::Expectation>
 pub eoka::ActionOptions::missing_target_ms: u64
 pub eoka::ActionOptions::observer: core::option::Option<alloc::rcs::arc::Arc<dyn eoka::DispatchObserver>>
+pub eoka::ActionOptions::target: eoka::TargetWait
 pub eoka::ActionOptions::timeout_ms: u64
-pub eoka::ActionOptions::wait_for_target: bool
 impl eoka::ActionOptions
 pub fn eoka::ActionOptions::expecting(eoka::Expectation) -> Self
 pub fn eoka::ActionOptions::fail_fast(self) -> Self
@@ -1178,7 +1181,6 @@ pub fn eoka::Page::click(&self, impl core::convert::Into<eoka::LocatorSpec>) -> 
 pub async fn eoka::Page::exists(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Result<bool>
 pub fn eoka::Page::fill(&self, impl core::convert::Into<eoka::LocatorSpec>, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
 pub async fn eoka::Page::find(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Result<eoka::Element>
-pub async fn eoka::Page::find_all(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Result<alloc::vec::Vec<eoka::Element>>
 pub fn eoka::Page::hover(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::ActionCall
 pub fn eoka::Page::select<V: core::convert::Into<alloc::string::String>>(&self, impl core::convert::Into<eoka::LocatorSpec>, impl core::iter::traits::collect::IntoIterator<Item = V>) -> eoka::ActionCall
 pub fn eoka::Page::upload<P: core::convert::AsRef<std::path::Path>>(&self, impl core::convert::Into<eoka::LocatorSpec>, impl core::iter::traits::collect::IntoIterator<Item = P>) -> eoka::ActionCall

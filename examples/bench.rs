@@ -463,7 +463,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     results.insert(
         "big_find_all_items",
         sample(runs, |_| async {
-            Ok(page.find_all("li.item").await.map(|items| items.len())?)
+            Ok(page.locator("li.item").count().await?)
         })
         .await?,
     );

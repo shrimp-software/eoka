@@ -44,7 +44,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
-page.find_all(".item").await?;                  // all matches
+page.locator(".item").all().await?;             // all matches, as pinned Element handles
 page.find("text:Sign In").await?;               // by visible text, interactive first
 page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
 page.exists("#popup").await?;                   // Ok(false) on a miss; errors propagate
@@ -56,13 +56,12 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
-page.locator("button").all().await?;            // every match as Element handles
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:211
+docs/actions.md:210
 
 ```rust,no_run
 #![allow(unused)]
@@ -101,7 +100,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:248
+docs/actions.md:247
 
 ```rust,no_run
 #![allow(unused)]
@@ -119,7 +118,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:280
+docs/actions.md:279
 
 ```rust,no_run
 #![allow(unused)]
@@ -145,7 +144,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:308
+docs/actions.md:307
 
 ```rust,no_run
 #![allow(unused)]
@@ -172,7 +171,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:341
+docs/actions.md:340
 
 ```rust,no_run
 #![allow(unused)]
@@ -201,7 +200,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:369
+docs/actions.md:368
 
 ```rust,no_run
 #![allow(unused)]
@@ -220,7 +219,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:391
+docs/actions.md:390
 
 ```rust,no_run
 #![allow(unused)]

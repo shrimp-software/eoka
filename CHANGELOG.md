@@ -32,7 +32,7 @@ Next release: 0.27.0.
 
 ### Performance
 
-- `find_all` with 32 or more matches pins them with one `DOM.describeNode` of
+- `Locator::all` with 32 or more matches pins them with one `DOM.describeNode` of
   their common ancestor instead of one call per match (5,000 list items:
   218 ms to 90 ms). It falls back to a call per match when the matches sit
   deeper than 25 levels below that ancestor, the ancestor's subtree is far
@@ -46,6 +46,12 @@ Next release: 0.27.0.
 
 ### Changed
 
+- **Breaking:** `Page::find_all(target)` is gone; `page.locator(target).all()`
+  is the same call (pinned handles in document order).
+- **Breaking:** `ActionOptions::wait_for_target` and
+  `ActionDefaults::wait_for_target` (bool) are now `target: TargetWait`
+  (`Wait`, the default, or `FailFast`); `fail_fast()` is unchanged. Serialized
+  options keep the `wait_for_target` flag.
 - **Breaking:** `Page::act(action)` takes one `Action` and returns the same
   `ActionCall` builder every action method returns; `Page::explore` is gone.
   `page.act(a, options)` becomes `page.act(a).options(options).strict()`,

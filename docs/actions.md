@@ -117,7 +117,7 @@ instead of matching nothing.
 ```rust
 page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
-page.find_all(".item").await?;                  // all matches
+page.locator(".item").all().await?;             // all matches, as pinned Element handles
 page.find("text:Sign In").await?;               // by visible text, interactive first
 page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
 page.exists("#popup").await?;                   // Ok(false) on a miss; errors propagate
@@ -129,7 +129,6 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
-page.locator("button").all().await?;            // every match as Element handles
 ```
 
 Locators, finders and expectations see into shadow roots and frames: CSS,

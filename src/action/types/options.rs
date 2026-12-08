@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use super::Expectation;
+use super::{target_wait::wait_flag, Expectation, TargetWait};
 
 /// Text event delivery, independent of pointer pacing.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -82,8 +82,13 @@ pub struct ActionOptions {
     #[serde(default)]
     pub destination: Destination,
     /// Wait for target actionability; false fails at once, without sending input, when the target is missing or not actionable.
-    #[serde(default = "wait_for_target")]
-    pub wait_for_target: bool,
+    #[serde(
+        rename = "wait_for_target",
+        with = "wait_flag",
+        default = "wait_flag::default"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+    pub target: TargetWait,
     #[serde(default = "default_timeout")]
     // Plain text on one line: this doc is also the JSON schema description,
     // where a line break would show up as a literal newline.
@@ -110,9 +115,9 @@ pub struct ActionOptions {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ActionDefaults {
-    /// Wait for target actionability; false fails at once when the target is
-    /// missing or not actionable, without sending input.
-    pub wait_for_target: bool,
+    /// Whether to wait for a missing or unactionable target or fail at once,
+    /// without sending input.
+    pub target: TargetWait,
     /// Total action deadline, including queueing (default 30s). It must be
     /// between 1ms and 24h; a sub-millisecond remainder rounds up to a whole
     /// millisecond.
@@ -124,13 +129,13 @@ pub struct ActionDefaults {
 impl Default for ActionDefaults {
     fn default() -> Self {
         let ActionOptions {
-            wait_for_target,
+            target,
             timeout_ms,
             observer,
             ..
         } = ActionOptions::default();
         Self {
-            wait_for_target,
+            target,
             timeout: Duration::from_millis(timeout_ms),
             observer,
         }
@@ -140,7 +145,7 @@ impl Default for ActionDefaults {
 impl std::fmt::Debug for ActionDefaults {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ActionDefaults")
-            .field("wait_for_target", &self.wait_for_target)
+            .field("target", &self.target)
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -164,7 +169,7 @@ impl ActionDefaults {
     /// sending input.
     #[must_use]
     pub fn fail_fast(mut self) -> Self {
-        self.wait_for_target = false;
+        self.target = TargetWait::FailFast;
         self
     }
 
@@ -178,17 +183,13 @@ impl ActionDefaults {
     pub(crate) fn options(&self) -> ActionOptions {
         ActionOptions {
             destination: Destination::default(),
-            wait_for_target: self.wait_for_target,
+            target: self.target,
             timeout_ms: duration_to_ms(self.timeout),
             missing_target_ms: default_missing_target(),
             expect: None,
             observer: self.observer.clone(),
         }
     }
-}
-
-fn wait_for_target() -> bool {
-    true
 }
 
 /// Longest accepted action deadline: 24 hours, in the milliseconds of the
@@ -226,7 +227,7 @@ impl Default for ActionOptions {
     fn default() -> Self {
         Self {
             destination: Destination::default(),
-            wait_for_target: wait_for_target(),
+            target: TargetWait::Wait,
             timeout_ms: default_timeout(),
             missing_target_ms: default_missing_target(),
             expect: None,
@@ -273,7 +274,7 @@ impl ActionOptions {
     /// not actionable, instead of waiting for it (the default).
     #[must_use]
     pub fn fail_fast(mut self) -> Self {
-        self.wait_for_target = false;
+        self.target = TargetWait::FailFast;
         self
     }
 

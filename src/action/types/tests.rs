@@ -248,13 +248,17 @@ fn action_kind_target_expectation_and_navigation() {
 #[test]
 fn default_options_wait_for_the_target_for_thirty_seconds() {
     let options = ActionOptions::default();
-    assert!(options.wait_for_target);
+    assert_eq!(options.target, TargetWait::Wait);
     assert_eq!(options.timeout_ms, 30_000);
     assert_eq!(options.destination, Destination::CurrentOrNew);
     assert!(options.expect.is_none() && options.observer.is_none());
     // Deserialized defaults agree with `Default`.
     let parsed: ActionOptions = serde_json::from_str("{}").unwrap();
-    assert_eq!(parsed.wait_for_target, options.wait_for_target);
+    assert_eq!(parsed.target, options.target);
+    let fail_fast: ActionOptions = serde_json::from_str(r#"{"wait_for_target":false}"#).unwrap();
+    assert_eq!(fail_fast.target, TargetWait::FailFast);
+    let wire = serde_json::to_value(ActionOptions::default().fail_fast()).unwrap();
+    assert_eq!(wire["wait_for_target"], false);
     assert_eq!(parsed.timeout_ms, options.timeout_ms);
 }
 

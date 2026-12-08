@@ -138,7 +138,7 @@ async fn test_element_finding() {
     assert!(html.contains("type=\"text\""));
 
     // Find all
-    let all = page.find_all("*").await.expect("Failed to find all");
+    let all = page.locator("*").all().await.expect("Failed to find all");
     assert!(all.len() > 2);
 
     browser.close().await.expect("Failed to close browser");
@@ -322,10 +322,11 @@ async fn test_text_lookup_after_page_initiated_navigation() {
     load_origin(&page, &fixture).await;
     wait_for_destination(&page).await;
     let matches = page
-        .find_all("a")
+        .locator("a")
+        .all()
         .await
-        .expect("find_all after a page-initiated navigation");
-    assert!(!matches.is_empty(), "find_all returned no elements");
+        .expect("locator().all() after a page-initiated navigation");
+    assert!(!matches.is_empty(), "locator().all() returned no elements");
 
     browser.close().await.expect("Failed to close browser");
 }

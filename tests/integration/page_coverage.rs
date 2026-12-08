@@ -504,7 +504,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     let ambiguous = page.locator("p.item").state().await.unwrap_err();
     assert_eq!(ambiguous.code(), eoka::ErrorCode::AmbiguousTarget);
 
-    let all = page.find_all("p.item").await.unwrap();
+    let all = page.locator("p.item").all().await.unwrap();
     let mut ids = Vec::new();
     for element in &all {
         ids.push(
@@ -516,7 +516,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
         );
     }
     assert_eq!(ids, ["first", "second"]);
-    assert!(page.find_all("p.none").await.unwrap().is_empty());
+    assert!(page.locator("p.none").all().await.unwrap().is_empty());
     assert!(page.exists("#field").await.unwrap());
     assert!(!page.exists("#missing").await.unwrap());
 

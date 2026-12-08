@@ -180,7 +180,7 @@ sourced; click timing, overshoot and the speed factors are choices (the
 CHANGELOG lists which). Human clicks aim inside the target, typed
 capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
-Locators, finders (`find`, `find_all`, `exists`), waits and `Element`
+Locators, finders (`find`, `Locator::all`, `exists`), waits and `Element`
 reads all resolve in one cached isolated world per frame
 (`src/action/locator.rs`), never in the page's main world; pinned `Element`
 nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `exists` take the first match and are never

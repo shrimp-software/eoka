@@ -146,7 +146,7 @@ pub use action::{
     Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
     ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchPhase,
     DispatchState, Evidence, Expectation, InputMode, Locator, LocatorQuery, LocatorSpec,
-    ObserverFuture, OptionMatch, Pace, TextMatch, MAX_ACTION_TIMEOUT_MS,
+    ObserverFuture, OptionMatch, Pace, TargetWait, TextMatch, MAX_ACTION_TIMEOUT_MS,
 };
 
 // Network, cookies, fetch and downloads.

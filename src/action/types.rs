@@ -8,6 +8,7 @@ mod locator_spec;
 mod options;
 mod receipt;
 mod shorthand;
+mod target_wait;
 #[cfg(test)]
 mod tests;
 mod text_match;
@@ -22,4 +23,5 @@ pub use options::{
     ObserverFuture, MAX_ACTION_TIMEOUT_MS,
 };
 pub use receipt::{ActionKind, ActionOutcome, ActionReceipt, ClickEffect, DispatchState, Evidence};
+pub use target_wait::TargetWait;
 pub use text_match::TextMatch;
