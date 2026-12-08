@@ -85,9 +85,10 @@ Attach to a browser you already launched with `--remote-debugging-port` instead 
 spawning one. `Browser::connect` takes a port (HTTP discovery on `127.0.0.1`)
 or a browser WebSocket URL, and defaults to `BrowserConfig::plain()`
 (`Mode::Plain`), so the user's tabs are left untouched (no evasion injection,
-full CDP access). Its setters (`.mode(..)`, `.proxy(..)`, `.viewport(..)`,
-`.cdp_timeout(..)`, `.ignore_cert_errors()`) cover what
-applies to a running Chrome, such as proxy credentials or `Mode::Stealth`.
+full CDP access). Its setters cover only what applies to a running Chrome:
+`.stealth(Stealth, Viewport)` switches to `Mode::Stealth` with that viewport,
+`.proxy_credentials(user, password)` answers proxy challenges, plus
+`.cdp_timeout(..)` and `.ignore_cert_errors()`.
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
