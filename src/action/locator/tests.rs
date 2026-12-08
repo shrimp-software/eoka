@@ -115,11 +115,11 @@ fn only_node_and_backend_node_queries_are_pinned() {
 }
 
 #[test]
-fn with_first_index_overrides_any_index() {
+fn with_first_index_keeps_an_explicit_index() {
     let mut spec = LocatorSpec::css("p");
     assert_eq!(with_first_index(spec.clone()).index, Some(0));
     spec.index = Some(4);
-    assert_eq!(with_first_index(spec).index, Some(0));
+    assert_eq!(with_first_index(spec).index, Some(4));
 }
 
 /// The context id of the page's cached top-frame world, if any.
@@ -137,7 +137,7 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
     let base = serve(|path| format!("<p id=p>{}</p>", path.trim_start_matches('/'))).await;
     let browser = launch().await;
     let page = browser.new_page(&format!("{base}/old")).await.unwrap();
-    let old = page.find("p").await.unwrap();
+    let old = page.locator("p").element().await.unwrap();
     assert_eq!(old.text().await.unwrap(), "old");
     let dead = cached_world(&page).expect("the first find caches a world");
     page.goto(format!("{base}/new")).await.unwrap();
@@ -197,7 +197,16 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
         start.elapsed()
     );
     // The new document resolves in the same world.
-    assert_eq!(page.find("p").await.unwrap().text().await.unwrap(), "new");
+    assert_eq!(
+        page.locator("p")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "new"
+    );
     assert_eq!(cached_world(&page), Some(world));
     browser.close().await.unwrap();
 }

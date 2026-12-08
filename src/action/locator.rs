@@ -97,6 +97,34 @@ impl Locator {
         Ok(quad)
     }
 
+    /// The first current match (or the [`nth`](Self::nth) one), as a pinned
+    /// handle. Several matches are not an error; no match fails with
+    /// `element_not_found`. Unlike actions, this does not wait for a target.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let heading = page.locator("h1").element().await?;
+    /// println!("{}", heading.text().await?);
+    /// # Ok(()) }
+    /// ```
+    pub async fn element(&self) -> Result<Element> {
+        first_element(&self.page, self.spec.clone())
+            .await?
+            .ok_or_else(|| Error::element_not_found(self.spec.to_string()))
+    }
+
+    /// Whether anything matches now (the [`nth`](Self::nth) match, if set).
+    /// A miss is `Ok(false)`; a failure to look (a closed connection, an
+    /// invalid selector) is an error. Cheaper than [`count`](Self::count),
+    /// which pins every match.
+    pub async fn exists(&self) -> Result<bool> {
+        Ok(first_element(&self.page, self.spec.clone())
+            .await?
+            .is_some())
+    }
+
     /// Every current match, in composed document order, as pinned handles.
     /// Ignores the index; never ambiguous.
     pub async fn all(&self) -> Result<Vec<Element>> {
@@ -425,9 +453,10 @@ pub(crate) async fn call_on(
         .await
 }
 
-/// `spec` with an explicit first index, so several matches are not ambiguous.
+/// `spec` with the first index unless it names one, so several matches are
+/// not ambiguous.
 fn with_first_index(mut spec: LocatorSpec) -> LocatorSpec {
-    spec.index = Some(0);
+    spec.index.get_or_insert(0);
     spec
 }
 

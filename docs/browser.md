@@ -86,7 +86,7 @@ spawning one. `Browser::connect` takes a port (HTTP discovery on `127.0.0.1`)
 or a browser WebSocket URL, and defaults to `BrowserConfig::plain()`
 (`Mode::Plain`), so the user's tabs are left untouched (no evasion injection,
 full CDP access). Its setters (`.mode(..)`, `.proxy(..)`, `.viewport(..)`,
-`.cdp_timeout(..)`, `.ignore_cert_errors()`, `.debug_dir(..)`) cover what
+`.cdp_timeout(..)`, `.ignore_cert_errors()`) cover what
 applies to a running Chrome, such as proxy credentials or `Mode::Stealth`.
 
 ```rust

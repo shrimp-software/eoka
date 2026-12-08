@@ -166,7 +166,8 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
     for selector in ["#hidden", "#inherited", "#none", "#zero"] {
         assert!(
             !page
-                .find(selector)
+                .locator(selector)
+                .element()
                 .await
                 .unwrap()
                 .is_visible()
@@ -188,7 +189,8 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
     }
     for selector in ["#transparent", "#offscreen", "#disabled"] {
         assert!(
-            page.find(selector)
+            page.locator(selector)
+                .element()
                 .await
                 .unwrap()
                 .is_visible()
@@ -209,7 +211,7 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
         .timeout(Duration::from_secs(2))
         .await
         .unwrap();
-    let element = page.find("#hidden").await.unwrap();
+    let element = page.locator("#hidden").element().await.unwrap();
     assert!(element.is_visible().await.unwrap());
     browser.close().await.unwrap();
     assert!(element.is_visible().await.is_err());
@@ -234,7 +236,7 @@ async fn history_without_an_entry_fails_before_dispatch() {
             "{error:?}"
         );
     }
-    assert!(page.forward().await.is_err());
+    assert!(page.act(eoka::Action::forward()).await.is_err());
 
     // A real entry still navigates and verifies.
     page.goto("data:text/html,<p>second</p>").await.unwrap();
@@ -255,7 +257,11 @@ async fn find_by_text_returns_innermost_static_match() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML=`<div id=app><div id=wrap><span id=target>Sign in</span></div><p>Other</p></div>`").discard().await.unwrap();
-    let found = page.find(eoka::LocatorSpec::text("Sign in")).await.unwrap();
+    let found = page
+        .locator(eoka::LocatorSpec::text("Sign in"))
+        .element()
+        .await
+        .unwrap();
     assert_eq!(
         found.get_attribute("id").await.unwrap().as_deref(),
         Some("target")
@@ -274,7 +280,8 @@ async fn find_by_text_returns_innermost_static_match() {
         .await
         .unwrap();
     let quoted = page
-        .find(eoka::LocatorSpec::text("it's ${x}"))
+        .locator(eoka::LocatorSpec::text("it's ${x}"))
+        .element()
         .await
         .unwrap();
     assert_eq!(
@@ -494,7 +501,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
         setTimeout(()=>{document.getElementById('late').style.display='block'},200);").await;
 
     // find is first-match where a strict locator is ambiguous.
-    let first = page.find("p.item").await.unwrap();
+    let first = page.locator("p.item").element().await.unwrap();
     assert_eq!(
         first.get_attribute("id").await.unwrap().as_deref(),
         Some("first")
@@ -504,7 +511,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     let ambiguous = page.locator("p.item").state().await.unwrap_err();
     assert_eq!(ambiguous.code(), eoka::ErrorCode::AmbiguousTarget);
 
-    let all = page.find_all("p.item").await.unwrap();
+    let all = page.locator("p.item").all().await.unwrap();
     let mut ids = Vec::new();
     for element in &all {
         ids.push(
@@ -516,19 +523,23 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
         );
     }
     assert_eq!(ids, ["first", "second"]);
-    assert!(page.find_all("p.none").await.unwrap().is_empty());
-    assert!(page.exists("#field").await.unwrap());
-    assert!(!page.exists("#missing").await.unwrap());
+    assert!(page.locator("p.none").all().await.unwrap().is_empty());
+    assert!(page.locator("#field").exists().await.unwrap());
+    assert!(!page.locator("#missing").exists().await.unwrap());
 
     // Interactive elements win over static ones.
-    let sign_in = page.find(eoka::LocatorSpec::text("Sign in")).await.unwrap();
+    let sign_in = page
+        .locator(eoka::LocatorSpec::text("Sign in"))
+        .element()
+        .await
+        .unwrap();
     assert_eq!(sign_in.tag_name().await.unwrap(), "button");
     assert_eq!(
         sign_in.get_attribute("id").await.unwrap().as_deref(),
         Some("btn")
     );
 
-    let field = page.find("#field").await.unwrap();
+    let field = page.locator("#field").element().await.unwrap();
     assert_eq!(field.value().await.unwrap(), "real");
     assert!(field.is_enabled().await.unwrap());
     assert_eq!(field.css("display").await.unwrap(), "inline-block");
@@ -537,7 +548,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
         .timeout(Duration::from_secs(5))
         .await
         .unwrap();
-    let late = page.find("#late").await.unwrap();
+    let late = page.locator("#late").element().await.unwrap();
     assert_eq!(late.text().await.unwrap(), "late");
     assert_eq!(main_world("window.calls").await, json!(0));
 
@@ -557,7 +568,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     );
 
     // An invalid selector is an argument error, not a raw CDP failure.
-    let Err(invalid) = page.find("p[").await else {
+    let Err(invalid) = page.locator("p[").element().await else {
         panic!("an invalid selector must fail");
     };
     assert_eq!(invalid.code(), eoka::ErrorCode::InvalidArgument);
@@ -585,7 +596,7 @@ async fn locators_run_outside_the_page_world() {
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(page.eval::<u32>("window.calls").await.unwrap(), 0);
     // After a navigation the cached world is gone; the next locator recovers.
-    page.reload().await.unwrap();
+    page.act(eoka::Action::reload()).await.unwrap();
     page.eval("document.body.innerHTML='<p id=again>x</p>'")
         .discard()
         .await
@@ -692,7 +703,8 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
         .discard()
         .await
         .unwrap();
-    page.click("text:Log in")
+    page.locator("text:Log in")
+        .click()
         .expect(Expectation::Text {
             target: LocatorSpec::css("#flash"),
             value: "Invalid".into(),
@@ -700,7 +712,7 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
         })
         .await
         .unwrap();
-    let invalid = page.click("a[[").await.unwrap_err();
+    let invalid = page.locator("a[[").click().await.unwrap_err();
     let text = invalid.to_string();
     assert!(text.contains("invalid CSS selector \"a[[\""), "{text}");
     assert!(

@@ -20,9 +20,10 @@
 //!     let page = browser.new_page("data:text/html,<input id=name><button onclick=\"document.body.dataset.done=1\">Save</button>").await?;
 //!
 //!     // Every action is one builder: .expect(..), .human(), .timeout(..), then .await.
-//!     page.fill("#name", "hello world").await?;
+//!     page.locator("#name").fill("hello world").await?;
 //!     let receipt = page
-//!         .click("button")
+//!         .locator("button")
+//!         .click()
 //!         .expect(Expectation::visible("body[data-done]"))
 //!         .await?;
 //!     assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
@@ -38,7 +39,7 @@
 //! |------|------------|-------|
 //! | Launch, connect, configure | [`Browser::launch`], [`Browser::launch_with`], [`Browser::connect`], [`BrowserConfig`], [`BrowserPool`], [`BrowserContext`] | `docs/browser.md`, `docs/configuration.md` |
 //! | Open and read pages | [`Browser::new_page`], [`Page`], [`Page::eval`] ([`Eval`]), [`Frame`] | `docs/pages.md` |
-//! | Locate and act | [`Page::locator`] ([`Locator`], [`LocatorSpec`]), [`Page::click`] and the other action methods ([`ActionCall`]), [`Expectation`], [`ActionReceipt`], [`Page::act`] ([`Action`]) | `docs/actions.md` |
+//! | Locate and act | [`Page::locator`] ([`Locator`], [`LocatorSpec`]) and its action methods ([`ActionCall`]), [`Expectation`], [`ActionReceipt`], [`Page::act`] ([`Action`]) | `docs/actions.md` |
 //! | Network, cookies, downloads | [`Page::capture_requests`] ([`RequestCapture`]), [`BrowserSession`], [`SessionCookie`], [`Browser::watch_downloads`] ([`DownloadWatch`]) | `docs/network.md` |
 //! | Capture and recording | [`FrameResponseCapture`], `NativeRecording` (feature `recording`) | `docs/pages.md` |
 //! | Errors | [`Error`], [`ErrorCode`], [`Detail`], [`Error::receipt`] | `docs/actions.md` |
@@ -138,7 +139,7 @@ pub use ids::{
 pub use element::{BoundingBox, Element};
 pub use page::{
     with_retry, DialogResponse, Eval, Frame, FrameInfo, FrameSession, Keyboard, Mouse, MouseButton,
-    Page, PageState, WaitUntil,
+    Page, PointCheck, WaitUntil,
 };
 
 // Locate and act.

@@ -121,16 +121,6 @@ impl Page {
             timeout: self.action_defaults.timeout,
         }
     }
-
-    /// Wait for the loaded top document's fetch/XHR requests to finish and stay
-    /// idle for `idle`. Includes response bodies and requests started
-    /// before this call. `WebSockets`, workers and subframes are outside this scope.
-    /// Newly attached, previously untracked tabs require a full navigation or
-    /// reload first; Eoka never reloads automatically. The timeout bounds the
-    /// complete wait, including any pending header cleanup.
-    pub async fn wait_for_network_idle(&self, idle: Duration, timeout: Duration) -> Result<()> {
-        self.session.wait_for_network_idle(idle, timeout).await
-    }
 }
 
 /// Retry `operation` up to `attempts` times (at least once), sleeping `delay`

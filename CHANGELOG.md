@@ -46,6 +46,28 @@ Next release: 0.27.0.
 
 ### Changed
 
+- **Breaking:** `Page` drops 19 methods that duplicated a locator, `act`, an
+  `Expectation` or a config field (57 to 38 public methods). Element actions
+  live on `Locator`: `page.click(x)` is `page.locator(x).click()`, and the
+  same for `fill`, `hover`, `select` and `upload`. Finding too:
+  `page.find(x)` is `page.locator(x).element()` (new; the first match, or the
+  `nth` one, which `find` ignored), `page.exists(x)` is
+  `page.locator(x).exists()` (new) and `page.find_all(x)` is
+  `page.locator(x).all()`. Untargeted actions go through `act`:
+  `page.act(Action::back())`, `forward()`, `reload()`,
+  `Action::press_key(..)` and `Action::insert_text(..)`. `goto` stays.
+  `wait_for_network_idle(idle, timeout)` is
+  `wait_until(Expectation::network_idle(idle)).timeout(timeout)`; the new
+  `Expectation::NetworkIdle { idle_ms }` (evidence `network_idle`) also works
+  inside `all` and as an action's `.expect(..)`, counting quiet time from
+  verification. `set_viewport` takes `Option<Viewport>` (`None` replaces
+  `reset_viewport`; `Viewport::scaled` sets the device scale factor).
+  `frame_point_for_input` is `frame_point_to_viewport(.., PointCheck::Input)`
+  (`PointCheck::Geometry` keeps the old behaviour). `FrameInfo` gains
+  `parent_id` (moved from `FrameSession`, now `session.info.parent_id`),
+  which replaces `frame_ancestor_ids`. `ignore_cert_errors` is
+  `BrowserConfig::ignore_cert_errors`. `debug_snapshot`, `PageState` and
+  `BrowserConfig::debug_dir` are gone: read `url`, `title` and `screenshot`.
 - **Breaking:** `Page::act(action)` takes one `Action` and returns the same
   `ActionCall` builder every action method returns; `Page::explore` is gone.
   `page.act(a, options)` becomes `page.act(a).options(options).strict()`,

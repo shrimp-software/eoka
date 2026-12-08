@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::evaluate::decode_lenient;
-use super::{FrameInfo, FrameSession, Page};
+use super::{FrameInfo, FrameSession, Page, PointCheck};
 use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
@@ -138,6 +138,7 @@ impl Snapshot {
                 Entry {
                     info: FrameInfo {
                         id: id.into(),
+                        parent_id: parent.clone().map(FrameId::from),
                         url: tree.frame.url,
                         name: tree.frame.name,
                     },
@@ -222,29 +223,24 @@ impl Page {
     /// Accounts for borders, padding, scrolling, positive axis-aligned scale
     /// and translation. Unsupported owner transforms and hidden owners fail,
     /// including reflection through closed shadow slots. Points outside any
-    /// ancestor viewport are rejected. This is not an overlay hit-test guarantee.
+    /// ancestor viewport are rejected.
+    ///
+    /// [`PointCheck::Geometry`] stops there: it is not an overlay hit-test
+    /// guarantee. [`PointCheck::Input`] also requires each parent document to
+    /// hit its owning iframe at the mapped point, so a covered iframe owner
+    /// fails with `actionability_changed`. Neither hit-tests a leaf element
+    /// or prevents mutations after this snapshot; callers must validate their
+    /// target and dispatch input without changing the point. Inaccessible
+    /// shadow-root hit paths fail closed.
     pub async fn frame_point_to_viewport(
         &self,
         frame_id: &FrameId,
         x: f64,
         y: f64,
+        check: PointCheck,
     ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id.as_str(), x, y, false).await
-    }
-
-    /// Map a frame-local input point to the root viewport, rejecting covered iframe owners.
-    /// Each parent document must hit its owning iframe at the mapped point.
-    /// Includes the geometry checks of [`Page::frame_point_to_viewport`].
-    /// Does not hit-test a leaf element or prevent mutations after this snapshot;
-    /// callers must validate their target and dispatch input without changing the point.
-    /// Inaccessible shadow-root hit paths fail closed.
-    pub async fn frame_point_for_input(
-        &self,
-        frame_id: &FrameId,
-        x: f64,
-        y: f64,
-    ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id.as_str(), x, y, true).await
+        self.map_frame_point(frame_id.as_str(), x, y, matches!(check, PointCheck::Input))
+            .await
     }
 
     #[expect(
@@ -403,31 +399,10 @@ impl Page {
             .filter_map(|id| snapshot.entries.remove(id))
             .map(|entry| FrameSession {
                 info: entry.info,
-                parent_id: entry.parent.map(FrameId::from),
                 session: entry.session,
                 attachment: entry.attachment,
             })
             .collect())
-    }
-
-    /// Return snapshot-time ancestor IDs, from the immediate parent to this page's root.
-    ///
-    /// The queried frame is excluded; the root has no ancestors. Stale or unrelated
-    /// IDs are rejected. IDs describe this snapshot, not durable navigation identity.
-    pub async fn frame_ancestor_ids(&self, frame_id: &FrameId) -> Result<Vec<FrameId>> {
-        let frame_id = frame_id.as_str();
-        let snapshot = Snapshot::capture(self).await?;
-        let mut entry = snapshot.get(frame_id)?;
-        let mut seen = HashSet::from([frame_id.to_string()]);
-        let mut ancestors = Vec::new();
-        while let Some(parent) = &entry.parent {
-            if !seen.insert(parent.clone()) {
-                return Err(Error::cdp_msg("Cycle in frame ancestry"));
-            }
-            ancestors.push(parent.clone());
-            entry = snapshot.get(parent)?;
-        }
-        Ok(ancestors.into_iter().map(FrameId::from).collect())
     }
 
     /// Evaluate in an isolated world of a frame belonging to this page,

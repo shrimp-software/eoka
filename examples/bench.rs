@@ -398,6 +398,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     let page = browser.new_page(&format!("{base}/")).await?;
     let url = format!("{base}/");
     let mut results = BTreeMap::new();
+    let (go, absent) = (&page.locator("#go"), &page.locator("#absent"));
 
     results.insert(
         "goto",
@@ -409,17 +410,17 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     );
     results.insert(
         "find",
-        sample(runs, |_| async { Ok(page.find("#go").await.map(drop)?) }).await?,
+        sample(runs, |_| async { Ok(go.element().await.map(drop)?) }).await?,
     );
     results.insert(
         "exists_missing",
-        sample(runs, |_| async { Ok(page.exists("#absent").await?) }).await?,
+        sample(runs, |_| async { Ok(absent.exists().await?) }).await?,
     );
     results.insert(
         "fill",
         sample(runs, |iteration| {
             let page = &page;
-            async move { Ok(page.fill("#name", format!("v{iteration}")).await?) }
+            async move { Ok(page.locator("#name").fill(format!("v{iteration}")).await?) }
         })
         .await?,
     );
@@ -428,9 +429,9 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
         sample(runs, |iteration| {
             let page = &page;
             async move {
-                page.fill("#name", format!("c{iteration}")).await?;
+                page.locator("#name").fill(format!("c{iteration}")).await?;
                 let start = Instant::now();
-                page.click("#go")
+                go.click()
                     .expect(out_text(&format!("Hello c{iteration}")))
                     .await?;
                 Ok(start.elapsed())
@@ -440,7 +441,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     );
     results.insert(
         "click_unverified",
-        sample(runs, |_| async { Ok(page.click("#go").await?) }).await?,
+        sample(runs, |_| async { Ok(go.click().await?) }).await?,
     );
     results.insert(
         "screenshot",
@@ -456,14 +457,14 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     results.insert(
         "big_find_by_text_last",
         sample(runs, |_| async {
-            Ok(page.find("text:Last button").await.map(drop)?)
+            Ok(page.locator("text:Last button").element().await.map(drop)?)
         })
         .await?,
     );
     results.insert(
         "big_find_all_items",
         sample(runs, |_| async {
-            Ok(page.find_all("li.item").await.map(|items| items.len())?)
+            Ok(page.locator("li.item").all().await?.len())
         })
         .await?,
     );
@@ -473,13 +474,13 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     for _ in 0..runs {
         page.goto(format!("{base}/big")).await?;
         let start = Instant::now();
-        let _ = page.exists("#absent").await?;
+        let _ = absent.exists().await?;
         first_miss.push(ms(start.elapsed()));
     }
     results.insert("big_exists_missing_first", summarize(first_miss));
     results.insert(
         "big_exists_missing_repeated",
-        sample(runs, |_| async { Ok(page.exists("#absent").await?) }).await?,
+        sample(runs, |_| async { Ok(absent.exists().await?) }).await?,
     );
     results.insert(
         "big_text",
@@ -487,7 +488,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     );
     results.insert(
         "big_click_unverified",
-        sample(runs, |_| async { Ok(page.click("#last").await?) }).await?,
+        sample(runs, |_| async { Ok(page.locator("#last").click().await?) }).await?,
     );
     browser.close().await?;
 
@@ -588,8 +589,9 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
 async fn task(page: &Page, url: &str, worker: usize, iteration: usize) -> BenchResult<()> {
     page.goto(url).await?;
     let value = format!("w{worker}i{iteration}");
-    page.fill("#name", &value).await?;
-    page.click("#go")
+    page.locator("#name").fill(&value).await?;
+    page.locator("#go")
+        .click()
         .expect(out_text(&format!("Hello {value}")))
         .await?;
     Ok(())

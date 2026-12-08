@@ -36,7 +36,6 @@ pub(crate) use input::{
     HeldInputState,
 };
 
-use crate::element::Element;
 pub(crate) use elements::upload_call;
 pub(crate) use navigation::{classify_navigation, NavigationStart};
 pub(crate) use wait::poll;
@@ -69,8 +68,8 @@ pub enum MouseButton {
 /// let page = browser
 ///     .new_page("data:text/html,<input id=q><p id=out></p><button onclick=\"out.textContent=q.value\">Go</button>")
 ///     .await?;
-/// page.fill("#q", "rust").await?;
-/// page.click("button").expect(Expectation::text("#out", "rust")).await?;
+/// page.locator("#q").fill("rust").await?;
+/// page.locator("button").click().expect(Expectation::text("#out", "rust")).await?;
 /// let shown: String = page.eval("document.getElementById('out').textContent").await?;
 /// assert_eq!(shown, "rust");
 /// browser.close().await?;
@@ -115,7 +114,8 @@ impl Page {
         self.action_defaults.options()
     }
 
-    /// Override this page's desktop viewport in CSS pixels and its device scale factor.
+    /// Override this page's viewport in CSS pixels and its device scale
+    /// factor, or with `None` clear the override.
     ///
     /// Dimensions must be positive and no greater than `i32::MAX`; the scale must
     /// be positive and finite. Invalid values fail before sending a CDP command.
@@ -129,27 +129,35 @@ impl Page {
     /// physical pixels; Chrome may also report DPR with renderer float precision.
     /// Captures retain Chrome's native rasterization at fractional boundaries,
     /// including quantization or partial coverage in the outermost pixels.
+    ///
+    /// `None` restores Chrome's native window content dimensions and device
+    /// scale rather than the launch-configured override, without resizing the
+    /// browser window. It waits for native surface/layout completion without
+    /// activating the tab; a native capture can refresh Chrome's
+    /// JavaScript-reported outer dimensions for a hidden tab independently of
+    /// its unchanged browser-window bounds.
     /// A timeout or lost connection does not roll back a dispatched command.
-    pub async fn set_viewport(
-        &self,
-        width: u32,
-        height: u32,
-        device_scale_factor: f64,
-    ) -> Result<()> {
-        self.session
-            .set_viewport(width, height, device_scale_factor)
-            .await
-    }
-
-    /// Clear the page's viewport override, restoring Chrome's native window
-    /// content dimensions and device scale rather than the launch-configured
-    /// override. CSS layout and screenshot pixel dimensions follow those native
-    /// metrics; this does not resize the browser window.
-    /// Waits for native surface/layout completion without activating the tab.
-    /// A native capture can refresh Chrome's JavaScript-reported outer dimensions
-    /// for a hidden tab independently of its unchanged browser-window bounds.
-    pub async fn reset_viewport(&self) -> Result<()> {
-        self.session.reset_viewport().await
+    ///
+    /// ```no_run
+    /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
+    /// use eoka::Viewport;
+    /// page.set_viewport(Some(Viewport::new(640, 360).scaled(2.0))).await?;
+    /// page.set_viewport(None).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn set_viewport(&self, viewport: Option<crate::Viewport>) -> Result<()> {
+        match viewport {
+            Some(viewport) => {
+                self.session
+                    .set_viewport(
+                        viewport.width,
+                        viewport.height,
+                        viewport.device_scale_factor,
+                    )
+                    .await
+            }
+            None => self.session.reset_viewport().await,
+        }
     }
 
     /// This page's document count; see `Transport::document_epoch`.
@@ -176,10 +184,26 @@ impl Page {
 pub struct FrameInfo {
     /// Frame ID
     pub id: FrameId,
+    /// The parent frame's id; `None` for the page's main frame. Walk it
+    /// through [`Page::frames`] for a frame's ancestors.
+    pub parent_id: Option<FrameId>,
     /// Frame URL
     pub url: String,
     /// Frame name (if any)
     pub name: Option<String>,
+}
+
+/// How [`Page::frame_point_to_viewport`] checks a mapped point.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointCheck {
+    /// Geometry only: owners must be visible and axis-aligned, and the point
+    /// inside every ancestor viewport.
+    #[default]
+    Geometry,
+    /// Geometry, and each parent document must hit the owning iframe at the
+    /// mapped point (no overlay covers it): use before dispatching input.
+    Input,
 }
 
 /// One frame of a page and the CDP session that owns its document; see
@@ -188,8 +212,6 @@ pub struct FrameInfo {
 pub struct FrameSession {
     /// The frame.
     pub info: FrameInfo,
-    /// The parent frame's id; `None` for the page's main frame.
-    pub parent_id: Option<FrameId>,
     session: Session,
     attachment: Option<std::sync::Arc<frames::AttachedFrame>>,
 }
@@ -211,29 +233,7 @@ impl std::fmt::Debug for FrameSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FrameSession")
             .field("info", &self.info)
-            .field("parent_id", &self.parent_id)
             .field("target_id", &self.session.target_id())
             .finish()
     }
-}
-
-/// What [`Page::debug_snapshot`] saw.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[non_exhaustive]
-pub struct PageState {
-    /// Current page URL.
-    pub url: String,
-    /// Current page title.
-    pub title: String,
-    /// Number of `<input>` elements.
-    pub input_count: u32,
-    /// Number of `<button>` elements.
-    pub button_count: u32,
-    /// Number of `<a>` link elements.
-    pub link_count: u32,
-    /// Number of `<form>` elements.
-    pub form_count: u32,
-    /// Where the viewport screenshot was saved.
-    #[serde(skip)]
-    pub screenshot: std::path::PathBuf,
 }

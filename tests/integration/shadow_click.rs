@@ -119,7 +119,7 @@ async fn element_handles_survive_a_shadow_click() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<p id=a data-q=\"it&#39;s\">alpha</p><div id=host></div>';const r=document.querySelector('#host').attachShadow({mode:'closed'});r.innerHTML='<button id=b>B</button>'").discard().await.unwrap();
-    let element = page.find("#a").await.unwrap();
+    let element = page.locator("#a").element().await.unwrap();
     page.locator("#b").click().await.unwrap();
     // Reaching a closed root goes through CDP's DOM, which must not invalidate
     // the handles' node ids.

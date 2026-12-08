@@ -84,7 +84,7 @@ async fn destination_survives_the_origin_window_closing() {
         .new_page(&format!("{}opener", server.url))
         .await
         .unwrap();
-    parent.click("#open").await.unwrap();
+    parent.locator("#open").click().await.unwrap();
     let origin = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(tab) = browser
@@ -141,7 +141,11 @@ async fn sequential_input_stops_when_the_page_moves_focus() {
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<input id=password><input id=other>';password.oninput=()=>other.focus()").discard()
         .await.unwrap();
-    let error = page.fill("#password", "fixture-secret").await.unwrap_err();
+    let error = page
+        .locator("#password")
+        .fill("fixture-secret")
+        .await
+        .unwrap_err();
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::OutcomeUnknown)
     );
@@ -156,13 +160,16 @@ async fn default_fill_delivers_separate_native_input_events_and_preserves_focus(
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<input id=email><input id=password hidden><button id=submit disabled>Submit</button>';window.inputs=[];window.previous='';email.onblur=()=>{password.hidden=false;password.focus()};password.oninput=e=>{inputs.push({value:e.target.value,trusted:e.isTrusted});submit.disabled=previous.length===0;previous=e.target.value}").discard().await.unwrap();
-    page.fill("#email", "test@example.com").await.unwrap();
+    page.locator("#email")
+        .fill("test@example.com")
+        .await
+        .unwrap();
     assert!(page.eval::<bool>("password.hidden").await.unwrap());
     page.act(Action::PressKey { key: "Tab".into() })
         .options(ActionOptions::default())
         .await
         .unwrap();
-    page.fill("#password", "aé😀").await.unwrap();
+    page.locator("#password").fill("aé😀").await.unwrap();
     assert_eq!(page.eval::<String>("password.value").await.unwrap(), "aé😀");
     assert_eq!(page.eval::<usize>("inputs.length").await.unwrap(), 3);
     assert!(page

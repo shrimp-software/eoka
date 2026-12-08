@@ -25,7 +25,7 @@ use crate::Error;
 /// let mut options = eoka::NativeRecordingOptions::default();
 /// options.fps = Some(30.0);
 /// let recording = page.start_recording(options).await?;
-/// page.click("#play").await?;
+/// page.locator("#play").click().await?;
 /// recording.stop().await?;
 /// let mut file = std::fs::File::create("capture.mp4")?;
 /// loop {

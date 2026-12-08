@@ -1,4 +1,4 @@
-use super::{Page, PageState};
+use super::Page;
 use crate::error::Result;
 
 /// Encoding used for a screenshot.
@@ -174,40 +174,6 @@ impl Page {
             page: self,
             options: ScreenshotOptions::default(),
         }
-    }
-
-    /// Read the page's URL, title and control counts, and save a PNG of the
-    /// viewport named `{prefix}_{unix ms}.png` in
-    /// [`BrowserConfig::debug_dir`](crate::BrowserConfig) (else the current
-    /// directory). Any failure is returned; nothing is filled in.
-    pub async fn debug_snapshot(&self, prefix: &str) -> Result<PageState> {
-        let mut state: PageState = self
-            .eval(
-                r"({
-                url: location.href,
-                title: document.title,
-                input_count: document.querySelectorAll('input').length,
-                button_count: document.querySelectorAll('button').length,
-                link_count: document.querySelectorAll('a').length,
-                form_count: document.querySelectorAll('form').length
-            })",
-            )
-            .await?;
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        let name = format!("{prefix}_{timestamp}.png");
-        let path = match &self.config.debug_dir {
-            Some(dir) => {
-                std::fs::create_dir_all(dir)?;
-                dir.join(name)
-            }
-            None => std::path::PathBuf::from(name),
-        };
-        std::fs::write(&path, self.screenshot().await?)?;
-        state.screenshot = path;
-        Ok(state)
     }
 }
 

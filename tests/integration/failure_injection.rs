@@ -63,7 +63,7 @@ async fn killing_chrome_fails_pending_and_later_calls_promptly() {
     let browser = support::browser().await;
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let element = page.find("#p").await.unwrap();
+    let element = page.locator("#p").element().await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
         async move {
@@ -109,7 +109,7 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     let browser = support::browser().await;
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let element = page.find("#p").await.unwrap();
+    let element = page.locator("#p").element().await.unwrap();
     let identity: Value = page.eval(IDENTITY).await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
@@ -146,7 +146,13 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         .expect("goto after crash hung")
         .unwrap();
     assert_eq!(
-        page.find("#p").await.unwrap().text().await.unwrap(),
+        page.locator("#p")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
         "alive"
     );
     let error = prompt("old element", element.text()).await.unwrap_err();
@@ -161,23 +167,35 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         .unwrap();
     let error = prompt("title", page.title()).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::TargetCrashed, "{error:?}");
-    tokio::time::timeout(Duration::from_secs(10), page.reload())
+    tokio::time::timeout(Duration::from_secs(10), page.act(eoka::Action::reload()))
         .await
         .expect("reload after crash hung")
         .unwrap();
     assert_eq!(
-        page.find("#p").await.unwrap().text().await.unwrap(),
+        page.locator("#p")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
         "alive"
     );
 
     // So does history navigation.
     kill_renderer(&page).await;
-    tokio::time::timeout(Duration::from_secs(10), page.back())
+    tokio::time::timeout(Duration::from_secs(10), page.act(eoka::Action::back()))
         .await
         .expect("back after crash hung")
         .unwrap();
     assert_eq!(
-        page.find("#p").await.unwrap().text().await.unwrap(),
+        page.locator("#p")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
         "alive"
     );
 
@@ -199,7 +217,8 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         .expect("goto after crash hung")
         .unwrap();
     page.goto(&fixture.url).headers(headers).await.unwrap();
-    page.wait_for_network_idle(Duration::from_millis(200), Duration::from_secs(10))
+    page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(200)))
+        .timeout(Duration::from_secs(10))
         .await
         .unwrap();
     browser.close().await.unwrap();
@@ -251,7 +270,7 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let element = page.find("#target").await.unwrap();
+    let element = page.locator("#target").element().await.unwrap();
     assert_eq!(element.text().await.unwrap(), "first");
     let pid = |page: eoka::Page| async move {
         page.eval::<Value>("1").await.unwrap();
@@ -274,10 +293,16 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
     let second = fixture.url.replace("127.0.0.1", "localhost");
     page.goto(&second).await.unwrap();
     assert_eq!(
-        page.find("#target").await.unwrap().text().await.unwrap(),
+        page.locator("#target")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
         "second"
     );
-    assert!(page.find_all("b").await.unwrap().len() >= 600);
+    assert!(page.locator("b").all().await.unwrap().len() >= 600);
     let after = pid(page.clone()).await;
     assert!(
         after.iter().any(|pid| !before.contains(pid)),
@@ -362,7 +387,7 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     let browser = Browser::connect(relay.port).await.unwrap();
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let element = page.find("#p").await.unwrap();
+    let element = page.locator("#p").element().await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
         async move {
@@ -394,7 +419,13 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     // The browser on the other side is untouched.
     let page = owner.new_page(&fixture.url).await.unwrap();
     assert_eq!(
-        page.find("#p").await.unwrap().text().await.unwrap(),
+        page.locator("#p")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
         "alive"
     );
     owner.close().await.unwrap();
@@ -436,7 +467,13 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
     .expect("navigation under an event flood hung")
     .unwrap();
     assert_eq!(
-        page.find("#done").await.unwrap().text().await.unwrap(),
+        page.locator("#done")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
         "slow"
     );
 
