@@ -8,6 +8,10 @@ pub(crate) mod classify;
 mod code;
 pub use code::ErrorCode;
 
+/// Chrome's protocol error code for a command sent to a session (page,
+/// frame or worker) that no longer exists.
+pub(crate) const SESSION_NOT_FOUND: i64 = -32001;
+
 /// Result type for eoka operations
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -77,7 +81,8 @@ pub enum Detail {
     Code(ErrorCode),
     /// A `cdp_error`: a Chrome protocol error or an eoka-internal invariant.
     /// `method`/`code` carry command context when the error came from a
-    /// command response, and are `None` otherwise.
+    /// command response, and are `None` otherwise. Chrome's `-32001`
+    /// ("Session with given id not found") is `target_closed` instead.
     Cdp {
         /// CDP command method that failed, if known.
         method: Option<String>,
@@ -149,6 +154,10 @@ impl Detail {
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::Code(code) | Self::Action { code, .. } => *code,
+            Self::Cdp {
+                code: Some(SESSION_NOT_FOUND),
+                ..
+            } => ErrorCode::TargetClosed,
             Self::Cdp { .. } => ErrorCode::CdpError,
             Self::JavaScript { .. } => ErrorCode::JavaScript,
             Self::ElementNotFound { .. } => ErrorCode::ElementNotFound,

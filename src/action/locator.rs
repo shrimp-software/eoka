@@ -420,6 +420,19 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
     let Some(node) = query(page, spec, Pick::All).await? else {
         return Ok(Vec::new());
     };
+    if let Some(ids) = batched_backend_ids(&node).await? {
+        let elements = ids
+            .into_iter()
+            .map(|backend_node_id| Element {
+                page: page.clone(),
+                backend_node_id,
+                frame_id: node.frame_id.clone(),
+                document,
+            })
+            .collect();
+        drop(node);
+        return Ok(elements);
+    }
     // Indexed properties of the isolated-world array, in its object group so
     // dropping `node` releases them too. An empty array has none.
     let properties: Value = node
@@ -450,6 +463,118 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
     Ok(elements)
 }
 
+/// Fewest matches worth one subtree lookup instead of a call per match.
+const BATCH_MINIMUM: usize = 32;
+/// Deepest path from the matches' common ancestor a batched lookup walks.
+/// A shadow root may not count towards `DOM.describeNode`'s depth, so a reply
+/// nests at most twice this many nodes, each two JSON levels: well inside
+/// `serde_json`'s 128-level limit.
+const BATCH_MAX_DEPTH: usize = 25;
+/// How many elements the described subtree may hold per match.
+const BATCH_RATIO: usize = 10;
+
+/// A described node, as far as the batched lookup walks it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PathNode {
+    #[serde(default)]
+    backend_node_id: i64,
+    #[serde(default)]
+    node_type: u32,
+    #[serde(default)]
+    local_name: String,
+    #[serde(default)]
+    shadow_root_type: Option<String>,
+    #[serde(default)]
+    shadow_roots: Vec<PathNode>,
+    #[serde(default)]
+    children: Vec<PathNode>,
+}
+
+#[derive(serde::Deserialize)]
+struct DescribedPath {
+    node: PathNode,
+}
+
+#[derive(serde::Deserialize)]
+struct BatchPlan {
+    paths: Vec<Vec<i64>>,
+    names: Vec<String>,
+    depth: usize,
+}
+
+impl PathNode {
+    /// The node `path` leads to: element-child indexes, -1 for the author
+    /// shadow root.
+    fn follow(&self, path: &[i64]) -> Option<&Self> {
+        path.iter().try_fold(self, |node, &step| {
+            if step < 0 {
+                node.shadow_roots
+                    .iter()
+                    .find(|root| root.shadow_root_type.as_deref() != Some("user-agent"))
+            } else {
+                node.children
+                    .iter()
+                    .filter(|child| child.node_type == 1)
+                    .nth(usize::try_from(step).ok()?)
+            }
+        })
+    }
+}
+
+/// The backend ids of every element in `node`'s array from one
+/// `DOM.describeNode` of their common ancestor, instead of a call per match.
+/// `None` when that is not cheaper or safer (see `find_all_plan.js`), or when
+/// any path fails to lead to an element of the expected name; the caller then
+/// describes each match.
+async fn batched_backend_ids(node: &Node) -> Result<Option<Vec<i64>>> {
+    let plan_js = include_str!("find_all_plan.js");
+    let args = |root: bool| {
+        vec![
+            json!(root),
+            json!(BATCH_MINIMUM),
+            json!(BATCH_MAX_DEPTH),
+            json!(BATCH_RATIO),
+        ]
+    };
+    let plan = node.call(plan_js, args(false)).await?;
+    if plan.is_null() {
+        return Ok(None);
+    }
+    let plan: BatchPlan = serde_json::from_value(plan)?;
+    let mut params = node.call_params(plan_js, args(true));
+    params["returnByValue"] = json!(false);
+    params["objectGroup"] = json!(node.group);
+    let root: Value = node.session.send("Runtime.callFunctionOn", &params).await?;
+    call_value(&root)?;
+    let Some(root) = root["result"]["objectId"].as_str() else {
+        return Ok(None);
+    };
+    let described: DescribedPath = node
+        .session
+        .send(
+            "DOM.describeNode",
+            &json!({"objectId": root, "depth": plan.depth, "pierce": true}),
+        )
+        .await?;
+    tracing::trace!(
+        matches = plan.paths.len(),
+        "find_all: one describe of the common ancestor"
+    );
+    Ok(plan
+        .paths
+        .iter()
+        .zip(&plan.names)
+        .map(|(path, name)| {
+            described
+                .node
+                .follow(path)
+                .filter(|found| found.node_type == 1 && found.local_name == *name)
+                .map(|found| found.backend_node_id)
+        })
+        .collect())
+}
+
 /// A handle pinned to the backend id of `object`, held by `node`'s frame,
 /// in the page document `document` counted before the object was found.
 async fn element(page: &Page, node: &Node, object: &str, document: u64) -> Result<Element> {
@@ -464,7 +589,10 @@ async fn element(page: &Page, node: &Node, object: &str, document: u64) -> Resul
 /// The backend node id of a remote object.
 async fn describe(session: &Session, object: &str) -> Result<i64> {
     let described: Value = session
-        .send("DOM.describeNode", &json!({ "objectId": object }))
+        .send(
+            "DOM.describeNode",
+            &json!({ "objectId": object, "depth": 0 }),
+        )
         .await?;
     described["node"]["backendNodeId"]
         .as_i64()
