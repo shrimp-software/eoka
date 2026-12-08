@@ -59,13 +59,16 @@ jobs:
           python3 - <<'PY'
           import re
           p='tests/integration/stealth.rs'; s=open(p).read()
-          s=s.replace('c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());','VARIANT', 1)
+          k=s.index('async fn service_worker_matches_the_page')
+          s=s[:k]+s[k:].replace('c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());','VARIANT', 1)
           open(p,'w').write(s)
           PY
           cp tests/integration/stealth.rs /tmp/base.rs
           sed 's/VARIANT/c.launch.sandbox = false;/' /tmp/base.rs > tests/integration/stealth.rs; run nosandbox
           sed 's/VARIANT/c.launch.runtime_dir = Some(std::path::PathBuf::from(r"D:\\eoka-rt"));/' /tmp/base.rs > tests/integration/stealth.rs; mkdir -p /d/eoka-rt; run runtime_on_d
-          grep -n "runtime_dir = Some" tests/integration/stealth.rs
+          sed 's/VARIANT/c.mode = eoka::Mode::Plain;/' /tmp/base.rs > tests/integration/stealth.rs; run plain
+          sed 's/VARIANT/c.launch.headless = false;/' /tmp/base.rs > tests/integration/stealth.rs; run headed
+          grep -n "VARIANT" /tmp/base.rs
           exit 0
       - name: Upload test report
         if: always()
