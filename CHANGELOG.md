@@ -339,6 +339,12 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- CDP proxy (`RuntimeMode::Emulate`): Playwright's `page.evaluate()` on a new
+  blank tab no longer hangs. The emulated `Runtime.executionContextCreated`
+  could reach the client before its own `Page.getFrameTree` reply, and
+  Playwright drops a context for a frame it does not know yet; the proxy now
+  announces a session's contexts only after the client has the replies to its
+  earlier commands on that session, as Chrome orders them.
 - macOS: a held modifier (`key_down("Shift")`, a typed capital with
   `InputMode::Human` or `page.human()`) no longer navigates the tab to
   `chrome://settings/help`. Key events carried Windows virtual-key codes as
