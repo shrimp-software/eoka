@@ -256,7 +256,9 @@ doctest: `src/guides.rs` wraps each fragment in an async fn (parameters
 `page`, `browser`, `config`, `frame_id`, ... for names it uses) and writes
 `tests/guide_snippets.md`, which `cargo test --doc` compiles. After editing a
 guide run `EOKA_UPDATE_GUIDES=1 cargo test --lib guides` and commit the
-regenerated file; `cargo test --lib` fails while it is stale. Examples wait on
+regenerated file; `cargo test --lib` fails while it is stale. Types that derive `JsonSchema` (`Action`, `Expectation`,
+`LocatorSpec`, `ActionReceipt`, ...) keep `# Examples` on their `impl` block, not
+the type: the type doc becomes the schema description agents read. Examples wait on
 page state (`wait_until`, expectations, network idle), never sleeps.
 
 ## Key Design Decisions
