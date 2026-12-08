@@ -246,7 +246,7 @@ async fn human_typing_handles_newlines_and_non_ascii() {
 #[ignore = "requires Chrome"]
 async fn an_invalid_timezone_fails_instead_of_leaking_the_host_zone() {
     let browser = support::launch(|c| {
-        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("Not/AZone".into())
+        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("Not/AZone".into());
     })
     .await;
     assert!(browser.new_blank_page().await.is_err());
