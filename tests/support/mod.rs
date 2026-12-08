@@ -102,9 +102,9 @@ impl Drop for HttpFixture {
 }
 
 /// Default (shipping) config, on the pinned test Chrome when one is configured.
-pub async fn launch(configure: impl FnOnce(&mut eoka::StealthConfig)) -> eoka::Browser {
+pub async fn launch(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::Browser {
     eoka::Browser::launch_with(|c| {
-        c.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
+        c.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
         configure(c);
     })
     .await
@@ -112,9 +112,8 @@ pub async fn launch(configure: impl FnOnce(&mut eoka::StealthConfig)) -> eoka::B
 }
 
 /// [`browser`] with extra configuration.
-pub async fn browser_with(configure: impl FnOnce(&mut eoka::StealthConfig)) -> eoka::Browser {
+pub async fn browser_with(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::Browser {
     launch(|c| {
-        c.patch_binary = false;
         c.cdp_timeout = Duration::from_secs(5);
         configure(c);
     })

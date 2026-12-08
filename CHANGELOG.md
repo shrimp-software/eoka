@@ -4,7 +4,42 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [0.26.1] - 2026-12-08
+Next release: 0.27.0.
+
+### Changed
+
+- `StealthConfig` is split into `BrowserConfig`, whose fields say what they
+  act on, so a plain session cannot carry fingerprint settings:
+  - `mode: Mode` is `Mode::Stealth(Stealth)` (the default) or `Mode::Plain`.
+    `Stealth` holds the identity settings (`fingerprint_spoofing`,
+    `fingerprint_noise`, `user_agent`, `timezone`, `geo_align`,
+    `patch_binary`); `config.stealth()` / `stealth_mut()` reach them.
+  - `launch: LaunchOptions` holds `headless`, `chrome_path`, `runtime_dir`,
+    `sandbox`, `extra_args` and `profile`. Paths are `PathBuf`.
+  - `profile: Profile` replaces `user_data_dir` and `profile_dir`:
+    `Profile::Ephemeral` (default) or `Profile::Durable { user_data_dir,
+    profile }` (`Profile::durable(dir)`).
+  - `viewport: Viewport` replaces `viewport_width`, `viewport_height` and
+    `device_scale_factor`.
+  - `proxy`, `cdp_timeout`, `ignore_cert_errors` and `debug_dir` (now a
+    `PathBuf`) stay at the top. `StealthConfig::live()` is
+    `BrowserConfig::plain()`; `minimal()` is gone (set
+    `fingerprint_spoofing = false` and `launch.headless = false`).
+- Seven `Browser` constructors become three. `Browser::launch()` and
+  `Browser::launch_with(|config| ..)` return a `Launch`, and
+  `Browser::connect(endpoint)` a `Connect`; both run when awaited and take a
+  whole config with `.config(..)`. `connect` takes an `Endpoint`: a port
+  (`Browser::connect(9222)`, HTTP discovery) or a WebSocket URL.
+
+  | 0.26 | 0.27 |
+  |---|---|
+  | `Browser::launch_with_config(c)` | `Browser::launch().config(c)` |
+  | `Browser::connect(url)` | `Browser::connect(url)` |
+  | `Browser::connect_with_config(url, c)` | `Browser::connect(url).config(c)` |
+  | `Browser::connect_port(port)` | `Browser::connect(port)` |
+  | `Browser::connect_port_with_config(port, c)` | `Browser::connect(port).config(c)` |
+- `stealth::build_evasion_script` and `build_evasion_script_for` take a
+  `&Stealth` instead of the whole config.
 
 ### Fixed
 

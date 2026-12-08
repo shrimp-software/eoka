@@ -8,7 +8,7 @@ use crate::cdp::transport::{
     chrome_version_output, launch_chrome_with_profile_dir, stop_child, RuntimeDirectory,
 };
 use crate::stealth::{fingerprint::Fingerprint, ChromePatcher};
-use crate::{Error, Result, StealthConfig};
+use crate::{BrowserConfig, Error, Result};
 use args::stealth_args;
 use std::{
     path::{Path, PathBuf},
@@ -46,9 +46,9 @@ struct BrowserProfile {
 }
 
 impl BrowserProfile {
-    fn create(config: &StealthConfig, runtime: &RuntimeDirectory) -> Result<Self> {
-        if let Some(path) = config.user_data_dir.as_deref() {
-            let path = PathBuf::from(path);
+    fn create(config: &BrowserConfig, runtime: &RuntimeDirectory) -> Result<Self> {
+        if let Some(path) = config.launch.profile.user_data_dir() {
+            let path = path.to_path_buf();
             std::fs::create_dir_all(&path)?;
             Ok(Self { path, owned: false })
         } else {
@@ -134,7 +134,7 @@ fn try_attach_existing(
     {
         return Err(Error::launch(format!(
             "A Chrome instance (pid {}) is already running on profile {} without a verifiable \
-             sandbox; close it, or set StealthConfig.sandbox = false to borrow it",
+             sandbox; close it, or set LaunchOptions.sandbox = false to borrow it",
             pid,
             profile_dir.display()
         )));
@@ -186,24 +186,27 @@ fn try_attach_existing(
 }
 
 pub(super) fn prepare_browser_launch(
-    config: &StealthConfig,
+    config: &BrowserConfig,
     cancelled: &AtomicBool,
 ) -> Result<PreparedBrowserLaunch> {
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::launch("Browser launch was cancelled"));
     }
+    let viewport = config.viewport;
     crate::cdp::types::EmulationSetDeviceMetricsOverride::new(
-        config.viewport_width,
-        config.viewport_height,
-        config.device_scale_factor,
+        viewport.width,
+        viewport.height,
+        viewport.device_scale_factor,
     )?;
+    let launch = &config.launch;
+    let (user_agent, timezone) = config.identity();
     validate_sandbox_args(config)?;
-    let explicit_chrome = config
+    let explicit_chrome = launch
         .chrome_path
         .as_deref()
-        .map(|path| validate_executable(Path::new(path)))
+        .map(validate_executable)
         .transpose()?;
-    let runtime = RuntimeDirectory::create(config.runtime_dir.as_deref())?;
+    let runtime = RuntimeDirectory::create(launch.runtime_dir.as_deref())?;
     let profile = BrowserProfile::create(config, &runtime)?;
 
     // Only a durable, user-owned profile can already have a live Chrome on
@@ -211,14 +214,14 @@ pub(super) fn prepare_browser_launch(
     if !profile.owned {
         // An explicit executable or runtime directory asks for a process
         // eoka starts, so a running instance can't stand in for it.
-        let allow_reuse = config.chrome_path.is_none() && config.runtime_dir.is_none();
+        let allow_reuse = launch.chrome_path.is_none() && launch.runtime_dir.is_none();
         if let Some(ws_url) =
-            try_attach_existing(&profile.path, config.headless, config.sandbox, allow_reuse)?
+            try_attach_existing(&profile.path, launch.headless, launch.sandbox, allow_reuse)?
         {
             tracing::info!("Reusing running Chrome on profile {:?}", profile.path);
             let fingerprint = Fingerprint::resolve_for_profile(
-                config.user_agent.as_deref(),
-                config.timezone.as_deref(),
+                user_agent,
+                timezone,
                 Some(profile.path.as_path()),
             )?;
             return Ok(PreparedBrowserLaunch {
@@ -237,21 +240,22 @@ pub(super) fn prepare_browser_launch(
 
     // Patching a browser binary is not appropriate for a durable user-owned
     // profile. Let that profile provide continuity instead of fresh spoofing.
-    let chrome_path = if config.patch_binary && profile.owned {
+    let patch_binary = config.stealth().is_some_and(|stealth| stealth.patch_binary);
+    let chrome_path = if patch_binary && profile.owned {
         ChromePatcher::for_launch(&chrome_path, runtime.path())?.get_patched_path()?
     } else {
         chrome_path
     };
 
-    let detected_user_agent = if config.user_agent.is_none() {
+    let detected_user_agent = if user_agent.is_none() {
         installed_chrome_user_agent(&chrome_path, runtime.path(), cancelled)
     } else {
         None
     };
     let fingerprint = Fingerprint::resolve_for_launch(
-        config.user_agent.as_deref(),
+        user_agent,
         detected_user_agent.as_deref(),
-        config.timezone.as_deref(),
+        timezone,
         (!profile.owned).then_some(profile.path.as_path()),
     )?;
 
@@ -260,7 +264,7 @@ pub(super) fn prepare_browser_launch(
     // An eoka-owned profile has no tabs to restore and every page is opened
     // through CDP, so skip the startup window: Chrome then answers DevTools
     // about 30ms sooner, and the first page opens no later.
-    if profile.owned && !config.live_session() && !args.iter().any(|a| a == "--no-startup-window") {
+    if profile.owned && !config.is_plain() && !args.iter().any(|a| a == "--no-startup-window") {
         args.push("--no-startup-window".into());
     }
 
@@ -269,7 +273,7 @@ pub(super) fn prepare_browser_launch(
         &chrome_path,
         &args,
         &profile.path,
-        config.live_session(),
+        config.is_plain(),
         runtime.path(),
         cancelled,
     )?;
@@ -339,11 +343,11 @@ fn disables_sandbox(arg: &str) -> bool {
     )
 }
 
-fn validate_sandbox_args(config: &StealthConfig) -> Result<()> {
-    for arg in &config.extra_args {
+fn validate_sandbox_args(config: &BrowserConfig) -> Result<()> {
+    for arg in &config.launch.extra_args {
         if disables_sandbox(arg) {
             return Err(Error::invalid_argument(format!(
-                "Sandbox arguments must use StealthConfig.sandbox, not extra_args: {arg}",
+                "Sandbox arguments must use LaunchOptions.sandbox, not extra_args: {arg}",
             )));
         }
     }

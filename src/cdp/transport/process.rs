@@ -285,7 +285,7 @@ fn drain_chrome_stderr(
             let stderr = Vec::from(stderr_tail).join("\n");
             let advice = if stderr.contains("Running as root without --no-sandbox") {
                 "\nChrome will not run its sandbox as root. Run as a non-root user, \
-                 or set `config.sandbox = false` on the StealthConfig passed to launch."
+                 or set `config.launch.sandbox = false` on the BrowserConfig passed to launch."
             } else {
                 ""
             };

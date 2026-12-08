@@ -21,7 +21,7 @@ async fn main() -> Result<()> {
     println!("Mode: {}", if visible { "visible" } else { "headless" });
 
     println!("\nLaunching browser...");
-    let browser = Browser::launch_with(|c| c.headless = !visible).await?;
+    let browser = Browser::launch_with(|c| c.launch.headless = !visible).await?;
 
     let page = browser
         .new_page("https://bot-detector.rebrowser.net/")

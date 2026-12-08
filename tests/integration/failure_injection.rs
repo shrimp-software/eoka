@@ -341,11 +341,13 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
         .port();
     let owner = support::browser_with(|c| {
         c.mode = eoka::Mode::Plain;
-        c.extra_args.push(format!("--remote-debugging-port={port}"));
+        c.launch
+            .extra_args
+            .push(format!("--remote-debugging-port={port}"));
     })
     .await;
     let relay = Relay::start(port).await;
-    let browser = Browser::connect_port(relay.port).await.unwrap();
+    let browser = Browser::connect(relay.port).await.unwrap();
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let element = page.find("#p").await.unwrap();
@@ -461,7 +463,8 @@ async fn chrome_exits_cleanly_when_its_owner_is_killed() {
     use std::io::BufRead;
 
     if let Ok(profile) = std::env::var(OWNER_PROFILE) {
-        let browser = support::browser_with(|c| c.user_data_dir = Some(profile)).await;
+        let browser =
+            support::browser_with(|c| c.launch.profile = eoka::Profile::durable(&profile)).await;
         let _page = browser.new_page("about:blank").await.unwrap();
         println!("CHROME_PID={}", browser_pid());
         tokio::time::sleep(NEVER * 10).await;
@@ -514,7 +517,7 @@ async fn chrome_exits_cleanly_when_its_owner_is_killed() {
     let browser = prompt(
         "relaunch",
         Box::pin(support::browser_with(|c| {
-            c.user_data_dir = Some(profile.display().to_string());
+            c.launch.profile = eoka::Profile::durable(&profile);
         })),
     )
     .await;
@@ -541,7 +544,7 @@ async fn a_lock_recorded_on_another_host_does_not_block_launch() {
     let browser = prompt(
         "launch",
         Box::pin(support::browser_with(|c| {
-            c.user_data_dir = Some(profile.display().to_string());
+            c.launch.profile = eoka::Profile::durable(&profile);
         })),
     )
     .await;

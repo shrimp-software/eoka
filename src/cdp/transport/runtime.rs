@@ -6,8 +6,8 @@ pub(crate) struct RuntimeDirectory {
 }
 
 impl RuntimeDirectory {
-    pub(crate) fn create(root: Option<&str>) -> Result<Self> {
-        let root = root.map_or_else(std::env::temp_dir, PathBuf::from);
+    pub(crate) fn create(root: Option<&Path>) -> Result<Self> {
+        let root = root.map_or_else(std::env::temp_dir, Path::to_path_buf);
         if !root.is_absolute() {
             return Err(Error::invalid_argument("runtime_dir must be absolute"));
         }

@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use eoka::{Browser, StealthConfig};
+use eoka::{Browser, BrowserConfig};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -43,15 +43,17 @@ async fn failed_launch(root: &Path, sandbox: bool, caller_profile: bool) {
     let body = format!("#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'Chrome 155.0.8059.39\\n'; exit 0; fi\nprintf '%s\\n' \"$TMPDIR\" \"$TMP\" \"$TEMP\" \"$@\" > '{}'\nprintf 'fixture launch failure\\n' >&2\nexit 23\n", evidence.display());
     executable(&source, &body);
     let config = {
-        let mut c = StealthConfig::default();
-        c.chrome_path = Some(source.to_string_lossy().into_owned());
-        c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
-        c.sandbox = sandbox;
-        c.patch_binary = false;
-        c.user_data_dir = caller_profile.then(|| profile.to_string_lossy().into_owned());
+        let mut c = BrowserConfig::default();
+        c.launch.chrome_path = Some(source.clone());
+        c.launch.runtime_dir = Some(runtime.clone());
+        c.launch.sandbox = sandbox;
+        if caller_profile {
+            c.launch.profile = eoka::Profile::durable(&profile);
+        }
         c
     };
-    let error = Browser::launch_with_config(config)
+    let error = Browser::launch()
+        .config(config)
         .await
         .err()
         .expect("fixture must fail");
@@ -150,16 +152,17 @@ async fn invalid_explicit_executables_do_not_create_runtime_or_touch_active_prof
         PathBuf::from("relative-chrome"),
     ] {
         let runtime = root.0.join("runtime");
-        let error = Browser::launch_with_config({
-            let mut c = StealthConfig::default();
-            c.chrome_path = Some(path.to_string_lossy().into_owned());
-            c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
-            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
-            c
-        })
-        .await
-        .err()
-        .expect("explicit invalid executable must fail");
+        let error = Browser::launch()
+            .config({
+                let mut c = BrowserConfig::default();
+                c.launch.chrome_path = Some(path.clone());
+                c.launch.runtime_dir = Some(runtime.clone());
+                c.launch.profile = eoka::Profile::durable(&profile);
+                c
+            })
+            .await
+            .err()
+            .expect("explicit invalid executable must fail");
         assert!(!error.to_string().contains("already running"), "{error}");
         assert!(!runtime.exists());
         assert_eq!(
@@ -176,14 +179,15 @@ async fn owned_close_and_drop_clean_runtime_with_live_page_handles() {
     let chrome = eoka::stealth::find_chrome().unwrap();
     let root = Directory::new();
     for close in [false, true] {
-        let browser = Browser::launch_with_config({
-            let mut c = StealthConfig::default();
-            c.chrome_path = Some(chrome.to_string_lossy().into_owned());
-            c.runtime_dir = Some(root.0.to_string_lossy().into_owned());
-            c
-        })
-        .await
-        .unwrap();
+        let browser = Browser::launch()
+            .config({
+                let mut c = BrowserConfig::default();
+                c.launch.chrome_path = Some(chrome.clone());
+                c.launch.runtime_dir = Some(root.0.clone());
+                c
+            })
+            .await
+            .unwrap();
         assert!(browser.owns_process());
         let page = browser.new_blank_page().await.unwrap();
         let children: Vec<_> = std::fs::read_dir(&root.0)
@@ -216,14 +220,14 @@ async fn explicit_policy_rejects_active_profile_and_sandbox_extra_args() {
     executable(&source, "#!/bin/sh\nexit 99\n");
     for policy in 0..2 {
         let config = {
-            let mut c = StealthConfig::default();
-            c.chrome_path = (policy == 0).then(|| source.to_string_lossy().into_owned());
-            c.runtime_dir =
-                (policy == 1).then(|| root.0.join("runtime").to_string_lossy().into_owned());
-            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
+            let mut c = BrowserConfig::default();
+            c.launch.chrome_path = (policy == 0).then(|| source.clone());
+            c.launch.runtime_dir = (policy == 1).then(|| root.0.join("runtime"));
+            c.launch.profile = eoka::Profile::durable(&profile);
             c
         };
-        let error = Browser::launch_with_config(config)
+        let error = Browser::launch()
+            .config(config)
             .await
             .err()
             .expect("active profile policy must fail");
@@ -235,14 +239,17 @@ async fn explicit_policy_rejects_active_profile_and_sandbox_extra_args() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn sandboxed_default_borrows_only_verifiably_sandboxed_profiles() {
-    assert!(StealthConfig::default().sandbox, "sandbox must default on");
+    assert!(
+        BrowserConfig::default().launch.sandbox,
+        "sandbox must default on"
+    );
     let root = Directory::new();
     let profile = root.0.join("profile");
     std::fs::create_dir(&profile).unwrap();
     let launch = || {
-        Browser::launch_with_config({
-            let mut c = StealthConfig::default();
-            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
+        Browser::launch().config({
+            let mut c = BrowserConfig::default();
+            c.launch.profile = eoka::Profile::durable(&profile);
             c
         })
     };
@@ -302,19 +309,20 @@ async fn sandbox_extra_args_are_rejected() {
     let source = root.0.join("chrome");
     executable(&source, "#!/bin/sh\nexit 99\n");
     for sandbox in [false, true] {
-        let error = Browser::launch_with_config({
-            let mut c = StealthConfig::default();
-            c.chrome_path = Some(source.to_string_lossy().into_owned());
-            c.runtime_dir = Some(root.0.join("unused-runtime").to_string_lossy().into_owned());
-            c.sandbox = sandbox;
-            c.extra_args = vec!["--no-sandbox".into()];
-            c
-        })
-        .await
-        .err()
-        .expect("sandbox flags must not bypass config");
+        let error = Browser::launch()
+            .config({
+                let mut c = BrowserConfig::default();
+                c.launch.chrome_path = Some(source.clone());
+                c.launch.runtime_dir = Some(root.0.join("unused-runtime"));
+                c.launch.sandbox = sandbox;
+                c.launch.extra_args = vec!["--no-sandbox".into()];
+                c
+            })
+            .await
+            .err()
+            .expect("sandbox flags must not bypass config");
         assert!(
-            error.to_string().contains("StealthConfig.sandbox"),
+            error.to_string().contains("LaunchOptions.sandbox"),
             "{error}"
         );
         assert!(!root.0.join("unused-runtime").exists());
@@ -349,13 +357,12 @@ async fn cancellation_cleans_process_and_runtime_before_and_during_websocket_han
             version_command, pid_file.display(), endpoint,
         ));
         let config = {
-            let mut c = StealthConfig::default();
-            c.chrome_path = Some(source.to_string_lossy().into_owned());
-            c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
-            c.patch_binary = false;
+            let mut c = BrowserConfig::default();
+            c.launch.chrome_path = Some(source.clone());
+            c.launch.runtime_dir = Some(runtime.clone());
             c
         };
-        let launch = tokio::spawn(Browser::launch_with_config(config));
+        let launch = tokio::spawn(async move { Browser::launch().config(config).await });
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while !pid_file.exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -400,14 +407,14 @@ async fn concurrent_owned_launches_keep_independent_runtime_state() {
     let chrome = eoka::stealth::find_chrome().unwrap();
     let root = Directory::new();
     let config = {
-        let mut c = StealthConfig::default();
-        c.chrome_path = Some(chrome.to_string_lossy().into_owned());
-        c.runtime_dir = Some(root.0.to_string_lossy().into_owned());
+        let mut c = BrowserConfig::default();
+        c.launch.chrome_path = Some(chrome.clone());
+        c.launch.runtime_dir = Some(root.0.clone());
         c
     };
     let (first, second) = tokio::join!(
-        Browser::launch_with_config(config.clone()),
-        Browser::launch_with_config(config),
+        Browser::launch().config(config.clone()),
+        Browser::launch().config(config),
     );
     let first = first.unwrap();
     let second = second.unwrap();
@@ -444,15 +451,15 @@ async fn persistent_profile_restarts_preserve_storage_and_caller_files() {
         .unwrap();
         std::fs::write(&document, "<title>Persistent profile fixture</title>").unwrap();
         let config = {
-            let mut c = StealthConfig::default();
-            c.chrome_path = Some(chrome.to_string_lossy().into_owned());
-            c.runtime_dir = Some(runtime.to_string_lossy().into_owned());
-            c.user_data_dir = Some(profile.to_string_lossy().into_owned());
-            c.headless = headless;
+            let mut c = BrowserConfig::default();
+            c.launch.chrome_path = Some(chrome.clone());
+            c.launch.runtime_dir = Some(runtime.clone());
+            c.launch.profile = eoka::Profile::durable(&profile);
+            c.launch.headless = headless;
             c
         };
         for launch in 0..2 {
-            let browser = Browser::launch_with_config(config.clone()).await.unwrap();
+            let browser = Browser::launch().config(config.clone()).await.unwrap();
             assert!(browser.owns_process(), "restart must own a new Chrome");
             let page = browser
                 .new_page(&format!("file://{}", document.display()))
