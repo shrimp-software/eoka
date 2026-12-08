@@ -407,7 +407,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:144
+docs/configuration.md:146
 
 ```rust,no_run
 #![allow(unused)]

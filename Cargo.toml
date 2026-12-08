@@ -81,6 +81,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 name = "cdp_proxy"
 required-features = ["cdp-proxy"]
 
+# Same as CI: backtraces keep file and line, builds run ~20% faster and the
+# target dir is half the size of full debuginfo.
+[profile.dev]
+debug = "line-tables-only"
+
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 # Pedantic lints that only ask for boilerplate on a 0.x API.
