@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::{Action, ActionOptions, ActionReceipt, LocatorQuery, LocatorSpec};
+use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
 use crate::util::LockExt;
 use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
 
@@ -29,13 +29,12 @@ pub struct ControlState {
 /// # Examples
 ///
 /// ```no_run
-/// use eoka::{ActionOptions, Expectation, LocatorSpec};
+/// use eoka::Expectation;
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-/// page.locator_label("Email").fill("me@example.com", ActionOptions::default()).await?;
-/// page.locator_role_named("button", "Sign in")
-///     .click(ActionOptions::expecting(Expectation::Visible {
-///         target: LocatorSpec::text("Welcome back"),
-///     }))
+/// page.locator("label:Email").fill("me@example.com").await?;
+/// page.locator("role:button:Sign in")
+///     .click()
+///     .expect(Expectation::visible("text:Welcome back"))
 ///     .await?;
 /// # Ok(()) }
 /// ```
@@ -88,145 +87,103 @@ impl Locator {
         self.spec.clone()
     }
 
-    /// Click once and verify the supplied completion condition.
-    pub async fn click(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(Action::click(self.spec.clone(), false), options)
-            .await
+    fn call(&self, action: Action) -> ActionCall {
+        ActionCall::new(&self.page, action)
     }
-    /// Replace and verify the target value.
-    pub async fn fill(&self, value: &str, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(Action::fill(self.spec.clone(), value), options)
-            .await
+
+    /// Click once.
+    pub fn click(&self) -> ActionCall {
+        self.call(Action::click(&self.spec))
     }
-    /// Set and verify selected option values.
-    pub async fn select(
-        &self,
-        values: Vec<String>,
-        options: ActionOptions,
-    ) -> Result<ActionReceipt> {
-        self.run(
-            Action::Select {
-                target: self.spec.clone(),
-                values,
-            },
-            options,
-        )
-        .await
-    }
-    /// Double-click and verify the supplied completion condition.
-    pub async fn double_click(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::Click {
-                target: self.spec.clone(),
-                human: false,
-                double: true,
-            },
-            options,
-        )
-        .await
+    /// Double-click.
+    pub fn double_click(&self) -> ActionCall {
+        self.call(Action::double_click(&self.spec))
     }
     /// Move the pointer over the target and verify hover.
-    pub async fn hover(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(Action::hover(self.spec.clone()), options).await
+    pub fn hover(&self) -> ActionCall {
+        self.call(Action::hover(&self.spec))
     }
-    /// Focus the target and type without clearing; verify the supplied condition.
-    pub async fn type_text(&self, text: &str, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(Action::type_text(self.spec.clone(), text), options)
-            .await
+    /// Replace the target's value and verify it.
+    pub fn fill(&self, value: impl Into<String>) -> ActionCall {
+        self.call(Action::fill(&self.spec, value))
+    }
+    /// Focus the target and type without clearing it.
+    pub fn type_text(&self, text: impl Into<String>) -> ActionCall {
+        self.call(Action::type_text(&self.spec, text))
+    }
+    /// Select the options with these values and verify the selection.
+    pub fn select<V: Into<String>>(&self, values: impl IntoIterator<Item = V>) -> ActionCall {
+        self.call(Action::select(&self.spec, values))
+    }
+    /// Select the options with these exact visible labels and verify the selection.
+    pub fn select_by_label<V: Into<String>>(
+        &self,
+        labels: impl IntoIterator<Item = V>,
+    ) -> ActionCall {
+        self.call(Action::Select {
+            target: self.spec.clone(),
+            values: labels.into_iter().map(Into::into).collect(),
+            by: OptionMatch::Label,
+        })
     }
     /// Focus the target and verify focus.
-    pub async fn focus(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::Focus {
-                target: self.spec.clone(),
-            },
-            options,
-        )
-        .await
+    pub fn focus(&self) -> ActionCall {
+        self.call(Action::Focus {
+            target: self.spec.clone(),
+        })
     }
-    /// Focus the target, press Enter and verify the supplied condition.
-    pub async fn submit(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::Submit {
-                target: self.spec.clone(),
-            },
-            options,
-        )
-        .await
+    /// Focus the target and press Enter.
+    pub fn submit(&self) -> ActionCall {
+        self.call(Action::Submit {
+            target: self.spec.clone(),
+        })
     }
     /// Scroll the target into the viewport and verify it is there.
-    pub async fn scroll_into_view(&self, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run(
-            Action::ScrollIntoView {
-                target: self.spec.clone(),
-            },
-            options,
-        )
-        .await
+    pub fn scroll_into_view(&self) -> ActionCall {
+        self.call(Action::ScrollIntoView {
+            target: self.spec.clone(),
+        })
     }
-    async fn run(&self, action: Action, options: ActionOptions) -> Result<ActionReceipt> {
-        self.page.act(action, options).await
+    /// Set the file input's files and verify their names and sizes.
+    pub fn upload<P: Into<String>>(&self, files: impl IntoIterator<Item = P>) -> ActionCall {
+        self.call(Action::Upload {
+            target: self.spec.clone(),
+            files: files.into_iter().map(Into::into).collect(),
+        })
     }
-    /// Set and verify the uploaded files.
-    pub async fn upload(
-        &self,
-        files: Vec<String>,
-        options: ActionOptions,
-    ) -> Result<ActionReceipt> {
-        self.run(
-            Action::Upload {
-                target: self.spec.clone(),
-                files,
-            },
-            options,
-        )
-        .await
+    /// Drag the target by a viewport offset in CSS pixels.
+    pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
+        self.call(Action::Drag {
+            target: self.spec.clone(),
+            dx,
+            dy,
+        })
     }
 }
 
 impl Page {
-    /// Create a lazy CSS locator requiring a unique match.
+    /// A lazy locator requiring a unique match, resolved afresh by each
+    /// action. Takes a [`LocatorSpec`] or a selector string: CSS, or a
+    /// one-line locator such as `text:Save`, `role:button:Save`,
+    /// `label:Email` or `placeholder:Search`.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use eoka::{ActionOptions, Expectation, LocatorSpec};
+    /// use eoka::Expectation;
     /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-    /// let save = page.locator("#save");
-    /// let receipt = save
-    ///     .click(ActionOptions::expecting(Expectation::Visible {
-    ///         target: LocatorSpec::css("#saved"),
-    ///     }))
+    /// let receipt = page
+    ///     .locator("#save")
+    ///     .click()
+    ///     .expect(Expectation::visible("#saved"))
     ///     .await?;
     /// assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
     /// # Ok(()) }
     /// ```
-    pub fn locator(&self, selector: &str) -> Locator {
-        self.locator_spec(LocatorSpec::css(selector))
-    }
-    /// Create a lazy, case-insensitive text locator.
-    pub fn locator_text(&self, text: &str) -> Locator {
-        self.locator_spec(LocatorSpec::text(text))
-    }
-    /// Create a lazy ARIA role locator: explicit or implicit roles, any name.
-    pub fn locator_role(&self, role: &str) -> Locator {
-        self.locator_spec(LocatorSpec::role(role))
-    }
-    /// Create a lazy ARIA role locator whose accessible name contains `name`,
-    /// case-insensitively.
-    pub fn locator_role_named(&self, role: &str, name: &str) -> Locator {
-        self.locator_spec(LocatorSpec::role_named(role, name))
-    }
-    /// Create a lazy locator for the form control labelled `text`
-    /// (case-insensitive substring of its label).
-    pub fn locator_label(&self, text: &str) -> Locator {
-        self.locator_spec(LocatorSpec::label(text))
-    }
-    /// Bind a serializable locator to this page.
-    pub fn locator_spec(&self, spec: LocatorSpec) -> Locator {
+    pub fn locator(&self, target: impl Into<LocatorSpec>) -> Locator {
         Locator {
             page: self.clone(),
-            spec,
+            spec: target.into(),
         }
     }
 }
@@ -701,7 +658,7 @@ async fn child_frame_object(
             Ok(Pinned::Frame(_) | Pinned::Elsewhere) => {}
             // A frame this session cannot reach, such as one that just went
             // away or lives in another process.
-            Err(error) if error.cdp_context().is_some() => {
+            Err(error) if error.raised_by_chrome() => {
                 tracing::debug!("pinned node search skipped frame {frame}: {error}");
             }
             Err(error) => return Err(error),
@@ -883,7 +840,7 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
         match query_frame(node, &frame_id, spec, pick).await {
             Ok(None) => {}
             // A frame that went away or navigated while it was searched.
-            Err(error) if error.cdp_context().is_some() => {
+            Err(error) if error.raised_by_chrome() => {
                 tracing::debug!("locator search skipped frame {frame_id}: {error}");
             }
             result => return result,
@@ -1446,7 +1403,7 @@ mod tests {
         let old = page.find("p").await.unwrap();
         assert_eq!(old.text().await.unwrap(), "old");
         let dead = cached_world(&page).expect("the first find caches a world");
-        page.goto(&format!("{base}/new")).await.unwrap();
+        page.goto(format!("{base}/new")).await.unwrap();
 
         // A live node of the new document, pinned before any locator ran
         // there: the cached world died with the old document, so the read
@@ -1562,7 +1519,7 @@ mod tests {
         assert_eq!(field.value().await.unwrap(), "inner");
         let receipt = button
             .click()
-            .expecting(crate::Expectation::Text {
+            .expect(crate::Expectation::Text {
                 target: LocatorSpec {
                     query: LocatorQuery::BackendNode {
                         id: button.backend_node_id,
@@ -1624,7 +1581,7 @@ mod tests {
         pinned_frame_element_works(&page).await;
         // Two b siblings under a: the first sibling's world can wrap the
         // second's node, but the node belongs to the second.
-        page.goto(&format!("{a}/two?{b}")).await.unwrap();
+        page.goto(format!("{a}/two?{b}")).await.unwrap();
         pinned_frame_element_works(&page).await;
         browser.close().await.unwrap();
     }

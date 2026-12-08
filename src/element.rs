@@ -73,14 +73,6 @@ impl Element {
         ActionCall::new(&self.page, action).pinned(self.document)
     }
 
-    /// A strict action on this element with the page's defaults.
-    async fn act(&self, action: Action) -> Result<()> {
-        self.page
-            .run_pinned(action, self.page.action_options(), false, self.document)
-            .await
-            .map(drop)
-    }
-
     fn action_target(&self) -> LocatorSpec {
         LocatorSpec {
             query: LocatorQuery::BackendNode {
@@ -142,13 +134,7 @@ impl Element {
 
     /// Click this element. Awaiting proves dispatch only; see [`ActionCall`].
     pub fn click(&self) -> ActionCall {
-        self.action(Action::click(self.action_target(), false))
-    }
-
-    /// Click this element with human-like mouse movement. Awaiting proves
-    /// dispatch only; see [`ActionCall`].
-    pub fn human_click(&self) -> ActionCall {
-        self.action(Action::click(self.action_target(), true))
+        self.action(Action::click(self.action_target()))
     }
 
     /// Drag horizontally from this element's center using human-like motion.
@@ -197,16 +183,15 @@ impl Element {
     }
 
     /// Type text into this element. Awaiting proves dispatch only; see [`ActionCall`].
-    pub fn type_text(&self, text: &str) -> ActionCall {
+    pub fn type_text(&self, text: impl Into<String>) -> ActionCall {
         self.action(Action::type_text(self.action_target(), text))
     }
 
-    /// Focus this element
-    pub async fn focus(&self) -> Result<()> {
-        self.act(Action::Focus {
+    /// Focus this element and verify focus.
+    pub fn focus(&self) -> ActionCall {
+        self.action(Action::Focus {
             target: self.action_target(),
         })
-        .await
     }
     /// Check for a rendered, nonzero box with visible CSS visibility.
     /// Offscreen, transparent and disabled elements can still be visible.
@@ -274,12 +259,11 @@ impl Element {
         .await
     }
 
-    /// Scroll this element into view
-    pub async fn scroll_into_view(&self) -> Result<()> {
-        self.act(Action::ScrollIntoView {
+    /// Scroll this element into view and verify it is there.
+    pub fn scroll_into_view(&self) -> ActionCall {
+        self.action(Action::ScrollIntoView {
             target: self.action_target(),
         })
-        .await
     }
 }
 

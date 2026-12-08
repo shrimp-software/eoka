@@ -3,14 +3,14 @@
 //! Run with: cargo run --example `bestbuy_cart`
 //! Or visible: cargo run --example `bestbuy_cart` -- --visible
 
-use eoka::{Action, Browser, DispatchState, ErrorCode, Expectation, LocatorSpec, Page, Result};
+use eoka::{Browser, DispatchState, ErrorCode, Expectation, LocatorSpec, Page, Result};
 use std::time::Duration;
 
 const PRODUCT_URL: &str = "https://www.bestbuy.com/product/steelseries-apex-3-full-size-wired-membrane-whisper-quiet-switch-gaming-keyboard-with-10-zone-rgb-backlighting-black/J3LG47VT9S";
 
 #[tokio::main]
 #[expect(clippy::too_many_lines, reason = "a linear demo script")]
-async fn main() -> Result<()> {
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -75,14 +75,12 @@ async fn main() -> Result<()> {
 
     let expected: eoka::Expectation =
         serde_json::from_str(&std::env::var("EOKA_CART_CONFIRMATION").map_err(|_| {
-            eoka::Error::cdp_msg(
-                "Set EOKA_CART_CONFIRMATION to the JSON expectation for a new cart confirmation",
-            )
+            "Set EOKA_CART_CONFIRMATION to the JSON expectation for a new cart confirmation"
         })?)?;
 
     // First try specific selectors
     for selector in &add_to_cart_selectors {
-        if let Ok(elem) = page.find(selector).await {
+        if let Ok(elem) = page.find(*selector).await {
             println!("Found button with selector: {selector}");
 
             // Check if visible
@@ -217,26 +215,25 @@ async fn main() -> Result<()> {
 /// Click the first match with human-like motion (as `find`/`find_by_text`
 /// picked it) and require `expected` to become true.
 async fn human_click(page: &Page, target: LocatorSpec, expected: &Expectation) -> Result<()> {
-    let action = Action::Click {
-        target: target.nth(0),
-        human: true,
-        double: false,
-    };
-    let options = page.action_options().with_expect(Some(expected.clone()));
-    page.act(action, options).await?;
+    page.locator(target.nth(0))
+        .click()
+        .human()
+        .expect(expected.clone())
+        .strict()
+        .await?;
     Ok(())
 }
 
 /// Click an element by text if it is there and actionable right now.
 /// `Ok(false)` means it was skipped and no click was sent.
 async fn click_text_if_present(page: &Page, text: &str) -> Result<bool> {
-    let action = Action::Click {
-        target: LocatorSpec::text(text),
-        human: false,
-        double: false,
-    };
     let options = page.action_options().with_wait_for_target(false);
-    match page.explore(action, options).await {
+    match page
+        .locator(LocatorSpec::text(text))
+        .click()
+        .options(options)
+        .await
+    {
         Ok(_) => Ok(true),
         Err(error)
             if error

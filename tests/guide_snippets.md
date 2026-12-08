@@ -1,6 +1,41 @@
 <!-- Generated from docs/*.md by src/guides.rs; do not edit. Regenerate: EOKA_UPDATE_GUIDES=1 cargo test --lib guides -->
 
-docs/actions.md:64
+docs/actions.md:20
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.locator("#email").fill("user@example.com").await?;
+page.locator("role:button:Log in")
+    .click()
+    .human()                                            // person-like pointer and keys
+    .expect(Expectation::text_contains("#welcome", "Welcome back"))
+    .timeout(Duration::from_secs(10))                   // one deadline for the whole action
+    .await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:54
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.click("#save").expect(Expectation::visible("#saved")).await?;
+assert_eq!(receipt.action, ActionKind::Click);
+assert_eq!(receipt.verification, Some(Evidence::Visible));
+println!("took {:?}", receipt.elapsed);
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:112
 
 ```rust,no_run
 #![allow(unused)]
@@ -11,43 +46,38 @@ page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
 page.find_all(".item").await?;                  // all matches
 page.find_by_text("Sign In").await?;            // by visible text, interactive first
-page.locator_text("Apple").nth(1);              // 2nd match (interactive ones first, see below)
+page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
 page.exists("#popup").await;                    // bool
 
 // What a person or screen reader sees: implicit ARIA roles and accessible names.
-page.locator_role_named("button", "save")         // <button>Save draft</button>
-    .click(ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#saved") }))
+page.locator("role:button:save")                  // <button>Save draft</button>
+    .click()
+    .expect(Expectation::visible("#saved"))
     .await?;
-page.locator_role("link").count().await?;                        // every exposed link
-page.locator_label("email").fill("a@b.c", ActionOptions::default()).await?; // <label>, aria-label(ledby)
+page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
+page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
 page.locator("button").all().await?;            // every match as Element handles
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:157
+docs/actions.md:205
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(page: eoka::Page, frame_id: String, options: eoka::ScreenshotOptions) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(page: eoka::Page, frame_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
-if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
-// By visible text and with human-like mouse movement (human: true; Action::Hover
-// takes it too). explore proves dispatch only; act requires an expectation.
-// page.action_options() is the handle's defaults (with_action_defaults) as options.
-let submit = LocatorSpec::text("Submit");
-page.explore(Action::Click { target: submit, human: true, double: false }, page.action_options()).await?;
+if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
+// By visible text, with human-like mouse movement (hover takes .human() too).
+page.click("text:Submit").human().await?;
+page.locator("#row").double_click().await?;
 
 // Proven: VerifiedComplete, or Err with a receipt. Applies to this call only.
 page.click("#button")
-    .expecting(Expectation::Text {
-        target: LocatorSpec::css("#status"),
-        value: "Done".into(),
-        contains: false,
-    })
+    .expect(Expectation::text("#status", "Done"))
     .timeout(Duration::from_secs(5))
     .await?;
 
@@ -71,7 +101,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:200
+docs/actions.md:242
 
 ```rust,no_run
 #![allow(unused)]
@@ -81,18 +111,15 @@ async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error
 page.fill("#email", "user@example.com").await?;     // clear + type + verify
 page.fill("#volume", "50").await?;                    // range: validates, sets, input/change
 page.type_into("#search", "query").await?;           // append; proves dispatch only
-// Key events at irregular pacing: InputMode::Human on Action::Fill or Action::Type.
-page.act(Action::Fill {
-    target: LocatorSpec::css("#email"),
-    value: "user@example.com".into(),
-    input_mode: InputMode::Human,
-}, page.action_options()).await?;
+page.type_text("more").await?;                       // into the focused control
+// Key events at irregular pacing (InputMode::Human on a serialized action).
+page.fill("#email", "user@example.com").human().await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:230
+docs/actions.md:268
 
 ```rust,no_run
 #![allow(unused)]
@@ -112,7 +139,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:252
+docs/actions.md:290
 
 ```rust,no_run
 #![allow(unused)]
@@ -121,7 +148,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let elem = page.find("#btn").await?;
 elem.click().await?;
-elem.human_click().await?;          // human-like mouse movement
+elem.click().human().await?;        // human-like mouse movement
 elem.is_visible().await?;           // Result<bool>
 elem.bounding_box().await;          // Option<BoundingBox>; handles rotated elements
 elem.center().await?;               // (x, y) viewport coordinates
@@ -139,7 +166,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:283
+docs/actions.md:321
 
 ```rust,no_run
 #![allow(unused)]
@@ -158,20 +185,20 @@ page.copy().await?;
 page.paste().await?;
 
 page.hover("#menu").await?;
-page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, page.action_options()).await?;
+page.hover("#menu").human().await?;
 
-page.select("#country", "US").await?;
-page.select_by_text("#country", "United States").await?;
-page.select_multiple("#tags", &["rust", "cdp"]).await?;
+page.select("#country", ["US"]).await?;                       // by value
+page.locator("#country").select_by_label(["United States"]).await?;
+page.select("#tags", ["rust", "cdp"]).await?;                 // a multiple select
 
-page.upload_file("input[type='file']", "/path/to/file.pdf").await?;
-page.upload_files("input[type='file']", &["/a.pdf", "/b.pdf"]).await?;
+page.upload("input[type='file']", ["/path/to/file.pdf"]).await?;
+page.upload("input[type='file']", ["/a.pdf", "/b.pdf"]).await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:314
+docs/actions.md:352
 
 ```rust,no_run
 #![allow(unused)]
@@ -190,17 +217,18 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:334
+docs/actions.md:372
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let receipt = page.locator("#save").click(
-    ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#confirmation") })
-        .with_timeout_ms(5_000),
-).await?;
+let receipt = page
+    .click("#save")
+    .expect(Expectation::visible("#confirmation"))
+    .timeout(Duration::from_secs(5))
+    .await?;
 Ok(())
 }
 fn main() {}

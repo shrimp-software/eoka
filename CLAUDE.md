@@ -140,7 +140,7 @@ input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Human input has one profile
 (`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
-`Action { human: true }` (at `Normal`), `InputMode::Human` and shadow clicks
+`Pace::Human` (at `Normal`), `InputMode::Human` and shadow clicks
 take their paths, click timing and key rhythm from it, and every input event
 is built by `page/input/coordinated.rs`. Human typing averages ~240ms a
 character inside the action's one deadline (30s default), so a human fill past
@@ -170,19 +170,29 @@ JavaScript runs through `Page::eval`/`eval_fn`, which return an `Eval` builder
 whose doc (`src/page/evaluate.rs`) is the one statement of the frame, json,
 no_await and discard rules.
 
-`Locator` offers click, double_click, hover, fill, type_text, focus, submit, select, upload and scroll_into_view. `Page::act(Action, ActionOptions)` and
-`Page::locator`/`locator_text` provide receipts, strict execution-time resolution,
-actionability checks, one deadline, per-target serialization and bounded held-input
-cleanup. Through `act` and `Locator`, click/type/key/submit/drag require an explicit
-expectation. Page and Element shorthand for those actions returns `ActionCall`
-(`src/action/call.rs`), which runs through `explore`: a plain `.await` proves dispatch
-only (`OutcomeUnknown`), `.expecting(..)` proves one call and `.timeout(Duration)`
-sets its deadline (1ms..=24h; sub-millisecond rounds up). A click without an
+Every action method on `Page`, `Locator` and `Element` returns one builder,
+`ActionCall` (`src/action/call.rs`): `.expect(..)` proves one call,
+`.human()` sets `Pace::Human` (click/hover) or `InputMode::Human` (fill/type)
+and refuses other actions, `.timeout(Duration)` sets its deadline (1ms..=24h;
+sub-millisecond rounds up), `.strict()` requires an expectation for
+click/type/key/submit/drag, and `.options(..)` replaces all options. A plain
+`.await` runs like `explore`: it proves dispatch only (`OutcomeUnknown`) unless
+the action verifies itself. `Page::locator`, `find` and the action methods
+take `impl Into<LocatorSpec>` (a selector string is CSS, or a one-line
+locator when it is not valid CSS). `Page::act(Action, ActionOptions)` is the
+strict serialized entry, `Page::explore` the lenient one; both give receipts,
+strict execution-time resolution, actionability checks, one deadline,
+per-target serialization and bounded held-input cleanup. `Action` has 13 kinds
+(click, hover, fill, type, select, upload, press_key, submit, focus,
+scroll_into_view, drag, navigate, history); `src/action/types/legacy.rs`
+upgrades 0.26 JSON (back/forward/reload, select_option/select_text,
+insert_text, navigate_with_headers, human/double) before deserializing.
+A click without an
 expectation watches up to 250ms after dispatch (`src/action/effects.rs`: CDP
 navigation/window events plus an isolated-world MutationObserver and input
 listeners split at the first trusted press) and names what it saw in
-`ActionReceipt::effect`, keeping `OutcomeUnknown`. Human clicks/hovers use
-`Action::{Click,Hover} { human: true }`. `type_text` requires an editable focus. Page handles carry
+`ActionReceipt::effect`, keeping `OutcomeUnknown`. Typing without a target
+requires an editable focus. Page handles carry
 `ActionDefaults` (`with_action_defaults`; `action_options()` returns them as
 `ActionOptions`) and never an expectation. Element handles
 stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scroll
@@ -347,40 +357,55 @@ classification (session gone, context lost, node gone, not rendered) lives in
 shadow clicks, navigation races and recording start need. Add Chrome text
 there, never at a call site; eoka's own conditions match on `ErrorCode`.
 CDP "box model" errors count as an unavailable element.
-Classification gates on `Error::cdp_context()`, never on message text alone.
+Classification gates on `Error::raised_by_chrome()` (a `cdp_error` or
+`javascript_error`), never on message text alone.
 
 ## Error Types
 
-One struct: `Error { code: ErrorCode, message, detail: Detail, source }`.
-`code()` always returns an `ErrorCode`; `message()` is the raw text (Chrome's
-message, the transport context, an element error's full text; an action or
-retry returns its cause's). Accessors: `detail()`,
+One struct: `Error { message, detail: Detail, source }`; `code()` is
+`detail.code()`, so the code and detail cannot disagree. `message()` is the
+raw text (Chrome's message, the transport context, an element error's full
+text; an action or retry returns its cause's). Accessors: `detail()`,
 `receipt()`/`cause()` (action and retry), `cdp_context() -> Option<(method, code)>`
 and `std::error::Error::source` (inner error, else io/serde).
 
 ```rust
-Detail::None                                  // coded, transport, io, serialization, invalid_url, chrome_not_found
-Detail::Cdp { method, code }                  // cdp_error: Chrome protocol errors, page JS exceptions, eoka invariants
-Detail::Action { receipt, cause }             // action failures; code is the action code
-Detail::Element { selector }                  // element_not_found / element_not_visible
+Detail::Code(code)                            // any code no other variant owns
+Detail::Cdp { method, code }                  // cdp_error: Chrome protocol errors, eoka invariants
+Detail::JavaScript { line, column }           // javascript_error: page JS exceptions
+Detail::Action { code, receipt, cause }       // action failures; code is the action code
+Detail::ElementNotFound { selector }          // element_not_found
+Detail::ElementNotVisible { selector }        // element_not_visible
 Detail::ValueMismatch { selector, expected_chars, actual_chars } // never the values
 Detail::TooLarge { maximum_bytes }            // result_too_large
 Detail::RetryExhausted { attempts, last }     // retry_exhausted
 Detail::Patching { operation }                // patching
 ```
 
-Raise new eoka-side failures with `Error::coded(ErrorCode::X, msg)` (or
+Every constructor is `pub(crate)`: only eoka raises `Error` (plus the `From`
+io/serde conversions); eoka-tools wraps it in its own error type. Raise new
+eoka-side failures with `Error::coded(ErrorCode::X, msg)` (or
 `Error::timeout`/`Error::launch`), never with a code prefix inside
-`Error::cdp_msg`. Other constructors: `cdp`, `cdp_msg`, `transport`,
-`transport_io`, `element_not_found`, `element_not_visible`, `invalid_url`,
-`value_mismatch`, `too_large`, `retry_exhausted`, `action`, `chrome_not_found`,
-`patching`. `Display` keeps each former variant's text byte for byte
-(`src/error/tests.rs` pins it). `ErrorCode` compares equal to its snake_case
-string and implements `FromStr`/`Deserialize`. Element not-found/not-visible
-carry their codes outside actions too; inside an action they map to
-`target_unavailable`, and `cdp_error`/`transport`/`io`/`serialization`/`patching`/`retry_exhausted`
+`Error::cdp_msg`; `coded` debug-asserts that no `Detail` variant owns the code
+(`ErrorCode::has_detail`). Other constructors: `cdp`, `cdp_msg`, `javascript`,
+`javascript_exception`, `transport`, `transport_io`, `observer`,
+`element_not_found`, `element_not_visible`, `invalid_url`, `value_mismatch`,
+`too_large`, `retry_exhausted`, `action`, `chrome_not_found`, `patching`.
+Recording failures are coded errors (`src/recording/error.rs`). Downstream
+tests build errors and receipts through `eoka::testing` (feature `test-util`,
+`#[doc(hidden)]`, unsupported). `Display` keeps each former variant's text byte
+for byte (`src/error/tests.rs` pins it). `ErrorCode` compares equal to its
+snake_case string and implements `FromStr`/`Deserialize`. Element
+not-found/not-visible carry their codes outside actions too; inside an action
+they map to `target_unavailable`, and
+`cdp_error`/`javascript_error`/`transport`/`io`/`serialization`/`patching`/`retry_exhausted`
 to `action_failed`. `Error::is_retryable` follows `ErrorCode::is_transient`
 (an action only when `NotSent`) and drives `with_retry`.
+
+Receipts (`src/action/types/receipt.rs`) are typed: `ActionKind`, `Evidence`,
+`ClickEffect`, `SystemTime`/`Duration`; serde keeps the wire shape
+(`snake_case` strings, `started_at_ms`/`finished_at_ms`/`elapsed_ms`).
+`ActionReceipt::new` is `pub(crate)`.
 
 ## Evasion Scripts
 
@@ -438,7 +463,6 @@ Minimal by design:
 - `memmap2` - memory-mapped file I/O
 - `fastrand` - human simulation randomness
 - `base64` - screenshot/response encoding
-- `thiserror` - error types
 - `tracing` - logging
 
 ## Exported Types
@@ -448,7 +472,7 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
 `Browser`, `Page`, `Eval`, `Frame`, `FrameSession`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
-`InputMode`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
+`InputMode`, `ActionKind`, `Evidence`, `ClickEffect`, `ObserverFuture`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and

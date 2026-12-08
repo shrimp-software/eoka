@@ -1,3 +1,4 @@
+use crate::action::ActionCall;
 use std::collections::HashMap;
 
 use super::Page;
@@ -29,12 +30,8 @@ impl Page {
     /// Navigate and verify a navigation commit and an interactive document.
     /// The full operation, including the target queue, obeys the configured deadline.
     /// Use an explicit expectation when application readiness requires more than document readiness.
-    pub async fn goto(&self, url: &str) -> Result<()> {
-        self.act_default(crate::Action::Navigate {
-            url: url.into(),
-            referrer: None,
-        })
-        .await
+    pub fn goto(&self, url: impl Into<String>) -> ActionCall {
+        ActionCall::new(self, crate::Action::navigate(url))
     }
 
     /// Navigate an auxiliary tab to an attachment URL. Native events, not this
@@ -49,18 +46,18 @@ impl Page {
     }
 
     /// Reload the page
-    pub async fn reload(&self) -> Result<()> {
-        self.act_default(crate::Action::Reload).await
+    pub fn reload(&self) -> ActionCall {
+        ActionCall::new(self, crate::Action::reload())
     }
 
     /// Go back in history
-    pub async fn back(&self) -> Result<()> {
-        self.act_default(crate::Action::Back).await
+    pub fn back(&self) -> ActionCall {
+        ActionCall::new(self, crate::Action::back())
     }
 
     /// Go forward in history
-    pub async fn forward(&self) -> Result<()> {
-        self.act_default(crate::Action::Forward).await
+    pub fn forward(&self) -> ActionCall {
+        ActionCall::new(self, crate::Action::forward())
     }
 
     /// Get current URL
@@ -76,25 +73,35 @@ impl Page {
     /// Cancelled cleanup continues in the background for up to five seconds.
     /// Later commands wait for it and report any failure until a successful
     /// `clear_extra_headers` explicitly recovers the target.
-    pub async fn goto_with_headers(
+    pub fn goto_with_headers(
         &self,
-        url: &str,
+        url: impl Into<String>,
         headers: HashMap<String, String>,
-    ) -> Result<()> {
-        self.act_default(crate::Action::NavigateWithHeaders {
-            url: url.into(),
-            headers,
-        })
-        .await
+    ) -> ActionCall {
+        ActionCall::new(
+            self,
+            crate::Action::Navigate {
+                url: url.into(),
+                referrer: None,
+                headers,
+            },
+        )
     }
 
     /// Navigate to `url` with a custom Referer header.
-    pub async fn goto_with_referrer(&self, url: &str, referrer: &str) -> Result<()> {
-        self.act_default(crate::Action::Navigate {
-            url: url.into(),
-            referrer: Some(referrer.into()),
-        })
-        .await
+    pub fn goto_with_referrer(
+        &self,
+        url: impl Into<String>,
+        referrer: impl Into<String>,
+    ) -> ActionCall {
+        ActionCall::new(
+            self,
+            crate::Action::Navigate {
+                url: url.into(),
+                referrer: Some(referrer.into()),
+                headers: HashMap::new(),
+            },
+        )
     }
 
     /// Disable CSP enforcement for the current page.

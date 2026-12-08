@@ -1,7 +1,7 @@
 use crate::support;
 use std::time::Duration;
 
-use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, LocatorSpec};
+use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, LocatorSpec};
 
 fn options() -> ActionOptions {
     ActionOptions::default().with_timeout_ms(2000)
@@ -15,11 +15,13 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
     page.eval("document.body.innerHTML=`<div id=outer style='width:160px;height:100px;overflow:auto'><div style='width:500px;height:500px;padding:120px 0 0 180px;box-sizing:border-box'><div id=inner style='width:140px;height:80px;overflow:auto'><div style='width:400px;height:350px;padding:200px 0 0 200px;box-sizing:border-box'><button id=go>Go</button></div></div></div></div><p id=status>ready</p>`;window.hits=0;document.querySelector('#go').onclick=()=>{window.hits++;document.querySelector('#status').textContent='done'}").discard().await.unwrap();
     let receipt = page
         .locator("#go")
-        .click(options().with_expect(Some(Expectation::Text {
+        .click()
+        .options(options().with_expect(Some(Expectation::Text {
             target: LocatorSpec::css("#status"),
             value: "done".into(),
             contains: false,
         })))
+        .strict()
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -31,8 +33,8 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
         .explore(
             Action::Click {
                 target: LocatorSpec::css("#go"),
-                human: false,
-                double: false,
+                pace: eoka::Pace::Native,
+                count: eoka::ClickCount::Single,
             },
             options().with_timeout_ms(200),
         )
@@ -60,7 +62,9 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
         page.eval(&format!("document.body.innerHTML='<input id=field required type={kind}>';window.events=[];for(const event of ['input','change'])document.querySelector('#field').addEventListener(event,()=>window.events.push(event))")).discard().await.unwrap();
         let receipt = page
             .locator("#field")
-            .fill(requested, options())
+            .fill(requested)
+            .options(options())
+            .strict()
             .await
             .unwrap();
         assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete, "{kind}");
@@ -78,7 +82,9 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
         );
         let receipt = page
             .locator("#field")
-            .fill(requested, options())
+            .fill(requested)
+            .options(options())
+            .strict()
             .await
             .unwrap();
         assert!(receipt.already_satisfied, "{kind}");
@@ -86,7 +92,9 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
 
         let error = page
             .locator("#field")
-            .fill("invalid", options())
+            .fill("invalid")
+            .options(options())
+            .strict()
             .await
             .unwrap_err();
         assert!(
@@ -100,7 +108,12 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
         );
         assert_eq!(page.eval::<usize>("window.events.length").await.unwrap(), 2);
 
-        page.locator("#field").fill("", options()).await.unwrap();
+        page.locator("#field")
+            .fill("")
+            .options(options())
+            .strict()
+            .await
+            .unwrap();
         assert_eq!(
             page.eval::<String>("document.querySelector('#field').value")
                 .await
@@ -133,7 +146,7 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
             input_mode: Default::default(),
         },
         Action::Type {
-            target: LocatorSpec::css("#date"),
+            target: Some(LocatorSpec::css("#date")),
             text: "2026-10-12".into(),
             input_mode: Default::default(),
         },
@@ -206,7 +219,7 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
 async fn history_without_an_entry_fails_before_dispatch() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    for action in [Action::Forward, Action::History { delta: -5 }] {
+    for action in [Action::forward(), Action::History { delta: -5 }] {
         let error = page.act(action, options()).await.unwrap_err();
         assert!(
             matches!(error.receipt(), Some(receipt) if error.code() == "history_unavailable"
@@ -219,9 +232,9 @@ async fn history_without_an_entry_fails_before_dispatch() {
 
     // A real entry still navigates and verifies.
     page.goto("data:text/html,<p>second</p>").await.unwrap();
-    let receipt = page.act(Action::Back, options()).await.unwrap();
+    let receipt = page.act(Action::back(), options()).await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    assert_eq!(receipt.verification.as_deref(), Some("document_ready"));
+    assert_eq!(receipt.verification, Some(eoka::Evidence::DocumentReady));
     browser.close().await.unwrap();
 }
 
@@ -239,7 +252,7 @@ async fn find_by_text_returns_innermost_static_match() {
     // A strict text locator resolves without AmbiguousTarget: ancestors are
     // not matches.
     assert!(page
-        .locator_text("Sign in")
+        .locator(LocatorSpec::text("Sign in"))
         .state()
         .await
         .unwrap()
@@ -344,8 +357,8 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
         .act(
             Action::Click {
                 target: LocatorSpec::css("#go"),
-                human: false,
-                double: false,
+                pace: eoka::Pace::Native,
+                count: eoka::ClickCount::Single,
             },
             ActionOptions::default()
                 .with_expect(Some(Expectation::Visible {
@@ -369,7 +382,9 @@ async fn with_retry_stops_on_permanent_errors() {
     let error = page
         .with_retry(5, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err::<(), _>(Error::invalid_url("bad"))
+            eoka::BrowserSession::new(Vec::new(), String::new(), String::new())
+                .cookies_for_url("not a url")
+                .map(drop)
         })
         .await
         .unwrap_err();
@@ -380,13 +395,13 @@ async fn with_retry_stops_on_permanent_errors() {
     let error = page
         .with_retry(3, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err::<(), _>(Error::timeout("slow"))
+            page.eval::<()>("throw new Error('slow')").await
         })
         .await
         .unwrap_err();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(
-        matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::Timeout)
+        matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::JavaScript)
     );
     browser.close().await.unwrap();
 }
@@ -397,26 +412,39 @@ async fn locator_covers_hover_focus_type_and_submit() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML=`<form id=f onsubmit='event.preventDefault();document.querySelector(\"#h\").textContent=\"sent\"'><input id=q></form><div id=h>hover</div>`").discard().await.unwrap();
-    let receipt = page.locator("#h").hover(options()).await.unwrap();
+    let receipt = page
+        .locator("#h")
+        .hover()
+        .options(options())
+        .strict()
+        .await
+        .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    let receipt = page.locator("#q").focus(options()).await.unwrap();
+    let receipt = page
+        .locator("#q")
+        .focus()
+        .options(options())
+        .strict()
+        .await
+        .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     page.locator("#q")
-        .type_text(
-            "abc",
-            options().with_expect(Some(Expectation::Value {
-                target: LocatorSpec::css("#q"),
-                value: "abc".into(),
-            })),
-        )
+        .type_text("abc")
+        .options(options().with_expect(Some(Expectation::Value {
+            target: LocatorSpec::css("#q"),
+            value: "abc".into(),
+        })))
+        .strict()
         .await
         .unwrap();
     page.locator("#q")
-        .submit(options().with_expect(Some(Expectation::Text {
+        .submit()
+        .options(options().with_expect(Some(Expectation::Text {
             target: LocatorSpec::css("#h"),
             value: "sent".into(),
             contains: false,
         })))
+        .strict()
         .await
         .unwrap();
     browser.close().await.unwrap();
@@ -532,11 +560,13 @@ async fn locators_run_outside_the_page_world() {
     page.eval("document.body.innerHTML='<button id=go onclick=\"this.textContent=\\'done\\'\">Go</button>';window.calls=0;for(const name of ['querySelectorAll','elementFromPoint']){const original=Document.prototype[name];Document.prototype[name]=function(...args){window.calls++;return name==='querySelectorAll'?[]:original.apply(this,args)}}").discard().await.unwrap();
     let receipt = page
         .locator("#go")
-        .click(options().with_expect(Some(Expectation::Text {
+        .click()
+        .options(options().with_expect(Some(Expectation::Text {
             target: LocatorSpec::css("#go"),
             value: "done".into(),
             contains: false,
         })))
+        .strict()
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -575,8 +605,12 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
         page.explore(
             Action::Click {
                 target: pinned.clone(),
-                human,
-                double: false,
+                pace: if human {
+                    eoka::Pace::Human
+                } else {
+                    eoka::Pace::Native
+                },
+                count: eoka::ClickCount::Single,
             },
             options(),
         )
@@ -589,8 +623,8 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
         .explore(
             Action::Click {
                 target: pinned,
-                human: false,
-                double: false,
+                pace: eoka::Pace::Native,
+                count: eoka::ClickCount::Single,
             },
             options().with_timeout_ms(200),
         )
@@ -618,8 +652,8 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
         .act(
             Action::Click {
                 target: LocatorSpec::css("#login"),
-                human: false,
-                double: false,
+                pace: eoka::Pace::Native,
+                count: eoka::ClickCount::Single,
             },
             ActionOptions::expecting(Expectation::Text {
                 target: LocatorSpec::css("#flash"),
@@ -655,7 +689,7 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
         .await
         .unwrap();
     page.click("text:Log in")
-        .expecting(Expectation::Text {
+        .expect(Expectation::Text {
             target: LocatorSpec::css("#flash"),
             value: "Invalid".into(),
             contains: true,

@@ -14,9 +14,9 @@ const PAGE: &str = r#"<a id="away" href="/next">Next page</a>
 async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u64) {
     let receipt = page.click(selector).await.unwrap();
     (
-        receipt.effect.unwrap_or_default(),
+        receipt.effect.map(|e| e.to_string()).unwrap_or_default(),
         receipt.outcome,
-        receipt.elapsed_ms,
+        u64::try_from(receipt.elapsed.as_millis()).unwrap(),
     )
 }
 
@@ -77,13 +77,13 @@ async fn an_expected_click_keeps_its_verification() {
     let page = browser.new_page(&server.url).await.unwrap();
     let receipt = page
         .click("#add")
-        .expecting(Expectation::Visible {
+        .expect(Expectation::Visible {
             target: LocatorSpec::text("added"),
         })
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    assert_eq!(receipt.verification.as_deref(), Some("visible"));
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Visible));
     assert_eq!(receipt.effect, None, "an expectation is the proof");
     browser.close().await.unwrap();
 }

@@ -604,8 +604,8 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
             eoka::Action::Click {
                 target: eoka::LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: button })
                     .in_frame(inner.info.id.clone()),
-                human: false,
-                double: false,
+                pace: eoka::Pace::Native,
+                count: eoka::ClickCount::Single,
             },
             eoka::ActionOptions::default(),
         )

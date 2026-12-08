@@ -18,6 +18,53 @@ Next release: 0.27.0.
 
 ### Changed
 
+- **One action builder.** Every action method on `Page`, `Locator` and
+  `Element` returns `ActionCall`, awaited for an `ActionReceipt`:
+  `page.locator("role:button:Log in").click().human().expect(Expectation::visible("#home")).timeout(Duration::from_secs(10)).await?`.
+  - `ActionCall::expecting` is now `expect`; new `human()` (person-like
+    pointer or typing, refused for actions without one), `strict()`
+    (require an expectation, as `Page::act` does) and `options(..)`.
+  - `Locator::click`, `fill`, `select`, `hover`, `type_text`, `focus`,
+    `submit`, `scroll_into_view`, `upload` and `double_click` no longer take
+    `ActionOptions`; chain `.expect(..)`, `.timeout(..)` or `.options(..)`
+    (plus `.strict()` to keep the old expectation requirement). New
+    `Locator::select_by_label` and `Locator::drag`.
+  - `Page::fill`, `select`, `hover`, `upload`, `goto`, `goto_with_headers`,
+    `goto_with_referrer`, `reload`, `back` and `forward`, and `Element::focus`
+    and `scroll_into_view`, return the builder (and so the receipt) instead of
+    `Result<()>`.
+  - `Page::select` takes any number of values; `select_multiple` and
+    `select_by_text` are gone (`locator(..).select_by_label(..)`).
+    `upload_file`/`upload_files` are one `Page::upload(target, files)`.
+    `Element::human_click()` is `click().human()`.
+- **One locator entry.** `Page::locator`, `find`, `find_all`, `exists` and the
+  page action methods take `impl Into<LocatorSpec>`: a `LocatorSpec`, or a
+  selector string (CSS, or a one-line locator such as `text:Save` when it is
+  not valid CSS). `locator_text`, `locator_role`, `locator_role_named`,
+  `locator_label` and `locator_spec` are removed.
+- **Expectation constructors**: `Expectation::visible`, `hidden`, `focused`,
+  `enabled`, `disabled`, `url`, `url_contains`, `text`, `text_contains`,
+  `value`, `checked`, `selected` and `all`, taking selector strings.
+- **A smaller `Action` enum** (13 kinds), with public constructors
+  (`Action::click`, `double_click`, `hover`, `fill`, `type_text`,
+  `insert_text`, `select`, `press_key`, `navigate`, `reload`, `back`,
+  `forward`):
+  - `Back`, `Forward` and `Reload` are `History { delta }` (-1, 1, 0).
+  - `SelectOption` and `SelectText` are `Select { values, by }` with
+    `OptionMatch::{Value, Label, ValueOrLabel}`; every value must match
+    exactly one enabled option.
+  - `InsertText` is `Type { target: None, .. }`, which now honours
+    `input_mode`.
+  - `NavigateWithHeaders` is `Navigate { headers, .. }` (with a referrer too).
+  - `Click { human, double }` is `Click { pace: Pace, count: ClickCount }`,
+    and `Hover { human }` is `Hover { pace }`.
+  - Serialized actions leave default fields out. JSON and YAML written for
+    0.26 (the old kinds, `human`, `double`) still deserialize.
+  - Receipts still name a history move of -1, 1 or 0 `back`, `forward` or
+    `reload`; a select receipt says `select` (was `select_option` or
+    `select_text`), and typing into the focused control says `type` (was
+    `insert_text`). `ActionKind` has no `SelectOption`, `SelectText` or
+    `InsertText`; those older names deserialize as `Select` and `Type`.
 - `StealthConfig` is split into `BrowserConfig`, whose fields say what they
   act on, so a plain session cannot carry fingerprint settings:
   - `mode: Mode` is `Mode::Stealth(Stealth)` (the default) or `Mode::Plain`.
@@ -50,6 +97,37 @@ Next release: 0.27.0.
   | `Browser::connect_port_with_config(port, c)` | `Browser::connect(port).config(c)` |
 - `stealth::build_evasion_script` and `build_evasion_script_for` take a
   `&Stealth` instead of the whole config.
+- **Typed receipts.** `ActionReceipt::action` is an `ActionKind`,
+  `verification` an `Evidence` and `effect` a `ClickEffect` (new enums with
+  `as_str` and `Display`), instead of strings. `started_at_ms`,
+  `finished_at_ms` and `elapsed_ms` become `started_at`/`finished_at`
+  (`SystemTime`) and `elapsed` (`Duration`). The JSON form is unchanged: the
+  same `snake_case` strings and `_ms` fields. `Action::kind()` returns
+  `ActionKind`. `ActionReceipt::new` is crate-private.
+- **One discriminant in `Error`.** `Error::code()` is derived from
+  `Error::detail()` (`Detail::code()`), so they cannot disagree. `Detail::None`
+  becomes `Detail::Code(ErrorCode)`, `Detail::Element` splits into
+  `ElementNotFound` and `ElementNotVisible`, and `Detail::Action` carries its
+  `code`.
+- **Page JavaScript exceptions are `javascript_error`** (`ErrorCode::JavaScript`,
+  `Detail::JavaScript { line, column }`), no longer `cdp_error`, which now means
+  a protocol failure or an eoka invariant. `cdp_context()` is `None` for them.
+  They stay retryable, and inside an action map to `action_failed` as before.
+- **`Error` has no public constructors** besides `From<io::Error>` and
+  `From<serde_json::Error>`: `coded`, `cdp`, `cdp_msg`, `timeout`, `launch`,
+  `transport`, `transport_io`, `element_not_found`, `element_not_visible`,
+  `invalid_url`, `value_mismatch`, `too_large`, `retry_exhausted`, `action`,
+  `chrome_not_found`, `patching` and `javascript_exception` are crate-private.
+  Crates built on eoka wrap `eoka::Error` in their own error type. Tests that
+  need eoka errors or receipts can enable the unsupported, hidden `test-util`
+  feature (`eoka::testing`).
+- `DispatchObserver::before_dispatch` returns `ObserverFuture`, whose error is
+  any `Box<dyn std::error::Error + Send + Sync>`; the action fails with a
+  `transport` error ("dispatch observer refused") whose `source()` is it.
+- `RecordingError` is gone: native recording returns `Error`, with codes
+  `unsupported`, `precondition_failed`, `busy` (already active),
+  `invalid_argument` (options), `invalid_state` and `cleanup_uncertain`.
+  `thiserror` is no longer a dependency.
 
 ### Fixed
 
