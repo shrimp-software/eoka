@@ -135,6 +135,14 @@ pub use stealth::{Fingerprint, HumanSpeed};
 #[doc = include_str!("../README.md")]
 struct Readme;
 
+/// The `docs/` guides' snippets compile as doctests too (see `src/guides.rs`).
+#[cfg(doctest)]
+#[doc = include_str!("../tests/guide_snippets.md")]
+struct GuideSnippets;
+
+#[cfg(test)]
+mod guides;
+
 #[cfg(test)]
 mod readme_tests {
     #[test]

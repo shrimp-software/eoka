@@ -40,6 +40,24 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// that opens a JavaScript dialog blocks until the deadline, and is then
 /// reported as an error.
 #[must_use = "actions do nothing until awaited"]
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::Expectation;
+/// use std::time::Duration;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// // Dispatch only: the receipt says what was seen, not what was proven.
+/// let receipt = page.click("#menu").await?;
+/// println!("{:?} {:?}", receipt.outcome, receipt.effect);
+///
+/// // Proven: Ok means the status text appeared within 5s.
+/// page.click("#submit")
+///     .expect(Expectation::text("#status", "Done"))
+///     .timeout(Duration::from_secs(5))
+///     .await?;
+/// # Ok(()) }
+/// ```
 pub struct ActionCall {
     page: Page,
     action: Action,

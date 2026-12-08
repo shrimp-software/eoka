@@ -29,7 +29,6 @@ async fn main() -> Result<()> {
         .click()
         .expect(Expectation::text("#btn", "Clicked!"))
         .await?;
-    page.wait(Duration::from_millis(100)).await;
     let text: String = page
         .eval("document.getElementById('btn').textContent")
         .await?;
@@ -38,7 +37,6 @@ async fn main() -> Result<()> {
 
     // === Text finding + tag_name on focusable element ===
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button>Submit</button><div>Hello World</div>"#).await?;
-    page.wait(Duration::from_millis(500)).await;
     let link = page.find_by_text("Sign In").await?;
     let tag = link.tag_name().await?;
     assert_eq!(tag, "a");
@@ -49,7 +47,6 @@ async fn main() -> Result<()> {
     // === Element inspection on UNFOCUSABLE elements (the bug fix) ===
     page.goto("data:text/html,<div id='info' class='test'>Some Text</div><span>Plain</span>")
         .await?;
-    page.wait(Duration::from_millis(500)).await;
     let div = page.find("#info").await?;
     let tag = div.tag_name().await?;
     assert_eq!(tag, "div");
@@ -66,7 +63,6 @@ async fn main() -> Result<()> {
     // === Skip-click: no wait for the target ===
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button onclick="this.textContent='Submitted'">Submit</button>"#)
         .await?;
-    page.wait(Duration::from_millis(500)).await;
     let skip = |target, expect| {
         page.explore(
             Action::click(target),
@@ -130,14 +126,12 @@ async fn main() -> Result<()> {
     // === Selector fallback: a selector list returns the first match ===
     page.goto(r#"data:text/html,<input name="email" type="text">"#)
         .await?;
-    page.wait(Duration::from_millis(300)).await;
     let _el = page.find("#email, input[name='email']").await?;
     println!("10. Selector fallback: ok");
 
     // === Debug state ===
     page.goto("data:text/html,<form><input><input><button>Go</button></form><a>Link</a>")
         .await?;
-    page.wait(Duration::from_millis(300)).await;
     let state = page.debug_state().await?;
     assert_eq!(state.input_count, 2);
     assert_eq!(state.button_count, 1);
@@ -163,7 +157,6 @@ async fn main() -> Result<()> {
 
     // === is_visible + bounding_box ===
     page.goto(r#"data:text/html,<div id="vis">Visible</div><div id="hid" style="display:none">Hidden</div>"#).await?;
-    page.wait(Duration::from_millis(300)).await;
     let vis = page.find("#vis").await?;
     assert!(vis.is_visible().await?);
     let bbox = vis.bounding_box().await;
@@ -176,7 +169,6 @@ async fn main() -> Result<()> {
 
     // === is_checked + value ===
     page.goto(r#"data:text/html,<input id="cb" type="checkbox"><input id="txt" type="text" value="hello">"#).await?;
-    page.wait(Duration::from_millis(300)).await;
     let cb = page.find("#cb").await?;
     assert!(!cb.is_checked().await?);
     page.eval("document.getElementById('cb').checked = true")
@@ -190,7 +182,6 @@ async fn main() -> Result<()> {
 
     // === css computed style ===
     page.goto(r#"data:text/html,<div id="styled" style="color: rgb(255, 0, 0); font-size: 20px;">Red</div>"#).await?;
-    page.wait(Duration::from_millis(300)).await;
     let el = page.find("#styled").await?;
     let color = el.css("color").await?;
     assert_eq!(color, "rgb(255, 0, 0)");
@@ -199,7 +190,6 @@ async fn main() -> Result<()> {
     // === Element::text ===
     page.goto(r#"data:text/html,<p id="t">Hello World</p>"#)
         .await?;
-    page.wait(Duration::from_millis(300)).await;
     let el = page.find("#t").await?;
     let text = el.text().await?;
     assert_eq!(text, "Hello World");
@@ -213,7 +203,6 @@ async fn main() -> Result<()> {
     // === locator_text with an explicit index ===
     page.goto(r"data:text/html,<div>Apple</div><span>Apple</span><p>Apple</p><div>Banana</div>")
         .await?;
-    page.wait(Duration::from_millis(300)).await;
     let apples = page.locator(LocatorSpec::text("Apple"));
     assert!(apples.clone().nth(2).state().await?.is_some());
     assert!(apples.nth(3).state().await?.is_none());
@@ -239,7 +228,6 @@ async fn main() -> Result<()> {
     // === content + text (page-level) ===
     page.goto(r"data:text/html,<!DOCTYPE html><html><body><p>Page text here</p></body></html>")
         .await?;
-    page.wait(Duration::from_millis(300)).await;
     let html = page.content().await?;
     assert!(html.contains("<p>Page text here</p>"));
     let text = page.text().await?;
@@ -254,8 +242,8 @@ async fn main() -> Result<()> {
     println!("22. screenshot_jpeg: ok ({} bytes)", jpeg.len());
 
     // === Real page (last because cross-origin nav disrupts CDP) ===
+    // goto returns once the navigation commits and the document is interactive.
     page.goto("https://example.com").await?;
-    page.wait(Duration::from_secs(2)).await;
     let url = page.url().await?;
     assert!(url.contains("example.com"));
     let title = page.title().await?;
