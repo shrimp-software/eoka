@@ -546,6 +546,10 @@ pub eoka::TargetWait::Wait
 #[non_exhaustive] pub enum eoka::TextMatch
 pub eoka::TextMatch::Contains
 pub eoka::TextMatch::Exact
+#[non_exhaustive] pub enum eoka::Timezone
+pub eoka::Timezone::Fixed(alloc::string::String)
+pub eoka::Timezone::GeoAligned
+pub eoka::Timezone::Random
 pub struct eoka::ActionCall
 impl eoka::ActionCall
 pub fn eoka::ActionCall::destination(self, eoka::Destination) -> Self
@@ -1054,6 +1058,7 @@ pub fn eoka::Launch::into_future(self) -> Self::IntoFuture
 pub eoka::LaunchOptions::chrome_path: core::option::Option<std::path::PathBuf>
 pub eoka::LaunchOptions::extra_args: alloc::vec::Vec<alloc::string::String>
 pub eoka::LaunchOptions::headless: bool
+pub eoka::LaunchOptions::patch_binary: bool
 pub eoka::LaunchOptions::profile: eoka::Profile
 pub eoka::LaunchOptions::runtime_dir: core::option::Option<std::path::PathBuf>
 pub eoka::LaunchOptions::sandbox: bool
@@ -1376,9 +1381,7 @@ pub fn eoka::SessionId::schema_name() -> alloc::borrow::Cow<'static, str>
 #[non_exhaustive] pub struct eoka::Stealth
 pub eoka::Stealth::fingerprint_noise: bool
 pub eoka::Stealth::fingerprint_spoofing: bool
-pub eoka::Stealth::geo_align: bool
-pub eoka::Stealth::patch_binary: bool
-pub eoka::Stealth::timezone: core::option::Option<alloc::string::String>
+pub eoka::Stealth::timezone: eoka::Timezone
 pub eoka::Stealth::user_agent: core::option::Option<alloc::string::String>
 impl core::default::Default for eoka::Stealth
 pub fn eoka::Stealth::default() -> Self

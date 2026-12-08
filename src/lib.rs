@@ -69,7 +69,7 @@
 //!
 //! | Feature | Default | Enables |
 //! |---------|---------|---------|
-//! | `patcher` | on | `Stealth::patch_binary` and `stealth::ChromePatcher`; pulls in `aho-corasick` and `memmap2`. Without it, a launch with `patch_binary = true` fails with a `launch` error. |
+//! | `patcher` | on | `LaunchOptions::patch_binary` and `stealth::ChromePatcher`; pulls in `aho-corasick` and `memmap2`. Without it, a launch with `patch_binary = true` fails with a `launch` error. |
 //! | `cdp-proxy` | on | `Browser::serve_cdp` and `cdp::{CdpProxy, CdpProxyOptions, ProxyMode, RuntimeMode}` |
 //! | `recording` | on | `Page::start_recording`, `NativeRecording`, `NativeRecordingOptions`, `RecordingChunk` |
 //! | `schema` | off | `schemars::JsonSchema` for the action types |
@@ -126,7 +126,9 @@ const _: fn() = || {
 
 // Launch, connect and configure.
 pub use browser::{Browser, BrowserContext, BrowserPool, Connect, Launch, TabInfo};
-pub use config::{BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Viewport};
+pub use config::{
+    BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Timezone, Viewport,
+};
 pub use stealth::{Fingerprint, HumanSpeed};
 
 // Chrome identifiers: one type per kind, so they cannot be mixed up.

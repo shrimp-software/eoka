@@ -378,7 +378,7 @@ let browser = Browser::launch_with(|config| {
         eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
     );
     if let Some(stealth) = config.stealth_mut() {
-        stealth.timezone = Some("Europe/Berlin".into());
+        stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
     }
 }).await?;
 Ok(())
@@ -417,7 +417,7 @@ let mut config = BrowserConfig::visible(); // headless: false
 config.viewport = Viewport::new(1366, 768);
 config.launch.profile = Profile::durable("/var/lib/my-app/profile");
 if let Some(stealth) = config.stealth_mut() {
-    stealth.timezone = Some("Europe/Berlin".into());
+    stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
 }
 
 let browser = Browser::launch().config(config).await?;

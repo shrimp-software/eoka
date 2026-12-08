@@ -180,8 +180,10 @@ async fn webgl_renderer_is_not_software() {
 #[ignore = "requires Chrome"]
 async fn timezone_is_native_and_exact() {
     let fixture = blank_fixture().await;
-    let browser =
-        launch(|c| c.stealth_mut().unwrap().timezone = Some("America/New_York".into())).await;
+    let browser = launch(|c| {
+        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into())
+    })
+    .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
         .eval(
@@ -829,7 +831,7 @@ const WEBRTC_PROBE: &str = r"(async () => {
 #[ignore = "requires Chrome"]
 async fn webrtc_bypasses_no_configured_proxy() {
     let fixture = blank_fixture().await;
-    let direct = launch(|c| c.stealth_mut().unwrap().geo_align = false).await;
+    let direct = launch(|_| {}).await;
     let page = direct.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval(WEBRTC_PROBE).await.unwrap();
     direct.close().await.unwrap();
@@ -847,7 +849,6 @@ async fn webrtc_bypasses_no_configured_proxy() {
 
     // Loopback fixtures bypass the (unreachable) proxy, so the page loads.
     let proxied = launch(|c| {
-        c.stealth_mut().unwrap().geo_align = false;
         c.proxy = Some(eoka::Proxy::new("http://127.0.0.1:9"));
     })
     .await;

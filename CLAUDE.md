@@ -66,7 +66,7 @@ xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignor
 `NativeRecording`, `Page::start_recording`) are default features. Gate new
 code of those subsystems with `#[cfg(feature = "...")]`; without `recording`,
 `src/recording/disabled.rs` stands in for the per-target slot so
-`cdp/connection.rs` needs no cfg. `Stealth::patch_binary` stays without
+`cdp/connection.rs` needs no cfg. `LaunchOptions::patch_binary` stays without
 `patcher` and fails the launch. CI builds and lints `--no-default-features`.
 
 `public-api.txt` is the whole public surface (CI job "Public API snapshot").
@@ -321,7 +321,8 @@ With `config.proxy` set, Chrome runs with
 `--webrtc-ip-handling-policy=disable_non_proxied_udp`.
 
 ### Binary Patching
-Opt-in (`Stealth::patch_binary`, default false). Stock Chrome has no automation
+Opt-in (`LaunchOptions::patch_binary`, default false; a patched launch never
+borrows a running durable-profile Chrome). Stock Chrome has no automation
 markers. When enabled, only ChromeDriver's `$cdc_`/`$wdc_`/`$chromeDriver`
 inside non-executable sections are rewritten (ELF, Mach-O, PE headers are
 parsed; unparseable binaries are refused). Linux cache:

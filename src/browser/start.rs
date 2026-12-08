@@ -62,8 +62,7 @@ pub struct Connect {
 
 impl Connect {
     /// Stealth or plain (the default, which leaves a user's own Chrome as it
-    /// is). Launch-only stealth settings (`patch_binary`, `geo_align`) fail
-    /// the connection with `invalid_argument`.
+    /// is).
     pub fn mode(mut self, mode: Mode) -> Self {
         self.config.mode = mode;
         self
