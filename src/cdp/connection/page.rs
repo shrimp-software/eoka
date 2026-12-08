@@ -311,7 +311,7 @@ impl Session {
     /// children get the same treatment for their own children.
     pub(crate) async fn set_up_children(&self, setup: Arc<ChildSetup>) -> Result<()> {
         // Subscribe first: attach events can arrive before the reply.
-        let events = self.transport().subscribe();
+        let events = self.transport().subscribe_attachments();
         self.send_void("Target.setAutoAttach", &auto_attach(true))
             .await?;
         tokio::spawn(child_listener(
@@ -504,17 +504,16 @@ impl ChildKind {
 /// Set up each child that attaches to the root session or one of its
 /// iframes, until the root detaches.
 pub(super) async fn child_listener(
-    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpEvent>>,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
     root: String,
     setup: Arc<ChildSetup>,
 ) {
     use crate::cdp::CdpEvent;
-    use tokio::sync::broadcast::error::RecvError;
     let parents: Parents = Arc::new(Mutex::new(HashSet::from([root.clone()])));
     loop {
         match events.recv().await.as_deref() {
-            Ok(CdpEvent {
+            Some(CdpEvent {
                 method,
                 params,
                 session_id: Some(source),
@@ -537,7 +536,7 @@ pub(super) async fn child_listener(
                     Arc::clone(&parents),
                 ));
             }
-            Ok(CdpEvent { method, params, .. }) if method == "Target.detachedFromTarget" => {
+            Some(CdpEvent { method, params, .. }) if method == "Target.detachedFromTarget" => {
                 let Some(session) = params["sessionId"].as_str() else {
                     continue;
                 };
@@ -546,15 +545,8 @@ pub(super) async fn child_listener(
                 }
                 parents.lock_unpoisoned().remove(session);
             }
-            Ok(_) => {}
-            Err(RecvError::Lagged(skipped)) => {
-                tracing::warn!("Child setup listener lagged by {skipped} events; re-attaching");
-                let Some(transport) = transport.upgrade() else {
-                    break;
-                };
-                tokio::spawn(reattach_children(transport, Arc::clone(&parents)));
-            }
-            Err(RecvError::Closed) => break,
+            Some(_) => {}
+            None => break,
         }
     }
 }
@@ -574,7 +566,7 @@ pub(crate) async fn set_up_shared_workers(
     setup: Arc<ChildSetup>,
 ) -> Result<()> {
     // Subscribe first: attach events can arrive before the reply.
-    let events = transport.subscribe();
+    let events = transport.subscribe_attachments();
     transport
         .send::<_, serde_json::Value>("Target.setAutoAttach", &shared_worker_attach(true))
         .await?;
@@ -600,16 +592,15 @@ fn shared_worker_attach(enabled: bool) -> serde_json::Value {
 }
 
 async fn shared_worker_listener(
-    mut events: tokio::sync::broadcast::Receiver<Arc<crate::cdp::CdpEvent>>,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
     setup: Arc<ChildSetup>,
 ) {
     use crate::cdp::CdpEvent;
-    use tokio::sync::broadcast::error::RecvError;
     let parents: Parents = Arc::default();
     loop {
         match events.recv().await.as_deref() {
-            Ok(CdpEvent {
+            Some(CdpEvent {
                 method,
                 params,
                 session_id: None,
@@ -630,7 +621,7 @@ async fn shared_worker_listener(
                     Arc::clone(&parents),
                 ));
             }
-            Ok(CdpEvent {
+            Some(CdpEvent {
                 method,
                 params,
                 session_id: None,
@@ -651,42 +642,8 @@ async fn shared_worker_listener(
                         .await;
                 });
             }
-            Ok(_) => {}
-            Err(RecvError::Lagged(skipped)) => {
-                tracing::warn!("Shared worker listener lagged by {skipped} events; re-attaching");
-                let Some(transport) = transport.upgrade() else {
-                    break;
-                };
-                tokio::spawn(async move {
-                    for enabled in [false, true] {
-                        let _ = transport
-                            .send::<_, serde_json::Value>(
-                                "Target.setAutoAttach",
-                                &shared_worker_attach(enabled),
-                            )
-                            .await;
-                    }
-                });
-            }
-            Err(RecvError::Closed) => break,
-        }
-    }
-}
-
-/// A missed attach would leave that child paused. Turning auto-attach off
-/// detaches (and so releases) every child; turning it back on re-attaches
-/// them for setup.
-async fn reattach_children(transport: Arc<Transport>, parents: Parents) {
-    let sessions: Vec<String> = parents.lock_unpoisoned().iter().cloned().collect();
-    for session in sessions {
-        for enabled in [false, true] {
-            let _ = transport
-                .send_to_session::<_, serde_json::Value>(
-                    &session,
-                    "Target.setAutoAttach",
-                    &auto_attach(enabled),
-                )
-                .await;
+            Some(_) => {}
+            None => break,
         }
     }
 }

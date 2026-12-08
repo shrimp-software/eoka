@@ -16,6 +16,20 @@ Next release: 0.27.0.
   and `Page::capture_requests`. `examples/basic.rs` and `smoke.rs` no longer
   sleep after navigation.
 
+### Performance
+
+- `find_all` with 32 or more matches pins them with one `DOM.describeNode` of
+  their common ancestor instead of one call per match (5,000 list items:
+  218 ms to 90 ms). It falls back to a call per match when the matches sit
+  deeper than 25 levels below that ancestor, the ancestor's subtree is far
+  larger than the matches, or any path does not lead to the expected element.
+- Sequential fill checks the input before each character with a small
+  function that reads no layout, instead of the full actionability read.
+- Each page's child-setup listener (and the shared-worker listener) receives
+  only `Target.attachedToTarget`/`detachedFromTarget` events on their own
+  unbounded route instead of every event of the browser, so they no longer
+  wake per event or lag (and re-attach) under an event flood.
+
 ### Changed
 
 - **Hung and closed tabs have their own error codes.** A command on a tab that

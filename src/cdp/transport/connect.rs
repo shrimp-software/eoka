@@ -63,6 +63,7 @@ impl Transport {
         let closed = Arc::new(AtomicBool::new(false));
         let reason = CloseReason::default();
         let lifecycle = LifecycleSink::default();
+        let attach_routes = super::AttachRoutes::default();
         let (reader_events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let event_tx = reader_events.downgrade();
         let (commands, command_queue) = mpsc::unbounded_channel();
@@ -84,6 +85,7 @@ impl Transport {
             reason: Arc::clone(&reason),
             shutdown: SocketShutdownGuard(Arc::clone(&shutdown_socket)),
             lifecycle: Arc::clone(&lifecycle),
+            attach_routes: Arc::clone(&attach_routes),
             sessions: Arc::clone(&sessions),
             writer_failed: Arc::clone(&writer_failed),
         };
@@ -127,6 +129,7 @@ impl Transport {
             commands,
             writer_handle,
             lifecycle,
+            attach_routes,
             shutdown_socket,
             next_id: AtomicU64::new(COMMAND_ID_MIN),
             pending,

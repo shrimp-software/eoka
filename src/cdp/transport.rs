@@ -121,6 +121,7 @@ struct ReaderCompletionState {
     reason: CloseReason,
     shutdown: SocketShutdownGuard,
     lifecycle: LifecycleSink,
+    attach_routes: AttachRoutes,
     sessions: Arc<Sessions>,
     /// Signalled by the writer when it gives up. Shutting the socket down does
     /// not wake a pending read on every platform (Windows), so the reader also
@@ -139,6 +140,12 @@ pub(crate) enum TargetLifecycle {
 }
 
 type LifecycleSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<TargetLifecycle>>>>;
+
+/// Listeners for `Target.attachedToTarget`/`detachedFromTarget` only. Child
+/// setup needs every one of these and nothing else; on the broadcast channel
+/// each page's listener would wake for every event of the browser and could
+/// lag behind a flood, missing an attach that leaves a child paused.
+type AttachRoutes = Arc<std::sync::Mutex<Vec<mpsc::UnboundedSender<Arc<CdpEvent>>>>>;
 
 /// Largest CDP message accepted, matching Puppeteer. Full-page screenshots and
 /// response bodies are base64 JSON and routinely exceed tens of MiB. tungstenite
@@ -190,6 +197,7 @@ pub struct Transport {
     commands: WriteQueue,
     writer_handle: tokio::task::JoinHandle<()>,
     lifecycle: LifecycleSink,
+    attach_routes: AttachRoutes,
     /// Duplicated socket for lock-independent shutdown, even under backpressure.
     shutdown_socket: Arc<std::net::TcpStream>,
     /// Next message ID
@@ -311,6 +319,17 @@ impl Transport {
     pub(crate) async fn target_info(&self, target_id: &str) -> Result<Value> {
         self.send("Target.getTargetInfo", &json!({"targetId": target_id}))
             .await
+    }
+
+    /// Receive every `Target.attachedToTarget` and `Target.detachedFromTarget`
+    /// event from now on, unbounded, so the receiver never lags. Ends when
+    /// the connection closes.
+    pub(crate) fn subscribe_attachments(&self) -> mpsc::UnboundedReceiver<Arc<CdpEvent>> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        if !self.is_closed() {
+            self.attach_routes.lock_unpoisoned().push(sender);
+        }
+        receiver
     }
 
     /// Receive target lifecycle notifications. Replaces any earlier receiver.

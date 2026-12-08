@@ -135,7 +135,7 @@ It preserves actionability, one deadline, durable dispatch hooks and
 cleanup. Without intrinsic or explicit completion evidence, `Ok(receipt)` has
 `OutcomeUnknown`; inspect the receipt. `Page::act` remains strict.
 
-Text fill/type use `InputMode::Sequential` by default and check the original
+Text fill/type use `InputMode::Sequential` by default and check (`input_target.js`, no layout reads) the original
 input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Human input has one profile
@@ -306,8 +306,9 @@ script. Shared workers belong to no page: a browser-level auto-attach
 (`set_up_shared_workers`) gives them the same worker setup. While it is on,
 Chrome holds every new page, popups included, until an attached client
 resumes it (whatever `waitForDebuggerOnStart` says), so its filter includes
-pages and resumes each at once. A lagging listener toggles
-auto-attach to release paused children.
+pages and resumes each at once. These listeners read
+`Transport::subscribe_attachments` (only attach/detach events, unbounded), not
+the broadcast channel, so they never wake for other events and never lag.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).

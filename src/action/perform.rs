@@ -290,12 +290,12 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
     Ok(())
 }
 
+/// Checked before every typed character, so it reads only what it needs:
+/// `input_target.js` is the connected/focused/editable part of
+/// `properties.js`, without the layout reads that would force a layout per
+/// character.
 async fn require_focused_editable(node: &Node) -> Result<()> {
-    let properties = node.properties().await?;
-    if properties["connected"] != true
-        || properties["focused"] != true
-        || properties["editable"] != true
-    {
+    if node.call(include_str!("input_target.js"), vec![]).await? != true {
         return Err(actionability_changed(
             "input target detached, lost focus or became readonly",
         ));

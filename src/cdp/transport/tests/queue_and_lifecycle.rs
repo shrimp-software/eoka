@@ -428,3 +428,44 @@ async fn a_closed_session_reply_is_target_closed() {
         Some((Some("Runtime.evaluate"), Some(-32001)))
     );
 }
+
+/// The attach route gets every attach and detach, however many other events
+/// pour out around them, and nothing else.
+#[tokio::test]
+async fn the_attach_route_sees_only_attachments_through_a_flood() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let mut route = transport.subscribe_attachments();
+    for index in 0..6000 {
+        send_json(
+            &mut peer,
+            json!({"method":"Network.dataReceived","params":{"i":index}}),
+        )
+        .await;
+        if index % 2000 == 0 {
+            send_json(&mut peer, json!({"method":"Target.attachedToTarget","sessionId":"p","params":{"sessionId":format!("c{index}")}})).await;
+        }
+    }
+    send_json(
+        &mut peer,
+        json!({"method":"Target.detachedFromTarget","params":{"sessionId":"c0"}}),
+    )
+    .await;
+    let mut seen = Vec::new();
+    while seen.len() < 4 {
+        let event = tokio::time::timeout(Duration::from_secs(5), route.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        seen.push((event.method.clone(), event.params["sessionId"].clone()));
+    }
+    assert_eq!(seen[0], ("Target.attachedToTarget".to_owned(), json!("c0")));
+    assert_eq!(
+        seen[2],
+        ("Target.attachedToTarget".to_owned(), json!("c4000"))
+    );
+    assert_eq!(
+        seen[3],
+        ("Target.detachedFromTarget".to_owned(), json!("c0"))
+    );
+    assert!(route.try_recv().is_err());
+}
