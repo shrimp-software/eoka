@@ -431,7 +431,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
                 page.fill("#name", &format!("c{iteration}")).await?;
                 let start = Instant::now();
                 page.click("#go")
-                    .expecting(out_text(&format!("Hello c{iteration}")))
+                    .expect(out_text(&format!("Hello c{iteration}")))
                     .await?;
                 Ok(start.elapsed())
             }
@@ -590,7 +590,7 @@ async fn task(page: &Page, url: &str, worker: usize, iteration: usize) -> BenchR
     let value = format!("w{worker}i{iteration}");
     page.fill("#name", &value).await?;
     page.click("#go")
-        .expecting(out_text(&format!("Hello {value}")))
+        .expect(out_text(&format!("Hello {value}")))
         .await?;
     Ok(())
 }

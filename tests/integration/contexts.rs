@@ -155,11 +155,11 @@ async fn pages_of_one_browser_are_all_visible_and_act_side_by_side() {
     let (a, b) = tokio::join!(
         first
             .click("#go")
-            .expecting(done())
+            .expect(done())
             .timeout(Duration::from_secs(5)),
         second
             .click("#go")
-            .expecting(done())
+            .expect(done())
             .timeout(Duration::from_secs(5)),
     );
     a.unwrap();
