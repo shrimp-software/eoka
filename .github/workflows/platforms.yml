@@ -55,10 +55,10 @@ jobs:
         run: |
           set +e
           f='test(service_worker_matches_the_page)'
-          echo "=== with job object"; cargo nextest run --all-features --locked --run-ignored all -E "$f" --no-capture --retries 0
-          sed -i 's/windows_tether::tether(child);/let _ = child;/' src/cdp/transport/process.rs
-          grep -n "let _ = child;" src/cdp/transport/process.rs
-          echo "=== without job object"; cargo nextest run --all-features --locked --run-ignored all -E "$f" --no-capture --retries 0
+          echo "=== stock"; cargo nextest run --all-features --locked --run-ignored all -E "$f" --no-capture --retries 0 2>&1 | grep -E "AbortError|PASS|FAIL \[" 
+          sed -i "s/const c = new OffscreenCanvas(1, 1).getContext('webgl');/const c = null;/" tests/integration/stealth.rs
+          grep -c "const c = null;" tests/integration/stealth.rs
+          echo "=== no webgl in worker"; cargo nextest run --all-features --locked --run-ignored all -E "$f" --no-capture --retries 0 2>&1 | grep -E "AbortError|PASS|FAIL \[|panicked|left|right"
           exit 0
       - name: Upload test report
         if: always()
