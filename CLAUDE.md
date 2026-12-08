@@ -315,6 +315,8 @@ pipe only the owning `Child` holds (`tether_to_owner` in
 without a `Drop` (`failure_injection::chrome_exits_cleanly_when_its_owner_is_killed`).
 `chrome --version` runs once per executable; `browser/launch/version_cache.rs`
 keys it by path, size and mtime (memory plus `~/.cache/eoka/chrome-version`).
+Windows never runs it (`chrome.exe --version` starts the browser): the
+version is the `a.b.c.d` directory beside `chrome.exe`.
 A fresh profile's first navigation waits on Chrome creating its databases,
 which is slow when `TMPDIR` (or `launch.runtime_dir`) is on a disk with costly fsync.
 Background tabs run at full speed (`--disable-background-timer-throttling`,

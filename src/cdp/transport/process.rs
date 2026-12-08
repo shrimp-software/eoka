@@ -1,7 +1,9 @@
 //! Chrome child ownership, launch and `DevTools` endpoint discovery.
 
+#[cfg(unix)]
 mod version;
 
+#[cfg(unix)]
 pub(crate) use version::chrome_version_output;
 
 use crate::cdp::poll::poll_blocking;

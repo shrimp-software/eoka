@@ -145,6 +145,11 @@ Next release: 0.27.0.
 - Windows: Chrome exits when its owner is killed. Every spawned Chrome joins
   a job object that closes with the owning process (the Unix pipe tether has
   no Windows equivalent in `std::process`).
+- Windows: a stealth launch no longer waits 30 seconds. `chrome.exe
+  --version` starts the browser instead of printing a version, so every launch
+  ran that probe until its deadline and then had no version for the user
+  agent. Windows reads the version from the `a.b.c.d` directory beside
+  `chrome.exe`.
 - Windows: the `serve_cdp` access token comes from the system CSPRNG
   (`BCryptGenRandom`) instead of a hash of the time.
 - `find_chrome` finds per-user installs: `%LOCALAPPDATA%` on Windows (the
