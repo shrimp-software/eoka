@@ -99,6 +99,25 @@ Explicit debugging ports are preserved; live launches default to a nonzero port.
 `close()` gives owned browsers up to five seconds to flush state before termination.
 Attached browsers are only disconnected, regardless of live-mode configuration.
 
+## Crashes and lost connections
+
+A Chrome that eoka launched never outlives the process that launched it. On
+Linux and macOS it also runs with `--remote-debugging-pipe` on a pipe only that
+process holds, so if the process exits without closing the browser (killed,
+crashed, `std::process::exit`), Chrome sees the pipe close and shuts down
+cleanly, flushing a durable profile and releasing its lock. Dropping a
+`Browser` kills its Chrome at once.
+
+When Chrome exits or the `DevTools` socket drops, pending and later calls fail
+promptly with `ErrorCode::Transport`, and `browser.is_connected()` turns
+`false`. A connection never reopens: launch or connect a new `Browser`. A
+crashed tab fails its calls with `target_crashed` and recovers on navigation;
+the rest of the browser keeps working.
+
+A profile lock (`SingletonLock`) whose owner has exited, is a zombie, or was
+recorded on another host (a container restarted under a new hostname) is
+cleared before launch instead of refusing the profile.
+
 ## Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
 
 ```rust

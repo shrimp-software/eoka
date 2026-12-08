@@ -292,7 +292,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:104
+docs/browser.md:123
 
 ```rust,no_run
 #![allow(unused)]

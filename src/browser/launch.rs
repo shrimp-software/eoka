@@ -105,16 +105,17 @@ fn try_attach_existing(
 ) -> Result<Option<String>> {
     use crate::cdp::{discover, profile};
 
-    let Some(pid) = profile::read_singleton_lock(profile_dir) else {
+    let Some(owner) = profile::read_singleton_lock(profile_dir) else {
         return Ok(None);
     };
 
-    if !profile::pid_is_alive(pid) {
-        // Stale lock left behind by a crashed/killed Chrome. Clear it so a
-        // normal spawn below can proceed, mirroring what Chrome itself does.
+    if !owner.is_live() {
+        // Stale lock left behind by a crashed/killed Chrome, or by one on
+        // another host. Clear it so a normal spawn below can proceed.
         let _ = std::fs::remove_file(profile_dir.join("SingletonLock"));
         return Ok(None);
     }
+    let pid = owner.pid;
 
     if !allow_reuse {
         return Err(Error::launch(
