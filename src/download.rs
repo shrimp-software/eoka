@@ -2,7 +2,7 @@
 
 use crate::{
     cdp::{transport::CdpEvent, Transport},
-    Error, ErrorCode, Result,
+    Error, ErrorCode, Result, TargetId,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,9 +12,10 @@ use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
 /// A native download beginning in a browser frame.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct DownloadBeginning {
     /// Initiating frame.
-    pub frame_id: String,
+    pub frame_id: crate::FrameId,
     /// Chrome's download identifier and staging filename.
     pub guid: String,
     /// Resource URL; may contain secrets and must not be logged verbatim.
@@ -26,6 +27,7 @@ pub struct DownloadBeginning {
 /// Native transfer progress. Completion still requires local file verification.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct DownloadProgress {
     /// Chrome's download identifier.
     pub guid: String,
@@ -40,6 +42,7 @@ pub struct DownloadProgress {
 /// Chrome's transfer state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum NativeDownloadState {
     /// Transfer continues.
     InProgress,
@@ -51,6 +54,7 @@ pub enum NativeDownloadState {
 
 /// A browser-level download event.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum DownloadEvent {
     /// A new download has begun.
     Beginning(DownloadBeginning),
@@ -61,6 +65,37 @@ pub enum DownloadEvent {
 /// Exclusive ownership of native download configuration for one browser.
 /// Subscribe before triggering input. Explicitly stop before changing directories.
 /// Dropping schedules bounded restoration; a failed restore blocks future watchers.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::{DownloadEvent, NativeDownloadState};
+/// use std::time::Duration;
+/// # async fn example(browser: eoka::Browser, page: eoka::Page) -> eoka::Result<()> {
+/// let staging = std::env::temp_dir().join("eoka-downloads");
+/// std::fs::create_dir_all(&staging)?;
+/// let mut watch = browser.watch_downloads(&staging).await?;
+/// page.click("a[download]").await?;
+/// while let Some(event) = watch.next_event_timeout(Duration::from_secs(30)).await? {
+///     match event {
+///         DownloadEvent::Beginning(begin) => println!("started {}", begin.guid),
+///         DownloadEvent::Progress(p) if p.state == NativeDownloadState::Completed => {
+///             // The file is staging/<guid>; verify it before trusting it.
+///             println!("finished {}", p.guid);
+///             break;
+///         }
+///         _ => {}
+///     }
+/// }
+/// watch.stop().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Dropping the watch schedules restoration of the default download behavior on
+/// a background task (5s bound). If that restoration fails, or no Tokio runtime
+/// is available, the browser refuses later watchers.
 pub struct DownloadWatch {
     transport: Arc<Transport>,
     events: broadcast::Receiver<Arc<CdpEvent>>,
@@ -106,6 +141,15 @@ impl DownloadWatch {
     }
 
     /// Read the next native event. Event loss and disconnection are errors.
+    ///
+    /// This waits as long as the browser stays connected and starts no
+    /// download, but it never outlives the browser: once the connection
+    /// closes (the browser exits or [`Browser::close`](crate::Browser::close)
+    /// runs) it returns a `transport` error within about a second. Use
+    /// [`next_event_timeout`](Self::next_event_timeout) for a deadline.
+    ///
+    /// Cancel-safe: dropping the future (for example in `tokio::select!` or
+    /// `tokio::time::timeout`) loses no event; the next call sees it.
     pub async fn next_event(&mut self) -> Result<DownloadEvent> {
         loop {
             if self.transport.is_closed() {
@@ -149,15 +193,25 @@ impl DownloadWatch {
         }
     }
 
+    /// [`next_event`](Self::next_event) with a deadline: `Ok(None)` when no
+    /// event arrived within `timeout`. Disconnection and event loss are still
+    /// errors.
+    pub async fn next_event_timeout(&mut self, timeout: Duration) -> Result<Option<DownloadEvent>> {
+        match tokio::time::timeout(timeout, self.next_event()).await {
+            Ok(event) => event.map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Whether observed target creation linked this popup to an ancestor target.
     /// Retains ancestry after popup closure; unrelated same-process frames are not targets.
-    pub fn has_opener_ancestor(&self, target_id: &str, ancestor_id: &str) -> bool {
-        let mut target = target_id;
+    pub fn has_opener_ancestor(&self, target_id: &TargetId, ancestor_id: &TargetId) -> bool {
+        let mut target = target_id.as_str();
         for _ in 0..16 {
             let Some(opener) = self.openers.get(target) else {
                 return false;
             };
-            if opener == ancestor_id {
+            if *ancestor_id == **opener {
                 return true;
             }
             target = opener;

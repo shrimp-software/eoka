@@ -1,5 +1,5 @@
 function(text, mode) {
-    // The one text matcher, behind find_by_text and text locators. Returns
+    // The one text matcher, behind text locators. Returns
     // matching interactive elements when there are any; otherwise the
     // innermost matching static elements, never their ancestors. `deepAll`
     // and `shadowOf` come from the enclosing resolve.js, which reaches open

@@ -26,13 +26,14 @@ use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::stealth::build_evasion_script_for;
 use crate::stealth::fingerprint::Fingerprint;
-use crate::{BrowserConfig, Endpoint};
+use crate::{BrowserConfig, Endpoint, TargetId};
 
 /// Info about an open tab
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TabInfo {
     /// Target ID of the tab.
-    pub id: String,
+    pub id: TargetId,
     /// Tab title.
     pub title: String,
     /// URL currently loaded in the tab.
@@ -202,6 +203,7 @@ impl SessionSetup {
 
     /// Give a page a CDP-proxy client opened eoka's identity; see
     /// [`crate::cdp::proxy::Adopter`].
+    #[cfg(feature = "cdp-proxy")]
     async fn adopt(self, connection: Connection, target_id: String, fresh: bool) -> Result<()> {
         if (connection.target_lookup())(&target_id) {
             return Ok(());
@@ -287,6 +289,29 @@ async fn discard_target(connection: &Connection, target_id: &str) {
 }
 
 /// The main stealth browser
+///
+/// # Examples
+///
+/// ```no_run
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let browser = eoka::Browser::launch().await?;
+/// let page = browser.new_page("data:text/html,<h1>Hi</h1>").await?;
+/// println!("{} tab(s) on {}", browser.tabs().await?.len(), browser.version().await?);
+/// # drop(page);
+/// browser.close().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Prefer [`close`](Self::close) (or [`disconnect`](Self::disconnect) for a
+/// Chrome eoka did not start): it sends `Browser.close`, waits up to 5s for
+/// the process to exit and reports cleanup errors. Dropping a `Browser` that
+/// owns its Chrome kills that process at once (synchronously, waiting for it to
+/// exit) and removes its ephemeral profile directory; failures are only
+/// logged, and native recordings get no `Browser.close`-time cleanup. Dropping
+/// a `Browser` connected to someone else's Chrome leaves that Chrome running;
+/// the `DevTools` socket closes once the last [`Page`] of it is dropped too.
 pub struct Browser {
     connection: Connection,
     download_slot: Arc<tokio::sync::Semaphore>,
@@ -302,6 +327,9 @@ pub struct Browser {
 impl Browser {
     /// Serve a loopback CDP endpoint for other clients (Playwright,
     /// Puppeteer, Browser Use) to drive this browser. Experimental.
+    ///
+    /// Needs the `cdp-proxy` cargo feature (on by default).
+    #[cfg(feature = "cdp-proxy")]
     pub async fn serve_cdp(
         &self,
         options: crate::cdp::CdpProxyOptions,
@@ -487,7 +515,7 @@ impl Browser {
         let outcome = async {
             let page = self.new_blank_page().await?;
             let result = geo::lookup(&page).await;
-            self.discard_target(page.target_id()).await;
+            self.discard_target(page.target_id().as_str()).await;
             result
         }
         .await;
@@ -532,7 +560,7 @@ impl Browser {
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
         if let Err(error) = page.goto(url).await {
-            self.discard_target(page.target_id()).await;
+            self.discard_target(page.target_id().as_str()).await;
             return Err(error);
         }
         Ok(page)
@@ -564,7 +592,7 @@ impl Browser {
     /// # Ok(()) }
     /// ```
     pub async fn new_context(&self) -> Result<BrowserContext> {
-        let id = self.connection.create_browser_context().await?;
+        let id = self.connection.create_browser_context().await?.into();
         Ok(BrowserContext::new(
             id,
             self.connection.clone(),
@@ -576,6 +604,15 @@ impl Browser {
     /// (a failed open, or geo alignment); the caller's result is unaffected.
     async fn discard_target(&self, target_id: &str) {
         discard_target(&self.connection, target_id).await;
+    }
+
+    /// Send a typed browser-level [`Command`](crate::cdp::Command) (no
+    /// page session), such as `Browser.getVersion` or `SystemInfo.getInfo`.
+    /// Page-level commands go through
+    /// [`Session::execute`](crate::cdp::Session::execute) on
+    /// [`Page::session`]. A stealth browser still refuses detectable commands.
+    pub async fn execute<C: crate::cdp::Command + Sync>(&self, command: &C) -> Result<C::Response> {
+        self.connection.transport().execute(command).await
     }
 
     /// Get the browser version
@@ -591,7 +628,7 @@ impl Browser {
             .into_iter()
             .filter(|t| t.r#type == "page")
             .map(|t| TabInfo {
-                id: t.target_id,
+                id: t.target_id.into(),
                 title: t.title,
                 url: t.url,
             })
@@ -600,20 +637,20 @@ impl Browser {
 
     /// Attach to an existing browser target (e.g., a popup opened by `window.open()`).
     /// Use `tabs()` to discover popup target IDs, then call this to get a Page handle.
-    pub async fn attach_page(&self, target_id: &str) -> Result<Page> {
-        let session = self.connection.attach_to_target(target_id).await?;
+    pub async fn attach_page(&self, target_id: &TargetId) -> Result<Page> {
+        let session = self.connection.attach_to_target(target_id.as_str()).await?;
         self.setup.apply(&session, false).await?;
         Ok(Page::new(session, Arc::clone(&self.setup.config)))
     }
 
     /// Activate (focus) a tab by target ID
-    pub async fn activate_tab(&self, target_id: &str) -> Result<()> {
-        self.connection.activate_target(target_id).await
+    pub async fn activate_tab(&self, target_id: &TargetId) -> Result<()> {
+        self.connection.activate_target(target_id.as_str()).await
     }
 
     /// Close a specific tab by target ID
-    pub async fn close_tab(&self, target_id: &str) -> Result<()> {
-        self.connection.close_target(target_id).await?;
+    pub async fn close_tab(&self, target_id: &TargetId) -> Result<()> {
+        self.connection.close_target(target_id.as_str()).await?;
         Ok(())
     }
 

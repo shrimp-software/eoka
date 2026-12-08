@@ -169,7 +169,7 @@ async fn chrome_target_state_is_released_when_tabs_close_outside_eoka() {
     let session = page.session().clone();
     let registry = Arc::clone(&session.targets);
     let other = browser.new_page("about:blank").await.unwrap();
-    let other_id = other.target_id().to_owned();
+    let other_id = other.target_id().as_str().to_owned();
     assert!(registry.lock().unwrap().contains_key(&other_id));
     // Closed by the page itself would look the same: eoka never sees closeTarget.
     session
@@ -178,7 +178,10 @@ async fn chrome_target_state_is_released_when_tabs_close_outside_eoka() {
         .await
         .unwrap();
     until(|| !registry.lock().unwrap().contains_key(&other_id)).await;
-    assert!(registry.lock().unwrap().contains_key(page.target_id()));
+    assert!(registry
+        .lock()
+        .unwrap()
+        .contains_key(page.target_id().as_str()));
     browser.close().await.unwrap();
 }
 
@@ -228,7 +231,7 @@ async fn chrome_removed_out_of_process_frame_releases_its_target_state() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|t| t["type"] == "iframe" && t["parentId"] == page.target_id())
+                .find(|t| t["type"] == "iframe" && t["parentId"] == page.target_id().as_str())
                 .and_then(|t| t["targetId"].as_str())
             {
                 break id.to_owned();

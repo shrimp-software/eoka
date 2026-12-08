@@ -183,6 +183,13 @@ fn is_blocked(method: &str) -> bool {
 }
 
 /// CDP transport with owned request-pause routing and automatic continuation.
+///
+/// # Drop
+///
+/// Dropping the last handle closes the socket, stops the reader and writer
+/// tasks, fails pending commands, and, when this transport launched Chrome,
+/// kills that Chrome and removes its runtime directory. A Chrome it only
+/// connected to keeps running.
 pub struct Transport {
     target_discovery: tokio::sync::OnceCell<()>,
     /// The Chrome child process (None when connecting to an existing instance
@@ -247,13 +254,14 @@ impl Default for ProbeTiming {
 
 /// An event Chrome sent, as [`Transport::subscribe`] broadcasts it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CdpEvent {
     /// Event method name (e.g. "Network.requestWillBeSent").
     pub method: String,
     /// Event payload.
     pub params: Value,
     /// Session ID the event originated from, if any.
-    pub session_id: Option<String>,
+    pub session_id: Option<crate::SessionId>,
 }
 
 impl Transport {

@@ -97,7 +97,15 @@ async fn main() -> Result<()> {
 
 The full API is on [docs.rs](https://docs.rs/eoka), and every release is in
 the [CHANGELOG](CHANGELOG.md). Runnable programs live in
-[`examples/`](examples): `cargo run --example basic`.
+[`examples/`](examples): `cargo run --example basic`, or `--example cart` for
+an add-to-cart flow against a local fixture.
+
+## Cargo features
+
+Binary patching (`patcher`), the CDP endpoint for Playwright and Puppeteer
+(`cdp-proxy`) and native screen recording (`recording`) are default features;
+`default-features = false` leaves out the ones you do not use (see
+[Configuration](https://github.com/shrimp-software/eoka/blob/main/docs/configuration.md#cargo-features)).
 
 ## Detection results
 

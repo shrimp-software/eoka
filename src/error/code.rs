@@ -23,6 +23,17 @@ use std::str::FromStr;
 ///
 /// `#[non_exhaustive]`: match with a `_ =>` arm. Codes compare equal to their
 /// `snake_case` string form, so `code == "history_unavailable"` works.
+///
+/// # Examples
+///
+/// ```
+/// use eoka::ErrorCode;
+///
+/// let code: ErrorCode = "target_unavailable".parse().unwrap();
+/// assert_eq!(code, ErrorCode::TargetUnavailable);
+/// assert!(code == "target_unavailable");
+/// assert!(ErrorCode::Timeout.is_transient());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorCode {

@@ -19,7 +19,8 @@ async fn test_type_into_input() {
     .expect("Failed to navigate");
 
     // Type into the input
-    page.type_into("#input", "Hello World")
+    page.locator("#input")
+        .type_text("Hello World")
         .expect(eoka::Expectation::Value {
             target: eoka::LocatorSpec::css("#input"),
             value: "Hello World".into(),
@@ -151,10 +152,9 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         .await
         .expect("Failed to install range listener");
     assert!(page
-        .with_action_defaults(eoka::ActionDefaults {
-            timeout: Duration::from_millis(300),
-            ..Default::default()
-        })
+        .with_action_defaults(
+            eoka::ActionDefaults::default().with_timeout(Duration::from_millis(300))
+        )
         .fill("#range", "8")
         .await
         .is_err());

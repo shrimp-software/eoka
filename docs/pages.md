@@ -14,8 +14,10 @@ Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an as
 
 ```rust
 page.goto("https://example.com").await?;
-page.goto_with_referrer("https://example.com", "https://google.com").await?;
-page.goto_with_headers("https://example.com", headers).await?;
+page.goto("https://example.com")
+    .referrer("https://google.com")
+    .headers([("X-Request-Id", "42")])     // this navigation only
+    .await?;
 page.reload().await?;
 page.back().await?;
 page.forward().await?;
@@ -24,12 +26,12 @@ page.forward().await?;
 `back` and `forward` fail with `history_unavailable` when there is no entry to
 go to; nothing is dispatched.
 
-`goto_with_headers` clears extra headers to an empty map after navigation, error,
+`goto(..).headers(..)` clears extra headers to an empty map after navigation, error,
 or cancellation; it does not restore earlier persistent headers. Navigation and
 header changes through handles for the same target are serialized. After
 cancellation, cleanup runs for up to five seconds and subsequent page commands
-wait for it. A cleanup failure remains an error until `clear_extra_headers()`
-successfully retries restoration, including on the original attachment session.
+wait for it. A cleanup failure remains an error until
+`set_extra_headers(HashMap::new())` successfully retries restoration, including on the original attachment session.
 Raw transport commands bypass this coordination.
 
 ## Page info and debugging
@@ -39,11 +41,10 @@ page.url().await?;
 page.title().await?;
 page.content().await?;              // full HTML
 page.text().await?;                 // visible text
-page.screenshot().await?;           // PNG bytes
-page.screenshot_jpeg(80).await?;    // JPEG at quality 80
-page.screenshot_with_options(&options).await?; // typed format/crop/full-page bytes
-page.debug_state().await?;          // PageState with element counts
-page.debug_screenshot("step1").await?; // timestamped screenshot
+page.screenshot().await?;           // PNG bytes of the viewport
+page.screenshot().jpeg(80).await?;  // JPEG at quality 80; see Typed screenshots
+let state = page.debug_snapshot("step1").await?; // element counts + a timestamped PNG
+println!("{} inputs, saved {}", state.input_count, state.screenshot.display());
 ```
 
 ## JavaScript and frames
@@ -80,6 +81,9 @@ the top document; use `Frame::Id` for nested frames. Bare URLs and numeric indic
 not selectors. Ancestors are ordered from
 the immediate parent to the root, excluding the queried frame. These are
 snapshot APIs, not stable navigation identities; reacquire IDs after navigation.
+Frame ids are `FrameId`s; Chrome gives a page's main frame its target's id,
+but a `TargetId` is not accepted where a `FrameId` goes: convert with
+`FrameId::from(target_id.as_str())`.
 Explicit JavaScript `null` decodes as JSON null (or `None`); `undefined` still errors.
 
 `page.frame_sessions()` returns the same frames, each with `parent_id` and the
@@ -118,8 +122,9 @@ page.set_bypass_csp(true).await?;           // disable CSP
 page.set_javascript_enabled(false).await?;  // disable JS entirely (before navigation)
 page.set_user_agent("custom UA").await?;
 page.ignore_cert_errors(true).await?;
-page.accept_dialog(None).await?;            // accept alert/confirm
-page.dismiss_dialog().await?;               // dismiss dialog
+page.handle_dialog(DialogResponse::Accept).await?;                // alert/confirm OK
+page.handle_dialog(DialogResponse::Prompt("Ada".into())).await?;  // prompt() text, OK
+page.handle_dialog(DialogResponse::Dismiss).await?;               // Cancel
 ```
 
 `page.ignore_cert_errors` takes effect only for navigations issued after the
@@ -162,27 +167,26 @@ viewport before capturing a tab they have emulated.
 ## Typed screenshots
 
 ```rust
-use eoka::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+use eoka::{ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 
-let webp = page.screenshot_with_options(&ScreenshotOptions {
-    format: ScreenshotFormat::Webp,
-    quality: Some(90),
-    clip: Some(ScreenshotClip { x: 20.0, y: 100.0, width: 320.0, height: 180.0 }),
-    full_page: false,
-}).await?;
-let full_png = page.screenshot_with_options(&ScreenshotOptions {
-    full_page: true,
-    ..Default::default()
-}).await?;
+let webp = page
+    .screenshot()
+    .format(ScreenshotFormat::Webp)
+    .quality(90)
+    .extent(ScreenshotExtent::Clip(ScreenshotClip { x: 20.0, y: 100.0, width: 320.0, height: 180.0 }))
+    .await?;
+let full_png = page.screenshot().full_page().await?;
+let full_jpeg = page.screenshot().jpeg(80).full_page().await?;
 ```
 
-`screenshot()` remains the viewport PNG convenience and `screenshot_jpeg(80)`
-captures viewport JPEG. Typed options also support WebP. JPEG/WebP quality must
-be 0–100; PNG rejects quality. Crop coordinates are document-relative CSS pixels,
-including portions outside the visible viewport, with finite nonnegative positions
-and finite positive dimensions. Crop and full-page are mutually exclusive.
-Invalid options return an `ErrorCode::InvalidArgument` error before contacting Chrome,
-including out-of-range quality supplied to `screenshot_jpeg`.
+`page.screenshot()` returns a builder: awaited as is, it captures the viewport
+as PNG. `.format(..)`, `.quality(..)` (or `.jpeg(quality)`) set the encoding;
+`.extent(..)` (or `.full_page()`) sets what it covers, one `ScreenshotExtent`
+(viewport, full page or a crop), so a crop and a full page cannot both be asked
+for. JPEG/WebP quality must be 0–100; PNG rejects quality. Crop coordinates are
+document-relative CSS pixels, including portions outside the visible viewport,
+with finite nonnegative positions and finite positive dimensions. Invalid
+settings return an `ErrorCode::InvalidArgument` error before contacting Chrome.
 
 Viewport DPR is the only render scale: a 320×180 crop at DPR 2 yields 640×360
 pixels. Full-page capture uses Chrome's CSS content bounds without resizing the
@@ -198,11 +202,11 @@ viewport or crop rather than a full page whose layout dimensions may change.
 use eoka::NativeRecordingOptions;
 use std::io::Write;
 
-let recording = page.start_recording(NativeRecordingOptions {
-    max_width: Some(1280),
-    max_height: Some(720),
-    fps: Some(30.0),
-}).await?;
+let mut options = NativeRecordingOptions::default();
+options.max_width = Some(1280);
+options.max_height = Some(720);
+options.fps = Some(30.0);
+let recording = page.start_recording(options).await?;
 // Drive the page while recording, then explicitly finalize.
 recording.stop().await?;
 let mut file = std::fs::OpenOptions::new()
@@ -237,7 +241,11 @@ about the core's raw stream.
 bytes with explicit EOF, and `close()` releases the stream. `cancel()` discards an
 unfinished recording with bounded cleanup; Drop attempts best-effort cleanup when
 an async runtime is available. `wait_for_failure()` observes target/session/transport
-loss without waiting behind recording commands.
+loss without waiting behind recording commands, and always ends: with the loss
+error (page close and browser exit included), or with `invalid_state` once the
+recording was closed or cancelled without a failure.
+
+Native recording needs the `recording` cargo feature (on by default).
 Recording failures are `Error`s whose codes distinguish `unsupported`,
 `precondition_failed`, `busy` (a recorder is already active), `invalid_argument`
 (options), `invalid_state` and `cleanup_uncertain`, which must not be treated as

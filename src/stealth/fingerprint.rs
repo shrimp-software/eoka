@@ -29,6 +29,7 @@ fn choose<T>(slice: &[T]) -> &T {
 /// Field names serialize exactly as the Web Speech API spells them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SpeechVoice {
     /// Voice display name, e.g. "Alex".
     pub name: String,
@@ -46,6 +47,7 @@ pub struct SpeechVoice {
 /// Typical audio/video hardware for one identity, as produced by a fake
 /// `mediaDevices.enumerateDevices()` when the real list is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MediaDevicesSpec {
     /// Microphone count.
     pub audio_inputs: u32,
@@ -106,6 +108,14 @@ pub fn random_user_agent() -> String {
 }
 
 /// Browser fingerprint data — a single coherent identity.
+///
+/// # Examples
+///
+/// ```
+/// let fingerprint = eoka::Fingerprint::random();
+/// assert!(fingerprint.user_agent.contains("Chrome/"));
+/// assert!(!fingerprint.languages.is_empty());
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fingerprint {

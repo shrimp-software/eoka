@@ -26,7 +26,7 @@ page.set_cookies_bulk(saved_cookies).await?;
 
 // Persistent extra headers for every request from this tab.
 page.set_extra_headers(headers).await?;
-page.clear_extra_headers().await?;
+page.set_extra_headers(std::collections::HashMap::new()).await?;   // clear
 
 // Page-scoped, bounded capture; oldest requests are evicted first.
 let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
@@ -39,9 +39,10 @@ let body = capture.response_body(&first.request_id).await?;
 let retained = capture.stop().await;
 ```
 
-`page.get_response_body(request_id)` reads a body by CDP request id without a
-capture. The Network domain stays enabled after a capture stops (disabling it would also
-drop extra headers).
+Any capture on a page reads the body of any of its requests by CDP request
+id, including requests another capture saw or that came before it started:
+the Network domain stays enabled after a capture stops (disabling it would
+also drop extra headers), so a capture started later still reads them.
 
 A saved `BrowserSession` scopes cookies to a URL by RFC 6265 rules, with exact
 values. An ambiguous URL fails with `invalid_url`; `save` writes the file `0600`
@@ -71,12 +72,16 @@ For native files, `browser.watch_downloads(&staging_directory)` exclusively conf
 exposes beginning/progress events, cancellation, popup ancestry, and explicit
 `stop()` cleanup. Only owned browsers are supported. Target discovery is enabled
 for the watch and stays enabled afterwards; `stop()` restores only the download
-behavior. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails;
-failed restoration prevents further watchers on that browser. Drop schedules
+behavior. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails:
+`next_event()` returns a `transport` error within about a second of the browser
+closing, and `next_event_timeout(duration)` returns `Ok(None)` when no event
+arrives in time. Both are cancel-safe. Failed restoration prevents further watchers on that browser. Drop schedules
 bounded restoration but cannot confirm it to the caller.
 
-`page.navigate_for_download(url, referrer)` accepts native attachment navigation;
-a returned navigation result alone never proves a file downloaded. Wait for native
+Navigate to an attachment with
+`page.goto(url).expect(Expectation::DownloadStarted)`, which proves the download
+began (its GUID is `receipt.download_guid`); that alone never proves a file
+downloaded. Wait for native
 completion and verify the regular file under its GUID. Untrusted suggested names
 must not determine filesystem paths. Destination handling, jobs and no-overwrite
 publication live in the sister `eoka-tools` repository. Core regression:

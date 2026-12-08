@@ -71,7 +71,7 @@ async fn exploratory_click_still_respects_obstructions_and_deadline() {
                 pace: eoka::Pace::Native,
                 count: eoka::ClickCount::Single,
             },
-            ActionOptions::default().with_timeout_ms(200),
+            ActionOptions::default().with_timeout(std::time::Duration::from_millis(200)),
         )
         .await
         .unwrap_err();

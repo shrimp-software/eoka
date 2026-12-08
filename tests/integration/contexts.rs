@@ -60,7 +60,7 @@ async fn a_context_isolates_storage_and_keeps_the_identity() {
     context.close().await.unwrap();
     let tabs = browser.tabs().await.unwrap();
     assert!(tabs.iter().all(|tab| tab.id != target), "{tabs:?}");
-    assert!(tabs.iter().any(|tab| tab.id == main.target_id()));
+    assert!(tabs.iter().any(|tab| tab.id == *main.target_id()));
     browser.close().await.unwrap();
 }
 

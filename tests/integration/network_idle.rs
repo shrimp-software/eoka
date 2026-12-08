@@ -164,7 +164,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .await
         .unwrap();
     let attached = browser
-        .attach_page(target["targetId"].as_str().unwrap())
+        .attach_page(&target["targetId"].as_str().unwrap().into())
         .await
         .unwrap();
     assert!(attached

@@ -413,7 +413,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     );
     results.insert(
         "exists_missing",
-        sample(runs, |_| async { Ok(page.exists("#absent").await) }).await?,
+        sample(runs, |_| async { Ok(page.exists("#absent").await?) }).await?,
     );
     results.insert(
         "fill",
@@ -456,7 +456,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     results.insert(
         "big_find_by_text_last",
         sample(runs, |_| async {
-            Ok(page.find_by_text("Last button").await.map(drop)?)
+            Ok(page.find("text:Last button").await.map(drop)?)
         })
         .await?,
     );
@@ -473,13 +473,13 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     for _ in 0..runs {
         page.goto(format!("{base}/big")).await?;
         let start = Instant::now();
-        let _ = page.exists("#absent").await;
+        let _ = page.exists("#absent").await?;
         first_miss.push(ms(start.elapsed()));
     }
     results.insert("big_exists_missing_first", summarize(first_miss));
     results.insert(
         "big_exists_missing_repeated",
-        sample(runs, |_| async { Ok(page.exists("#absent").await) }).await?,
+        sample(runs, |_| async { Ok(page.exists("#absent").await?) }).await?,
     );
     results.insert(
         "big_text",

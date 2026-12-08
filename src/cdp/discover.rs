@@ -19,9 +19,10 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One entry from `GET /json` — a single browsing target (tab, iframe, worker).
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct PageTarget {
     /// Target ID.
-    pub id: String,
+    pub id: crate::TargetId,
     /// Target title.
     #[serde(default)]
     pub title: String,

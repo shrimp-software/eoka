@@ -102,10 +102,14 @@ everywhere, and a bare string keeps the meaning of the parameter it is passed
 to. Selector parameters (`page.click("#save")`, `page.locator(..)`, the Node
 and Go SDKs' `click`/`fill`) read a bare string as CSS; agent targets
 (eoka-tools' CLI and MCP tools and `step`) read it as text. A prefixed string
-passed to a selector parameter is not valid CSS, so it is read as the one-line
-locator: `page.click("text:Log in")` clicks by text. A string that is valid CSS,
-such as `label:hover`, keeps its CSS meaning; write `css:` or the locator's own
-prefix to be explicit.
+passed to a selector parameter is read as that locator when it is converted
+(`From<&str>`), before anything runs: `page.click("text:Log in")` clicks by
+text. `label` and `text` also name elements, so `label:hover`,
+`label:not(.x)` or `text::before` (the rest a lowercase CSS pseudo-class or a
+pseudo-element, not followed by a space) keeps its CSS meaning; write `css:`
+to be explicit. `LocatorSpec::css` is always CSS and never guesses.
+A role that no element can have (`role:buton`) fails with `invalid_argument`
+instead of matching nothing.
 
 ## Finding elements
 
@@ -113,9 +117,9 @@ prefix to be explicit.
 page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
 page.find_all(".item").await?;                  // all matches
-page.find_by_text("Sign In").await?;            // by visible text, interactive first
+page.find("text:Sign In").await?;               // by visible text, interactive first
 page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
-page.exists("#popup").await;                    // bool
+page.exists("#popup").await?;                   // Ok(false) on a miss; errors propagate
 
 // What a person or screen reader sees: implicit ARIA roles and accessible names.
 page.locator("role:button:save")                  // <button>Save draft</button>
@@ -180,9 +184,10 @@ placeholder:Search matched nothing after 5s; similar: placeholder:Search product
 ```
 
 Raise it for something slower, such as
-`page.action_options().with_missing_target_ms(20_000)`; the action deadline
-still bounds it. A target that exists but is hidden, disabled or covered keeps
-waiting until the deadline. `wait_for_target: false` fails at once.
+`page.action_options().with_missing_target(Duration::from_secs(20))`; the
+action deadline still bounds it. A target that exists but is hidden, disabled
+or covered keeps waiting until the deadline. `ActionOptions::fail_fast()`
+(`wait_for_target: false` on the wire) fails at once.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
@@ -215,34 +220,34 @@ page.click("#button")
     .timeout(Duration::from_secs(5))
     .await?;
 
-// Closed shadow roots (including widgets inside cross-origin frames): the
-// selector is searched through the frame's light DOM and every shadow root.
-// The node's center is mapped to viewport coordinates and clicked with
-// human-like movement.
-page.click_shadow("#consent").await?;                       // top frame
-page.click_shadow_in_frame(&frame_id, "input[type='checkbox']").await?;
+// Closed shadow roots, in any frame: locators search every shadow root, open
+// or closed, so a plain locator click reaches them.
+page.locator("#consent").click().human().await?;              // top frame first
+page.locator(LocatorSpec::css("input[type='checkbox']").in_frame(&frame_id))
+    .click()
+    .await?;
 
-page.click_at(120.0, 80.0).await?;                          // raw click at viewport coordinates
-
-// Native held pointer input for drags. Call release_all_inputs before close
-// if an operation is interrupted.
-page.mouse_move(100.0, 100.0).await?;
-page.mouse_down(100.0, 100.0, eoka::MouseButton::Left).await?;
-page.mouse_move(300.0, 100.0).await?;
-page.mouse_up(300.0, 100.0, eoka::MouseButton::Left).await?;
+// Raw pointer input at viewport coordinates. Call release_all_inputs before
+// close if an operation is interrupted.
+let mouse = page.mouse();
+mouse.click(120.0, 80.0).await?;
+mouse.move_to(100.0, 100.0).await?;
+mouse.down(100.0, 100.0, eoka::MouseButton::Left).await?;
+mouse.move_to(300.0, 100.0).await?;
+mouse.up(300.0, 100.0, eoka::MouseButton::Left).await?;
 ```
 
 High-level clicks scroll a clipped target into view through its scroll
 containers before checking stability and interception. `is_visible` and
-`wait_for_visible` use the action engine's rendered-box and CSS visibility
-rules. Visible does not mean enabled or clickable.
+`wait_until(Expectation::visible(..))` use the action engine's rendered-box and CSS visibility
+rules, as does `Expectation::Visible`. Visible does not mean enabled or clickable.
 
 ## Typing
 
 ```rust
 page.fill("#email", "user@example.com").await?;     // clear + type + verify
 page.fill("#volume", "50").await?;                    // range: validates, sets, input/change
-page.type_into("#search", "query").await?;           // append; proves dispatch only
+page.locator("#search").type_text("query").await?;   // append; proves dispatch only
 page.type_text("more").await?;                       // into the focused control
 // Key events at irregular pacing (InputMode::Human on a serialized action).
 page.fill("#email", "user@example.com").human().await?;
@@ -265,14 +270,26 @@ Text fill/type deliver sequential native Unicode character input by default; `In
 
 ## Waiting
 
+One entry waits on page state: `wait_until` takes an `Expectation`, the same
+conditions an action's `.expect(..)` proves, and polls it (10, 20, then every
+50ms) until it holds. Its timeout defaults to the page's action deadline (30s);
+`.timeout(..)` changes it. A navigation that races a check counts as "not yet".
+There is no sleep helper: wait for what you need.
+
 ```rust
-let t = Duration::from_secs(10);
-page.wait_for("#results", t).await?;                // in DOM
-page.wait_for_visible("#email", t).await?;          // visible CSS + nonzero box
-page.wait_for_hidden(".loading", Duration::from_secs(5)).await?;
-page.wait_for_text("Success", t).await?;
-page.wait_for_url_contains("dashboard", t).await?;
-page.wait_for_expectation(&Expectation::Url { value: "/done".into(), contains: true }, t).await?;
+page.wait_until(Expectation::visible("#email")).await?;     // visible CSS + nonzero box
+page.wait_until(Expectation::hidden(".loading"))
+    .timeout(Duration::from_secs(5))
+    .await?;
+page.wait_until(Expectation::visible("text:Success")).await?;
+page.wait_until(Expectation::url_contains("dashboard")).await?;
+page.wait_until(Expectation::all([
+    Expectation::url_contains("/done"),
+    Expectation::DocumentReady,
+    Expectation::enabled("role:button:Continue"),
+]))
+.timeout(Duration::from_secs(10))
+.await?;
 page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
 ```
 
@@ -292,7 +309,7 @@ let elem = page.find("#btn").await?;
 elem.click().await?;
 elem.click().human().await?;        // human-like mouse movement
 elem.is_visible().await?;           // Result<bool>
-elem.bounding_box().await;          // Option<BoundingBox>; handles rotated elements
+elem.bounding_box().await?;         // Option<BoundingBox>: None when not rendered; handles rotated elements
 elem.center().await?;               // (x, y) viewport coordinates
 elem.get_attribute("href").await?;  // Option<String>
 elem.tag_name().await?;
@@ -311,24 +328,23 @@ the page's renderer crashes, page calls fail with `target_crashed` until
 
 ## Keyboard, hover, select and upload
 
-Printable `press_key` / `key_down` events carry native text: `"o"` inserts `o`,
+Printable `press_key` / `keyboard().down` events carry native text: `"o"` inserts `o`,
 `"O"` inserts `O`, and `"Shift+o"` inserts `O`. Shift uses US-keyboard ASCII
 mappings; single Unicode characters are literal. Ctrl/Alt/Meta shortcuts, key-up
 and input cleanup do not insert text. Browser focus, read-only fields and page
 `preventDefault()` handlers still determine whether an edit occurs. For whole
-strings or composed text, use `type_text`.
+strings or composed text, use `type_text`. An unknown key name (`"Entr"`, or
+two non-modifier keys such as `"Ctrl+A+B"`) fails with `invalid_argument`
+before anything is sent. `ControlOrMeta` is Cmd on macOS and Ctrl elsewhere.
 
 ```rust
 page.press_key("Enter").await?;
-page.dispatch_key("Ctrl+A").await?; // raw primitive for manual input sequences
-page.key_down("Shift").await?; // held across calls, with browser-native CDP input
-page.key_down("ArrowRight").await?;
-page.key_up("ArrowRight").await?;
-page.key_up("Shift").await?;
+page.press_key("ControlOrMeta+A").await?;  // select all; +C copies, +V pastes
+let keyboard = page.keyboard();            // held across calls, browser-native CDP input
+keyboard.down("Shift").await?;
+keyboard.press("ArrowRight").await?;       // down + up while Shift is held
+keyboard.up("Shift").await?;
 page.release_all_inputs().await?; // cleanup interrupted held input
-page.select_all().await?;
-page.copy().await?;
-page.paste().await?;
 
 page.hover("#menu").await?;
 page.hover("#menu").human().await?;
@@ -337,14 +353,14 @@ page.select("#country", ["US"]).await?;                       // by value
 page.locator("#country").select_by_label(["United States"]).await?;
 page.select("#tags", ["rust", "cdp"]).await?;                 // a multiple select
 
-page.upload("input[type='file']", ["/path/to/file.pdf"]).await?;
+page.upload("input[type='file']", ["/path/to/file.pdf"]).await?;   // any AsRef<Path>
 page.upload("input[type='file']", ["/a.pdf", "/b.pdf"]).await?;
 ```
 
 ## Horizontal dragging and cleanup
 
-`page.human_drag(selector, dx)`, `element.human_drag_by(dx)` and
-`Human::drag_by(x, y, dx)` drag with overshoot and settling.
+`page.locator(selector).drag(dx, dy)`, `element.drag(dx, dy)` and
+`Human::drag_by(x, y, dx)` drag with human-like motion, overshoot and settling.
 `Human::drag_horizontal_by(x, y, dx)` keeps Y fixed and X monotonic.
 Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:
@@ -364,7 +380,8 @@ dropping the helper only schedules best-effort release. Cleanup failures require
 
 ## Retry
 
-Use a locator with one deadline for actions. `with_retry` retries only
+Use a locator with one deadline for actions. `eoka::with_retry(attempts,
+delay, operation)`, a free function, retries only
 `Error::is_retryable` errors: an action error qualifies only when no input
 was sent, so an uncertain timeout is never replayed. It remains available for
 caller-chosen read-only operations.

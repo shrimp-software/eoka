@@ -69,6 +69,6 @@ pub fn action_error(code: ErrorCode, receipt: ActionReceipt, cause: Error) -> Er
 }
 
 /// A receipt that has dispatched nothing yet.
-pub fn receipt(action: ActionKind, target_id: impl Into<String>) -> ActionReceipt {
+pub fn receipt(action: ActionKind, target_id: impl Into<crate::TargetId>) -> ActionReceipt {
     ActionReceipt::new(action, target_id)
 }

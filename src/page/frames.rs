@@ -5,14 +5,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::evaluate::{check_js_result, decode_lenient};
-use super::{FrameInfo, FrameSession, Page, ShadowClickReceipt};
+use super::{FrameInfo, FrameSession, Page};
 use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
 use crate::error::classify::frame_discovery_raced;
 use crate::error::{Error, ErrorCode, Result};
-
-mod shadow;
+use crate::FrameId;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,7 +98,7 @@ impl Snapshot {
             if id.is_empty() || snapshot.entries.contains_key(&id) {
                 return Err(Error::cdp_msg("Invalid or duplicate frame in tree"));
             }
-            if iframe_targets.contains(id.as_str()) && session.target_id() != id {
+            if iframe_targets.contains(id.as_str()) && *session.target_id() != id {
                 session = page.session.attach_frame_target(&id).await?;
                 attachment = Some(Arc::new(AttachedFrame(session.clone())));
                 tree = session.get_frame_tree().await?;
@@ -138,7 +137,7 @@ impl Snapshot {
                 id.clone(),
                 Entry {
                     info: FrameInfo {
-                        id,
+                        id: id.into(),
                         url: tree.frame.url,
                         name: tree.frame.name,
                     },
@@ -211,7 +210,12 @@ const OWNER_HIT_TEST: &str = r"function(x, y) {
 impl Page {
     pub(crate) async fn frame_target_id(&self, frame_id: &str) -> Result<String> {
         let snapshot = Snapshot::capture(self).await?;
-        Ok(snapshot.get(frame_id)?.session.target_id().to_owned())
+        Ok(snapshot
+            .get(frame_id)?
+            .session
+            .target_id()
+            .as_str()
+            .to_owned())
     }
 
     /// Convert frame-local CSS coordinates to top-level viewport coordinates.
@@ -221,11 +225,11 @@ impl Page {
     /// ancestor viewport are rejected. This is not an overlay hit-test guarantee.
     pub async fn frame_point_to_viewport(
         &self,
-        frame_id: &str,
+        frame_id: &FrameId,
         x: f64,
         y: f64,
     ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id, x, y, false).await
+        self.map_frame_point(frame_id.as_str(), x, y, false).await
     }
 
     /// Map a frame-local input point to the root viewport, rejecting covered iframe owners.
@@ -236,18 +240,18 @@ impl Page {
     /// Inaccessible shadow-root hit paths fail closed.
     pub async fn frame_point_for_input(
         &self,
-        frame_id: &str,
+        frame_id: &FrameId,
         x: f64,
         y: f64,
     ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id, x, y, true).await
+        self.map_frame_point(frame_id.as_str(), x, y, true).await
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "one walk up the frame tree; to be split"
     )]
-    async fn map_frame_point(
+    pub(crate) async fn map_frame_point(
         &self,
         frame_id: &str,
         x: f64,
@@ -399,7 +403,7 @@ impl Page {
             .filter_map(|id| snapshot.entries.remove(id))
             .map(|entry| FrameSession {
                 info: entry.info,
-                parent_id: entry.parent,
+                parent_id: entry.parent.map(FrameId::from),
                 session: entry.session,
                 attachment: entry.attachment,
             })
@@ -440,7 +444,8 @@ impl Page {
     ///
     /// The queried frame is excluded; the root has no ancestors. Stale or unrelated
     /// IDs are rejected. IDs describe this snapshot, not durable navigation identity.
-    pub async fn frame_ancestor_ids(&self, frame_id: &str) -> Result<Vec<String>> {
+    pub async fn frame_ancestor_ids(&self, frame_id: &FrameId) -> Result<Vec<FrameId>> {
+        let frame_id = frame_id.as_str();
         let snapshot = Snapshot::capture(self).await?;
         let mut entry = snapshot.get(frame_id)?;
         let mut seen = HashSet::from([frame_id.to_string()]);
@@ -452,7 +457,7 @@ impl Page {
             ancestors.push(parent.clone());
             entry = snapshot.get(parent)?;
         }
-        Ok(ancestors)
+        Ok(ancestors.into_iter().map(FrameId::from).collect())
     }
 
     /// Return the ordered rendered content quad of one frame-local element.
@@ -469,10 +474,11 @@ impl Page {
     /// schedule bounded best-effort release, including a lost evaluation reply.
     pub async fn frame_element_content_quad(
         &self,
-        frame_id: &str,
+        frame_id: &FrameId,
         selector: &str,
         index: usize,
     ) -> Result<[f64; 8]> {
+        let frame_id = frame_id.as_str();
         if index >= 64 || selector.len() > 4096 {
             return Err(Error::invalid_argument(
                 "Frame quad selection limit exceeded",
@@ -592,9 +598,10 @@ mod tests {
             let connection = crate::cdp::Connection::new(transport);
             let session = connection.attach_to_target("root").await.unwrap();
             let page = Page::new(session, Arc::new(crate::BrowserConfig::default()));
+            let root = FrameId::from("root");
             if mode.starts_with("cancel") {
                 let operation = async {
-                    let quad = page.frame_element_content_quad("root", "img", 0);
+                    let quad = page.frame_element_content_quad(&root, "img", 0);
                     tokio::pin!(quad);
                     tokio::select! {
                         _ = &mut quad => panic!("fixture should stall"),
@@ -605,7 +612,7 @@ mod tests {
                     .await
                     .unwrap();
             } else {
-                let result = page.frame_element_content_quad("root", "img", 0).await;
+                let result = page.frame_element_content_quad(&root, "img", 0).await;
                 assert_eq!(result.is_ok(), mode == "normal");
             }
             tokio::time::timeout(std::time::Duration::from_secs(2), released.notified())

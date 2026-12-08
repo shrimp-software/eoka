@@ -10,9 +10,11 @@ use crate::cdp::transport::CdpEvent;
 use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::util::LockExt;
+use crate::RequestId;
 
 /// Options for [`Page::capture_requests`](crate::Page::capture_requests).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RequestCaptureOptions {
     /// Maximum retained requests, in-flight or complete; the oldest is evicted
     /// first. Defaults to 1000. Zero is treated as one.
@@ -25,8 +27,17 @@ impl Default for RequestCaptureOptions {
     }
 }
 
+impl RequestCaptureOptions {
+    /// Set [`max_requests`](Self::max_requests).
+    pub fn max_requests(mut self, max_requests: usize) -> Self {
+        self.max_requests = max_requests;
+        self
+    }
+}
+
 /// Loss counters for a [`RequestCapture`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RequestCaptureStats {
     /// Requests evicted to stay within `max_requests`.
     pub evicted: u64,
@@ -64,6 +75,29 @@ impl Shared {
 /// or Drop ends collection but leaves the domain enabled, because other
 /// features (such as [`Page::set_extra_headers`](crate::Page::set_extra_headers))
 /// rely on it and `Network.disable` discards their state.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::time::Duration;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
+/// page.goto("https://example.com/").await?;
+/// let document = capture
+///     .wait_for(|r| r.complete && r.url.starts_with("https://example.com/"), Duration::from_secs(10))
+///     .await?;
+/// println!("{} {:?}", document.url, document.status);
+/// println!("lost: {:?}", capture.stats());
+/// let all = capture.stop().await;
+/// println!("{} requests", all.len());
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Dropping the capture stops its event worker (as [`stop`](Self::stop) does,
+/// without waiting for it) and frees the retained requests; the page's Network
+/// domain stays enabled.
 pub struct RequestCapture {
     shared: Arc<Shared>,
     page: Page,
@@ -74,7 +108,7 @@ pub struct RequestCapture {
 impl RequestCapture {
     pub(crate) async fn start(page: &Page, options: RequestCaptureOptions) -> Result<Self> {
         let session = page.session();
-        let session_id = session.session_id().to_owned();
+        let session_id = session.session_id().as_str().to_owned();
         // Subscribe before enabling so no early event is missed.
         let mut events = session.transport().subscribe();
         session.network_enable().await?;
@@ -126,8 +160,8 @@ impl RequestCapture {
     }
 
     /// A retained request by its CDP request ID.
-    pub fn get(&self, request_id: &str) -> Option<CapturedRequest> {
-        self.shared.store().get(request_id)
+    pub fn get(&self, request_id: &RequestId) -> Option<CapturedRequest> {
+        self.shared.store().get(request_id.as_str())
     }
 
     /// Remove and return requests that finished loading, oldest first.
@@ -168,15 +202,32 @@ impl RequestCapture {
         .map_err(|_| Error::timeout("No captured request matched before the deadline"))?
     }
 
-    /// Body of a captured request, available once it is `complete` and while
-    /// capture is active. Chrome evicts bodies under memory pressure.
-    pub async fn response_body(&self, request_id: &str) -> Result<ResponseBody> {
-        self.page.get_response_body(request_id).await
+    /// Body of a request on this page, by
+    /// [`CapturedRequest::request_id`](crate::CapturedRequest::request_id),
+    /// available once its response is complete. Any capture on the page reads
+    /// any of its requests' bodies, including ones another capture saw; Chrome
+    /// evicts bodies under memory pressure.
+    pub async fn response_body(&self, request_id: &RequestId) -> Result<ResponseBody> {
+        let (body, base64_encoded) = self
+            .page
+            .session
+            .get_response_body(request_id.as_str())
+            .await?;
+        if base64_encoded {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&body)
+                .map_err(|e| Error::decode(e.to_string()))?;
+            Ok(ResponseBody::Binary(bytes))
+        } else {
+            Ok(ResponseBody::Text(body))
+        }
     }
 
     /// Stop collecting and return retained requests, oldest first. The Network
     /// domain stays enabled, so their bodies remain readable through
-    /// [`Page::get_response_body`](crate::Page::get_response_body).
+    /// [`RequestCapture::response_body`] on any other capture of this page,
+    /// including one started later.
     pub async fn stop(mut self) -> Vec<CapturedRequest> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());

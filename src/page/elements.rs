@@ -1,25 +1,55 @@
+use std::path::Path;
+
 use super::{Element, Page};
 use crate::action::ActionCall;
 use crate::error::{Error, Result};
 use crate::{Action, LocatorSpec};
 
-impl Page {
-    /// Drag horizontally from the selected element's center.
-    /// For explicit cancellation cleanup, retain a [`crate::stealth::Human`] helper.
-    pub fn human_drag(&self, target: impl Into<LocatorSpec>, dx: f64) -> ActionCall {
-        ActionCall::new(
-            self,
-            Action::Drag {
-                target: target.into(),
-                dx,
-                dy: 0.0,
-            },
-        )
+/// An upload of `files` to `target`; a path that is not UTF-8 fails when awaited.
+pub(crate) fn upload_call<P: AsRef<Path>>(
+    page: &Page,
+    target: LocatorSpec,
+    files: impl IntoIterator<Item = P>,
+) -> ActionCall {
+    let mut paths = Vec::new();
+    let mut invalid = None;
+    for file in files {
+        let file = file.as_ref();
+        match file.to_str() {
+            Some(path) => paths.push(path.to_owned()),
+            None => {
+                invalid.get_or_insert_with(|| {
+                    Error::invalid_argument(format!(
+                        "upload path {} is not valid UTF-8",
+                        file.display()
+                    ))
+                });
+            }
+        }
     }
+    let action = Action::Upload {
+        target,
+        files: paths,
+    };
+    match invalid {
+        Some(error) => ActionCall::invalid(page, action, error),
+        None => ActionCall::new(page, action),
+    }
+}
 
+impl Page {
     /// Find the first element matching `target` (a [`LocatorSpec`] or a
     /// selector string, see [`Page::locator`]), in document order. Several
     /// matches are not an error.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let heading = page.find("h1").await?;
+    /// println!("{}", heading.text().await?);
+    /// # Ok(()) }
+    /// ```
     pub async fn find(&self, target: impl Into<LocatorSpec>) -> Result<Element> {
         let spec = target.into();
         crate::action::first_element(self, spec.clone())
@@ -32,22 +62,12 @@ impl Page {
         crate::action::all_elements(self, &target.into()).await
     }
 
-    /// Check if an element exists
-    #[must_use = "returns true if element exists"]
-    pub async fn exists(&self, target: impl Into<LocatorSpec>) -> bool {
-        self.find(target).await.is_ok()
-    }
-
-    /// Find the first element whose text contains `text` (case-insensitive).
-    ///
-    /// Interactive elements (a, button, input) win over static ones; among
-    /// static elements the innermost match is returned, never a container
-    /// that merely includes the text. Matching is the same as
-    /// a `text:` locator, but several matches are not an error.
-    pub async fn find_by_text(&self, text: &str) -> Result<Element> {
-        crate::action::first_element(self, LocatorSpec::text(text))
+    /// Whether anything matches `target` now. A miss is `Ok(false)`; a
+    /// failure to look (a closed connection, an invalid selector) is an error.
+    pub async fn exists(&self, target: impl Into<LocatorSpec>) -> Result<bool> {
+        Ok(crate::action::first_element(self, target.into())
             .await?
-            .ok_or_else(|| Error::element_not_found(format!("text: {text}")))
+            .is_some())
     }
 
     /// Click `target` once: a [`LocatorSpec`] or a selector string (see
@@ -55,12 +75,6 @@ impl Page {
     /// [`ActionCall::expect`] to prove the page reacted.
     pub fn click(&self, target: impl Into<LocatorSpec>) -> ActionCall {
         ActionCall::new(self, Action::click(target))
-    }
-
-    /// Focus `target` and type `text` without clearing it. Awaiting proves
-    /// dispatch only; see [`ActionCall`].
-    pub fn type_into(&self, target: impl Into<LocatorSpec>, text: impl Into<String>) -> ActionCall {
-        ActionCall::new(self, Action::type_text(target, text))
     }
 
     /// Fill a form field: click, clear, type, and verify the resulting value.
@@ -73,19 +87,14 @@ impl Page {
         ActionCall::new(self, Action::fill(target, value))
     }
 
-    /// Set a file input's files and verify their names and sizes.
-    pub fn upload<P: Into<String>>(
+    /// Set a file input's files and verify their names and sizes. A path
+    /// that is not valid UTF-8 fails when awaited, before anything is sent.
+    pub fn upload<P: AsRef<Path>>(
         &self,
         target: impl Into<LocatorSpec>,
         files: impl IntoIterator<Item = P>,
     ) -> ActionCall {
-        ActionCall::new(
-            self,
-            Action::Upload {
-                target: target.into(),
-                files: files.into_iter().map(Into::into).collect(),
-            },
-        )
+        upload_call(self, target.into(), files)
     }
 
     /// Select the options with these values and verify the selection. Use

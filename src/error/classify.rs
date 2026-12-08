@@ -60,17 +60,6 @@ pub(crate) fn is(error: &Error, failure: CdpFailure) -> bool {
     cdp_failure(error) == Some(failure)
 }
 
-/// Whether an error means the element is missing, gone or not rendered.
-pub(crate) fn element_unavailable(error: &Error) -> bool {
-    matches!(
-        error.code(),
-        super::ErrorCode::ElementNotFound | super::ErrorCode::ElementNotVisible
-    ) || matches!(
-        cdp_failure(error),
-        Some(CdpFailure::NodeGone | CdpFailure::NotRendered | CdpFailure::NotElement)
-    )
-}
-
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
     error.raised_by_chrome()
         && needles
@@ -143,6 +132,10 @@ pub(crate) fn node_left_document(error: &Error) -> bool {
 }
 
 /// Why Chrome refused `Page.startScreenRecording`.
+#[cfg_attr(
+    not(any(feature = "recording", test)),
+    expect(dead_code, reason = "only native recording starts a screen recording")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordingStartFailure {
     /// This Chrome build has no native recorder (method missing or disabled).
@@ -156,6 +149,10 @@ pub(crate) enum RecordingStartFailure {
 /// Classifies a failed `Page.startScreenRecording`. Kept apart from
 /// [`cdp_failure`] because its needles ("inactive", "not attached") overlap
 /// the lifecycle conditions there.
+#[cfg_attr(
+    not(any(feature = "recording", test)),
+    expect(dead_code, reason = "only native recording starts a screen recording")
+)]
 pub(crate) fn recording_start_failure(error: &Error) -> Option<RecordingStartFailure> {
     let (_, code) = error.cdp_context()?;
     let text = error.message().to_ascii_lowercase();
@@ -342,14 +339,14 @@ mod tests {
             "Could not find node with given id",
         );
         assert!(is_node_gone(&stale));
-        assert!(element_unavailable(&stale));
+        assert!(is(&stale, CdpFailure::NodeGone));
     }
 
     #[test]
     fn test_box_model_error_is_element_but_not_stale() {
         let box_model = Error::cdp("DOM.getBoxModel", -32000, "box model could not be computed");
         // "box model" substring makes it an element error...
-        assert!(element_unavailable(&box_model));
+        assert!(is(&box_model, CdpFailure::NotRendered));
         // ...but it is not a stale-node error.
         assert!(!is_node_gone(&box_model));
     }
@@ -357,7 +354,7 @@ mod tests {
     #[test]
     fn test_element_not_found_is_element_but_not_stale() {
         let not_found = Error::element_not_found("x");
-        assert!(element_unavailable(&not_found));
+        assert_eq!(cdp_failure(&not_found), None);
         assert!(!is_node_gone(&not_found));
     }
 

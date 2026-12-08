@@ -9,51 +9,46 @@ use crate::Stealth;
 /// Prelude: native-function masking (`_eoka_mark`), the shared prototype patch
 /// helpers (`_eoka_patchMethod`/`_eoka_patchGetter`/`_eoka_instance`) and the
 /// noise PRNG step (`_eoka_lcg`).
-pub const NATIVE_TOSTRING_EVASION: &str = include_str!("evasions/scripts/native_tostring.js");
+pub(crate) const NATIVE_TOSTRING_EVASION: &str =
+    include_str!("evasions/scripts/native_tostring.js");
 
 /// Navigator properties (languages, platform, device memory) filled from the
 /// fingerprint, for pages and dedicated workers alike.
-pub const NAVIGATOR_PROPS_EVASION: &str = include_str!("evasions/scripts/navigator_props.js");
+pub(crate) const NAVIGATOR_PROPS_EVASION: &str =
+    include_str!("evasions/scripts/navigator_props.js");
 
 /// Battery API fix - Proxy over the real `BatteryManager` with spoofed values.
-pub const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
+pub(crate) const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
 
 /// WebGL vendor/renderer spoof, gated by `Stealth::fingerprint_spoofing`.
-pub const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
+pub(crate) const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
 
 /// Canvas readback/export noise, gated by `Stealth::fingerprint_noise`.
-pub const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js");
+pub(crate) const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js");
 
 /// Audio buffer noise, gated by `Stealth::fingerprint_noise`.
-pub const AUDIO_EVASION: &str = include_str!("evasions/scripts/audio.js");
-
-/// Combined fingerprint evasion (WebGL + Canvas + Audio).
-pub const FINGERPRINT_EVASION: &str = concat!(
-    include_str!("evasions/scripts/webgl.js"),
-    include_str!("evasions/scripts/canvas.js"),
-    include_str!("evasions/scripts/audio.js"),
-);
+pub(crate) const AUDIO_EVASION: &str = include_str!("evasions/scripts/audio.js");
 
 /// Speech synthesis - headless Chrome has 0 voices, real Chrome has many.
 /// The fallback list is fingerprint data (`__EOKA_SPEECH_VOICES__`, JSON):
 /// platform-aware and stable per identity.
-pub const SPEECH_EVASION: &str = include_str!("evasions/scripts/speech.js");
+pub(crate) const SPEECH_EVASION: &str = include_str!("evasions/scripts/speech.js");
 
 /// Media devices - headless returns empty array. The fake device list is
 /// fingerprint data (`__EOKA_MEDIA_DEVICES__`, JSON) derived from the noise
 /// seed, so IDs are stable per identity and never shared across sessions.
-pub const MEDIA_DEVICES_EVASION: &str = include_str!("evasions/scripts/media_devices.js");
+pub(crate) const MEDIA_DEVICES_EVASION: &str = include_str!("evasions/scripts/media_devices.js");
 
 /// Bluetooth API - only filled on platforms whose Chrome ships Web Bluetooth.
 /// Stock Linux Chrome exposes no `navigator.bluetooth`, so claiming it on a
 /// Linux identity is a platform tell; the script leaves that platform untouched.
-pub const BLUETOOTH_EVASION: &str = include_str!("evasions/scripts/bluetooth.js");
+pub(crate) const BLUETOOTH_EVASION: &str = include_str!("evasions/scripts/bluetooth.js");
 
 /// `navigator.keyboard.getLayoutMap()` — stock Chrome exposes the Keyboard
 /// API on Windows/macOS/ChromeOS but not Linux, so Linux passes through.
 /// The map is fingerprint data (`__EOKA_KEYBOARD_MAP__`, JSON or null):
 /// US ANSI, matching the identity's en-US locale.
-pub const KEYBOARD_EVASION: &str = include_str!("evasions/scripts/keyboard.js");
+pub(crate) const KEYBOARD_EVASION: &str = include_str!("evasions/scripts/keyboard.js");
 
 /// Build the complete evasion script for the given config and fingerprint.
 pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {

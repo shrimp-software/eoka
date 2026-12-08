@@ -109,7 +109,7 @@ pub(super) fn close_routes(requests: &RequestRoutes, responses: &ResponseRoutes)
 /// An owned request-stage pause. The consumer must continue or fulfill it once.
 pub struct RequestPause {
     /// Exact session that owns this pause.
-    pub session_id: String,
+    pub session_id: crate::SessionId,
     /// Raw Fetch.requestPaused payload; may contain sensitive request metadata.
     pub params: Value,
     continue_params: Value,
@@ -128,7 +128,7 @@ impl RequestPause {
     ) -> Result<()> {
         transport
             .send_to_session_with_dispatch::<_, Value>(
-                &self.session_id,
+                self.session_id.as_str(),
                 "Fetch.continueRequest",
                 &self.continue_params,
                 dispatch,
@@ -141,7 +141,7 @@ impl RequestPause {
     pub async fn continue_request(&self, transport: &Transport) -> Result<()> {
         transport
             .send_to_session::<_, Value>(
-                &self.session_id,
+                self.session_id.as_str(),
                 "Fetch.continueRequest",
                 &self.continue_params,
             )

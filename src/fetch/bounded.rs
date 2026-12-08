@@ -11,6 +11,7 @@ pub const MAX_TEXT_FETCH_BYTES: usize = 16 * 1024 * 1024;
 /// `Debug` omits header values, the body and URL queries.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct BoundedFetchRequest {
     /// HTTP(S) URL or a page-relative URL.
     pub url: String,
@@ -44,6 +45,7 @@ impl BoundedFetchRequest {
 /// values, the body and URL queries.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct BoundedFetchResponse {
     /// Final URL; may contain credentials or query secrets.
     pub url: String,

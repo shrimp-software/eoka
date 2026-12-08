@@ -1,6 +1,6 @@
 use base64::Engine;
 use eoka::{
-    Browser, BrowserConfig, ErrorCode, Page, ScreenshotClip, ScreenshotFormat, ScreenshotOptions,
+    Browser, BrowserConfig, ErrorCode, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -592,7 +592,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         (ScreenshotFormat::Jpeg, "image/jpeg"),
         (ScreenshotFormat::Webp, "image/webp"),
     ] {
-        let base = ScreenshotOptions {
+        let base = Shot {
             format,
             quality: if format == ScreenshotFormat::Png {
                 None
@@ -601,7 +601,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
             },
             ..Default::default()
         };
-        let viewport = page.screenshot_with_options(&base).await.unwrap();
+        let viewport = shoot(&page, &base).await.unwrap();
         assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
         let pixels = screenshot_pixels(&page, &viewport, mime_type).await;
         assert_eq!(
@@ -611,18 +611,20 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         assert_capture_color(&pixels["top"], [20, 240, 20]);
         assert_capture_color(&pixels["bottom"], [20, 240, 20]);
 
-        let crop = page
-            .screenshot_with_options(&ScreenshotOptions {
-                clip: Some(ScreenshotClip {
+        let crop = shoot(
+            &page,
+            &Shot {
+                extent: ScreenshotExtent::Clip(ScreenshotClip {
                     x: 250.0,
                     y: 20.0,
                     width: 40.0,
                     height: 80.0,
                 }),
                 ..base
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
         let pixels = screenshot_pixels(&page, &crop, mime_type).await;
         assert_eq!(
@@ -632,13 +634,15 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         assert_capture_color(&pixels["top"], [20, 20, 240]);
         assert_capture_color(&pixels["bottom"], [20, 20, 240]);
 
-        let full = page
-            .screenshot_with_options(&ScreenshotOptions {
-                full_page: true,
+        let full = shoot(
+            &page,
+            &Shot {
+                extent: ScreenshotExtent::FullPage,
                 ..base
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await
+        .unwrap();
         let pixels = screenshot_pixels(&page, &full, mime_type).await;
         assert_eq!(
             (pixels["width"].as_u64(), pixels["height"].as_u64()),
@@ -650,18 +654,20 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
     }
     page.set_viewport(240, 160, 1.5).await.unwrap();
     let before: Value = page.eval(state).await.unwrap();
-    let crop = page
-        .screenshot_with_options(&ScreenshotOptions {
-            clip: Some(ScreenshotClip {
+    let crop = shoot(
+        &page,
+        &Shot {
+            extent: ScreenshotExtent::Clip(ScreenshotClip {
                 x: 10.0,
                 y: 20.0,
                 width: 80.0,
                 height: 40.0,
             }),
             ..Default::default()
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
     let pixels = screenshot_pixels(&page, &crop, "image/png").await;
     assert_eq!(
@@ -679,17 +685,17 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
     let page = browser.new_page(FIXTURE).await.unwrap();
     let before = metrics(&page).await;
     let invalid = [
-        ScreenshotOptions {
+        Shot {
             quality: Some(0),
             ..Default::default()
         },
-        ScreenshotOptions {
+        Shot {
             format: ScreenshotFormat::Jpeg,
             quality: Some(101),
             ..Default::default()
         },
-        ScreenshotOptions {
-            clip: Some(ScreenshotClip {
+        Shot {
+            extent: ScreenshotExtent::Clip(ScreenshotClip {
                 x: f64::NAN,
                 y: 0.0,
                 width: 10.0,
@@ -697,8 +703,8 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
             }),
             ..Default::default()
         },
-        ScreenshotOptions {
-            clip: Some(ScreenshotClip {
+        Shot {
+            extent: ScreenshotExtent::Clip(ScreenshotClip {
                 x: 0.0,
                 y: -1.0,
                 width: 10.0,
@@ -706,8 +712,8 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
             }),
             ..Default::default()
         },
-        ScreenshotOptions {
-            clip: Some(ScreenshotClip {
+        Shot {
+            extent: ScreenshotExtent::Clip(ScreenshotClip {
                 x: 0.0,
                 y: 0.0,
                 width: 0.0,
@@ -715,8 +721,8 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
             }),
             ..Default::default()
         },
-        ScreenshotOptions {
-            clip: Some(ScreenshotClip {
+        Shot {
+            extent: ScreenshotExtent::Clip(ScreenshotClip {
                 x: 0.0,
                 y: 0.0,
                 width: 10.0,
@@ -724,39 +730,39 @@ async fn invalid_capture_options_preserve_metrics_and_validate_before_connection
             }),
             ..Default::default()
         },
-        ScreenshotOptions {
-            full_page: true,
-            clip: Some(ScreenshotClip {
-                x: 0.0,
-                y: 0.0,
-                width: 10.0,
-                height: 10.0,
-            }),
-            ..Default::default()
-        },
     ];
     for options in &invalid {
         assert_eq!(
-            page.screenshot_with_options(options)
-                .await
-                .unwrap_err()
-                .code(),
+            shoot(&page, options).await.unwrap_err().code(),
             eoka::ErrorCode::InvalidArgument
         );
         assert_eq!(metrics(&page).await, before);
     }
     assert_eq!(
-        page.screenshot_jpeg(101).await.unwrap_err().code(),
+        page.screenshot().jpeg(101).await.unwrap_err().code(),
         eoka::ErrorCode::InvalidArgument
     );
     browser.close().await.unwrap();
     for options in &invalid {
         assert_eq!(
-            page.screenshot_with_options(options)
-                .await
-                .unwrap_err()
-                .code(),
+            shoot(&page, options).await.unwrap_err().code(),
             eoka::ErrorCode::InvalidArgument
         );
     }
+}
+
+/// Screenshot settings for table-driven tests.
+#[derive(Clone, Copy, Default)]
+struct Shot {
+    format: ScreenshotFormat,
+    quality: Option<u8>,
+    extent: ScreenshotExtent,
+}
+
+async fn shoot(page: &Page, shot: &Shot) -> eoka::Result<Vec<u8>> {
+    let mut screenshot = page.screenshot().format(shot.format).extent(shot.extent);
+    if let Some(quality) = shot.quality {
+        screenshot = screenshot.quality(quality);
+    }
+    screenshot.await
 }

@@ -5,13 +5,49 @@
 /// The CDP modifier bit a modifier key name stands for (case-insensitive).
 pub(crate) fn modifier_bit(name: &str) -> Option<i32> {
     use crate::cdp::types::modifiers;
+    // Cmd on macOS, Ctrl elsewhere: the platform's shortcut modifier.
+    let shortcut = if cfg!(target_os = "macos") {
+        modifiers::META
+    } else {
+        modifiers::CTRL
+    };
     match name.to_ascii_lowercase().as_str() {
         "ctrl" | "control" => Some(modifiers::CTRL),
         "alt" | "option" => Some(modifiers::ALT),
         "shift" => Some(modifiers::SHIFT),
         "cmd" | "meta" | "command" => Some(modifiers::META),
+        "controlormeta" => Some(shortcut),
         _ => None,
     }
+}
+
+/// Refuse a key combination that names an unknown key, or more than one
+/// non-modifier key, before anything is dispatched. A key is a modifier, a
+/// named key such as `Enter` or `F5`, or one Unicode character.
+pub(crate) fn validate_key_combo(combo: &str) -> crate::Result<()> {
+    let invalid = |why: String| {
+        Err(crate::Error::invalid_argument(format!(
+            "invalid key {combo:?}: {why}"
+        )))
+    };
+    if combo.is_empty() {
+        return invalid("empty".into());
+    }
+    let keys: Vec<&str> = combo
+        .split('+')
+        .filter(|part| !part.is_empty() && modifier_bit(part).is_none())
+        .collect();
+    if keys.len() > 1 {
+        return invalid(format!("combines {} non-modifier keys", keys.len()));
+    }
+    let (_, key) = parse_key_combo(combo);
+    if modifier_bit(key).is_some() || key.chars().count() == 1 || named_key(key).is_some() {
+        return Ok(());
+    }
+    invalid(format!(
+        "{key:?} is not a key name; use a single character or a name such as \
+         Enter, Tab, Escape, Backspace, Delete, ArrowUp, Home, PageDown, F1-F12"
+    ))
 }
 
 pub(crate) fn parse_key_combo(combo: &str) -> (i32, &str) {
@@ -95,93 +131,107 @@ pub(crate) fn key_text(key: &str) -> Option<&str> {
     (!ch.is_control() && chars.next().is_none()).then_some(key)
 }
 
+/// The DOM key, code and virtual key code of a named key (case-insensitive).
+fn named_key(key: &str) -> Option<(&'static str, &'static str, i32)> {
+    let lower = key.to_lowercase();
+    let lower = match lower.as_str() {
+        "controlormeta" if cfg!(target_os = "macos") => "meta",
+        "controlormeta" => "control",
+        other => other,
+    };
+    KEYS.iter()
+        .find(|(name, _, _, _)| *name == lower)
+        .map(|(_, key, code, vk)| (*key, *code, *vk))
+}
+
 pub(crate) fn key_to_codes(key: &str) -> (&str, &str, Option<i32>) {
-    static KEYS: &[(&str, &str, &str, i32)] = &[
-        ("ctrl", "Control", "ControlLeft", 17),
-        ("control", "Control", "ControlLeft", 17),
-        ("alt", "Alt", "AltLeft", 18),
-        ("option", "Alt", "AltLeft", 18),
-        ("shift", "Shift", "ShiftLeft", 16),
-        ("cmd", "Meta", "MetaLeft", 91),
-        ("meta", "Meta", "MetaLeft", 91),
-        ("command", "Meta", "MetaLeft", 91),
-        ("enter", "Enter", "Enter", 13),
-        ("return", "Enter", "Enter", 13),
-        ("tab", "Tab", "Tab", 9),
-        ("escape", "Escape", "Escape", 27),
-        ("esc", "Escape", "Escape", 27),
-        ("backspace", "Backspace", "Backspace", 8),
-        ("delete", "Delete", "Delete", 46),
-        ("arrowup", "ArrowUp", "ArrowUp", 38),
-        ("up", "ArrowUp", "ArrowUp", 38),
-        ("arrowdown", "ArrowDown", "ArrowDown", 40),
-        ("down", "ArrowDown", "ArrowDown", 40),
-        ("arrowleft", "ArrowLeft", "ArrowLeft", 37),
-        ("left", "ArrowLeft", "ArrowLeft", 37),
-        ("arrowright", "ArrowRight", "ArrowRight", 39),
-        ("right", "ArrowRight", "ArrowRight", 39),
-        ("home", "Home", "Home", 36),
-        ("end", "End", "End", 35),
-        ("pageup", "PageUp", "PageUp", 33),
-        ("pagedown", "PageDown", "PageDown", 34),
-        ("space", " ", "Space", 32),
-        ("a", "a", "KeyA", 65),
-        ("b", "b", "KeyB", 66),
-        ("c", "c", "KeyC", 67),
-        ("d", "d", "KeyD", 68),
-        ("e", "e", "KeyE", 69),
-        ("f", "f", "KeyF", 70),
-        ("g", "g", "KeyG", 71),
-        ("h", "h", "KeyH", 72),
-        ("i", "i", "KeyI", 73),
-        ("j", "j", "KeyJ", 74),
-        ("k", "k", "KeyK", 75),
-        ("l", "l", "KeyL", 76),
-        ("m", "m", "KeyM", 77),
-        ("n", "n", "KeyN", 78),
-        ("o", "o", "KeyO", 79),
-        ("p", "p", "KeyP", 80),
-        ("q", "q", "KeyQ", 81),
-        ("r", "r", "KeyR", 82),
-        ("s", "s", "KeyS", 83),
-        ("t", "t", "KeyT", 84),
-        ("u", "u", "KeyU", 85),
-        ("v", "v", "KeyV", 86),
-        ("w", "w", "KeyW", 87),
-        ("x", "x", "KeyX", 88),
-        ("y", "y", "KeyY", 89),
-        ("z", "z", "KeyZ", 90),
-        ("f1", "F1", "F1", 112),
-        ("f2", "F2", "F2", 113),
-        ("f3", "F3", "F3", 114),
-        ("f4", "F4", "F4", 115),
-        ("f5", "F5", "F5", 116),
-        ("f6", "F6", "F6", 117),
-        ("f7", "F7", "F7", 118),
-        ("f8", "F8", "F8", 119),
-        ("f9", "F9", "F9", 120),
-        ("f10", "F10", "F10", 121),
-        ("f11", "F11", "F11", 122),
-        ("f12", "F12", "F12", 123),
-    ];
     if let Some((_, _, code, vk)) = PRINTABLE_KEYS
         .iter()
         .find(|(base, shifted, _, _)| *base == key || *shifted == key)
     {
         return (key, code, Some(*vk));
     }
-    let lower = key.to_lowercase();
-    KEYS.iter().find(|(name, _, _, _)| *name == lower).map_or(
+    named_key(key).map_or(
         (key, if key.chars().count() == 1 { "" } else { key }, None),
-        |(_, k, c, vk)| {
-            (
-                if key.chars().count() == 1 { key } else { *k },
-                *c,
-                Some(*vk),
-            )
-        },
+        |(k, c, vk)| (if key.chars().count() == 1 { key } else { k }, c, Some(vk)),
     )
 }
+
+static KEYS: &[(&str, &str, &str, i32)] = &[
+    ("insert", "Insert", "Insert", 45),
+    ("capslock", "CapsLock", "CapsLock", 20),
+    ("contextmenu", "ContextMenu", "ContextMenu", 93),
+    ("pause", "Pause", "Pause", 19),
+    ("numlock", "NumLock", "NumLock", 144),
+    ("scrolllock", "ScrollLock", "ScrollLock", 145),
+    ("printscreen", "PrintScreen", "PrintScreen", 44),
+    ("ctrl", "Control", "ControlLeft", 17),
+    ("control", "Control", "ControlLeft", 17),
+    ("alt", "Alt", "AltLeft", 18),
+    ("option", "Alt", "AltLeft", 18),
+    ("shift", "Shift", "ShiftLeft", 16),
+    ("cmd", "Meta", "MetaLeft", 91),
+    ("meta", "Meta", "MetaLeft", 91),
+    ("command", "Meta", "MetaLeft", 91),
+    ("enter", "Enter", "Enter", 13),
+    ("return", "Enter", "Enter", 13),
+    ("tab", "Tab", "Tab", 9),
+    ("escape", "Escape", "Escape", 27),
+    ("esc", "Escape", "Escape", 27),
+    ("backspace", "Backspace", "Backspace", 8),
+    ("delete", "Delete", "Delete", 46),
+    ("arrowup", "ArrowUp", "ArrowUp", 38),
+    ("up", "ArrowUp", "ArrowUp", 38),
+    ("arrowdown", "ArrowDown", "ArrowDown", 40),
+    ("down", "ArrowDown", "ArrowDown", 40),
+    ("arrowleft", "ArrowLeft", "ArrowLeft", 37),
+    ("left", "ArrowLeft", "ArrowLeft", 37),
+    ("arrowright", "ArrowRight", "ArrowRight", 39),
+    ("right", "ArrowRight", "ArrowRight", 39),
+    ("home", "Home", "Home", 36),
+    ("end", "End", "End", 35),
+    ("pageup", "PageUp", "PageUp", 33),
+    ("pagedown", "PageDown", "PageDown", 34),
+    ("space", " ", "Space", 32),
+    ("a", "a", "KeyA", 65),
+    ("b", "b", "KeyB", 66),
+    ("c", "c", "KeyC", 67),
+    ("d", "d", "KeyD", 68),
+    ("e", "e", "KeyE", 69),
+    ("f", "f", "KeyF", 70),
+    ("g", "g", "KeyG", 71),
+    ("h", "h", "KeyH", 72),
+    ("i", "i", "KeyI", 73),
+    ("j", "j", "KeyJ", 74),
+    ("k", "k", "KeyK", 75),
+    ("l", "l", "KeyL", 76),
+    ("m", "m", "KeyM", 77),
+    ("n", "n", "KeyN", 78),
+    ("o", "o", "KeyO", 79),
+    ("p", "p", "KeyP", 80),
+    ("q", "q", "KeyQ", 81),
+    ("r", "r", "KeyR", 82),
+    ("s", "s", "KeyS", 83),
+    ("t", "t", "KeyT", 84),
+    ("u", "u", "KeyU", 85),
+    ("v", "v", "KeyV", 86),
+    ("w", "w", "KeyW", 87),
+    ("x", "x", "KeyX", 88),
+    ("y", "y", "KeyY", 89),
+    ("z", "z", "KeyZ", 90),
+    ("f1", "F1", "F1", 112),
+    ("f2", "F2", "F2", 113),
+    ("f3", "F3", "F3", 114),
+    ("f4", "F4", "F4", 115),
+    ("f5", "F5", "F5", 116),
+    ("f6", "F6", "F6", 117),
+    ("f7", "F7", "F7", 118),
+    ("f8", "F8", "F8", 119),
+    ("f9", "F9", "F9", 120),
+    ("f10", "F10", "F10", 121),
+    ("f11", "F11", "F11", 122),
+    ("f12", "F12", "F12", 123),
+];
 
 #[cfg(test)]
 mod tests {
@@ -315,6 +365,33 @@ mod tests {
         assert_eq!(char_key('?'), ("Slash".into(), 191, true));
         assert_eq!(char_key('\n'), ("Enter".into(), 13, false));
         assert_eq!(char_key('é'), (String::new(), 0, false));
+    }
+
+    #[test]
+    fn key_combinations_are_validated_before_dispatch() {
+        for valid in [
+            "Enter",
+            "enter",
+            "Ctrl+A",
+            "Cmd+Shift+S",
+            "ControlOrMeta+V",
+            "a",
+            "+",
+            "Shift++",
+            "é",
+            "F5",
+            "Ctrl",
+            "PageDown",
+            "Esc",
+        ] {
+            assert!(validate_key_combo(valid).is_ok(), "{valid}");
+        }
+        for invalid in ["Entr", "Ctrl+Entr", "Ctrl+A+B", "", "SomeWeirdKey", "F13"] {
+            let error = validate_key_combo(invalid).unwrap_err();
+            assert_eq!(error.code(), crate::ErrorCode::InvalidArgument, "{invalid}");
+        }
+        let (mods, _) = parse_key_combo("ControlOrMeta+A");
+        assert_ne!(mods, 0);
     }
 
     #[test]

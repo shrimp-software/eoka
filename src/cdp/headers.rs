@@ -54,7 +54,7 @@ impl HeaderState {
             return match outcome {
                 Some(Ok(())) => Ok(()),
                 Some(Err(error)) => Err(Error::transport(format!(
-                    "Temporary header cleanup failed: {error}; call clear_extra_headers to recover"
+                    "Temporary header cleanup failed: {error}; call set_extra_headers with an empty map to recover"
                 ))),
                 None => Err(Error::transport(
                     "Temporary header cleanup did not report completion",

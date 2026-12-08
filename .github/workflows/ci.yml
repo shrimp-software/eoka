@@ -80,8 +80,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
         with:
+          components: clippy
           cache-key: build-checks
       - run: cargo build --examples --locked
+      # patcher, cdp-proxy and recording are default features; the crate
+      # must build and lint cleanly without them.
+      - name: Without default features
+        run: |
+          cargo check --no-default-features --lib --locked
+          cargo clippy --no-default-features --lib --locked -- -D warnings
+      - name: Rustdoc (no broken links)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --all-features --locked
       - name: Minimum Rust version (1.85)
         run: |
           rustup toolchain install 1.85.0 --profile minimal
@@ -109,6 +120,34 @@ jobs:
         with:
           tool: cargo-semver-checks
       - run: cargo semver-checks check-release --all-features
+
+  # The committed public-api.txt is the whole public surface. A PR that
+  # changes the API must regenerate it, so the diff shows up in review:
+  #   cargo +nightly-2026-12-07 public-api --all-features -s \
+  #     --omit blanket-impls,auto-trait-impls,auto-derived-impls > public-api.txt
+  public-api:
+    name: Public API snapshot
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+        with:
+          # rustdoc JSON is nightly-only; pinned to the format cargo-public-api reads.
+          toolchain: nightly-2026-12-07
+          cache-key: public-api
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-public-api@0.53.0
+      - name: Compare with public-api.txt
+        run: |
+          cargo public-api --all-features -s \
+            --omit blanket-impls,auto-trait-impls,auto-derived-impls > public-api.txt
+          git diff --exit-code public-api.txt || {
+            echo "::error::The public API changed; regenerate public-api.txt (see CLAUDE.md) and commit it."
+            exit 1
+          }
 
   unit:
     name: Unit (${{ matrix.os }})
@@ -259,7 +298,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, lint, build-checks, semver, unit, browser-build, browser, downstream]
+    needs: [changes, lint, build-checks, semver, public-api, unit, browser-build, browser, downstream]
     runs-on: ubuntu-latest
     permissions:
       contents: read

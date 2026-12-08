@@ -1,4 +1,4 @@
-use eoka::{Browser, Frame, FrameResponseCaptureOptions, Page};
+use eoka::{Browser, Frame, FrameId, FrameResponseCaptureOptions, Page};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -80,7 +80,7 @@ impl Fixture {
     }
 }
 
-async fn open(fixture: &Fixture) -> (Browser, Page, String) {
+async fn open(fixture: &Fixture) -> (Browser, Page, FrameId) {
     let browser = Browser::launch_with(|c| {
         c.launch.extra_args.extend([
             "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
@@ -138,11 +138,10 @@ async fn received_bytes(page: &Page, expected: &[u8]) {
 }
 
 fn options() -> FrameResponseCaptureOptions {
-    FrameResponseCaptureOptions {
-        capture_bodies: true,
-        url_patterns: vec!["*/data*".into(), "*/slow".into()],
-        ..Default::default()
-    }
+    let mut options = FrameResponseCaptureOptions::default();
+    options.capture_bodies = true;
+    options.url_patterns = vec!["*/data*".into(), "*/slow".into()];
+    options
 }
 
 #[tokio::test]

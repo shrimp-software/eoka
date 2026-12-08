@@ -38,6 +38,14 @@ use crate::BrowserConfig;
 /// pool.close().await?;
 /// # Ok(()) }
 /// ```
+///
+/// # Drop
+///
+/// Dropping the pool stops refilling and drops its idle browsers, which kills
+/// their Chrome processes (see [`Browser`]'s Drop). A launch still in flight
+/// closes its browser when it finishes. Browsers already acquired are yours and
+/// are unaffected. [`close`](Self::close) does the same but closes idle
+/// browsers gracefully and reports errors.
 pub struct BrowserPool {
     inner: Arc<Inner>,
 }

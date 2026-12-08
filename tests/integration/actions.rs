@@ -9,7 +9,7 @@ fn expected_text(selector: &str, value: &str) -> ActionOptions {
         value: value.into(),
         contains: false,
     })
-    .with_timeout_ms(2000)
+    .with_timeout(std::time::Duration::from_secs(2))
 }
 
 #[tokio::test]
@@ -138,7 +138,8 @@ async fn queue_wait_consumes_the_same_deadline_and_does_not_dispatch() {
         options.timeout_ms = 10_000;
         first.locator("#go").click().options(options).strict().await
     });
-    page.wait_for_text("Go", Duration::from_secs(1))
+    page.wait_until(eoka::Expectation::visible(eoka::LocatorSpec::text("Go")))
+        .timeout(Duration::from_secs(1))
         .await
         .unwrap();
     // A fresh browser's first frame can take seconds on a loaded runner, and
@@ -189,7 +190,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
                     pace: eoka::Pace::Human,
                     count: eoka::ClickCount::Single,
                 },
-                expected_text("#result", "done").with_timeout_ms(10_000),
+                expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10)),
             )
             .await
     });
@@ -264,7 +265,7 @@ async fn framed_actions_wait_for_parent_interception() {
         value: "1".into(),
         contains: false,
     })
-    .with_timeout_ms(2000);
+    .with_timeout(std::time::Duration::from_secs(2));
     page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
         .discard()
         .await
@@ -406,7 +407,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     let server = support::HttpFixture::html("<div style='height:500px'></div><button id=go style='margin-left:600px' onclick=\"document.querySelector('#result').textContent='done'\">Go</button><p id=result>pending</p><script>window.moves=[];addEventListener('mousemove',e=>{if(e.isTrusted)moves.push([e.clientX,e.clientY,e.movementX,e.movementY])});window.downs=[];addEventListener('mousedown',e=>downs.push([e.offsetX,e.offsetY]))</script>").await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.mouse_move(5.0, 5.0).await.unwrap();
+    page.mouse().move_to(5.0, 5.0).await.unwrap();
     page.eval::<serde_json::Value>("moves=[]").await.unwrap();
     page.act(
         Action::Click {
@@ -414,7 +415,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
             pace: eoka::Pace::Human,
             count: eoka::ClickCount::Single,
         },
-        expected_text("#result", "done").with_timeout_ms(10_000),
+        expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10)),
     )
     .await
     .unwrap();
@@ -443,7 +444,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
                 pace: eoka::Pace::Human,
                 count: eoka::ClickCount::Single,
             },
-            ActionOptions::default().with_timeout_ms(10_000),
+            ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)),
         )
         .await
         .unwrap();
@@ -473,7 +474,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
             target: LocatorSpec::css("#result"),
             pace: eoka::Pace::Human,
         },
-        ActionOptions::default().with_timeout_ms(10_000),
+        ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)),
     )
     .await
     .unwrap();
@@ -509,9 +510,10 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML=\"<button id=go style='margin:400px' onclick=\\\"document.querySelector('#result').textContent='done'\\\">Go</button><p id=result>pending</p>\"").discard().await.unwrap();
-    page.mouse_move(5.0, 5.0).await.unwrap();
+    page.mouse().move_to(5.0, 5.0).await.unwrap();
     let count = std::sync::Arc::new(Count::default());
-    let mut options = expected_text("#result", "done").with_timeout_ms(10_000);
+    let mut options =
+        expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10));
     options.observer = Some(count.clone());
     page.act(
         Action::Click {
@@ -540,7 +542,7 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML=\"<style>#go{margin:200px;width:160px;height:60px;transition:transform .1s}#go:hover{transform:scale(1.15)}</style><button id=go onclick='window.hits++'>Go</button>\";window.hits=0").discard().await.unwrap();
-    let options = || ActionOptions::default().with_timeout_ms(10_000);
+    let options = || ActionOptions::default().with_timeout(std::time::Duration::from_secs(10));
     for _ in 0..4 {
         page.explore(
             Action::Click {
@@ -552,7 +554,7 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
         )
         .await
         .unwrap();
-        page.mouse_move(5.0, 5.0).await.unwrap();
+        page.mouse().move_to(5.0, 5.0).await.unwrap();
     }
     let element = page.find("#go").await.unwrap();
     for _ in 0..4 {
@@ -562,7 +564,7 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
             .timeout(Duration::from_secs(10))
             .await
             .unwrap();
-        page.mouse_move(5.0, 5.0).await.unwrap();
+        page.mouse().move_to(5.0, 5.0).await.unwrap();
     }
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 8);
     browser.close().await.unwrap();
