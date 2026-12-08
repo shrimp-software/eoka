@@ -419,7 +419,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
         "fill",
         sample(runs, |iteration| {
             let page = &page;
-            async move { Ok(page.fill("#name", &format!("v{iteration}")).await?) }
+            async move { Ok(page.fill("#name", format!("v{iteration}")).await?) }
         })
         .await?,
     );
@@ -428,7 +428,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
         sample(runs, |iteration| {
             let page = &page;
             async move {
-                page.fill("#name", &format!("c{iteration}")).await?;
+                page.fill("#name", format!("c{iteration}")).await?;
                 let start = Instant::now();
                 page.click("#go")
                     .expect(out_text(&format!("Hello c{iteration}")))
@@ -452,7 +452,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     );
 
     // A 5,000-element page.
-    page.goto(&format!("{base}/big")).await?;
+    page.goto(format!("{base}/big")).await?;
     results.insert(
         "big_find_by_text_last",
         sample(runs, |_| async {
@@ -471,7 +471,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     // in a wait for an element that never comes.
     let mut first_miss = Vec::with_capacity(runs);
     for _ in 0..runs {
-        page.goto(&format!("{base}/big")).await?;
+        page.goto(format!("{base}/big")).await?;
         let start = Instant::now();
         let _ = page.exists("#absent").await;
         first_miss.push(ms(start.elapsed()));
