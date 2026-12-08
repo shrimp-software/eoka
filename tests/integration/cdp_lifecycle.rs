@@ -37,6 +37,9 @@ async fn commands_on_a_closed_tab_fail_at_detachment_not_at_the_deadline() {
         matches!(error.cdp_context(), Some((_, Some(-32001)))),
         "{error:?}"
     );
+    assert_eq!(error.code(), eoka::ErrorCode::TargetClosed, "{error:?}");
+    let later = page.eval::<i64>("1").await.unwrap_err();
+    assert_eq!(later.code(), eoka::ErrorCode::TargetClosed, "{later:?}");
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "{:?}",

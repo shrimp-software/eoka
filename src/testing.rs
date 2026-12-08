@@ -11,6 +11,9 @@ pub fn error(code: ErrorCode, message: impl Into<String>) -> Error {
     let message = message.into();
     match code {
         ErrorCode::CdpError => Error::cdp_msg(message),
+        ErrorCode::TargetClosed => {
+            Error::cdp_parts(None, Some(crate::error::SESSION_NOT_FOUND), message)
+        }
         ErrorCode::JavaScript => javascript_error(message),
         ErrorCode::ElementNotFound => Error::element_not_found(message),
         ErrorCode::ElementNotVisible => Error::element_not_visible(message),

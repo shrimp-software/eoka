@@ -16,7 +16,36 @@ Next release: 0.27.0.
   and `Page::capture_requests`. `examples/basic.rs` and `smoke.rs` no longer
   sleep after navigation.
 
+### Performance
+
+- `find_all` with 32 or more matches pins them with one `DOM.describeNode` of
+  their common ancestor instead of one call per match (5,000 list items:
+  218 ms to 90 ms). It falls back to a call per match when the matches sit
+  deeper than 25 levels below that ancestor, the ancestor's subtree is far
+  larger than the matches, or any path does not lead to the expected element.
+- Sequential fill checks the input before each character with a small
+  function that reads no layout, instead of the full actionability read.
+- Each page's child-setup listener (and the shared-worker listener) receives
+  only `Target.attachedToTarget`/`detachedFromTarget` events on their own
+  unbounded route instead of every event of the browser, so they no longer
+  wake per event or lag (and re-attach) under an event flood.
+
 ### Changed
+
+- **Hung and closed tabs have their own error codes.** A command on a tab that
+  was closed underneath eoka (Chrome's `-32001` "Session with given id not
+  found") is `ErrorCode::TargetClosed` (`target_closed`, not retryable)
+  instead of `cdp_error`; `Detail::Cdp` and `Error::cdp_context` still carry
+  the method and code. A command that outlives `cdp_timeout` on a live
+  connection is the new `ErrorCode::Unresponsive` (`unresponsive`) instead of
+  `transport`, so `transport` now always means the connection is gone.
+- **A hung tab fails in about 10s, not 30s.** A command the page's renderer
+  answers that has waited 5s triggers a liveness probe (a `Runtime.evaluate`
+  of a constant, running no page code); if the page does not answer that
+  within 5s either (a script that never yields, an open `alert()`, a frozen
+  Chrome), the command fails with `unresponsive`. A page that answers the
+  probe keeps waiting up to `cdp_timeout`. Browser-side commands (navigation,
+  `Target`, cookies) are never probed.
 
 - **One action builder.** Every action method on `Page`, `Locator` and
   `Element` returns `ActionCall`, awaited for an `ActionReceipt`:

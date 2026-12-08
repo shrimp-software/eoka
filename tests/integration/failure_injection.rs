@@ -553,3 +553,39 @@ async fn a_lock_recorded_on_another_host_does_not_block_launch() {
     browser.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&profile);
 }
+
+/// A page whose script never yields fails each call with `unresponsive` once
+/// a liveness probe goes unanswered (~10s), not at the 30s command deadline,
+/// and other tabs and closing the tab still work.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_hung_page_fails_unresponsive_and_other_tabs_keep_working() {
+    let browser = support::browser().await;
+    let hung = browser.new_page("about:blank").await.unwrap();
+    let other = browser.new_page("about:blank").await.unwrap();
+    hung.eval::<()>("setTimeout(() => { for (;;) {} }, 0)")
+        .discard()
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = tokio::time::timeout(NEVER, hung.eval::<i64>("1 + 1").into_future())
+        .await
+        .expect("a hung page waited out the command deadline")
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Unresponsive, "{error:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        prompt("other tab", other.eval::<i64>("2 + 2").into_future())
+            .await
+            .unwrap(),
+        4
+    );
+    prompt("close the hung tab", browser.close_tab(hung.target_id()))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}

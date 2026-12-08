@@ -112,7 +112,17 @@ When Chrome exits or the `DevTools` socket drops, pending and later calls fail
 promptly with `ErrorCode::Transport`, and `browser.is_connected()` turns
 `false`. A connection never reopens: launch or connect a new `Browser`. A
 crashed tab fails its calls with `target_crashed` and recovers on navigation;
-the rest of the browser keeps working.
+a tab closed underneath you (by the site, the user or a crash of its window)
+fails with `target_closed`; the rest of the browser keeps working.
+
+A page whose main thread is stuck (a script that never yields, an open
+`alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.
+After a command has waited 5s, eoka sends the page a trivial
+`Runtime.evaluate`; if that also goes unanswered for 5s, the command fails with
+`ErrorCode::Unresponsive`. A busy page that still answers keeps waiting up to
+`cdp_timeout`, and a command that reaches `cdp_timeout` on a live connection is
+`unresponsive` too, not `transport`. Other tabs keep working, and
+`browser.close_tab` closes the stuck one.
 
 A profile lock (`SingletonLock`) whose owner has exited, is a zombie, or was
 recorded on another host (a container restarted under a new hostname) is
