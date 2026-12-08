@@ -267,6 +267,43 @@ fn native_key_code(virtual_key: Option<i32>) -> Option<i32> {
     }
 }
 
+/// The editing command macOS runs for a shortcut. Chrome interprets
+/// shortcuts such as Cmd+A only for native keyboard input, so on macOS a
+/// dispatched key carries the command itself, as Cocoa's key bindings would
+/// produce it. Other platforms resolve shortcuts from the key event alone.
+fn editing_commands(code: &str, modifiers: i32) -> Vec<&'static str> {
+    use crate::cdp::modifiers::{ALT, CTRL, META, SHIFT};
+    if !cfg!(target_os = "macos") || modifiers & CTRL != 0 {
+        return Vec::new();
+    }
+    let shift = modifiers & SHIFT != 0;
+    let command = match (modifiers & (META | ALT), code) {
+        (META, "KeyA") if !shift => "selectAll",
+        (META, "KeyC") if !shift => "copy",
+        (META, "KeyX") if !shift => "cut",
+        (META, "KeyV") if !shift => "paste",
+        (META, "KeyZ") if shift => "redo",
+        (META, "KeyZ") => "undo",
+        (META, "ArrowLeft") if shift => "moveToLeftEndOfLineAndModifySelection",
+        (META, "ArrowLeft") => "moveToLeftEndOfLine",
+        (META, "ArrowRight") if shift => "moveToRightEndOfLineAndModifySelection",
+        (META, "ArrowRight") => "moveToRightEndOfLine",
+        (META, "ArrowUp") if shift => "moveToBeginningOfDocumentAndModifySelection",
+        (META, "ArrowUp") => "moveToBeginningOfDocument",
+        (META, "ArrowDown") if shift => "moveToEndOfDocumentAndModifySelection",
+        (META, "ArrowDown") => "moveToEndOfDocument",
+        (META, "Backspace") => "deleteToBeginningOfLine",
+        (ALT, "ArrowLeft") if shift => "moveWordLeftAndModifySelection",
+        (ALT, "ArrowLeft") => "moveWordLeft",
+        (ALT, "ArrowRight") if shift => "moveWordRightAndModifySelection",
+        (ALT, "ArrowRight") => "moveWordRight",
+        (ALT, "Backspace") => "deleteWordBackward",
+        (ALT, "Delete") => "deleteWordForward",
+        _ => return Vec::new(),
+    };
+    vec![command]
+}
+
 /// The keydown/keyup pair a keyboard sends for `ch`. A newline is Enter
 /// (Chrome inserts it only as `"\r"`); uppercase and shifted symbols carry
 /// Shift. Control, Alt and Meta suppress the inserted text.
@@ -289,6 +326,7 @@ pub(super) fn char_key_events(
     let (code, virtual_key, shift) = crate::keyboard::char_key(ch);
     let modifiers = held_modifiers | if shift { SHIFT } else { 0 };
     let text = (modifiers & (ALT | CTRL | META) == 0).then_some(typed);
+    let commands = editing_commands(&code, modifiers);
     let down = crate::cdp::InputDispatchKeyEventFull {
         r#type: KeyEventType::KeyDown,
         modifiers: Some(modifiers),
@@ -298,11 +336,13 @@ pub(super) fn char_key_events(
         code: Some(code),
         windows_virtual_key_code: Some(virtual_key),
         native_virtual_key_code: native_key_code(Some(virtual_key)),
+        commands,
     };
     let up = crate::cdp::InputDispatchKeyEventFull {
         r#type: KeyEventType::KeyUp,
         text: None,
         unmodified_text: None,
+        commands: Vec::new(),
         ..down.clone()
     };
     (down, up)
@@ -466,6 +506,11 @@ pub(super) fn key_event(
         unmodified_text,
         windows_virtual_key_code: held_key.virtual_key_code,
         native_virtual_key_code: native_key_code(held_key.virtual_key_code),
+        commands: if matches!(event_type, KeyEventType::KeyDown | KeyEventType::RawKeyDown) {
+            editing_commands(&held_key.code, modifiers)
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -597,5 +642,23 @@ mod tests {
             key_event(&enter, KeyEventType::KeyDown, 0).text.as_deref(),
             Some("\r")
         );
+    }
+
+    #[test]
+    fn macos_shortcuts_carry_their_editing_command() {
+        use crate::cdp::modifiers::{ALT, CTRL, META, SHIFT};
+        let mac = cfg!(target_os = "macos");
+        let expect = |command: &'static str| if mac { vec![command] } else { Vec::new() };
+        assert_eq!(editing_commands("KeyA", META), expect("selectAll"));
+        assert_eq!(editing_commands("KeyZ", META | SHIFT), expect("redo"));
+        assert_eq!(
+            editing_commands("Backspace", ALT),
+            expect("deleteWordBackward")
+        );
+        assert!(editing_commands("KeyA", CTRL | META).is_empty());
+        assert!(editing_commands("KeyA", SHIFT).is_empty());
+        let (down, up) = char_key_events('a', META);
+        assert_eq!(down.commands, expect("selectAll"));
+        assert!(up.commands.is_empty());
     }
 }
