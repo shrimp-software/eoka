@@ -479,3 +479,56 @@ async fn partitioned_cookies_keep_their_partition() {
     assert_eq!(chips.partition_key, partitioned.partition_key);
     browser.close().await.unwrap();
 }
+
+/// `Page::fetch` sends the page's cookies, stops at `max_bytes`, and omits
+/// binary bodies.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn fetch_sends_cookies_and_bounds_the_body() {
+    let server = support::HttpFixture::start(|request| async move {
+        match request.target.as_str() {
+            "/echo" => support::Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "text/plain".into())],
+                body: request
+                    .headers
+                    .get("cookie")
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_bytes(),
+                body_gate: None,
+            },
+            "/image" => support::Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "image/png".into())],
+                body: vec![0x89, b'P', b'N', b'G'],
+                body_gate: None,
+            },
+            _ => support::Response::html(PAGE),
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.set_cookies([SessionCookie::new("sid", "abc123", "")])
+        .await
+        .unwrap();
+
+    let echoed = page.fetch(&eoka::FetchRequest::get("/echo")).await.unwrap();
+    assert_eq!(echoed.status, 200);
+    assert_eq!(echoed.body, "sid=abc123");
+    assert!(!echoed.truncated);
+
+    let mut short = eoka::FetchRequest::get("/echo");
+    short.max_bytes = 3;
+    let short = page.fetch(&short).await.unwrap();
+    assert_eq!(short.body, "sid");
+    assert!(short.truncated);
+
+    let image = page
+        .fetch(&eoka::FetchRequest::get("/image"))
+        .await
+        .unwrap();
+    assert_eq!(image.body_omitted.as_deref(), Some("binary"));
+    browser.close().await.unwrap();
+}
