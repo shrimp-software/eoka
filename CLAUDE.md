@@ -298,6 +298,10 @@ auto-attach to release paused children.
 eoka-owned profiles add `--no-startup-window` (no initial tab; Chrome answers
 DevTools ~30ms sooner); durable and live profiles keep the window. Chrome's
 sandbox costs ~20ms of startup and stays on by default.
+On Unix every spawned Chrome also gets `--remote-debugging-pipe` with fd 3 on a
+pipe only the owning `Child` holds (`tether_to_owner` in
+`cdp/transport/process.rs`), so Chrome closes cleanly when its owner dies
+without a `Drop` (`failure_injection::chrome_exits_cleanly_when_its_owner_is_killed`).
 `chrome --version` runs once per executable; `browser/launch/version_cache.rs`
 keys it by path, size and mtime (memory plus `~/.cache/eoka/chrome-version`).
 A fresh profile's first navigation waits on Chrome creating its databases,

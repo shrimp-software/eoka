@@ -51,6 +51,25 @@ Next release: 0.27.0.
 - `stealth::build_evasion_script` and `build_evasion_script_for` take a
   `&Stealth` instead of the whole config.
 
+### Fixed
+
+- A Chrome that eoka launched no longer outlives a process that dies
+  without closing it (`SIGKILL`, OOM kill, a crash, `std::process::exit`).
+  On Linux and macOS Chrome now also gets `--remote-debugging-pipe` on a pipe
+  only the owning process holds; when that process ends, Chrome reads end of
+  file and closes itself cleanly, flushing a durable profile and releasing its
+  lock. Before, all of Chrome's processes kept running, and a durable
+  profile stayed locked, so the next launch on it failed with "A Chrome
+  instance is already running on this profile".
+- A `SingletonLock` whose owner is a zombie, is this process (a reused pid),
+  or was recorded on another host (a container restarted under a new
+  hostname) is cleared before launch instead of refusing the profile.
+
+### Added
+
+- `Browser::is_connected()`: `false` once Chrome exits, the `DevTools`
+  socket drops, or the browser is closed.
+
 ## [0.26.0] - 2026-12-07
 
 ### Changed
