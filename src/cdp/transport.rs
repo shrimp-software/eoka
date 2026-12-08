@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::Either;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Serialize};
@@ -206,12 +207,34 @@ pub struct Transport {
     request_base_auth: bool,
     /// Timeout for CDP commands
     cmd_timeout: std::time::Duration,
+    /// How long a renderer command waits before its page is probed, and how
+    /// long the probe may take before the page counts as unresponsive.
+    pub(super) probe: ProbeTiming,
     /// Reader task handle — checked for exit before sending commands.
     reader_handle: tokio::task::JoinHandle<()>,
     /// When true, refuse "detectable" commands (`Runtime.enable`, etc.) with an
     /// error instead of sending them. Defaults to true. Disable when you own the
     /// browser session and need full DevTools-equivalent control.
     filter_cdp: bool,
+}
+
+/// When [`Transport::wait_probed`] probes a page, and for how long.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ProbeTiming {
+    pub(super) after: Duration,
+    pub(super) timeout: Duration,
+}
+
+impl Default for ProbeTiming {
+    /// A hung page fails after ~10s instead of the 30s command deadline; a
+    /// script that blocks the page for over 5s is reported rather than
+    /// waited out.
+    fn default() -> Self {
+        Self {
+            after: Duration::from_secs(5),
+            timeout: Duration::from_secs(5),
+        }
+    }
 }
 
 /// An event Chrome sent, as [`Transport::subscribe`] broadcasts it.
@@ -332,21 +355,83 @@ impl Transport {
         let session = session_id.map(Arc::<str>::from);
         let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
         let id = response.registration.id;
+        let probed = session.as_ref().filter(|_| !survives_crash(method));
         let result = tokio::time::timeout(self.cmd_timeout, async {
             self.write_command(data, claim).await?;
             tracing::trace!("Sent CDP command: {} (id={})", method, id);
-            response.wait().await
+            match probed {
+                Some(session) => self.wait_probed(session, method, response).await,
+                None => response.wait().await,
+            }
         })
         .await
         .map_err(|_| {
-            // Transport, not ErrorCode::Timeout: callers treat a dead command as a
-            // connection-level failure, not as an action or wait timeout.
-            Error::transport(format!(
-                "CDP command {method} (id={id}) exceeded its {:?} deadline",
-                self.cmd_timeout
-            ))
+            // Not Transport: the socket is alive, Chrome just did not answer.
+            Error::coded(
+                crate::ErrorCode::Unresponsive,
+                format!(
+                    "CDP command {method} (id={id}) exceeded its {:?} deadline",
+                    self.cmd_timeout
+                ),
+            )
         })??;
         parse_reply(&result)
+    }
+
+    /// Wait for a command the page's renderer answers. Once it has waited
+    /// `probe.after`, a trivial `Runtime.evaluate` asks the same session
+    /// whether its renderer answers at all: any reply (an error included) means
+    /// it does and the wait goes on; none within `probe.timeout` means the page
+    /// is stuck (a script that never yields, an open dialog, a frozen Chrome),
+    /// and the command fails with `unresponsive` instead of waiting out the
+    /// whole command deadline.
+    async fn wait_probed(
+        &self,
+        session: &Arc<str>,
+        method: &str,
+        response: CommandResponse,
+    ) -> Result<Box<RawValue>> {
+        let mut reply = std::pin::pin!(response.wait());
+        let started = tokio::time::Instant::now();
+        loop {
+            if let Ok(reply) = tokio::time::timeout(self.probe.after, reply.as_mut()).await {
+                return reply;
+            }
+            let probe = std::pin::pin!(tokio::time::timeout(
+                self.probe.timeout,
+                self.probe(session)
+            ));
+            match futures_util::future::select(reply.as_mut(), probe).await {
+                Either::Left((reply, _)) => return reply,
+                Either::Right((Ok(()), _)) => {}
+                Either::Right((Err(_), _)) => {
+                    return Err(Error::coded(
+                        crate::ErrorCode::Unresponsive,
+                        format!(
+                            "CDP command {method} got no answer in {:?} and the page did not \
+                             answer a liveness probe either: a script may be blocking it or a \
+                             JavaScript dialog may be open",
+                            started.elapsed()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// One `Runtime.evaluate` of a constant in `session`, answered by its
+    /// renderer's main thread. It runs no page code. Any reply counts.
+    async fn probe(&self, session: &Arc<str>) {
+        let params = json!({"expression": "0", "returnByValue": true, "silent": true});
+        let Ok((data, response)) =
+            self.prepare_command(Some(session), "Runtime.evaluate", &params, false)
+        else {
+            return;
+        };
+        let claim = Arc::new(AtomicU8::new(DISPATCH_CLAIMED));
+        if self.write_command(data, claim).await.is_ok() {
+            drop(response.wait().await);
+        }
     }
 
     /// Register a pending reply and serialize the command. Ids are unique among

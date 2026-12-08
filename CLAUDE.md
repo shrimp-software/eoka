@@ -245,7 +245,12 @@ record their session and fail with Chrome's `-32001` on detach. On
 `Inspector.targetCrashed` they fail with `target_crashed`, and the session
 refuses the commands the dead renderer would answer until
 `Inspector.targetReloadedAfterCrash` (`pending::survives_crash` lists the
-browser-side ones, probed on Chrome 156; navigation recovers the page). Header
+browser-side ones, probed on Chrome 156; navigation recovers the page). A
+renderer-side command (not in `survives_crash`) that has waited 5s sends its
+session a `Runtime.evaluate("0")` probe (`Transport::wait_probed`); no answer in
+5s fails it with `unresponsive`, as does reaching `cdp_timeout` on a live
+socket (`transport` means the connection is gone). Chrome's `-32001` reply is
+`target_closed` (`Detail::Cdp` maps it). Header
 cleanup on a crashed page loads `about:blank` first (Chrome keeps the
 headers for the next renderer). The reader also counts main-frame
 `Page.frameNavigated` (and crash recoveries) per session

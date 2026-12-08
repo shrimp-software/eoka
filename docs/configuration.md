@@ -33,7 +33,7 @@ let browser = Browser::launch_with(|config| {
 | `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`; ignored when connecting |
 | `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
 | `proxy` | `Option<Proxy>` | proxy server and credentials |
-| `cdp_timeout` | `Duration` | CDP command and connection timeout |
+| `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |
 | `ignore_cert_errors` | `bool` | ignore TLS errors from each page's creation |
 | `debug_dir` | `Option<PathBuf>` | where `debug_screenshot` writes |
 

@@ -178,7 +178,7 @@ async fn cdp_errors_keep_their_data_and_timeouts_name_method_and_id() {
         .send::<_, Value>("Fixture.silent", &params)
         .await
         .unwrap_err();
-    assert_eq!(error.code(), crate::ErrorCode::Transport, "{error:?}");
+    assert_eq!(error.code(), crate::ErrorCode::Unresponsive, "{error:?}");
     let text = error.to_string();
     assert!(
         text.contains("Fixture.silent") && text.contains("id="),
@@ -322,4 +322,109 @@ async fn a_crashed_session_fails_page_commands_until_navigation_replaces_its_ren
     send_json(&mut peer, json!({"id":alive["id"],"result":{"ok":true}})).await;
     assert_eq!(survivor.await.unwrap()["ok"], true);
     transport.close().await.unwrap();
+}
+
+/// A renderer command waits past its probe delay; the page answers the
+/// liveness probe, so the command keeps waiting and gets its late reply.
+#[tokio::test]
+async fn a_live_page_keeps_a_slow_command_waiting() {
+    let (mut transport, mut peer) = pending_test_peer().await;
+    transport.probe = crate::cdp::transport::ProbeTiming {
+        after: Duration::from_millis(30),
+        timeout: Duration::from_millis(200),
+    };
+    let params = json!({});
+    let peer_side = async {
+        let command = next_command(&mut peer).await;
+        let probe = next_command(&mut peer).await;
+        assert_eq!(probe["method"], "Runtime.evaluate");
+        assert_eq!(probe["sessionId"], "s");
+        send_json(
+            &mut peer,
+            json!({"id":probe["id"],"result":{"result":{"type":"number","value":0}}}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        send_json(&mut peer, json!({"id":command["id"],"result":{"ok":true}})).await;
+    };
+    let (result, ()) = tokio::join!(
+        transport.send_to_session::<_, Value>("s", "DOM.slow", &params),
+        peer_side
+    );
+    assert_eq!(result.unwrap(), json!({"ok":true}));
+}
+
+/// A page that answers neither the command nor the probe fails with
+/// `unresponsive` long before the command deadline.
+#[tokio::test]
+async fn a_hung_page_fails_unresponsive_before_the_deadline() {
+    let (mut transport, mut peer) = pending_test_peer().await;
+    transport.probe = crate::cdp::transport::ProbeTiming {
+        after: Duration::from_millis(30),
+        timeout: Duration::from_millis(30),
+    };
+    let params = json!({});
+    let started = std::time::Instant::now();
+    let send = transport.send_to_session::<_, Value>("s", "DOM.hung", &params);
+    let peer_side = async {
+        let _command = next_command(&mut peer).await;
+        let _probe = next_command(&mut peer).await;
+        std::future::pending::<()>().await;
+    };
+    let error = tokio::select! {
+        result = send => result.unwrap_err(),
+        () = peer_side => unreachable!(),
+    };
+    assert_eq!(error.code(), crate::ErrorCode::Unresponsive, "{error:?}");
+    assert!(error.to_string().contains("DOM.hung"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(transport.pending.lock_unpoisoned().is_empty());
+}
+
+/// Browser-side commands are never probed: the renderer does not answer them.
+#[tokio::test]
+async fn browser_side_commands_are_not_probed() {
+    let (mut transport, mut peer) = pending_test_peer().await;
+    transport.probe = crate::cdp::transport::ProbeTiming {
+        after: Duration::from_millis(10),
+        timeout: Duration::from_millis(10),
+    };
+    let params = json!({});
+    let peer_side = async {
+        let command = next_command(&mut peer).await;
+        assert_eq!(command["method"], "Page.navigate");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        send_json(
+            &mut peer,
+            json!({"id":command["id"],"result":{"frameId":"f"}}),
+        )
+        .await;
+    };
+    let (result, ()) = tokio::join!(
+        transport.send_to_session::<_, Value>("s", "Page.navigate", &params),
+        peer_side
+    );
+    assert_eq!(result.unwrap(), json!({"frameId":"f"}));
+}
+
+/// Chrome's reply for a closed session is `target_closed`, not retryable.
+#[tokio::test]
+async fn a_closed_session_reply_is_target_closed() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let params = json!({});
+    let reply = async {
+        let command = next_command(&mut peer).await;
+        send_json(&mut peer, json!({"id":command["id"],"error":{"code":-32001,"message":"Session with given id not found."}})).await;
+    };
+    let (result, ()) = tokio::join!(
+        transport.send_to_session::<_, Value>("s", "Runtime.evaluate", &params),
+        reply
+    );
+    let error = result.unwrap_err();
+    assert_eq!(error.code(), crate::ErrorCode::TargetClosed);
+    assert!(!error.is_retryable());
+    assert_eq!(
+        error.cdp_context(),
+        Some((Some("Runtime.evaluate"), Some(-32001)))
+    );
 }

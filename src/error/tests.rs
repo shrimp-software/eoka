@@ -76,8 +76,8 @@ fn display_cases() -> Vec<(Error, &'static str, ErrorCode, bool)> {
         (
             Error::cdp_parts(None, Some(-32001), "boom"),
             "CDP error: boom",
-            ErrorCode::CdpError,
-            true,
+            ErrorCode::TargetClosed,
+            false,
         ),
         (Error::cdp_msg("boom"), "CDP error: boom", ErrorCode::CdpError, true),
         (

@@ -138,6 +138,7 @@ impl Transport {
             idle_routes,
             request_base_auth,
             cmd_timeout: cdp_timeout,
+            probe: super::ProbeTiming::default(),
             reader_handle,
             filter_cdp,
         })
