@@ -205,7 +205,13 @@ live in `tests/integration/page_coverage.rs`.
 The guides in `docs/` (actions, pages, network, browser, configuration) are
 the reference; README is a short landing page that links them. The `pub use`
 block in `src/lib.rs` is the whole surface. Document a new public method in
-the matching guide.
+the matching guide. Every ```` ```rust ```` block in `docs/*.md` compiles as a
+doctest: `src/guides.rs` wraps each fragment in an async fn (parameters
+`page`, `browser`, `config`, `frame_id`, ... for names it uses) and writes
+`tests/guide_snippets.md`, which `cargo test --doc` compiles. After editing a
+guide run `EOKA_UPDATE_GUIDES=1 cargo test --lib guides` and commit the
+regenerated file; `cargo test --lib` fails while it is stale. Examples wait on
+page state (`wait_for_*`, expectations), never `page.wait` sleeps.
 
 ## Key Design Decisions
 

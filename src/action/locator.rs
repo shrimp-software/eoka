@@ -22,6 +22,23 @@ pub struct ControlState {
 
 /// A lazy query bound to a page; it holds no cached DOM node.
 #[derive(Clone)]
+///
+/// Each action resolves the target when it runs, requires exactly one match
+/// and waits for it to be actionable within one deadline.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::{ActionOptions, Expectation, LocatorSpec};
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// page.locator_label("Email").fill("me@example.com", ActionOptions::default()).await?;
+/// page.locator_role_named("button", "Sign in")
+///     .click(ActionOptions::expecting(Expectation::Visible {
+///         target: LocatorSpec::text("Welcome back"),
+///     }))
+///     .await?;
+/// # Ok(()) }
+/// ```
 pub struct Locator {
     pub(crate) page: Page,
     pub(crate) spec: LocatorSpec,
@@ -169,6 +186,21 @@ impl Locator {
 
 impl Page {
     /// Create a lazy CSS locator requiring a unique match.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use eoka::{ActionOptions, Expectation, LocatorSpec};
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let save = page.locator("#save");
+    /// let receipt = save
+    ///     .click(ActionOptions::expecting(Expectation::Visible {
+    ///         target: LocatorSpec::css("#saved"),
+    ///     }))
+    ///     .await?;
+    /// assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    /// # Ok(()) }
+    /// ```
     pub fn locator(&self, selector: &str) -> Locator {
         self.locator_spec(LocatorSpec::css(selector))
     }
