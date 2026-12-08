@@ -257,9 +257,9 @@ async fn framed_actions_wait_for_parent_interception() {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|f| f.name.as_deref() == Some("child"))
+                .find(|f| f.info.name.as_deref() == Some("child"))
             {
-                break frame.id;
+                break frame.info.id;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

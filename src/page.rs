@@ -207,7 +207,7 @@ pub enum PointCheck {
 }
 
 /// One frame of a page and the CDP session that owns its document; see
-/// [`Page::frame_sessions`].
+/// [`Page::frames`].
 #[derive(Clone)]
 pub struct FrameSession {
     /// The frame.

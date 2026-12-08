@@ -125,7 +125,7 @@ impl Page {
                 self.frames()
                     .await?
                     .into_iter()
-                    .map(|f| f.id.into_string())
+                    .map(|f| f.info.id.into_string())
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()

@@ -71,11 +71,11 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
                     .await
                     .unwrap()
                     .into_iter()
-                    .find(|f| f.url.ends_with("/inner"))
+                    .find(|f| f.info.url.ends_with("/inner"))
                 {
                     let ready: bool = page
                         .eval("!!document.querySelector('#target')")
-                        .frame(Frame::Id(inner.id.clone()))
+                        .frame(Frame::Id(inner.info.id.clone()))
                         .await
                         .unwrap();
                     if ready {
@@ -87,7 +87,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         })
         .await
         .expect("nested frame ready");
-        let ancestry = ancestors(&page, &inner.id).await;
+        let ancestry = ancestors(&page, &inner.info.id).await;
         assert_eq!(ancestry.len(), 2);
         assert!(ancestors(&page, &ancestry[1]).await.is_empty());
         assert_eq!(
@@ -214,7 +214,8 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             // Assert the routing of the two fixture frames we actually exercise.
             .filter(|t| {
                 t["type"] == "iframe"
-                    && (t["targetId"] == inner.id.as_str() || t["targetId"] == ancestry[0].as_str())
+                    && (t["targetId"] == inner.info.id.as_str()
+                        || t["targetId"] == ancestry[0].as_str())
             })
             .count();
         if isolated {
@@ -224,33 +225,33 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         }
         let host: String = page
             .eval("location.hostname")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
         assert_eq!(host, if isolated { "c.test" } else { "a.test" });
         let quad = page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .unwrap();
         assert!(quad[2] > quad[0] && quad[5] > quad[3]);
         assert!(page
             .locator("#missing")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         assert!(page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .nth(64)
             .content_quad()
             .await
             .is_err());
         assert!(page
             .locator("x".repeat(4097))
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
@@ -266,12 +267,12 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             }})()"#
             );
             page.eval::<bool>(&script)
-                .frame(Frame::Id(inner.id.clone()))
+                .frame(Frame::Id(inner.info.id.clone()))
                 .await
                 .unwrap();
             let reflected = page
                 .locator("#target")
-                .in_frame(inner.id.clone())
+                .in_frame(inner.info.id.clone())
                 .content_quad()
                 .await
                 .unwrap();
@@ -282,41 +283,41 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             page.eval::<bool>(
                 "(document.body.appendChild(document.querySelector('#target')),true)",
             )
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
             let supported = page
                 .locator("#target")
-                .in_frame(inner.id.clone())
+                .in_frame(inner.info.id.clone())
                 .content_quad()
                 .await
                 .unwrap();
             assert!(supported[2] > supported[0]);
         }
         page.eval::<bool>("(document.querySelector('#target').style.display='none',true)")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
         assert!(page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         page.eval::<bool>("(document.querySelector('#target').style.display='',true)")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
-        page.eval::<bool>("(() => { for(let i=0;i<65;i++)document.body.appendChild(document.createElement('span'));return true; })()").frame(Frame::Id(inner.id.clone())).await.unwrap();
+        page.eval::<bool>("(() => { for(let i=0;i<65;i++)document.body.appendChild(document.createElement('span'));return true; })()").frame(Frame::Id(inner.info.id.clone())).await.unwrap();
         assert!(page
             .locator("span")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         let null: Option<String> = page
             .eval("null")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
         assert_eq!(null, None);
@@ -324,17 +325,17 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         assert_eq!(null, None);
         assert!(page
             .eval::<Value>("undefined")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .is_err());
-        assert_coordinates(&page, &inner.id).await;
+        assert_coordinates(&page, &inner.info.id).await;
         let other = browser.new_page("about:blank").await.unwrap();
         assert!(other
-            .frame_point_to_viewport(&inner.id, 60.0, 60.0, eoka::PointCheck::Geometry)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Geometry)
             .await
             .is_err());
         assert!(other
-            .frame_point_to_viewport(&inner.id, 60.0, 60.0, eoka::PointCheck::Input)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .is_err());
         assert!(!other
@@ -342,16 +343,16 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .await
             .unwrap()
             .iter()
-            .any(|f| f.id == inner.id));
+            .any(|f| f.info.id == inner.info.id));
         assert!(other
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         assert!(other
             .eval::<Value>("1")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .is_err());
         page.eval::<bool>("(document.querySelector('iframe').remove(), true)")
@@ -360,7 +361,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .unwrap();
         assert!(page
             .eval::<Value>("1")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .is_err());
         assert!(!page
@@ -368,19 +369,19 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .await
             .unwrap()
             .iter()
-            .any(|f| f.id == inner.id));
+            .any(|f| f.info.id == inner.info.id));
         assert!(page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         assert!(page
-            .frame_point_to_viewport(&inner.id, 60.0, 60.0, eoka::PointCheck::Geometry)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Geometry)
             .await
             .is_err());
         assert!(page
-            .frame_point_to_viewport(&inner.id, 60.0, 60.0, eoka::PointCheck::Input)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .is_err());
         browser.close().await.unwrap();
@@ -484,11 +485,11 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .await
         .unwrap()
         .into_iter()
-        .find(|f| f.url.ends_with("/middle"))
+        .find(|f| f.info.url.ends_with("/middle"))
         .unwrap();
     let _: bool = page
         .eval("(document.body.style.height='1000px', scrollTo(0, 15), true)")
-        .frame(Frame::Id(middle.id.clone()))
+        .frame(Frame::Id(middle.info.id.clone()))
         .await
         .unwrap();
     let (_, scrolled_y) = page
@@ -589,7 +590,7 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         let page = browser.new_page(&fixture.url).await.unwrap();
         let (inner, button) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                let frames = page.frame_sessions().await.unwrap();
+                let frames = page.frames().await.unwrap();
                 if let Some(inner) = frames.iter().find(|f| f.info.url.ends_with("/inner")) {
                     let tree: Value = inner
                         .session()
@@ -613,7 +614,7 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         })
         .await
         .expect("inner frame accessibility tree");
-        let frames = page.frame_sessions().await.unwrap();
+        let frames = page.frames().await.unwrap();
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[0].info.parent_id, None);
         assert_eq!(frames[0].session().target_id(), page.target_id());
@@ -652,8 +653,9 @@ async fn ancestors(page: &eoka::Page, frame_id: &eoka::FrameId) -> Vec<eoka::Fra
     let parent = |id: &eoka::FrameId| {
         frames
             .iter()
-            .find(|f| f.id == *id)
+            .find(|f| f.info.id == *id)
             .expect("frame in snapshot")
+            .info
             .parent_id
             .clone()
     };

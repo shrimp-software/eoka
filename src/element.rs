@@ -105,7 +105,7 @@ impl Element {
         let frame = match &self.frame_id {
             Some(id) => self
                 .page
-                .frame_sessions()
+                .frames()
                 .await?
                 .into_iter()
                 .find(|frame| frame.info.id == *id && frame.is_out_of_process()),

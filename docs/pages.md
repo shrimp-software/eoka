@@ -62,16 +62,17 @@ let title: String = page
 for frame in page.frames().await? {
     let title: String = page
         .eval("document.title")
-        .frame(Frame::Id(frame.id.clone()))
+        .frame(Frame::Id(frame.info.id.clone()))
         .await?;
-    let parent = frame.parent_id;   // None for the main frame
+    let parent = &frame.info.parent_id;   // None for the main frame
 }
 ```
 
 `eval` runs an expression and `eval_fn` calls a function with JSON arguments;
 both return an `Eval` builder that runs when awaited. The `Eval` docs say how
 its options combine.
-`frames()` includes nested out-of-process iframes belonging to this page.
+`frames()` includes nested out-of-process iframes belonging to this page; each
+is a `FrameSession` whose `info` is a `FrameInfo` (id, url, name, parent).
 Framed evaluation uses CDP isolated worlds without enabling `Runtime`; it
 can access cross-origin frame DOM, but not page-owned JavaScript globals.
 `Frame::element(target)` takes any locator (CSS, `text:`, `role:`, ...) that
@@ -84,7 +85,7 @@ but a `TargetId` is not accepted where a `FrameId` goes: convert with
 `FrameId::from(target_id.as_str())`.
 Explicit JavaScript `null` decodes as JSON null (or `None`); `undefined` still errors.
 
-`page.frame_sessions()` returns the same frames (`info`), each with the
+Each frame also carries the
 CDP session that owns its document (`session()`; `is_out_of_process()` for
 cross-site iframes). Send frame-scoped commands such as
 `Accessibility.getFullAXTree {frameId}` on that session, and act on a node it

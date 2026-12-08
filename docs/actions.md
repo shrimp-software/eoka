@@ -151,7 +151,7 @@ matches pays for nothing more:
 So `page.locator("text:Claim coupon")` reaches a button inside an iframe, and
 `Expectation::visible("text:Claimed!")` verifies a click there. A strict query is ambiguous only within the frame that answers: a
 match in the top document hides any in a frame. Use `in_frame(frame_id)` to
-search one frame only (no fallback to others), and `Page::frame_sessions` to
+search one frame only (no fallback to others), and `Page::frames` to
 list them. An `Element` found in a frame stays pinned to that frame.
 
 Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the

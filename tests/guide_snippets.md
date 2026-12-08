@@ -562,16 +562,16 @@ let title: String = page
 for frame in page.frames().await? {
     let title: String = page
         .eval("document.title")
-        .frame(Frame::Id(frame.id.clone()))
+        .frame(Frame::Id(frame.info.id.clone()))
         .await?;
-    let parent = frame.parent_id;   // None for the main frame
+    let parent = &frame.info.parent_id;   // None for the main frame
 }
 Ok(())
 }
 fn main() {}
 ```
 
-docs/pages.md:118
+docs/pages.md:119
 
 ```rust,no_run
 #![allow(unused)]
@@ -589,7 +589,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:133
+docs/pages.md:134
 
 ```rust,no_run
 #![allow(unused)]
@@ -604,7 +604,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:164
+docs/pages.md:165
 
 ```rust,no_run
 #![allow(unused)]
@@ -626,7 +626,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:196
+docs/pages.md:197
 
 ```rust,no_run
 #![allow(unused)]

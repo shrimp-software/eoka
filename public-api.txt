@@ -1183,8 +1183,7 @@ impl eoka::Page
 pub async fn eoka::Page::fetch(&self, &eoka::FetchRequest) -> eoka::Result<eoka::FetchResponse>
 impl eoka::Page
 pub async fn eoka::Page::frame_point_to_viewport(&self, &eoka::FrameId, f64, f64, eoka::PointCheck) -> eoka::Result<(f64, f64)>
-pub async fn eoka::Page::frame_sessions(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameSession>>
-pub async fn eoka::Page::frames(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameInfo>>
+pub async fn eoka::Page::frames(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameSession>>
 impl eoka::Page
 pub fn eoka::Page::goto(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
 pub async fn eoka::Page::handle_dialog(&self, eoka::DialogResponse) -> eoka::Result<()>

@@ -370,18 +370,9 @@ impl Page {
         }
     }
 
-    /// Get this page's frame tree, including nested out-of-process iframe targets.
-    pub async fn frames(&self) -> Result<Vec<FrameInfo>> {
-        let snapshot = Snapshot::capture(self).await?;
-        Ok(snapshot
-            .order
-            .iter()
-            .map(|id| snapshot.entries[id].info.clone())
-            .collect())
-    }
-
-    /// Get this page's frames, in tree order, each with the CDP session that
-    /// owns its document.
+    /// Get this page's frames, including nested out-of-process iframes, in tree
+    /// order, each with its [`FrameInfo`] and the CDP session that owns its
+    /// document.
     ///
     /// Same-process frames share the page's session; an out-of-process iframe
     /// gets its own, attached for as long as any returned [`FrameSession`] of
@@ -391,7 +382,7 @@ impl Page {
     /// session's process; pair them with the frame id in a
     /// [`LocatorSpec`](crate::LocatorSpec). This is a snapshot: reacquire it
     /// after navigation.
-    pub async fn frame_sessions(&self) -> Result<Vec<FrameSession>> {
+    pub async fn frames(&self) -> Result<Vec<FrameSession>> {
         let mut snapshot = Snapshot::capture(self).await?;
         Ok(snapshot
             .order

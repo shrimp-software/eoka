@@ -946,7 +946,7 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
 
 /// The first of the page's child frames, in tree order, where `spec` matches.
 async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
-    for frame in page.frame_sessions().await?.into_iter().skip(1) {
+    for frame in page.frames().await?.into_iter().skip(1) {
         let frame_id = frame.info.id.as_str().to_owned();
         let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
         match query_frame(node, &frame_id, spec, pick).await {

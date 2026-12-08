@@ -46,8 +46,8 @@ Next release: 0.27.0.
 
 ### Changed
 
-- **Breaking:** `Page` drops 18 more methods that duplicated a locator, `act`,
-  an `Expectation` or a config field (56 to 38 public methods). Element actions
+- **Breaking:** `Page` drops 19 more methods that duplicated a locator, `act`,
+  an `Expectation` or a config field (56 to 37 public methods). Element actions
   live on `Locator`: `page.click(x)` is `page.locator(x).click()`, and the
   same for `fill`, `hover`, `select` and `upload`. Finding too:
   `page.find(x)` is `page.locator(x).element()` (new; the first match, or the
@@ -64,7 +64,9 @@ Next release: 0.27.0.
   `frame_point_for_input` is `frame_point_to_viewport(.., PointCheck::Input)`
   (`PointCheck::Geometry` keeps the old behaviour). `FrameInfo` gains
   `parent_id` (moved from `FrameSession`, now `session.info.parent_id`),
-  which replaces `frame_ancestor_ids`. `ignore_cert_errors` is
+  which replaces `frame_ancestor_ids`. `frames()` now returns what
+  `frame_sessions()` did (each `FrameSession` with `info: FrameInfo` and its
+  session); `frame_sessions()` is gone. `ignore_cert_errors` is
   `BrowserConfig::ignore_cert_errors`. `debug_snapshot`, `PageState` and
   `BrowserConfig::debug_dir` are gone: read `url`, `title` and `screenshot`.
 - **Breaking:** `Page::find_all(target)` is gone; `page.locator(target).all()`

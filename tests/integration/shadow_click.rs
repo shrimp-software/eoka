@@ -73,12 +73,12 @@ async fn clicks_inside_closed_shadow_root_of_child_frame() {
     let browser = support::browser().await;
     let page = browser.new_page(&data_url(&outer)).await.unwrap();
     let frames = page.frames().await.unwrap();
-    let top_id = frames.first().expect("top frame").id.clone();
+    let top_id = frames.first().expect("top frame").info.id.clone();
     let frame = frames
         .into_iter()
-        .find(|frame| frame.id != top_id && frame.url.starts_with("data:text/html"))
+        .find(|frame| frame.info.id != top_id && frame.info.url.starts_with("data:text/html"))
         .expect("child frame");
-    page.locator(eoka::LocatorSpec::css("button#inner").in_frame(&frame.id))
+    page.locator(eoka::LocatorSpec::css("button#inner").in_frame(&frame.info.id))
         .click()
         .await
         .unwrap();
