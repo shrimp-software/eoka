@@ -1,8 +1,6 @@
 use crate::support;
 
-use eoka::{
-    Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, Frame, LocatorSpec,
-};
+use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, Frame, LocatorSpec};
 use std::time::{Duration, Instant};
 
 fn expected_text(selector: &str, value: &str) -> ActionOptions {
@@ -287,16 +285,12 @@ async fn framed_actions_wait_for_parent_interception() {
 async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     struct RefusePrimary;
     impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(
-            &self,
-            preparation: bool,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
-        {
+        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
             Box::pin(async move {
                 if preparation {
                     Ok(())
                 } else {
-                    Err(Error::transport("intent storage unavailable"))
+                    Err("intent storage unavailable".into())
                 }
             })
         }
@@ -328,32 +322,24 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
 async fn refused_human_typing_sends_no_cleanup_key_up() {
     struct RefuseAfter(std::sync::atomic::AtomicUsize);
     impl eoka::DispatchObserver for RefuseAfter {
-        fn before_dispatch(
-            &self,
-            preparation: bool,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
-        {
+        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
             Box::pin(async move {
                 if preparation || self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
                     Ok(())
                 } else {
-                    Err(Error::transport("intent storage unavailable"))
+                    Err("intent storage unavailable".into())
                 }
             })
         }
     }
     struct RefusePrimary;
     impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(
-            &self,
-            preparation: bool,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
-        {
+        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
             Box::pin(async move {
                 if preparation {
                     Ok(())
                 } else {
-                    Err(Error::transport("intent storage unavailable"))
+                    Err("intent storage unavailable".into())
                 }
             })
         }
@@ -510,11 +496,7 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
         primary: std::sync::atomic::AtomicUsize,
     }
     impl eoka::DispatchObserver for Count {
-        fn before_dispatch(
-            &self,
-            preparation: bool,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = eoka::Result<()>> + Send + '_>>
-        {
+        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
             let counter = if preparation {
                 &self.preparation
             } else {

@@ -1,6 +1,6 @@
 use std::{
     sync::{atomic::Ordering, Arc},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use serde_json::Value;
@@ -92,7 +92,7 @@ impl Page {
         let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
         let target = action.target().map(describe_target);
         let mut receipt = ActionReceipt::new(action.kind(), self.target_id());
-        receipt.started_at_ms = timestamp();
+        receipt.started_at = SystemTime::now();
         let mut cleanup = Cleanup {
             gate: None,
             input: None,
@@ -144,17 +144,16 @@ impl Page {
                     &mut events,
                     &main_frame,
                 )
-                .await?
-                .map(Into::into);
+                .await?;
             if let Some(Expectation::DownloadStarted) = &options.expect {
                 receipt.download_guid = await_download(&mut events, &download_frames).await?;
-                receipt.verification = Some("download_started".into());
+                receipt.verification = Some(Evidence::DownloadStarted);
             } else if let Some(expect) = &options.expect {
                 let target = self
                     .await_expectation(expect, destination_watch.as_mut(), &seen)
                     .await?;
                 receipt.destination_target_id = Some(target);
-                receipt.verification = Some(expect.kind().into());
+                receipt.verification = Some(expect.evidence());
             }
             cleanup.input()?.cleanup().await?;
             cleanup.input.take();
@@ -168,7 +167,7 @@ impl Page {
                 let effect = self
                     .observe_effect(node, &mut events, &main_frame.id, deadline)
                     .await;
-                receipt.effect = Some(effect.name().into());
+                receipt.effect = Some(effect.public());
             }
             Ok(())
         };
@@ -302,10 +301,10 @@ impl Page {
         download_expected: bool,
         events: &mut Events,
         main_frame: &MainFrame,
-    ) -> Result<Option<&'static str>> {
+    ) -> Result<Option<Evidence>> {
         Ok(match verification {
             Verification::Properties { field, expected } => {
-                verify_properties(action, node, field, expected).await?;
+                verify_properties(action, node, field.as_str(), expected).await?;
                 Some(field)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
@@ -331,9 +330,9 @@ impl Page {
                     &main_frame.id,
                 )
                 .await?;
-                Some("document_ready")
+                Some(Evidence::DocumentReady)
             }
-            Verification::Noop => Some("already_satisfied"),
+            Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Explicit => None,
         })
     }
@@ -789,8 +788,8 @@ fn settle(
     held: bool,
     result: Result<()>,
 ) -> Result<ActionReceipt> {
-    receipt.finished_at_ms = timestamp();
-    receipt.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    receipt.finished_at = SystemTime::now();
+    receipt.elapsed = started.elapsed();
     receipt.dispatch = dispatch.state();
     receipt.preparation_may_have_executed = dispatch.prepared();
     let source = match result {
@@ -818,6 +817,7 @@ fn action_code(source: &Error) -> ErrorCode {
         | ErrorCode::InvalidUrl
         | ErrorCode::ResultTooLarge
         | ErrorCode::CdpError
+        | ErrorCode::JavaScript
         | ErrorCode::Transport
         | ErrorCode::Serialization
         | ErrorCode::Io
@@ -855,13 +855,6 @@ fn validate_expectation(expectation: &Expectation, depth: usize) -> Result<()> {
         _ => {}
     }
     Ok(())
-}
-
-fn timestamp() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
 }
 
 /// Decide from the main frame's loader whether a navigation committed after

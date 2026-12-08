@@ -63,7 +63,8 @@ Next release: 0.27.0.
   - Receipts still name a history move of -1, 1 or 0 `back`, `forward` or
     `reload`; a select receipt says `select` (was `select_option` or
     `select_text`), and typing into the focused control says `type` (was
-    `insert_text`).
+    `insert_text`). `ActionKind` has no `SelectOption`, `SelectText` or
+    `InsertText`; those older names deserialize as `Select` and `Type`.
 - `StealthConfig` is split into `BrowserConfig`, whose fields say what they
   act on, so a plain session cannot carry fingerprint settings:
   - `mode: Mode` is `Mode::Stealth(Stealth)` (the default) or `Mode::Plain`.
@@ -96,6 +97,56 @@ Next release: 0.27.0.
   | `Browser::connect_port_with_config(port, c)` | `Browser::connect(port).config(c)` |
 - `stealth::build_evasion_script` and `build_evasion_script_for` take a
   `&Stealth` instead of the whole config.
+- **Typed receipts.** `ActionReceipt::action` is an `ActionKind`,
+  `verification` an `Evidence` and `effect` a `ClickEffect` (new enums with
+  `as_str` and `Display`), instead of strings. `started_at_ms`,
+  `finished_at_ms` and `elapsed_ms` become `started_at`/`finished_at`
+  (`SystemTime`) and `elapsed` (`Duration`). The JSON form is unchanged: the
+  same `snake_case` strings and `_ms` fields. `Action::kind()` returns
+  `ActionKind`. `ActionReceipt::new` is crate-private.
+- **One discriminant in `Error`.** `Error::code()` is derived from
+  `Error::detail()` (`Detail::code()`), so they cannot disagree. `Detail::None`
+  becomes `Detail::Code(ErrorCode)`, `Detail::Element` splits into
+  `ElementNotFound` and `ElementNotVisible`, and `Detail::Action` carries its
+  `code`.
+- **Page JavaScript exceptions are `javascript_error`** (`ErrorCode::JavaScript`,
+  `Detail::JavaScript { line, column }`), no longer `cdp_error`, which now means
+  a protocol failure or an eoka invariant. `cdp_context()` is `None` for them.
+  They stay retryable, and inside an action map to `action_failed` as before.
+- **`Error` has no public constructors** besides `From<io::Error>` and
+  `From<serde_json::Error>`: `coded`, `cdp`, `cdp_msg`, `timeout`, `launch`,
+  `transport`, `transport_io`, `element_not_found`, `element_not_visible`,
+  `invalid_url`, `value_mismatch`, `too_large`, `retry_exhausted`, `action`,
+  `chrome_not_found`, `patching` and `javascript_exception` are crate-private.
+  Crates built on eoka wrap `eoka::Error` in their own error type. Tests that
+  need eoka errors or receipts can enable the unsupported, hidden `test-util`
+  feature (`eoka::testing`).
+- `DispatchObserver::before_dispatch` returns `ObserverFuture`, whose error is
+  any `Box<dyn std::error::Error + Send + Sync>`; the action fails with a
+  `transport` error ("dispatch observer refused") whose `source()` is it.
+- `RecordingError` is gone: native recording returns `Error`, with codes
+  `unsupported`, `precondition_failed`, `busy` (already active),
+  `invalid_argument` (options), `invalid_state` and `cleanup_uncertain`.
+  `thiserror` is no longer a dependency.
+
+### Fixed
+
+- A Chrome that eoka launched no longer outlives a process that dies
+  without closing it (`SIGKILL`, OOM kill, a crash, `std::process::exit`).
+  On Linux and macOS Chrome now also gets `--remote-debugging-pipe` on a pipe
+  only the owning process holds; when that process ends, Chrome reads end of
+  file and closes itself cleanly, flushing a durable profile and releasing its
+  lock. Before, all of Chrome's processes kept running, and a durable
+  profile stayed locked, so the next launch on it failed with "A Chrome
+  instance is already running on this profile".
+- A `SingletonLock` whose owner is a zombie, is this process (a reused pid),
+  or was recorded on another host (a container restarted under a new
+  hostname) is cleared before launch instead of refusing the profile.
+
+### Added
+
+- `Browser::is_connected()`: `false` once Chrome exits, the `DevTools`
+  socket drops, or the browser is closed.
 
 ## [0.26.0] - 2026-12-07
 

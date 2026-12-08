@@ -7,7 +7,7 @@ use super::{DispatchObserver, DispatchState};
 use crate::util::LockExt;
 use crate::{
     cdp::{transport::CommandDispatch, Session},
-    Result,
+    Error, Result,
 };
 use serde_json::Value;
 
@@ -69,7 +69,10 @@ impl Dispatch {
         // tick). Every primary command is announced.
         if let Some(observer) = &self.observer {
             if !preparation || !self.preparation_announced.load(Ordering::Acquire) {
-                observer.before_dispatch(preparation).await?;
+                observer
+                    .before_dispatch(preparation)
+                    .await
+                    .map_err(Error::observer)?;
                 if preparation {
                     self.preparation_announced.store(true, Ordering::Release);
                 }

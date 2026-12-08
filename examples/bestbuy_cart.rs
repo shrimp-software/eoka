@@ -10,7 +10,7 @@ const PRODUCT_URL: &str = "https://www.bestbuy.com/product/steelseries-apex-3-fu
 
 #[tokio::main]
 #[expect(clippy::too_many_lines, reason = "a linear demo script")]
-async fn main() -> Result<()> {
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -75,9 +75,7 @@ async fn main() -> Result<()> {
 
     let expected: eoka::Expectation =
         serde_json::from_str(&std::env::var("EOKA_CART_CONFIRMATION").map_err(|_| {
-            eoka::Error::cdp_msg(
-                "Set EOKA_CART_CONFIRMATION to the JSON expectation for a new cart confirmation",
-            )
+            "Set EOKA_CART_CONFIRMATION to the JSON expectation for a new cart confirmation"
         })?)?;
 
     // First try specific selectors

@@ -1,7 +1,7 @@
 use super::{
     dispatch::Dispatch,
     locator::{is_pinned, resolve, Node},
-    Action, ClickCount, LocatorQuery, LocatorSpec, OptionMatch, Pace,
+    Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
     error::classify::{cdp_failure, CdpFailure},
@@ -34,7 +34,7 @@ const UPLOAD_VALID: &str =
 
 pub(super) enum Verification {
     Properties {
-        field: &'static str,
+        field: Evidence,
         expected: Value,
     },
     Navigation {
@@ -414,7 +414,7 @@ pub(super) async fn perform(
         }
         Action::Focus { .. } => {
             mutation(required()?, dispatch, FOCUS, vec![], false).await?;
-            Ok(property("focused", json!(true)))
+            Ok(property(Evidence::Focused, json!(true)))
         }
         Action::Hover { pace, .. } => {
             let human = *pace == Pace::Human;
@@ -427,11 +427,11 @@ pub(super) async fn perform(
                 input.human_move(dispatch, x, y, size, true).await?;
             }
             input.hover(dispatch, x, y).await?;
-            Ok(property("hovered", json!(true)))
+            Ok(property(Evidence::Hovered, json!(true)))
         }
         Action::ScrollIntoView { .. } => {
             mutation(required()?, dispatch, SCROLL_CENTER, vec![], false).await?;
-            Ok(property("inViewport", json!(true)))
+            Ok(property(Evidence::InViewport, json!(true)))
         }
         Action::Navigate {
             url,
@@ -530,7 +530,7 @@ async fn select_values(
     }
     mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
     Ok(Verification::Properties {
-        field: "selected",
+        field: Evidence::Selected,
         expected: json!(expected),
     })
 }
@@ -567,7 +567,7 @@ async fn fill(
         type_into(node, input, dispatch, value, mode).await?;
     }
     Ok(Verification::Properties {
-        field: "value",
+        field: Evidence::Value,
         expected,
     })
 }
@@ -598,7 +598,7 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
         )
         .await?;
     Ok(Verification::Properties {
-        field: "files",
+        field: Evidence::Files,
         expected,
     })
 }
@@ -808,21 +808,10 @@ mod tests {
         ));
         assert!(!retryable_preparation(&css, &Error::timeout("x")));
         // An action error, which carries a receipt, is never retried.
-        let receipt = crate::ActionReceipt {
-            destination_target_id: None,
-            started_at_ms: 0,
-            finished_at_ms: 0,
-            download_guid: None,
-            action: "focus".into(),
-            target_id: "t".into(),
-            outcome: crate::ActionOutcome::NotDispatched,
-            dispatch: crate::DispatchState::NotSent,
-            preparation_may_have_executed: false,
-            verification: None,
-            elapsed_ms: 0,
-            already_satisfied: false,
-            cleanup_pending: false,
-            effect: None,
+        let receipt = {
+            let mut receipt = crate::ActionReceipt::new(crate::ActionKind::Focus, "t");
+            receipt.dispatch = crate::DispatchState::NotSent;
+            receipt
         };
         assert!(!retryable_preparation(
             &css,

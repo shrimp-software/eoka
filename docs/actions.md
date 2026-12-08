@@ -44,6 +44,29 @@ refuses those actions without an expectation instead. `Page::act(action,
 options)` is the same contract for a serialized `Action` (strict), and
 `Page::explore` its lenient twin.
 
+A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
+that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
+`effect` a plain click's `ClickEffect`, `started_at`/`finished_at` are
+`SystemTime`s and `elapsed` a `Duration`. Serialized, each enum is its
+`snake_case` name and the times are `started_at_ms`, `finished_at_ms` and
+`elapsed_ms`.
+
+```rust
+let receipt = page.click("#save").expect(Expectation::visible("#saved")).await?;
+assert_eq!(receipt.action, ActionKind::Click);
+assert_eq!(receipt.verification, Some(Evidence::Visible));
+println!("took {:?}", receipt.elapsed);
+```
+
+Errors branch on `Error::code()`, which is derived from `Error::detail()`, so
+the two never disagree: `Detail::Code(code)` carries no more context, and every
+other variant owns its codes (`Detail::JavaScript` is `javascript_error`, a page
+exception with its line and column, apart from `cdp_error` protocol failures).
+eoka raises its errors itself; a crate built on it wraps `eoka::Error` in its own
+error type rather than constructing one. A `DispatchObserver` refuses a command by
+returning any boxed error, which the action reports as a `transport` error whose
+`source()` is that error.
+
 `ActionOptions::destination` selects the current page, a correlated new child tab, or either. Receipts retain origin and destination target IDs. Only a uniquely matching observed destination is accepted. `Locator::state` reads connected/visible/enabled state without converting backend references to CSS. Target discovery is shared for the transport lifetime, so stopping downloads does not disable popup observation.
 
 The action types (`Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
@@ -173,7 +196,7 @@ A plain `.await` checks that the target is actionable and dispatches the input.
 disabled targets are errors, and an action is never replayed after dispatch.
 
 A click without an expectation also watches the page for up to 250ms and names
-what it visibly did in `receipt.effect`: `navigation`, `new_tab`, `download`,
+what it visibly did in `receipt.effect`, a `ClickEffect`: `navigation`, `new_tab`, `download`,
 `form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
 on a page that was quiet before the click) or `none`. It is a hint for
 choosing the next step, such as trying another target after `none`, not proof:
@@ -181,7 +204,7 @@ the outcome stays `OutcomeUnknown`.
 
 ```rust
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
-if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
+if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
 // By visible text, with human-like mouse movement (hover takes .human() too).
 page.click("text:Submit").human().await?;
 page.locator("#row").double_click().await?;

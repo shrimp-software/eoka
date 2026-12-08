@@ -19,7 +19,23 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:89
+docs/actions.md:54
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.click("#save").expect(Expectation::visible("#saved")).await?;
+assert_eq!(receipt.action, ActionKind::Click);
+assert_eq!(receipt.verification, Some(Evidence::Visible));
+println!("took {:?}", receipt.elapsed);
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:112
 
 ```rust,no_run
 #![allow(unused)]
@@ -46,7 +62,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:182
+docs/actions.md:205
 
 ```rust,no_run
 #![allow(unused)]
@@ -54,7 +70,7 @@ use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page, frame_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
-if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
+if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
 // By visible text, with human-like mouse movement (hover takes .human() too).
 page.click("text:Submit").human().await?;
 page.locator("#row").double_click().await?;
@@ -85,7 +101,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:219
+docs/actions.md:242
 
 ```rust,no_run
 #![allow(unused)]
@@ -103,7 +119,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:245
+docs/actions.md:268
 
 ```rust,no_run
 #![allow(unused)]
@@ -123,7 +139,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:267
+docs/actions.md:290
 
 ```rust,no_run
 #![allow(unused)]
@@ -150,7 +166,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:298
+docs/actions.md:321
 
 ```rust,no_run
 #![allow(unused)]
@@ -182,7 +198,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:329
+docs/actions.md:352
 
 ```rust,no_run
 #![allow(unused)]
@@ -201,7 +217,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:349
+docs/actions.md:372
 
 ```rust,no_run
 #![allow(unused)]
@@ -304,7 +320,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:99
+docs/browser.md:118
 
 ```rust,no_run
 #![allow(unused)]

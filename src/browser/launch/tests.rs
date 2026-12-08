@@ -15,16 +15,36 @@ fn temp_profile_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Our own cmdline never contains "--headless" (it's the `cargo test`
-/// binary), so pointing a fake lock at `std::process::id()` gives us a
-/// guaranteed-live pid with a known, non-headless argv — no real Chrome
-/// needed to exercise the liveness/headless-detection branches.
-fn lock_self(dir: &std::path::Path) {
-    symlink(
-        format!("some-host-{}", std::process::id()),
-        dir.join("SingletonLock"),
-    )
-    .unwrap();
+/// A live process on this host that is not this one, standing in for the
+/// Chrome that holds a profile. Its argv (`sleep 60`) never contains
+/// "--headless", so the liveness and headless-detection branches run without
+/// a real Chrome. Killed and reaped on drop.
+struct FakeOwner(std::process::Child);
+
+impl Drop for FakeOwner {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn lock_live(dir: &std::path::Path) -> FakeOwner {
+    let owner = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    // Until execve finishes, the child's argv is empty or still ours.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while crate::cdp::profile::read_process_argv(owner.id()).is_none_or(|argv| {
+        argv.first()
+            .is_none_or(|program| !program.ends_with("sleep"))
+    }) {
+        assert!(std::time::Instant::now() < deadline, "sleep never started");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let host = crate::cdp::profile::local_hostname().unwrap();
+    symlink(format!("{host}-{}", owner.id()), dir.join("SingletonLock")).unwrap();
+    FakeOwner(owner)
 }
 
 #[test]
@@ -79,7 +99,7 @@ fn stale_lock_is_cleared_and_returns_none() {
 #[test]
 fn headless_mismatch_errors_before_touching_the_network() {
     let dir = temp_profile_dir("headless-mismatch");
-    lock_self(&dir);
+    let _owner = lock_live(&dir);
     // No DevToolsActivePort written — if the headless check didn't run
     // first, this would produce the "no debug port" error instead.
     let error = try_attach_existing(&dir, true, false, true)
@@ -95,7 +115,7 @@ fn headless_mismatch_errors_before_touching_the_network() {
 #[test]
 fn reuse_not_allowed_errors_before_other_checks() {
     let dir = temp_profile_dir("no-reuse");
-    lock_self(&dir);
+    let _owner = lock_live(&dir);
     // Headless mismatch, sandbox unverifiable and no debug port: the policy
     // error must still be the one reported.
     let error = try_attach_existing(&dir, true, true, false)
@@ -123,7 +143,7 @@ fn stale_lock_is_cleared_even_when_reuse_is_not_allowed() {
 #[test]
 fn live_lock_without_debug_port_errors() {
     let dir = temp_profile_dir("no-port");
-    lock_self(&dir);
+    let _owner = lock_live(&dir);
 
     // Matches our own (non-headless) argv, so the headless check passes
     // and the missing-port error is what should surface.
@@ -140,7 +160,7 @@ fn live_lock_without_debug_port_errors() {
 #[test]
 fn unresponsive_port_errors() {
     let dir = temp_profile_dir("bad-port");
-    lock_self(&dir);
+    let _owner = lock_live(&dir);
     // Port 0 is never a connectable listener.
     std::fs::write(dir.join("DevToolsActivePort"), "0\n/devtools/browser/x\n").unwrap();
 

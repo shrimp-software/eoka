@@ -1,7 +1,7 @@
 use crate::support;
 use std::time::Duration;
 
-use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Error, Expectation, LocatorSpec};
+use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, LocatorSpec};
 
 fn options() -> ActionOptions {
     ActionOptions::default().with_timeout_ms(2000)
@@ -234,7 +234,7 @@ async fn history_without_an_entry_fails_before_dispatch() {
     page.goto("data:text/html,<p>second</p>").await.unwrap();
     let receipt = page.act(Action::back(), options()).await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    assert_eq!(receipt.verification.as_deref(), Some("document_ready"));
+    assert_eq!(receipt.verification, Some(eoka::Evidence::DocumentReady));
     browser.close().await.unwrap();
 }
 
@@ -382,7 +382,9 @@ async fn with_retry_stops_on_permanent_errors() {
     let error = page
         .with_retry(5, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err::<(), _>(Error::invalid_url("bad"))
+            eoka::BrowserSession::new(Vec::new(), String::new(), String::new())
+                .cookies_for_url("not a url")
+                .map(drop)
         })
         .await
         .unwrap_err();
@@ -393,13 +395,13 @@ async fn with_retry_stops_on_permanent_errors() {
     let error = page
         .with_retry(3, Duration::from_millis(1), || async {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err::<(), _>(Error::timeout("slow"))
+            page.eval::<()>("throw new Error('slow')").await
         })
         .await
         .unwrap_err();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(
-        matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::Timeout)
+        matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::JavaScript)
     );
     browser.close().await.unwrap();
 }

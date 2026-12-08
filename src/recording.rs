@@ -7,7 +7,6 @@ mod registry;
 mod start;
 mod state;
 
-pub use error::RecordingError;
 pub use handle::NativeRecording;
 pub(crate) use handle::{cancel_owned_slot, cancel_slot};
 pub use options::{NativeRecordingOptions, RecordingChunk};

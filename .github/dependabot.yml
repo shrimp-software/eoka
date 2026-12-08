@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Only versions published at least a week ago: most hijacked releases
+    # are yanked within days.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps"
     open-pull-requests-limit: 10
@@ -16,6 +20,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Only versions published at least a week ago: most hijacked releases
+    # are yanked within days.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "ci"
     groups:

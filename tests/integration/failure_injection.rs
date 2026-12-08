@@ -73,6 +73,7 @@ async fn killing_chrome_fails_pending_and_later_calls_promptly() {
         async move { page.eval::<Value>("new Promise(() => {})").await.map(drop) }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(browser.is_connected());
 
     let status = std::process::Command::new("kill")
         .args(["-9", &browser_pid().to_string()])
@@ -88,6 +89,7 @@ async fn killing_chrome_fails_pending_and_later_calls_promptly() {
     assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
     let error = prompt("element text", element.text()).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
+    assert!(!browser.is_connected());
     let error = prompt("new_page", browser.new_page("about:blank"))
         .await
         .err()
@@ -370,6 +372,7 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
     let error = prompt("element text", element.text()).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
+    assert!(!browser.is_connected());
     prompt("close", browser.close()).await.unwrap();
 
     // The browser on the other side is untouched.
@@ -437,4 +440,116 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
     .unwrap();
     assert!(!page.session().transport().is_closed());
     browser.close().await.unwrap();
+}
+
+/// Set in the child process [`chrome_exits_cleanly_when_its_owner_is_killed`]
+/// starts: the profile its browser uses.
+#[cfg(target_os = "linux")]
+const OWNER_PROFILE: &str = "EOKA_TEST_OWNER_PROFILE";
+
+#[cfg(target_os = "linux")]
+fn process_is_running(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+    })
+}
+
+/// The owner of a launched Chrome is `SIGKILL`ed, so no `Drop` runs: Chrome still
+/// exits by itself, cleanly enough to release its profile, which launches again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn chrome_exits_cleanly_when_its_owner_is_killed() {
+    use std::io::BufRead;
+
+    if let Ok(profile) = std::env::var(OWNER_PROFILE) {
+        let browser =
+            support::browser_with(|c| c.launch.profile = eoka::Profile::durable(&profile)).await;
+        let _page = browser.new_page("about:blank").await.unwrap();
+        println!("CHROME_PID={}", browser_pid());
+        tokio::time::sleep(NEVER * 10).await;
+        return;
+    }
+
+    let profile = std::env::temp_dir().join(format!("eoka-owner-killed-{}", std::process::id()));
+    let mut owner = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "failure_injection::chrome_exits_cleanly_when_its_owner_is_killed",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(OWNER_PROFILE, &profile)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = std::io::BufReader::new(owner.stdout.take().unwrap());
+    let chrome = tokio::task::spawn_blocking(move || {
+        stdout
+            .lines()
+            .map_while(Result::ok)
+            // libtest's "test ... " prefix shares the line.
+            .find_map(|line| line.split_once("CHROME_PID=")?.1.trim().parse::<i32>().ok())
+    });
+    let chrome = tokio::time::timeout(NEVER, chrome)
+        .await
+        .expect("the owner never launched Chrome")
+        .unwrap()
+        .expect("the owner exited without launching Chrome");
+    assert!(process_is_running(chrome));
+
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while process_is_running(chrome) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Chrome {chrome} outlived its killed owner"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        std::fs::symlink_metadata(profile.join("SingletonLock")).is_err(),
+        "Chrome exited without releasing its profile lock"
+    );
+    let browser = prompt(
+        "relaunch",
+        Box::pin(support::browser_with(|c| {
+            c.launch.profile = eoka::Profile::durable(&profile);
+        })),
+    )
+    .await;
+    browser.new_page("about:blank").await.unwrap();
+    browser.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&profile);
+}
+
+/// A profile copied from another machine, or kept across a container restart
+/// under a new hostname, carries a lock whose pid means nothing here.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_lock_recorded_on_another_host_does_not_block_launch() {
+    let profile = std::env::temp_dir().join(format!("eoka-foreign-lock-{}", std::process::id()));
+    std::fs::create_dir_all(&profile).unwrap();
+    // A pid that is alive here, so only the host tells the lock is stale.
+    let live_pid = std::os::unix::process::parent_id();
+    std::os::unix::fs::symlink(
+        format!("another-machine-{live_pid}"),
+        profile.join("SingletonLock"),
+    )
+    .unwrap();
+    let browser = prompt(
+        "launch",
+        Box::pin(support::browser_with(|c| {
+            c.launch.profile = eoka::Profile::durable(&profile);
+        })),
+    )
+    .await;
+    browser.new_page("about:blank").await.unwrap();
+    browser.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&profile);
 }

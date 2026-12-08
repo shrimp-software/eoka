@@ -7,7 +7,7 @@ use base64::Engine;
 use tokio::sync::oneshot;
 
 use super::state::Phase;
-use super::{RecordingChunk, RecordingError, RecordingSlot, RecordingState, CHUNK_BYTES};
+use super::{error, RecordingChunk, RecordingSlot, RecordingState, CHUNK_BYTES};
 use crate::cdp::types::{IoRead, IoReadResult};
 use crate::cdp::Transport;
 use crate::util::LockExt;
@@ -34,7 +34,7 @@ impl Drop for ReadDeliveryGuard<'_> {
             self.recording
                 .state
                 .loss
-                .send_replace(Some(RecordingError::InvalidState(
+                .send_replace(Some(error::invalid_state(
                     "read waiter cancelled before receiving its stream chunk".into(),
                 )));
             schedule_cleanup(
@@ -70,7 +70,7 @@ fn schedule_cleanup(state: &Arc<RecordingState>, slot: &RecordingSlot, transport
 impl NativeRecording {
     /// Stop capture exactly once and make the native MP4 stream readable.
     /// Cancellation of this waiter does not cancel the owned native transition.
-    pub async fn stop(&self) -> Result<(), RecordingError> {
+    pub async fn stop(&self) -> Result<(), Error> {
         let state = Arc::clone(&self.state);
         owned(async move {
             let mut lifecycle = state.lifecycle.lock().await;
@@ -85,15 +85,13 @@ impl NativeRecording {
     /// Overlapping reads are rejected until the preceding chunk is delivered.
     /// A cancelled read waiter cancels the recorder: consumed bytes cannot safely
     /// be recovered without buffering, so a later read cannot silently skip them.
-    pub async fn read_chunk(&self) -> Result<RecordingChunk, RecordingError> {
+    pub async fn read_chunk(&self) -> Result<RecordingChunk, Error> {
         self.state.check_operable()?;
         self.state
             .read_in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| {
-                RecordingError::InvalidState(
-                    "another read is awaiting delivery of its stream chunk".into(),
-                )
+                error::invalid_state("another read is awaiting delivery of its stream chunk".into())
             })?;
         let state = Arc::clone(&self.state);
         let slot = Arc::clone(&self.slot);
@@ -116,7 +114,7 @@ impl NativeRecording {
                     }
                     Phase::Streaming => {}
                     _ => {
-                        return Err(RecordingError::InvalidState(
+                        return Err(error::invalid_state(
                             "stop must succeed before reading".into(),
                         ))
                     }
@@ -126,7 +124,7 @@ impl NativeRecording {
                     .iter()
                     .rev()
                     .find_map(Option::as_deref)
-                    .ok_or_else(|| RecordingError::InvalidState("native stream missing".into()))?;
+                    .ok_or_else(|| error::invalid_state("native stream missing".into()))?;
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "CHUNK_BYTES is the constant 64 KiB"
@@ -160,7 +158,7 @@ impl NativeRecording {
             drop(transport);
         });
         let result = received.await.map_err(|_| {
-            RecordingError::CleanupUncertain("Owned read worker ended without a result".into())
+            error::cleanup_uncertain("Owned read worker ended without a result".into())
         })?;
         delivery.armed = false;
         result
@@ -168,7 +166,7 @@ impl NativeRecording {
 
     /// Stop if necessary, close native stream storage, and release the target.
     /// Cleanup is bounded; failed acknowledgements retain the target reservation.
-    pub async fn close(&self) -> Result<(), RecordingError> {
+    pub async fn close(&self) -> Result<(), Error> {
         cancel_state(
             Arc::clone(&self.state),
             Arc::clone(&self.slot),
@@ -178,19 +176,19 @@ impl NativeRecording {
     }
 
     /// Discard capture with the same truthful, bounded cleanup as close.
-    pub async fn cancel(&self) -> Result<(), RecordingError> {
+    pub async fn cancel(&self) -> Result<(), Error> {
         self.close().await
     }
 
     /// Wait for target/session loss or connection failure while capture is running.
-    pub async fn wait_for_failure(&self) -> RecordingError {
+    pub async fn wait_for_failure(&self) -> Error {
         let mut loss = self.state.loss.subscribe();
         loop {
             if let Some(error) = loss.borrow_and_update().clone() {
                 return error;
             }
             if loss.changed().await.is_err() {
-                return Error::transport("Recording health observer closed").into();
+                return Error::transport("Recording health observer closed");
             }
         }
     }
@@ -203,14 +201,14 @@ impl Drop for NativeRecording {
 }
 
 pub(super) async fn owned<T: Send + 'static>(
-    operation: impl Future<Output = Result<T, RecordingError>> + Send + 'static,
-) -> Result<T, RecordingError> {
+    operation: impl Future<Output = Result<T, Error>> + Send + 'static,
+) -> Result<T, Error> {
     tokio::spawn(operation).await.map_err(|_| {
-        RecordingError::CleanupUncertain("Owned recording transition ended without a result".into())
+        error::cleanup_uncertain("Owned recording transition ended without a result".into())
     })?
 }
 
-pub(crate) async fn cancel_slot(slot: &RecordingSlot) -> Result<(), RecordingError> {
+pub(crate) async fn cancel_slot(slot: &RecordingSlot) -> Result<(), Error> {
     let state = slot.lock_unpoisoned().clone();
     let Some(state) = state else { return Ok(()) };
     cancel_state(state, Arc::clone(slot), None).await
@@ -220,7 +218,7 @@ pub(crate) async fn cancel_owned_slot(
     slot: &RecordingSlot,
     transport: &Arc<Transport>,
     session_id: Option<&str>,
-) -> Result<(), RecordingError> {
+) -> Result<(), Error> {
     let state = slot.lock_unpoisoned().clone();
     let Some(state) = state else { return Ok(()) };
     if !Weak::ptr_eq(&state.transport, &Arc::downgrade(transport))
@@ -237,7 +235,7 @@ async fn cancel_state(
     state: Arc<RecordingState>,
     slot: RecordingSlot,
     keepalive: Option<Arc<Transport>>,
-) -> Result<(), RecordingError> {
+) -> Result<(), Error> {
     state.cleanup_requested.store(true, Ordering::Release);
     bounded_cleanup(async move {
         let mut lifecycle = state.lifecycle.lock().await;
@@ -252,22 +250,22 @@ async fn cancel_state(
 const CLEANUP_ACK_TIMEOUT: Duration = Duration::from_secs(40);
 
 async fn bounded_cleanup(
-    operation: impl Future<Output = Result<(), RecordingError>> + Send + 'static,
-) -> Result<(), RecordingError> {
+    operation: impl Future<Output = Result<(), Error>> + Send + 'static,
+) -> Result<(), Error> {
     tokio::time::timeout(CLEANUP_ACK_TIMEOUT, owned(operation))
         .await
         .map_err(|_| {
-            RecordingError::CleanupUncertain(format!(
+            error::cleanup_uncertain(format!(
                 "Cleanup acknowledgement exceeded {CLEANUP_ACK_TIMEOUT:?}; owned cleanup remains scheduled"
             ))
         })?
 }
 
-pub(super) fn decode_chunk(response: IoReadResult) -> Result<RecordingChunk, RecordingError> {
+pub(super) fn decode_chunk(response: IoReadResult) -> Result<RecordingChunk, Error> {
     let data = if response.base64_encoded {
         // Reject an oversized protocol chunk before decoded allocation.
         if response.data.len() > CHUNK_BYTES.div_ceil(3) * 4 {
-            return Err(Error::decode("IO.read exceeded the requested 64 KiB bound").into());
+            return Err(Error::decode("IO.read exceeded the requested 64 KiB bound"));
         }
         base64::engine::general_purpose::STANDARD
             .decode(response.data)
@@ -276,7 +274,7 @@ pub(super) fn decode_chunk(response: IoReadResult) -> Result<RecordingChunk, Rec
         response.data.into_bytes()
     };
     if data.len() > CHUNK_BYTES {
-        return Err(Error::decode("IO.read exceeded the requested 64 KiB bound").into());
+        return Err(Error::decode("IO.read exceeded the requested 64 KiB bound"));
     }
     Ok(RecordingChunk {
         data,

@@ -11,7 +11,7 @@ use eoka::cdp::discover_pages;
 use eoka::Browser;
 
 #[tokio::main]
-async fn main() -> eoka::Result<()> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let port: u16 = std::env::args()
@@ -28,9 +28,7 @@ async fn main() -> eoka::Result<()> {
         println!("  {}: {} — {}", i, t.title, t.url);
     }
 
-    let first = tabs
-        .first()
-        .ok_or_else(|| eoka::Error::cdp_msg("No open page tabs"))?;
+    let first = tabs.first().ok_or("No open page tabs")?;
 
     let browser = Browser::connect(port).await?;
     let page = browser.attach_page(&first.id).await?;

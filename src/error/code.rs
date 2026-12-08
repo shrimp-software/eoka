@@ -4,8 +4,9 @@ use std::fmt;
 use std::str::FromStr;
 
 /// Stable machine-readable code of every [`crate::Error`], returned by
-/// [`crate::Error::code`]. Chrome's protocol errors, page JavaScript
-/// exceptions and eoka-internal invariant failures carry `cdp_error`.
+/// [`crate::Error::code`]. Chrome's protocol errors and eoka-internal
+/// invariant failures carry `cdp_error`; page JavaScript exceptions carry
+/// `javascript_error`.
 ///
 /// | Category | Codes | What to do |
 /// |---|---|---|
@@ -15,7 +16,7 @@ use std::str::FromStr;
 /// | Navigation | `navigation_failed`, `navigation_aborted` | Retry the navigation |
 /// | Outcome | `action_failed`, `value_mismatch`, `input_state`, `cleanup_uncertain` | Inspect the receipt: input may have landed |
 /// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed`, `patching` | Check the environment or wait for the owner; `chrome_not_found`, `unsupported` and `download_unsupported` are permanent, the rest transient |
-/// | Protocol | `cdp_error`, `transport`, `io`, `serialization` | Chrome, page JavaScript, an eoka invariant or the connection failed; `serialization` is permanent |
+/// | Protocol | `cdp_error`, `javascript_error`, `transport`, `io`, `serialization` | Chrome, page JavaScript, an eoka invariant or the connection failed; `serialization` is permanent |
 ///
 /// [`ErrorCode::is_transient`] is the authority on which codes are worth
 /// retrying unchanged.
@@ -97,9 +98,11 @@ pub enum ErrorCode {
     ElementNotFound,
     /// The element exists in the DOM but is not rendered.
     ElementNotVisible,
-    /// Chrome answered a protocol command with an error, page JavaScript
-    /// threw, or an eoka-internal invariant failed.
+    /// Chrome answered a protocol command with an error, or an
+    /// eoka-internal invariant failed.
     CdpError,
+    /// Page JavaScript threw; see [`crate::Detail::JavaScript`].
+    JavaScript,
     /// The connection to Chrome failed.
     Transport,
     /// A value could not be serialized or deserialized as JSON.
@@ -151,6 +154,7 @@ impl ErrorCode {
         Self::ElementNotFound,
         Self::ElementNotVisible,
         Self::CdpError,
+        Self::JavaScript,
         Self::Transport,
         Self::Serialization,
         Self::Io,
@@ -197,12 +201,28 @@ impl ErrorCode {
             Self::ElementNotFound => "element_not_found",
             Self::ElementNotVisible => "element_not_visible",
             Self::CdpError => "cdp_error",
+            Self::JavaScript => "javascript_error",
             Self::Transport => "transport",
             Self::Serialization => "serialization",
             Self::Io => "io",
             Self::Patching => "patching",
             Self::RetryExhausted => "retry_exhausted",
         }
+    }
+
+    /// Whether a [`crate::Detail`] variant other than `Code` owns this code.
+    pub(crate) const fn has_detail(self) -> bool {
+        matches!(
+            self,
+            Self::CdpError
+                | Self::JavaScript
+                | Self::ElementNotFound
+                | Self::ElementNotVisible
+                | Self::ValueMismatch
+                | Self::ResultTooLarge
+                | Self::RetryExhausted
+                | Self::Patching
+        )
     }
 
     /// Whether retrying the same call unchanged can succeed. Usage errors
@@ -225,6 +245,7 @@ impl ErrorCode {
                 | Self::ElementNotFound
                 | Self::ElementNotVisible
                 | Self::CdpError
+                | Self::JavaScript
                 | Self::Transport
                 | Self::Io
                 | Self::Patching
