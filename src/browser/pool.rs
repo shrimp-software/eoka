@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use super::Browser;
 use crate::error::{Error, ErrorCode, Result};
 use crate::util::LockExt;
-use crate::StealthConfig;
+use crate::BrowserConfig;
 
-/// Browsers launched ahead of time with one [`StealthConfig`], so
+/// Browsers launched ahead of time with one [`BrowserConfig`], so
 /// [`acquire`](Self::acquire) hands one over at once instead of waiting for
 /// Chrome to start (and for geo alignment's lookup, when enabled).
 ///
@@ -31,7 +31,7 @@ pub struct BrowserPool {
 }
 
 struct Inner {
-    config: StealthConfig,
+    config: BrowserConfig,
     size: usize,
     idle: Mutex<VecDeque<Browser>>,
     launching: AtomicUsize,
@@ -42,16 +42,16 @@ impl BrowserPool {
     /// Launch `size` browsers with `config` concurrently and keep them
     /// ready. Fails, closing those that started, if any launch fails.
     ///
-    /// `config.user_data_dir` must be unset: a durable profile belongs to one
-    /// Chrome at a time.
-    pub async fn new(config: StealthConfig, size: usize) -> Result<Self> {
-        if config.user_data_dir.is_some() {
+    /// `config.launch.profile` must be [`crate::Profile::Ephemeral`]: a
+    /// durable profile belongs to one Chrome at a time.
+    pub async fn new(config: BrowserConfig, size: usize) -> Result<Self> {
+        if config.launch.profile.user_data_dir().is_some() {
             return Err(Error::coded(
                 ErrorCode::InvalidArgument,
-                "BrowserPool needs fresh profiles; user_data_dir must be unset",
+                "BrowserPool needs fresh profiles; use Profile::Ephemeral",
             ));
         }
-        let launches = (0..size).map(|_| Browser::launch_with_config(config.clone()));
+        let launches = (0..size).map(|_| Browser::launch_configured(config.clone()));
         let mut idle = VecDeque::with_capacity(size);
         let mut failure = None;
         for result in futures_util::future::join_all(launches).await {
@@ -91,7 +91,7 @@ impl BrowserPool {
         refill(&self.inner);
         match ready {
             Some(browser) => Ok(browser),
-            None => Browser::launch_with_config(self.inner.config.clone()).await,
+            None => Browser::launch_configured(self.inner.config.clone()).await,
         }
     }
 
@@ -147,7 +147,7 @@ fn refill(inner: &Arc<Inner>) {
         }
         let task = Arc::clone(inner);
         let spawned = crate::util::spawn_detached(async move {
-            let launched = Browser::launch_with_config(task.config.clone()).await;
+            let launched = Browser::launch_configured(task.config.clone()).await;
             task.launching.fetch_sub(1, Ordering::AcqRel);
             match launched {
                 Ok(browser) if task.closed.load(Ordering::Acquire) => {

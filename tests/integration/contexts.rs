@@ -5,10 +5,9 @@ use std::time::{Duration, Instant};
 
 const PAGE: &str = "<!doctype html><title>t</title>";
 
-fn pool_config() -> eoka::StealthConfig {
-    let mut c = eoka::StealthConfig::default();
-    c.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
-    c.patch_binary = false;
+fn pool_config() -> eoka::BrowserConfig {
+    let mut c = eoka::BrowserConfig::default();
+    c.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
     c.cdp_timeout = Duration::from_secs(5);
     c
 }
@@ -127,8 +126,8 @@ async fn an_empty_pool_launches_on_demand() {
 #[tokio::test]
 async fn a_pool_refuses_a_durable_profile() {
     let config = {
-        let mut c = eoka::StealthConfig::default();
-        c.user_data_dir = Some("/tmp/eoka-durable".into());
+        let mut c = eoka::BrowserConfig::default();
+        c.launch.profile = eoka::Profile::durable("/tmp/eoka-durable");
         c
     };
     let error = eoka::BrowserPool::new(config, 1).await.unwrap_err();

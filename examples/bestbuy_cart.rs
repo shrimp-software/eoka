@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
     println!("Product URL: {PRODUCT_URL}\n");
 
     println!("Launching browser...");
-    let browser = Browser::launch_with(|c| c.headless = !visible).await?;
+    let browser = Browser::launch_with(|c| c.launch.headless = !visible).await?;
 
     let page = browser.new_page(PRODUCT_URL).await?;
 

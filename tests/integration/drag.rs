@@ -103,7 +103,7 @@ async fn drag_by_produces_human_shaped_trajectory() {
 #[ignore = "requires headed Chrome and DISPLAY"]
 async fn native_pointer_event_semantics() {
     let browser = Browser::launch_with(|config| {
-        config.headless = false;
+        config.launch.headless = false;
         config.mode = eoka::Mode::Plain;
     })
     .await

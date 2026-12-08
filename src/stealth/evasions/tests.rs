@@ -4,9 +4,9 @@ use super::*;
 
 #[test]
 fn test_build_full_script() {
-    let script = build_evasion_script(&StealthConfig {
+    let script = build_evasion_script(&Stealth {
         fingerprint_noise: true,
-        ..StealthConfig::default()
+        ..Stealth::default()
     });
     assert!(script.contains("WebGLRenderingContext"));
     assert!(script.contains("HTMLCanvasElement"));
@@ -23,7 +23,7 @@ fn test_build_full_script() {
 // hook answering false was the tell.
 #[test]
 fn removed_evasions_stay_removed() {
-    let script = build_evasion_script(&StealthConfig::default());
+    let script = build_evasion_script(&Stealth::default());
     for gone in [
         "navigator.webdriver",
         "window.chrome",
@@ -45,7 +45,7 @@ fn removed_evasions_stay_removed() {
 
 #[test]
 fn test_placeholders_are_filled() {
-    let script = build_evasion_script(&StealthConfig::default());
+    let script = build_evasion_script(&Stealth::default());
     assert!(
         !script.contains("__EOKA_"),
         "unresolved placeholder in script"
@@ -56,7 +56,7 @@ fn test_placeholders_are_filled() {
 #[test]
 fn worker_script_placeholders_are_filled() {
     let fp = Fingerprint::resolve(None, None);
-    let script = build_worker_evasion_script(&StealthConfig::default(), &fp);
+    let script = build_worker_evasion_script(&Stealth::default(), &fp);
     assert!(
         !script.contains("__EOKA_"),
         "unresolved placeholder in worker script"
@@ -69,7 +69,7 @@ fn worker_script_placeholders_are_filled() {
 #[test]
 fn worker_and_page_share_navigator_values() {
     let fp = Fingerprint::random();
-    let config = StealthConfig::default();
+    let config = Stealth::default();
     let page = build_evasion_script_for(&config, &fp);
     let worker = build_worker_evasion_script(&config, &fp);
     let navigator = assemble(&[NAVIGATOR_PROPS_EVASION], &fp);
@@ -83,10 +83,10 @@ fn worker_webgl_and_canvas_have_their_own_gates() {
     let fp = Fingerprint::resolve(None, None);
     let build = |fingerprint_spoofing, fingerprint_noise| {
         let script = build_worker_evasion_script(
-            &StealthConfig {
+            &Stealth {
                 fingerprint_spoofing,
                 fingerprint_noise,
-                ..StealthConfig::default()
+                ..Stealth::default()
             },
             &fp,
         );
@@ -103,7 +103,7 @@ fn worker_webgl_and_canvas_have_their_own_gates() {
 
 #[test]
 fn test_script_is_wrapped_in_iife() {
-    let config = StealthConfig::default();
+    let config = Stealth::default();
     let script = build_evasion_script(&config);
     assert!(script.starts_with("(function()"));
     assert!(script.ends_with("})();"));
@@ -119,7 +119,7 @@ fn test_build_script_for_known_windows_fp() {
         Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
         None,
     );
-    let config = StealthConfig::default();
+    let config = Stealth::default();
     let script = build_evasion_script_for(&config, &fp);
 
     // navigator.platform comes from the fingerprint (Win32), and the old
@@ -161,7 +161,7 @@ fn test_build_script_for_known_windows_fp() {
 fn test_config_values_are_js_escaped() {
     let mut fp = Fingerprint::random();
     fp.languages = vec!["Foo'Bar".into()];
-    let script = build_evasion_script_for(&StealthConfig::default(), &fp);
+    let script = build_evasion_script_for(&Stealth::default(), &fp);
     assert!(
         script.contains(r"language: () => 'Foo\'Bar'"),
         "language single quote must be escaped via escape_js_string"
@@ -184,7 +184,7 @@ fn test_platform_gated_navigator_apis() {
         Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
         None,
     );
-    let script = build_evasion_script_for(&StealthConfig::default(), &linux_fp);
+    let script = build_evasion_script_for(&Stealth::default(), &linux_fp);
     assert!(
         script.contains(
             "if (!/Linux/i.test('Linux x86_64') && window.isSecureContext && !navigator.bluetooth)"
@@ -204,7 +204,7 @@ fn test_platform_gated_navigator_apis() {
         Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
         None,
     );
-    let windows_script = build_evasion_script_for(&StealthConfig::default(), &windows_fp);
+    let windows_script = build_evasion_script_for(&Stealth::default(), &windows_fp);
     assert!(
         windows_script.contains(
             "if (!/Linux/i.test('Win32') && window.isSecureContext && !navigator.bluetooth)"
@@ -224,7 +224,7 @@ fn test_platform_gated_navigator_apis() {
 fn test_speech_voices_match_platform() {
     let voices_for = |ua: &str| {
         let fp = Fingerprint::resolve(Some(ua), None);
-        let script = build_evasion_script_for(&StealthConfig::default(), &fp);
+        let script = build_evasion_script_for(&Stealth::default(), &fp);
         let start = script
             .find("const defaultVoices = ")
             .expect("voices array present")
@@ -285,7 +285,7 @@ fn test_media_device_ids_are_seeded_per_fingerprint() {
             .expect("media device list must be valid JSON")
     };
 
-    let script = build_evasion_script(&StealthConfig::default());
+    let script = build_evasion_script(&Stealth::default());
     assert!(
         !script.contains("5f8b2c1e9a3d"),
         "hardcoded cross-session groupId must not reappear"
@@ -314,10 +314,8 @@ fn test_media_device_ids_are_seeded_per_fingerprint() {
     // identity (and therefore the seed) is randomized per build.
     let fps_a = Fingerprint::random();
     let fps_b = Fingerprint::random();
-    let ids_a =
-        devices_json(&build_evasion_script_for(&StealthConfig::default(), &fps_a)).to_string();
-    let ids_b =
-        devices_json(&build_evasion_script_for(&StealthConfig::default(), &fps_b)).to_string();
+    let ids_a = devices_json(&build_evasion_script_for(&Stealth::default(), &fps_a)).to_string();
+    let ids_b = devices_json(&build_evasion_script_for(&Stealth::default(), &fps_b)).to_string();
     assert_ne!(
         ids_a, ids_b,
         "distinct identities must not share device IDs (linkability)"
@@ -328,16 +326,16 @@ fn test_media_device_ids_are_seeded_per_fingerprint() {
 // noise as toDataURL/toBlob, or a page comparing both flags the hook.
 #[test]
 fn test_get_image_data_is_noised_with_fingerprint_noise() {
-    let on = build_evasion_script(&StealthConfig {
+    let on = build_evasion_script(&Stealth {
         fingerprint_noise: true,
-        ..StealthConfig::default()
+        ..Stealth::default()
     });
     assert!(
         on.contains("'CanvasRenderingContext2D'") && on.contains("'getImageData'"),
         "getImageData must be hooked when canvas noise is on"
     );
 
-    let off = build_evasion_script(&StealthConfig::default());
+    let off = build_evasion_script(&Stealth::default());
     assert!(
         !off.contains("getImageData"),
         "canvas hooks must be absent by default"
@@ -349,10 +347,10 @@ fn test_get_image_data_is_noised_with_fingerprint_noise() {
 #[test]
 fn test_webgl_identity_and_noise_have_separate_gates() {
     let build = |fingerprint_spoofing, fingerprint_noise| {
-        build_evasion_script(&StealthConfig {
+        build_evasion_script(&Stealth {
             fingerprint_spoofing,
             fingerprint_noise,
-            ..StealthConfig::default()
+            ..Stealth::default()
         })
     };
     let has = |script: &str| {
@@ -363,7 +361,7 @@ fn test_webgl_identity_and_noise_have_separate_gates() {
         )
     };
     assert_eq!(
-        has(&build_evasion_script(&StealthConfig::default())),
+        has(&build_evasion_script(&Stealth::default())),
         (true, false, false)
     );
     assert_eq!(has(&build(true, true)), (true, true, true));
@@ -376,7 +374,7 @@ fn test_webgl_identity_and_noise_have_separate_gates() {
 // expressions. Every patch must go through the prototype helpers.
 #[test]
 fn test_overrides_use_prototype_helpers() {
-    let script = build_evasion_script(&StealthConfig::default());
+    let script = build_evasion_script(&Stealth::default());
     for instance_assignment in [
         "navigator.permissions.query =",
         "speechSynthesis.getVoices =",
@@ -433,14 +431,14 @@ fn keyboard_hook_is_fingerprint_driven() {
         Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
         None,
     );
-    let windows_script = build_evasion_script_for(&StealthConfig::default(), &windows_fp);
+    let windows_script = build_evasion_script_for(&Stealth::default(), &windows_fp);
     assert!(windows_script.contains("getLayoutMap"));
 
     let linux_fp = Fingerprint::resolve(
         Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
         None,
     );
-    let linux_script = build_evasion_script_for(&StealthConfig::default(), &linux_fp);
+    let linux_script = build_evasion_script_for(&Stealth::default(), &linux_fp);
     assert!(
         linux_script.contains("Keyboard.prototype.getLayoutMap && null)"),
         "Linux keyboard spoof must be inert"

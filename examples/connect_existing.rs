@@ -32,7 +32,7 @@ async fn main() -> eoka::Result<()> {
         .first()
         .ok_or_else(|| eoka::Error::cdp_msg("No open page tabs"))?;
 
-    let browser = Browser::connect_port(port).await?;
+    let browser = Browser::connect(port).await?;
     let page = browser.attach_page(&first.id).await?;
 
     println!("URL:   {}", page.url().await?);

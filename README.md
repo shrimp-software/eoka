@@ -93,7 +93,7 @@ async fn main() -> Result<()> {
 | [Pages, JavaScript and capture](https://github.com/shrimp-software/eoka/blob/main/docs/pages.md) | Navigation, `eval`/`eval_fn`, frames, dialogs, viewport, screenshots, native recording |
 | [Network, cookies and downloads](https://github.com/shrimp-software/eoka/blob/main/docs/network.md) | Cookies and saved sessions, extra headers, request capture, bounded fetch, downloads, Fetch interception |
 | [Browsers, tabs and sessions](https://github.com/shrimp-software/eoka/blob/main/docs/browser.md) | Launching, tabs, browser contexts, `BrowserPool`, attaching to a running Chrome, serving CDP to Playwright and Puppeteer |
-| [Configuration and launch](https://github.com/shrimp-software/eoka/blob/main/docs/configuration.md) | `StealthConfig`, stealth modes, proxies, Chrome paths, sandbox and runtime directories |
+| [Configuration and launch](https://github.com/shrimp-software/eoka/blob/main/docs/configuration.md) | `BrowserConfig`, stealth and plain modes, profiles, proxies, Chrome paths, sandbox and runtime directories |
 
 The full API is on [docs.rs](https://docs.rs/eoka), and every release is in
 the [CHANGELOG](CHANGELOG.md). Runnable programs live in

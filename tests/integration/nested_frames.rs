@@ -50,12 +50,12 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
     for isolated in [false, true] {
         let fixture = Fixture::start(isolated).await;
         let browser = Browser::launch_with(|config| {
-            config.extra_args.extend([
+            config.launch.extra_args.extend([
                 "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
                 "--no-proxy-server".into(),
             ]);
             if isolated {
-                config.extra_args.extend([
+                config.launch.extra_args.extend([
                     "--disable-features=AutomationControlled,EnableAutomation".into(),
                     "--site-per-process".into(),
                 ]);
@@ -549,12 +549,12 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
     for isolated in [false, true] {
         let fixture = Fixture::start(isolated).await;
         let browser = Browser::launch_with(|config| {
-            config.extra_args.extend([
+            config.launch.extra_args.extend([
                 "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
                 "--no-proxy-server".into(),
             ]);
             if isolated {
-                config.extra_args.push("--site-per-process".into());
+                config.launch.extra_args.push("--site-per-process".into());
             }
         })
         .await
