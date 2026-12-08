@@ -133,3 +133,36 @@ async fn a_pool_refuses_a_durable_profile() {
     let error = eoka::BrowserPool::new(config, 1).await.unwrap_err();
     assert_eq!(error.code(), eoka::ErrorCode::InvalidArgument);
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn pages_of_one_browser_are_all_visible_and_act_side_by_side() {
+    let server = support::HttpFixture::html(
+        "<!doctype html><button id=go onclick=\"this.textContent='done'\">Go</button>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let first = browser.new_page(&server.url).await.unwrap();
+    let second = browser.new_page(&server.url).await.unwrap();
+    for page in [&first, &second] {
+        assert!(!page.eval::<bool>("document.hidden").await.unwrap());
+    }
+    let done = || eoka::Expectation::Text {
+        target: eoka::LocatorSpec::css("#go"),
+        value: "done".into(),
+        contains: false,
+    };
+    let (a, b) = tokio::join!(
+        first
+            .click("#go")
+            .expect(done())
+            .timeout(Duration::from_secs(5)),
+        second
+            .click("#go")
+            .expect(done())
+            .timeout(Duration::from_secs(5)),
+    );
+    a.unwrap();
+    b.unwrap();
+    browser.close().await.unwrap();
+}

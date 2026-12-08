@@ -333,3 +333,28 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
     );
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_miss_in_a_very_deep_document_fails_alone_and_deep_closed_roots_resolve() {
+    let depth = 150;
+    let page_html = format!(
+        "<!doctype html><body>{}<span id=host></span>{}<script>\
+         const root=document.getElementById('host').attachShadow({{mode:'closed'}});\
+         let node=root;for(let i=0;i<80;i++){{node=node.appendChild(document.createElement('div'))}}\
+         node.innerHTML='<button>Deep inside</button>'</script>",
+        "<div>".repeat(depth),
+        "</div>".repeat(depth)
+    );
+    let page_html: &'static str = Box::leak(page_html.into_boxed_str());
+    let server = support::HttpFixture::html(page_html).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let Err(missing) = page.find("#absent").await else {
+        panic!("#absent matched");
+    };
+    assert_eq!(missing.code(), eoka::ErrorCode::ElementNotFound);
+    let button = page.find_by_text("Deep inside").await.unwrap();
+    assert_eq!(button.tag_name().await.unwrap(), "button");
+    browser.close().await.unwrap();
+}

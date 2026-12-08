@@ -649,7 +649,7 @@ async fn completion_receipt_preserves_late_reply_after_caller_deadline() {
     .await
     .unwrap();
     assert_eq!(
-        owner.await.unwrap().unwrap(),
+        parse_reply::<Value>(&owner.await.unwrap().unwrap()).unwrap(),
         json!({"data":"native-completion"})
     );
     assert!(transport.pending.lock_unpoisoned().is_empty());
@@ -850,4 +850,35 @@ async fn replies_larger_than_64_mib_complete_without_closing_the_connection() {
     );
     assert_eq!(small.unwrap(), json!({}));
     assert!(!transport.is_closed());
+}
+
+#[tokio::test]
+async fn a_reply_too_deep_to_parse_fails_only_its_own_command() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let transport = Arc::new(transport);
+    let peer_task = tokio::spawn(async move {
+        for depth in [400, 1] {
+            let Some(Ok(Message::Text(command))) = peer.next().await else {
+                panic!("expected a command");
+            };
+            let id = serde_json::from_str::<Value>(&command).unwrap()["id"].clone();
+            // Deeper than serde_json builds; the envelope still parses.
+            let nested = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+            let reply = format!(r#"{{"id":{id},"result":{{"value":{nested}}}}}"#);
+            peer.send(Message::Text(reply.into())).await.unwrap();
+        }
+        peer
+    });
+    let deep = transport
+        .send::<_, Value>("Runtime.evaluate", &json!({}))
+        .await;
+    assert_eq!(deep.unwrap_err().code(), crate::ErrorCode::Serialization);
+    assert!(!transport.is_closed());
+    let shallow: Value = transport
+        .send("Runtime.evaluate", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(shallow, json!({"value":[1]}));
+    drop(peer_task.await.unwrap());
+    transport.close().await.unwrap();
 }

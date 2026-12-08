@@ -81,7 +81,10 @@ async fn unreadable_frames_fail_pending_commands_and_native_completions_without_
             ordinary_result.is_ok(),
             "ordinary command waited for its timeout"
         );
-        for result in [native_result.unwrap(), ordinary_result.unwrap().unwrap()] {
+        for result in [
+            native_result.unwrap().map(|_| Value::Null),
+            ordinary_result.unwrap().unwrap(),
+        ] {
             assert!(
                 matches!(&result, Err(error) if error.code() == crate::ErrorCode::Transport),
                 "{result:?}"

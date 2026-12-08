@@ -131,6 +131,21 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- Pages opened side by side in one browser all render. `new_page` and
+  `new_blank_page` open each page in its own window (a user's browser
+  connected in `Mode::Plain` still gets tabs): a background tab renders no
+  animation frames, so a click or fill on any page but the front one waited
+  out its deadline. Parallel tabs went from 2 tasks/s with timeouts to
+  31-39 tasks/s on 4 cores (`examples/bench.rs`).
+- A locator miss on a document more than about 60 elements deep no longer
+  closes the CDP connection. The closed-shadow-root search walks the DOM in
+  40-level calls, and a reply too deeply nested to parse fails only its own
+  command: replies stay raw text until the caller reads them, so the reader
+  no longer builds every reply (screenshots, DOM trees) for all sessions.
+- A locator miss on a large page costs less: the closed-shadow-root search
+  reads only node ids and shadow roots, and a scan that took 20ms or more is
+  reused for up to 500ms, so a wait for a missing target on a 5,000-element
+  page no longer re-describes the whole document every poll.
 - A Chrome that eoka launched no longer outlives a process that dies
   without closing it (`SIGKILL`, OOM kill, a crash, `std::process::exit`).
   On Linux and macOS Chrome now also gets `--remote-debugging-pipe` on a pipe
@@ -145,6 +160,9 @@ Next release: 0.27.0.
 
 ### Added
 
+- `examples/bench.rs`: startup, page and context creation, action latency,
+  memory (PSS) and parallel throughput against a local fixture, with JSON
+  output. The Bench workflow runs it nightly on the pinned Chrome.
 - `Browser::is_connected()`: `false` once Chrome exits, the `DevTools`
   socket drops, or the browser is closed.
 
