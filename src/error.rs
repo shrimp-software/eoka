@@ -456,13 +456,12 @@ impl Error {
     /// # Examples
     ///
     /// ```no_run
-    /// use eoka::{ActionOptions, Expectation, LocatorSpec};
+    /// use eoka::Expectation;
     /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
     /// let result = page
     ///     .locator("#pay")
-    ///     .click(ActionOptions::expecting(Expectation::Visible {
-    ///         target: LocatorSpec::css("#receipt"),
-    ///     }))
+    ///     .click()
+    ///     .expect(Expectation::visible("#receipt"))
     ///     .await;
     /// if let Err(error) = &result {
     ///     if let Some(receipt) = error.receipt() {

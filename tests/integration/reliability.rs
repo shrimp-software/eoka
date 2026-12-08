@@ -103,13 +103,15 @@ async fn destination_survives_the_origin_window_closing() {
     .unwrap();
     let result = origin
         .locator("#go")
-        .click(
+        .click()
+        .options(
             ActionOptions::default()
                 .with_expect(Some(Expectation::Visible {
                     target: LocatorSpec::css("#ready"),
                 }))
                 .with_timeout_ms(4000),
         )
+        .strict()
         .await;
     assert!(
         result.is_ok(),
@@ -205,13 +207,7 @@ async fn failed_navigation_retains_chrome_error_text() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     let error = page
-        .act(
-            Action::Navigate {
-                url,
-                referrer: None,
-            },
-            ActionOptions::default(),
-        )
+        .act(Action::navigate(url), ActionOptions::default())
         .await
         .unwrap_err();
     assert!(error.receipt().is_some());
@@ -329,7 +325,8 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
     page.eval_fn("url=>{const link=document.createElement('a');link.id='login';link.href=url;link.target='_blank';link.textContent='Login';document.body.append(link)}", &[serde_json::json!(server.url)]).discard().await.unwrap();
     let receipt = page
         .locator("#login")
-        .click(
+        .click()
+        .options(
             ActionOptions::default()
                 .with_expect(Some(Expectation::All {
                     conditions: vec![
@@ -346,6 +343,7 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
                 .with_timeout_ms(3000)
                 .with_destination(Destination::CurrentOrNew),
         )
+        .strict()
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);

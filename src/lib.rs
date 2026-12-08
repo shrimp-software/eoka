@@ -18,7 +18,7 @@
 //! ## Quick Start
 //!
 //! ```rust,no_run
-//! use eoka::{ActionOptions, Browser, Expectation, LocatorSpec};
+//! use eoka::{Browser, Expectation};
 //!
 //! #[tokio::main]
 //! async fn main() -> eoka::Result<()> {
@@ -28,11 +28,12 @@
 //!     // Create page and navigate
 //!     let page = browser.new_page("data:text/html,<input id=name><button onclick=\"document.body.dataset.done=1\">Save</button>").await?;
 //!
-//!     // Human-like interactions
+//!     // Every action is one builder: .expect(..), .human(), .timeout(..), then .await.
 //!     page.fill("#name", "hello world").await?;
-//!     let receipt = page.locator("button").click(ActionOptions::expecting(
-//!         Expectation::Visible { target: LocatorSpec::css("body[data-done]") },
-//!     )).await?;
+//!     let receipt = page
+//!         .click("button")
+//!         .expect(Expectation::visible("body[data-done]"))
+//!         .await?;
 //!     assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
 //!
 //!     // Screenshot
@@ -78,8 +79,9 @@ mod download;
 mod element;
 pub use action::{
     Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
-    ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence, Expectation,
-    InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, MAX_ACTION_TIMEOUT_MS,
+    ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence,
+    Expectation, InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, OptionMatch, Pace,
+    MAX_ACTION_TIMEOUT_MS,
 };
 mod error;
 mod fetch;

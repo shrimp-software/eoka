@@ -34,27 +34,34 @@ async fn role_locators_match_implicit_roles_and_accessible_names() {
     let page = browser.new_page(&server.url).await.unwrap();
 
     // The hidden and aria-hidden copies are not exposed, so this is unique.
-    page.locator_role_named("button", "save")
-        .click(expect_text("#out", "saved"))
+    page.locator(LocatorSpec::role_named("button", "save"))
+        .click()
+        .options(expect_text("#out", "saved"))
+        .strict()
         .await
         .unwrap();
-    page.locator_role_named("button", "custom")
-        .click(expect_text("#out", "custom"))
+    page.locator(LocatorSpec::role_named("button", "custom"))
+        .click()
+        .options(expect_text("#out", "custom"))
+        .strict()
         .await
         .unwrap();
-    page.locator_role_named("checkbox", "Remember")
-        .click(expect_text("#out", "checked"))
+    page.locator(LocatorSpec::role_named("checkbox", "Remember"))
+        .click()
+        .options(expect_text("#out", "checked"))
+        .strict()
         .await
         .unwrap();
-    page.locator_role_named("textbox", "search the")
-        .fill("eoka", ActionOptions::default())
+    page.locator(LocatorSpec::role_named("textbox", "search the"))
+        .fill("eoka")
+        .strict()
         .await
         .unwrap();
     assert_eq!(value(&page, "#q").await, "eoka");
 
     let count = |spec: LocatorSpec| {
         let page = page.clone();
-        async move { page.locator_spec(spec).count().await.unwrap() }
+        async move { page.locator(spec).count().await.unwrap() }
     };
     assert_eq!(count(LocatorSpec::role("link")).await, 2);
     assert_eq!(count(LocatorSpec::role_named("link", "docs")).await, 1);
@@ -99,8 +106,9 @@ async fn label_locators_find_controls_by_label_text() {
         ("city of", "#city", "Lisbon"),
         ("note", "#note", "thanks"),
     ] {
-        page.locator_label(label)
-            .fill(text, ActionOptions::default())
+        page.locator(LocatorSpec::label(label))
+            .fill(text)
+            .strict()
             .await
             .unwrap();
         assert_eq!(value(&page, selector).await, text, "label {label}");
@@ -109,7 +117,7 @@ async fn label_locators_find_controls_by_label_text() {
         text: "Email".into(),
         exact: true,
     });
-    assert_eq!(page.locator_spec(exact).count().await.unwrap(), 0);
+    assert_eq!(page.locator(exact).count().await.unwrap(), 0);
     browser.close().await.unwrap();
 }
 
@@ -146,22 +154,25 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
     assert_eq!(texts, ["one", "two", "three", "four"]);
 
     page.locator("#deep")
-        .click(expect_text("#out", "deep"))
+        .click()
+        .options(expect_text("#out", "deep"))
+        .strict()
         .await
         .unwrap();
     page.find_by_text("Deep action").await.unwrap();
     assert_eq!(
-        page.locator_role_named("button", "deep")
+        page.locator(LocatorSpec::role_named("button", "deep"))
             .count()
             .await
             .unwrap(),
         1
     );
-    page.locator_label("nickname")
-        .fill("shrimp", ActionOptions::default())
+    page.locator(LocatorSpec::label("nickname"))
+        .fill("shrimp")
+        .strict()
         .await
         .unwrap();
-    let nickname = page.locator_label("nickname").first();
+    let nickname = page.locator(LocatorSpec::label("nickname")).first();
     assert!(nickname.state().await.unwrap().is_some());
     browser.close().await.unwrap();
 }
@@ -179,8 +190,10 @@ async fn missing_target_fails_fast_with_similar_locators_but_late_ones_resolve()
 
     let started = std::time::Instant::now();
     let error = page
-        .locator_spec("placeholder:Search".parse().unwrap())
-        .fill("x", ActionOptions::default().with_missing_target_ms(1000))
+        .locator("placeholder:Search".parse::<LocatorSpec>().unwrap())
+        .fill("x")
+        .options(ActionOptions::default().with_missing_target_ms(1000))
+        .strict()
         .await
         .unwrap_err();
     let elapsed = started.elapsed();
@@ -198,11 +211,15 @@ async fn missing_target_fails_fast_with_similar_locators_but_late_ones_resolve()
 
     // An element that appears 1.5s later is still found within the default wait.
     page.locator("#go")
-        .click(expect_text("#out", "waiting"))
+        .click()
+        .options(expect_text("#out", "waiting"))
+        .strict()
         .await
         .unwrap();
-    page.locator_spec(LocatorSpec::text("Late result"))
-        .click(expect_text("#out", "late"))
+    page.locator(LocatorSpec::text("Late result"))
+        .click()
+        .options(expect_text("#out", "late"))
+        .strict()
         .await
         .unwrap();
 }
@@ -252,12 +269,14 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
     };
 
     // Inside the closed shadow root of the top document.
-    page.locator_text("Shadow buy")
-        .click(expect_text("#out", "bought"))
+    page.locator(LocatorSpec::text("Shadow buy"))
+        .click()
+        .options(expect_text("#out", "bought"))
+        .strict()
         .await
         .unwrap();
     assert_eq!(
-        page.locator_role_named("button", "shadow buy")
+        page.locator(LocatorSpec::role_named("button", "shadow buy"))
             .count()
             .await
             .unwrap(),
@@ -266,12 +285,15 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
 
     // Inside the same-origin frame, verified by a text expectation that
     // also has to look in the frame.
-    page.locator_text("Claim coupon")
-        .click(visible("text:Claimed!"))
+    page.locator(LocatorSpec::text("Claim coupon"))
+        .click()
+        .options(visible("text:Claimed!"))
+        .strict()
         .await
         .unwrap();
-    page.locator_label("Promo")
-        .fill("SAVE10", ActionOptions::default())
+    page.locator(LocatorSpec::label("Promo"))
+        .fill("SAVE10")
+        .strict()
         .await
         .unwrap();
     let promo = page.find_all("#promo").await.unwrap();
@@ -279,8 +301,10 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
     assert_eq!(promo[0].value().await.unwrap(), "SAVE10");
 
     // Inside the out-of-process frame.
-    page.locator_role_named("button", "Subscribe")
-        .click(visible("text:Subscribed!"))
+    page.locator(LocatorSpec::role_named("button", "Subscribe"))
+        .click()
+        .options(visible("text:Subscribed!"))
+        .strict()
         .await
         .unwrap();
     let subscribed = page.find_by_text("Subscribed!").await.unwrap();
@@ -293,9 +317,18 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
         .contains("Subscribed!"));
 
     // A match in the top document still wins, and a miss everywhere is a miss.
-    assert_eq!(page.locator_text("bought").count().await.unwrap(), 1);
     assert_eq!(
-        page.locator_text("nowhere at all").count().await.unwrap(),
+        page.locator(LocatorSpec::text("bought"))
+            .count()
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        page.locator(LocatorSpec::text("nowhere at all"))
+            .count()
+            .await
+            .unwrap(),
         0
     );
     browser.close().await.unwrap();

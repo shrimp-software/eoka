@@ -93,8 +93,8 @@ impl Page {
     }
 
     /// Type text into the focused element. Awaiting proves dispatch only; see [`ActionCall`].
-    pub fn type_text(&self, text: &str) -> ActionCall {
-        ActionCall::new(self, crate::Action::InsertText { text: text.into() })
+    pub fn type_text(&self, text: impl Into<String>) -> ActionCall {
+        ActionCall::new(self, crate::Action::insert_text(text))
     }
 
     /// Get a Human helper for human-like interactions.
@@ -112,8 +112,8 @@ impl Page {
     /// sent literally. Control, Alt and Meta suppress text. For complete strings
     /// or composed text, use [`Page::type_text`] rather than a key combination.
     /// Awaiting proves dispatch only; see [`ActionCall`].
-    pub fn press_key(&self, key: &str) -> ActionCall {
-        ActionCall::new(self, crate::Action::PressKey { key: key.into() })
+    pub fn press_key(&self, key: impl Into<String>) -> ActionCall {
+        ActionCall::new(self, crate::Action::press_key(key))
     }
 
     /// Dispatch a key-down/up sequence without verifying an application outcome.

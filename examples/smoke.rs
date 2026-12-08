@@ -2,9 +2,7 @@
 //!
 //! Run with: cargo run --example smoke
 
-use eoka::{
-    Action, ActionOptions, ActionOutcome, Browser, DispatchState, Expectation, LocatorSpec, Result,
-};
+use eoka::{Action, ActionOutcome, Browser, DispatchState, Expectation, LocatorSpec, Result};
 use std::time::Duration;
 
 #[tokio::main]
@@ -28,11 +26,8 @@ async fn main() -> Result<()> {
     page.goto(r#"data:text/html,<button id="btn" onclick="this.textContent='Clicked!'">Click Me</button>"#).await?;
     page.wait_for("#btn", Duration::from_secs(5)).await?;
     page.locator("#btn")
-        .click(ActionOptions::expecting(Expectation::Text {
-            target: LocatorSpec::css("#btn"),
-            value: "Clicked!".into(),
-            contains: false,
-        }))
+        .click()
+        .expect(Expectation::text("#btn", "Clicked!"))
         .await?;
     let text: String = page
         .eval("document.getElementById('btn').textContent")
@@ -70,11 +65,7 @@ async fn main() -> Result<()> {
         .await?;
     let skip = |target, expect| {
         page.explore(
-            Action::Click {
-                target,
-                human: false,
-                double: false,
-            },
+            Action::click(target),
             page.action_options()
                 .with_wait_for_target(false)
                 .with_expect(expect),
@@ -111,7 +102,7 @@ async fn main() -> Result<()> {
         .await?;
     page.wait_for("#inp", Duration::from_secs(5)).await?;
     page.type_into("#inp", "hello")
-        .expecting(Expectation::Value {
+        .expect(Expectation::Value {
             target: LocatorSpec::css("#inp"),
             value: "hello".into(),
         })
@@ -212,7 +203,7 @@ async fn main() -> Result<()> {
     // === locator_text with an explicit index ===
     page.goto(r"data:text/html,<div>Apple</div><span>Apple</span><p>Apple</p><div>Banana</div>")
         .await?;
-    let apples = page.locator_text("Apple");
+    let apples = page.locator(LocatorSpec::text("Apple"));
     assert!(apples.clone().nth(2).state().await?.is_some());
     assert!(apples.nth(3).state().await?.is_none());
     println!("19. locator_text: ok (found 3)");

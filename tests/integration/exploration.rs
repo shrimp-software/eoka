@@ -10,8 +10,8 @@ async fn exploratory_dispatch_does_not_claim_completion_and_keeps_verification()
     page.eval("document.body.innerHTML='<button id=go>Go</button><input id=name><p id=status>ready</p>';window.hits=0;document.querySelector('#go').onclick=()=>{window.hits++;document.querySelector('#status').textContent='done'}").discard().await.unwrap();
     let click = Action::Click {
         target: LocatorSpec::css("#go"),
-        human: false,
-        double: false,
+        pace: eoka::Pace::Native,
+        count: eoka::ClickCount::Single,
     };
     let receipt = page
         .explore(click.clone(), ActionOptions::default())
@@ -68,8 +68,8 @@ async fn exploratory_click_still_respects_obstructions_and_deadline() {
         .explore(
             Action::Click {
                 target: LocatorSpec::css("#go"),
-                human: false,
-                double: false,
+                pace: eoka::Pace::Native,
+                count: eoka::ClickCount::Single,
             },
             ActionOptions::default().with_timeout_ms(200),
         )

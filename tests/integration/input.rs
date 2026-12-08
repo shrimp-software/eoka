@@ -20,7 +20,7 @@ async fn test_click_element() {
 
     // Click the button
     page.click("#btn")
-        .expecting(Expectation::Text {
+        .expect(Expectation::Text {
             target: LocatorSpec::css("#btn"),
             value: "Clicked!".into(),
             contains: false,
@@ -96,7 +96,7 @@ async fn test_press_key() {
 
     // Press Enter
     page.press_key("Enter")
-        .expecting(Expectation::Text {
+        .expect(Expectation::Text {
             target: LocatorSpec::css("#result"),
             value: "Enter".into(),
             contains: false,
@@ -112,7 +112,7 @@ async fn test_press_key() {
 
     // Press Tab
     page.press_key("Tab")
-        .expecting(Expectation::Text {
+        .expect(Expectation::Text {
             target: LocatorSpec::css("#result"),
             value: "Tab".into(),
             contains: false,

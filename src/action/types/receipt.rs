@@ -74,16 +74,14 @@ kinds! {
         Hover => "hover",
         /// Replace a control's value.
         Fill => "fill",
-        /// Type into a target.
+        /// Type into a target, or into the focused element without one.
+        /// Receipts of eoka 0.26 and earlier said `insert_text` for the latter.
+        #[serde(alias = "insert_text")]
         Type => "type",
-        /// Type into the focused element.
-        InsertText => "insert_text",
-        /// Select options by value or label.
+        /// Select options by value or label. Receipts of eoka 0.26 and
+        /// earlier said `select_option` or `select_text`.
+        #[serde(alias = "select_option", alias = "select_text")]
         Select => "select",
-        /// Select one option by value.
-        SelectOption => "select_option",
-        /// Select one option by its visible text.
-        SelectText => "select_text",
         /// Set a file input's files.
         Upload => "upload",
         /// Press a key or chord.
@@ -332,5 +330,19 @@ mod tests {
         }
         assert_eq!(Evidence::AlreadySatisfied.as_str(), "already_satisfied");
         assert_eq!(ClickEffect::NewTab.to_string(), "new_tab");
+    }
+
+    #[test]
+    fn kinds_of_older_receipts_still_deserialize() {
+        for (old, kind) in [
+            ("insert_text", ActionKind::Type),
+            ("select_option", ActionKind::Select),
+            ("select_text", ActionKind::Select),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<ActionKind>(serde_json::json!(old)).unwrap(),
+                kind
+            );
+        }
     }
 }

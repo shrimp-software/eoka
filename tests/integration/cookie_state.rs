@@ -437,7 +437,7 @@ async fn bulk_import_keeps_host_only_cookies_host_only() {
             ("wide", ".site.test")
         ]
     );
-    page.goto(&format!("http://sub.app.site.test:{port}/"))
+    page.goto(format!("http://sub.app.site.test:{port}/"))
         .await
         .unwrap();
     let seen: String = page.eval("document.cookie").await.unwrap();
