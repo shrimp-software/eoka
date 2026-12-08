@@ -508,3 +508,38 @@ fn media_devices_json_is_pinned_for_a_fixed_seed() {
         r#"[{"deviceId":"default","groupId":"3f169aa1d12f","kind":"audioinput","label":""},{"deviceId":"d4c85bebeda7","groupId":"3f169aa1d12f","kind":"audioinput","label":""},{"deviceId":"default","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"e855c1ece5c4","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"8736b341467c","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"default","groupId":"ab73e40a5b89","kind":"videoinput","label":""},{"deviceId":"d28ac68a10f8","groupId":"f03ea508a9d4","kind":"videoinput","label":""}]"#
     );
 }
+
+#[test]
+fn only_regional_zones_stand_in_for_the_host() {
+    for zone in [
+        "America/Los_Angeles",
+        "Europe/Berlin",
+        "America/Argentina/Buenos_Aires",
+    ] {
+        assert!(is_regional_timezone(zone), "{zone}");
+    }
+    for zone in [
+        "UTC",
+        "Etc/UTC",
+        "Etc/GMT+5",
+        "America/",
+        "",
+        "../etc/passwd",
+        "Europe/Ber lin",
+    ] {
+        assert!(!is_regional_timezone(zone), "{zone:?}");
+    }
+}
+
+#[test]
+fn default_timezone_is_the_host_zone_or_a_us_zone() {
+    // Every identity speaks en-US, so a fallback zone outside the US (the old
+    // pool had Tokyo and Moscow) disagrees with the languages and the IP.
+    for _ in 0..50 {
+        let zone = Fingerprint::random().timezone;
+        match host_timezone() {
+            Some(host) => assert_eq!(zone, host),
+            None => assert!(FALLBACK_TIMEZONES.contains(&zone.as_str()), "{zone}"),
+        }
+    }
+}
