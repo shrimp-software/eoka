@@ -63,10 +63,9 @@ jobs:
           open(p,'w').write(s)
           PY
           cp tests/integration/stealth.rs /tmp/base.rs
-          sed 's/VARIANT/c.mode = eoka::Mode::Plain;/' /tmp/base.rs > tests/integration/stealth.rs; run plain
-          sed 's/VARIANT/c.launch.headless = false;/' /tmp/base.rs > tests/integration/stealth.rs; run headed
-          sed 's/VARIANT//' /tmp/base.rs > tests/integration/stealth.rs; run stealth
-          grep -iE "worker|attach|runIfWaiting|service" "$RUNNER_TEMP/stealth.log" | cut -c1-300 | head -60
+          sed 's/VARIANT/c.launch.sandbox = false;/' /tmp/base.rs > tests/integration/stealth.rs; run nosandbox
+          sed 's/VARIANT/c.launch.runtime_dir = Some(std::path::PathBuf::from(r"D:\\eoka-rt"));/' /tmp/base.rs > tests/integration/stealth.rs; mkdir -p /d/eoka-rt; run runtime_on_d
+          grep -n "runtime_dir = Some" tests/integration/stealth.rs
           exit 0
       - name: Upload test report
         if: always()
