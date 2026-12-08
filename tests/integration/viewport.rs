@@ -1,6 +1,6 @@
 use base64::Engine;
 use eoka::{
-    Browser, ErrorCode, Page, ScreenshotClip, ScreenshotFormat, ScreenshotOptions, StealthConfig,
+    Browser, BrowserConfig, ErrorCode, Page, ScreenshotClip, ScreenshotFormat, ScreenshotOptions,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -95,11 +95,11 @@ async fn assert_viewport(page: &Page, width: u32, height: u32, scale: f64) {
 #[ignore = "requires Chrome; verifies native layout and PNG physical pixels"]
 async fn configured_viewport_change_and_reset_follow_native_metrics() {
     let browser = Browser::launch_with(|config| {
-        config.patch_binary = false;
-        config.viewport_width = 640;
-        config.viewport_height = 360;
-        config.device_scale_factor = 2.0;
+        config.viewport.width = 640;
+        config.viewport.height = 360;
+        config.viewport.device_scale_factor = 2.0;
         config
+            .launch
             .extra_args
             .push("--force-device-scale-factor=1".into());
     })
@@ -141,9 +141,9 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
         .unwrap()
         .port();
     let owner = Browser::launch_with(|config| {
-        config.patch_binary = false;
         config.mode = eoka::Mode::Plain;
         config
+            .launch
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
     })
@@ -154,16 +154,17 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
     original.set_viewport(640, 360, 2.0).await.unwrap();
     assert_viewport(&original, 640, 360, 2.0).await;
 
-    let borrowed = Browser::connect_port_with_config(port, {
-        let mut c = StealthConfig::default();
-        c.mode = eoka::Mode::Plain;
-        c.viewport_width = 900;
-        c.viewport_height = 700;
-        c.device_scale_factor = 3.0;
-        c
-    })
-    .await
-    .unwrap();
+    let borrowed = Browser::connect(port)
+        .config({
+            let mut c = BrowserConfig::default();
+            c.mode = eoka::Mode::Plain;
+            c.viewport.width = 900;
+            c.viewport.height = 700;
+            c.viewport.device_scale_factor = 3.0;
+            c
+        })
+        .await
+        .unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     assert_viewport(&attached, 640, 360, 2.0).await;
     attached.set_viewport(800, 450, 1.0).await.unwrap();
@@ -189,10 +190,9 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
 #[ignore = "requires Chrome; invalid viewport values must fail without changing metrics or using CDP"]
 async fn invalid_viewports_leave_layout_unchanged_and_validate_after_disconnect() {
     let browser = Browser::launch_with(|config| {
-        config.patch_binary = false;
-        config.viewport_width = 640;
-        config.viewport_height = 360;
-        config.device_scale_factor = 2.0;
+        config.viewport.width = 640;
+        config.viewport.height = 360;
+        config.viewport.device_scale_factor = 2.0;
     })
     .await
     .unwrap();
@@ -231,9 +231,9 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
         .unwrap()
         .port();
     let owner = Browser::launch_with(|config| {
-        config.patch_binary = false;
         config.mode = eoka::Mode::Plain;
         config
+            .launch
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
     })
@@ -249,7 +249,7 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
         )
         .await
         .unwrap();
-    let borrowed = Browser::connect_port(port).await.unwrap();
+    let borrowed = Browser::connect(port).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     let preserved = metrics(&attached).await;
     assert_eq!(preserved["width"], 640);
@@ -275,12 +275,12 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
 async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
     for native_scale in [1.0, 1.25, 2.0] {
         let browser = Browser::launch_with(|config| {
-            config.patch_binary = false;
-            config.fingerprint_spoofing = false;
-            config.viewport_width = 801;
-            config.viewport_height = 451;
-            config.device_scale_factor = 1.5;
+            config.stealth_mut().unwrap().fingerprint_spoofing = false;
+            config.viewport.width = 801;
+            config.viewport.height = 451;
+            config.viewport.device_scale_factor = 1.5;
             config
+                .launch
                 .extra_args
                 .push(format!("--force-device-scale-factor={native_scale}"));
         })
@@ -374,9 +374,9 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
         .unwrap()
         .port();
     let owner = Browser::launch_with(|config| {
-        config.patch_binary = false;
         config.mode = eoka::Mode::Plain;
         config
+            .launch
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
     })
@@ -384,7 +384,7 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
     .unwrap();
     let original = owner.new_page(FIXTURE).await.unwrap();
     let native = metrics(&original).await;
-    let borrowed = Browser::connect_port(port).await.unwrap();
+    let borrowed = Browser::connect(port).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     attached.set_viewport(640, 360, 2.0).await.unwrap();
     assert_viewport(&original, 640, 360, 2.0).await;
@@ -400,11 +400,10 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
 #[ignore = "requires Chrome; clipped emulated capture must preserve the visible scrolled viewport"]
 async fn emulated_capture_preserves_scroll_position_and_visible_content() {
     let browser = Browser::launch_with(|config| {
-        config.patch_binary = false;
-        config.fingerprint_spoofing = false;
-        config.viewport_width = 640;
-        config.viewport_height = 360;
-        config.device_scale_factor = 2.0;
+        config.stealth_mut().unwrap().fingerprint_spoofing = false;
+        config.viewport.width = 640;
+        config.viewport.height = 360;
+        config.viewport.device_scale_factor = 2.0;
     })
     .await
     .unwrap();
@@ -469,10 +468,10 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         .unwrap()
         .port();
     let owner = Browser::launch_with(|config| {
-        config.patch_binary = false;
         config.mode = eoka::Mode::Plain;
         config.cdp_timeout = Duration::from_secs(5);
         config
+            .launch
             .extra_args
             .push(format!("--remote-debugging-port={port}"));
     })
@@ -495,14 +494,15 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         )
         .await
         .unwrap();
-    let borrowed = Browser::connect_port_with_config(port, {
-        let mut c = StealthConfig::default();
-        c.mode = eoka::Mode::Plain;
-        c.cdp_timeout = Duration::from_secs(5);
-        c
-    })
-    .await
-    .unwrap();
+    let borrowed = Browser::connect(port)
+        .config({
+            let mut c = BrowserConfig::default();
+            c.mode = eoka::Mode::Plain;
+            c.cdp_timeout = Duration::from_secs(5);
+            c
+        })
+        .await
+        .unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     assert_eq!(metrics(&attached).await, native);
     attached.set_viewport(640, 360, 2.0).await.unwrap();
@@ -571,11 +571,10 @@ fn assert_capture_color(actual: &Value, expected: [u8; 3]) {
 #[ignore = "requires Chrome; verifies PNG/JPEG/WebP crop/full-page pixels and DPR without changing layout"]
 async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
     let browser = Browser::launch_with(|config| {
-        config.patch_binary = false;
-        config.fingerprint_spoofing = false;
-        config.viewport_width = 240;
-        config.viewport_height = 160;
-        config.device_scale_factor = 2.0;
+        config.stealth_mut().unwrap().fingerprint_spoofing = false;
+        config.viewport.width = 240;
+        config.viewport.height = 160;
+        config.viewport.device_scale_factor = 2.0;
     })
     .await
     .unwrap();
@@ -676,11 +675,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
 #[tokio::test]
 #[ignore = "requires Chrome; invalid capture options fail locally even after disconnection"]
 async fn invalid_capture_options_preserve_metrics_and_validate_before_connection() {
-    let browser = Browser::launch_with(|config| {
-        config.patch_binary = false;
-    })
-    .await
-    .unwrap();
+    let browser = Browser::launch().await.unwrap();
     let page = browser.new_page(FIXTURE).await.unwrap();
     let before = metrics(&page).await;
     let invalid = [

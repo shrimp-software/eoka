@@ -199,7 +199,7 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn human_typing_sends_key_events_and_verifies_the_value() {
-    let browser = support::launch(|c| c.patch_binary = false).await;
+    let browser = support::launch(|c| c.stealth_mut().unwrap().patch_binary = false).await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<input id=f>';window.keys=[];const f=document.querySelector('#f');for(const t of ['keydown','keyup'])f.addEventListener(t,e=>keys.push([t,e.key,e.code,e.shiftKey,e.isTrusted]))").discard().await.unwrap();
     human_fill(&page, "#f", "Hi 2!").await;
@@ -246,7 +246,8 @@ async fn human_typing_handles_newlines_and_non_ascii() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn an_invalid_timezone_fails_instead_of_leaking_the_host_zone() {
-    let browser = support::launch(|c| c.timezone = Some("Not/AZone".into())).await;
+    let browser =
+        support::launch(|c| c.stealth_mut().unwrap().timezone = Some("Not/AZone".into())).await;
     assert!(browser.new_blank_page().await.is_err());
     browser.close().await.unwrap();
 }

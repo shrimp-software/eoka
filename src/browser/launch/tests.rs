@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers")]
 
 use super::*;
+use crate::{LaunchOptions, Profile};
 use std::os::unix::fs::symlink;
 
 fn temp_profile_dir(name: &str) -> PathBuf {
@@ -161,7 +162,7 @@ fn profile_dirs_are_owner_only() {
     use std::os::unix::fs::PermissionsExt;
 
     let runtime = RuntimeDirectory::create(None).unwrap();
-    let owned = BrowserProfile::create(&StealthConfig::default(), &runtime).unwrap();
+    let owned = BrowserProfile::create(&BrowserConfig::default(), &runtime).unwrap();
     let mode = std::fs::metadata(&owned.path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700, "spawned temp profile dir must be 0700");
     std::fs::remove_dir_all(&owned.path).unwrap();
@@ -169,9 +170,12 @@ fn profile_dirs_are_owner_only() {
     let custom = temp_profile_dir("user-supplied");
     std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o750)).unwrap();
     let guard = BrowserProfile::create(
-        &StealthConfig {
-            user_data_dir: Some(custom.to_string_lossy().into_owned()),
-            ..StealthConfig::default()
+        &BrowserConfig {
+            launch: LaunchOptions {
+                profile: Profile::durable(&custom),
+                ..LaunchOptions::default()
+            },
+            ..BrowserConfig::default()
         },
         &runtime,
     )

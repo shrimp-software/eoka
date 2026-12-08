@@ -57,8 +57,14 @@ xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignor
 
 CI's Semver job runs `cargo semver-checks` against the newest eoka on
 crates.io: a breaking public API change needs a minor bump (0.x) in
-`Cargo.toml` in the same PR, and the `downstream-breaking` label does not
-waive it.
+`Cargo.toml` in the same PR unless main already carries the unreleased next
+minor, and the `downstream-breaking` label does not waive it.
+
+Releases follow `RELEASING.md`: changes land under `## [Unreleased]` in
+`CHANGELOG.md` and merging publishes nothing; Publish ships only a version
+with a dated heading, which the weekly Release train PR adds. Keep the
+eoka-tools port of unreleased breaking changes on eoka-tools' `eoka-next`
+branch (the downstream job builds it when present).
 
 Pull requests run only the fast checks (fmt, clippy, Linux unit tests, semver,
 examples, MSRV, cargo-deny); the merge queue and pushes to main also run the
@@ -68,7 +74,7 @@ CI pins Chrome for Testing in `.github/chrome-version` (156.0.8078.80), runs
 every ignored browser test with nextest in four shards (`.config/nextest.toml`
 retries a failure once and reports it as FLAKY) and uploads a JUnit report. CI
 also runs on pushes to main, and Publish runs only after CI passes on the commit
-it publishes. Cookie and lifecycle regressions use local HTTP fixtures. Chrome
+it publishes, and only for a dated CHANGELOG heading. Cookie and lifecycle regressions use local HTTP fixtures. Chrome
 wrapper scripts are resolved to their underlying ELF executable; do not skip
 that regression.
 
@@ -84,8 +90,8 @@ under Xvfb. Run one Chrome suite at a time.
 ```
 src/
 ├── lib.rs              # Module list and the public `pub use` block
-├── config.rs           # StealthConfig, Mode, Proxy
-├── browser.rs          # Browser API, tabs and session setup
+├── config.rs           # BrowserConfig, Mode/Stealth, LaunchOptions, Profile, Viewport, Proxy, Endpoint
+├── browser.rs          # Browser API, tabs and session setup; browser/start.rs: Launch/Connect builders
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
 ├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
 ├── browser/context.rs  # BrowserContext: isolated storage inside one Chrome (Target.createBrowserContext)
@@ -208,8 +214,10 @@ Transport refuses detectable commands in `src/cdp/transport.rs` (`is_blocked`):
 `Runtime.enable/disable` (prevents consoleAPICalled detection),
 `Debugger.enable/disable`, `HeapProfiler.enable/disable`,
 `Profiler.enable/disable`, `Console.enable/disable`. A blocked command returns
-a `cdp_error` naming `filter_cdp`. Only `StealthConfig.mode = Mode::Stealth` filters;
-`Mode::Plain` (`live()`, and any Chrome eoka did not spawn) does not.
+a `cdp_error` naming `filter_cdp`. Only `BrowserConfig.mode = Mode::Stealth(..)` filters;
+`Mode::Plain` (`BrowserConfig::plain()`, the default of `Browser::connect`,
+and any Chrome eoka did not spawn) does not. Identity settings live in
+`Stealth`, the payload of `Mode::Stealth`, so a plain config cannot carry them.
 
 ### Transport
 A single writer task (`transport/writer.rs`) owns the socket, with a priority
@@ -251,7 +259,7 @@ With `config.proxy` set, Chrome runs with
 `--webrtc-ip-handling-policy=disable_non_proxied_udp`.
 
 ### Binary Patching
-Opt-in (`patch_binary`, default false). Stock Chrome has no automation
+Opt-in (`Stealth::patch_binary`, default false). Stock Chrome has no automation
 markers. When enabled, only ChromeDriver's `$cdc_`/`$wdc_`/`$chromeDriver`
 inside non-executable sections are rewritten (ELF, Mach-O, PE headers are
 parsed; unparseable binaries are refused). Linux cache:
@@ -288,7 +296,7 @@ sandbox costs ~20ms of startup and stays on by default.
 `chrome --version` runs once per executable; `browser/launch/version_cache.rs`
 keys it by path, size and mtime (memory plus `~/.cache/eoka/chrome-version`).
 A fresh profile's first navigation waits on Chrome creating its databases,
-which is slow when `TMPDIR` (or `runtime_dir`) is on a disk with costly fsync.
+which is slow when `TMPDIR` (or `launch.runtime_dir`) is on a disk with costly fsync.
 Background tabs run at full speed (`--disable-background-timer-throttling`,
 `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`):
 stock throttling fires a hidden tab's timers ~1/s, which stalls tabs driven side
@@ -434,5 +442,6 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
-`StealthConfig`; `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
+`BrowserConfig` (with `Mode`, `Stealth`, `LaunchOptions`, `Profile`,
+`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
 `RuntimeMode`.

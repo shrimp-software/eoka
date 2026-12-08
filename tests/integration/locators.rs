@@ -235,7 +235,7 @@ customElements.define('x-shop', class extends HTMLElement { connectedCallback() 
 async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
     let server = reach_fixture().await;
     let browser = support::browser_with(|config| {
-        config.extra_args.extend([
+        config.launch.extra_args.extend([
             "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
             "--no-proxy-server".into(),
             "--site-per-process".into(),

@@ -2,7 +2,7 @@
 //! merge of user list switches into eoka's.
 
 use crate::stealth::fingerprint::Fingerprint;
-use crate::StealthConfig;
+use crate::BrowserConfig;
 
 /// Height of Chrome's tab strip and toolbar in CSS pixels. Measured on
 /// `--headless=new` (Chrome 155 and 157): a 1920x1080 window has a 1920x993
@@ -37,9 +37,10 @@ fn screen_for_window(width: u32, height: u32) -> (u32, u32) {
 }
 
 /// Chrome flags for a stealth launch with this config and fingerprint.
-pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) -> Vec<String> {
+pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) -> Vec<String> {
+    let launch = &config.launch;
     let (window_width, window_height) =
-        window_size_for_viewport(config.viewport_width, config.viewport_height);
+        window_size_for_viewport(config.viewport.width, config.viewport.height);
     let (screen_width, screen_height) = screen_for_window(window_width, window_height);
     let mut args = vec![
         // Core automation hiding
@@ -85,7 +86,7 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
         // JS, which leaves a detectable proxy/identity behind.
         "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2".into(),
     ];
-    if !config.sandbox {
+    if !launch.sandbox {
         args.push("--no-sandbox".into());
     }
     // No Keychain prompt for the profile's encryption key (macOS only).
@@ -102,7 +103,7 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
     args.push(format!("--user-agent={}", fingerprint.user_agent));
 
     // Headless mode
-    if config.headless {
+    if launch.headless {
         args.push("--headless=new".into());
         // Headless places the window at (10,10), which pushes a full-width
         // window past the right edge of the screen.
@@ -116,7 +117,11 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
     }
 
     // Named profile within user_data_dir
-    if let Some(ref profile_dir) = config.profile_dir {
+    if let crate::Profile::Durable {
+        profile: Some(profile_dir),
+        ..
+    } = &launch.profile
+    {
         args.push(format!("--profile-directory={profile_dir}"));
     }
 
@@ -128,7 +133,7 @@ pub(super) fn stealth_args(config: &StealthConfig, fingerprint: &Fingerprint) ->
     }
 
     // Extra user-supplied args (e.g. --use-fake-ui-for-media-stream)
-    merge_extra_args(&mut args, &config.extra_args);
+    merge_extra_args(&mut args, &launch.extra_args);
 
     args
 }
@@ -245,14 +250,14 @@ mod tests {
 
     #[test]
     fn default_launch_arguments_size_window_and_screen() {
-        let config = StealthConfig::default();
+        let config = BrowserConfig::default();
         let fingerprint = Fingerprint::resolve(None, None);
         let args = stealth_args(&config, &fingerprint);
         assert!(args.contains(&"--window-size=1920,1167".to_string()));
         assert!(args.contains(&"--ozone-override-screen-size=1920,1200".to_string()));
         assert!(args.contains(&"--window-position=0,0".to_string()));
 
-        let visible = stealth_args(&StealthConfig::visible(), &fingerprint);
+        let visible = stealth_args(&BrowserConfig::visible(), &fingerprint);
         assert!(!visible
             .iter()
             .any(|arg| arg.starts_with("--window-position")));
@@ -264,13 +269,13 @@ mod tests {
     fn only_headed_launches_allow_software_webgl() {
         let fingerprint = Fingerprint::resolve(None, None);
         let flag = "--enable-unsafe-swiftshader".to_string();
-        assert!(stealth_args(&StealthConfig::visible(), &fingerprint).contains(&flag));
-        assert!(!stealth_args(&StealthConfig::default(), &fingerprint).contains(&flag));
+        assert!(stealth_args(&BrowserConfig::visible(), &fingerprint).contains(&flag));
+        assert!(!stealth_args(&BrowserConfig::default(), &fingerprint).contains(&flag));
     }
 
     #[test]
     fn stealth_args_disable_field_trials() {
-        let config = StealthConfig::default();
+        let config = BrowserConfig::default();
         let fp = Fingerprint::random();
         let args = stealth_args(&config, &fp);
         assert!(args.iter().any(|arg| arg == "--disable-field-trial-config"));
@@ -281,16 +286,14 @@ mod tests {
     #[test]
     fn stealth_args_merge_user_list_switches() {
         let fp = Fingerprint::random();
-        let config = StealthConfig {
-            extra_args: vec![
-                "--disable-features=Translate,AutomationControlled".into(),
-                "--enable-features=Foo:param/1".into(),
-                "--disable-blink-features=Bar".into(),
-                "--blink-settings=imagesEnabled=false,primaryHoverType=1".into(),
-                "--use-fake-ui-for-media-stream".into(),
-            ],
-            ..StealthConfig::default()
-        };
+        let mut config = BrowserConfig::default();
+        config.launch.extra_args = vec![
+            "--disable-features=Translate,AutomationControlled".into(),
+            "--enable-features=Foo:param/1".into(),
+            "--disable-blink-features=Bar".into(),
+            "--blink-settings=imagesEnabled=false,primaryHoverType=1".into(),
+            "--use-fake-ui-for-media-stream".into(),
+        ];
         let args = stealth_args(&config, &fp);
         let only = |switch: &str| {
             let prefix = format!("{switch}=");
@@ -321,15 +324,13 @@ mod tests {
     // extra_args folds into that copy instead of replacing it.
     #[test]
     fn stealth_args_fold_repeated_user_list_switches() {
-        let config = StealthConfig {
-            extra_args: vec![
-                "--enable-blink-features=Foo".into(),
-                "--enable-blink-features=Bar,Foo".into(),
-                "--disable-features=Translate".into(),
-                "--disable-features=Translate<Trial,Other".into(),
-            ],
-            ..StealthConfig::default()
-        };
+        let mut config = BrowserConfig::default();
+        config.launch.extra_args = vec![
+            "--enable-blink-features=Foo".into(),
+            "--enable-blink-features=Bar,Foo".into(),
+            "--disable-features=Translate".into(),
+            "--disable-features=Translate<Trial,Other".into(),
+        ];
         let args = stealth_args(&config, &Fingerprint::random());
         let matching = |prefix: &str| -> Vec<&String> {
             args.iter().filter(|a| a.starts_with(prefix)).collect()
@@ -348,7 +349,7 @@ mod tests {
     // features (`site-per-process` is a switch), which changed nothing.
     #[test]
     fn stealth_args_do_not_carry_noop_isolation_features() {
-        let args = stealth_args(&StealthConfig::default(), &Fingerprint::random());
+        let args = stealth_args(&BrowserConfig::default(), &Fingerprint::random());
         assert!(!args
             .iter()
             .any(|a| a.contains("site-per-process") || a.contains("IsolateOrigins")));
@@ -360,14 +361,14 @@ mod tests {
     fn stealth_args_keep_webrtc_behind_a_proxy() {
         let fp = Fingerprint::random();
         let policy = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
-        let direct = stealth_args(&StealthConfig::default(), &fp);
+        let direct = stealth_args(&BrowserConfig::default(), &fp);
         assert!(!direct
             .iter()
             .any(|a| a.starts_with("--webrtc-ip-handling-policy")));
         let proxied = stealth_args(
-            &StealthConfig {
+            &BrowserConfig {
                 proxy: Some(crate::Proxy::new("http://127.0.0.1:8080")),
-                ..StealthConfig::default()
+                ..BrowserConfig::default()
             },
             &fp,
         );
@@ -379,7 +380,7 @@ mod tests {
     // against a desktop UA; the launch args must pin the desktop state.
     #[test]
     fn stealth_args_pin_desktop_pointer_and_hover() {
-        let config = StealthConfig::default();
+        let config = BrowserConfig::default();
         let fp = Fingerprint::random();
         let args = stealth_args(&config, &fp);
         assert!(args.iter().any(|arg| {

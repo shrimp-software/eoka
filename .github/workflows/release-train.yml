@@ -1,0 +1,85 @@
+name: Release train
+
+# Opens (or refreshes) the weekly release PR: it dates the CHANGELOG heading
+# for the version main carries, bumping the patch when only non-breaking
+# changes are waiting. Merging it is the release: Publish ships only versions
+# with a dated heading. Breaking changes therefore batch into one minor a
+# week, and eoka-tools ports once per release. See RELEASING.md.
+#
+# Pull requests opened with the default token start no workflows, so with the
+# RELEASE_TOKEN secret (a token that may push branches and open PRs) the PR
+# runs CI and merges itself through the queue. Without it this dispatches CI
+# on the branch and someone adds the PR to the merge queue.
+on:
+  schedule:
+    # Mondays 15:00 UTC.
+    - cron: "0 15 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-train
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      BRANCH: release-train
+      HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+      - name: Date the release in CHANGELOG.md
+        id: release
+        run: |
+          set -euo pipefail
+          release=$(.github/scripts/release-train.sh "$(date -u +%F)")
+          echo "version=$release" >> "$GITHUB_OUTPUT"
+          if [ -z "$release" ]; then
+            echo "Nothing unreleased on main"
+          fi
+
+      - name: Open or refresh the release PR
+        if: steps.release.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "Release $VERSION"
+          # The branch belongs to this workflow; each run rebuilds it from main.
+          git push --force origin "$BRANCH"
+
+          notes=$(awk -v h="## [$VERSION]" 'index($0, h) == 1 {on = 1; next} /^## \[/ {on = 0} on' CHANGELOG.md)
+          body=$(printf 'Publishes eoka %s once merged (Publish runs after CI passes on main).\n\n%s\n\nAfter it publishes, merge the eoka-tools port (branch `eoka-next`, see RELEASING.md).\n' "$VERSION" "$notes")
+          owner=${GITHUB_REPOSITORY%/*}
+          number=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$owner:$BRANCH&state=open" --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" \
+              -f title="Release $VERSION" -f body="$body" >/dev/null
+          else
+            number=$(gh api "repos/$GITHUB_REPOSITORY/pulls" -f base=main -f head="$BRANCH" \
+              -f title="Release $VERSION" -f body="$body" --jq .number)
+          fi
+          echo "Release PR: #$number"
+
+          if [ "$HAS_RELEASE_TOKEN" = true ]; then
+            # The merge queue sets the merge method.
+            gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --auto
+          else
+            echo "::notice::No RELEASE_TOKEN: dispatched CI on $BRANCH; add PR #$number to the merge queue to release $VERSION"
+            gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          fi

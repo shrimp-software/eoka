@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use crate::cdp::Session;
 use crate::error::Result;
-use crate::StealthConfig;
+use crate::BrowserConfig;
 
 pub(crate) use input::{
     coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
@@ -57,12 +57,12 @@ pub enum MouseButton {
 pub struct Page {
     pub(crate) session: Session,
     pub(crate) action_defaults: crate::ActionDefaults,
-    pub(crate) config: Arc<StealthConfig>,
+    pub(crate) config: Arc<BrowserConfig>,
 }
 
 impl Page {
     /// Create a new Page wrapping a CDP session
-    pub(crate) fn new(session: Session, config: Arc<StealthConfig>) -> Self {
+    pub(crate) fn new(session: Session, config: Arc<BrowserConfig>) -> Self {
         Self {
             action_defaults: crate::ActionDefaults::default(),
             session,

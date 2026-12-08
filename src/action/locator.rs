@@ -1314,7 +1314,7 @@ mod tests {
 
     async fn launch() -> crate::Browser {
         crate::Browser::launch_with(|config| {
-            config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
+            config.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
             config.cdp_timeout = Duration::from_secs(5);
         })
         .await

@@ -211,7 +211,6 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
     // bypasses the (unreachable) proxy.
     for intercept in [false, true] {
         let browser = eoka::Browser::launch_with(|config| {
-            config.patch_binary = false;
             if intercept {
                 config.proxy =
                     Some(eoka::Proxy::new("http://127.0.0.1:9").with_credentials("user", "pass"));
@@ -257,7 +256,6 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
 #[ignore = "requires Chrome; JavaScript UTF-16 result regression"]
 async fn javascript_lone_surrogates_return_without_stalling_the_transport() {
     let browser = eoka::Browser::launch_with(|config| {
-        config.patch_binary = false;
         config.cdp_timeout = Duration::from_secs(5);
     })
     .await
