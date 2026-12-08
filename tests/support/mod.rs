@@ -106,6 +106,15 @@ pub async fn launch(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::B
     eoka::Browser::launch_with(|c| {
         c.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
         configure(c);
+        // Windows Chrome resolves the system proxy settings (WPAD auto-detect)
+        // before its first request, which on CI runners can hold a fresh
+        // profile's first navigation past the fixtures' 5s CDP timeout. The
+        // fixtures are loopback, so tests without a proxy skip that lookup.
+        let no_proxy = "--no-proxy-server";
+        if cfg!(windows) && c.proxy.is_none() && !c.launch.extra_args.iter().any(|a| a == no_proxy)
+        {
+            c.launch.extra_args.push(no_proxy.into());
+        }
     })
     .await
     .unwrap()
