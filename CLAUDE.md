@@ -193,7 +193,7 @@ lost context is "not yet").
 `Expectation::DocumentReady`, `Enabled` and `All` express readiness within one
 deadline. `Destination` controls current/new-tab verification, with correlated
 child targets recorded in `ActionReceipt::destination_target_id`.
-`Locator::state` returns a `ControlState` without input values.
+`Locator::state` returns `Result<Option<ControlState>>` (no input values).
 A target that matches nothing fails after `ActionOptions::missing_target_ms`
 (5s; restarts on navigation, extends while the document loads) with the
 locator and similar ones (`resolve.js` `similar` pick); present but

@@ -8,7 +8,7 @@ use super::Browser;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{BrowserConfig, Endpoint, Mode, Proxy, Result, Viewport};
+use crate::{BrowserConfig, Endpoint, Mode, Proxy, Result, Stealth, Viewport};
 
 type BrowserFuture = Pin<Box<dyn Future<Output = Result<Browser>> + Send>>;
 
@@ -47,8 +47,8 @@ impl IntoFuture for Launch {
 /// use std::time::Duration;
 ///
 /// let browser = eoka::Browser::connect(9222)
-///     .mode(eoka::Mode::default()) // stealth on the attached pages
-///     .proxy(eoka::Proxy::new("http://proxy:8080").with_credentials("user", "pass"))
+///     .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+///     .proxy_credentials("user", "pass")
 ///     .cdp_timeout(Duration::from_secs(60))
 ///     .await?;
 /// # drop(browser); Ok(()) }
@@ -61,24 +61,24 @@ pub struct Connect {
 }
 
 impl Connect {
-    /// Stealth or plain (the default, which leaves a user's own Chrome as it
-    /// is).
-    pub fn mode(mut self, mode: Mode) -> Self {
-        self.config.mode = mode;
-        self
-    }
-
-    /// The viewport new pages get. Stealth mode only: a plain connection with
-    /// a viewport fails with `invalid_argument`.
-    pub fn viewport(mut self, viewport: Viewport) -> Self {
+    /// Drive the attached pages in [`Mode::Stealth`]: this identity, the
+    /// evasion scripts, filtered CDP and `viewport` on every page. Without
+    /// it the connection is plain and leaves a user's own Chrome, viewport
+    /// included, as it is.
+    pub fn stealth(mut self, stealth: Stealth, viewport: Viewport) -> Self {
+        self.config.mode = Mode::Stealth(stealth);
         self.config.viewport = viewport;
         self
     }
 
     /// Answer the browser's explicit `Proxy` challenges with these
-    /// credentials. The server itself was chosen when Chrome started.
-    pub fn proxy(mut self, proxy: Proxy) -> Self {
-        self.config.proxy = Some(proxy);
+    /// credentials. The proxy server itself was chosen when Chrome started.
+    pub fn proxy_credentials(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.config.proxy = Some(Proxy::new(String::new()).with_credentials(username, password));
         self
     }
 
