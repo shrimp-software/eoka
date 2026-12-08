@@ -311,7 +311,7 @@ impl BrowserConfig {
     }
 
     /// [`Mode::Plain`]: no fingerprint, evasions or viewport override, and
-    /// live-attach semantics.
+    /// shared-browser semantics (cookies merge on restore, a fixed debugging port).
     pub(crate) fn is_plain(&self) -> bool {
         self.mode == Mode::Plain
     }

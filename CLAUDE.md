@@ -359,7 +359,7 @@ the broadcast channel, so they never wake for other events and never lag.
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
 eoka-owned profiles add `--no-startup-window` (no initial tab; Chrome answers
-DevTools ~30ms sooner); durable and live profiles keep the window. Chrome's
+DevTools ~30ms sooner); durable profiles and `Mode::Plain` launches keep the window. Chrome's
 sandbox costs ~20ms of startup and stays on by default.
 On Unix every spawned Chrome also gets `--remote-debugging-pipe` with fd 3 on a
 pipe only the owning `Child` holds (`tether_to_owner` in

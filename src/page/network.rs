@@ -167,8 +167,8 @@ impl Page {
     ///
     /// Cookies are restored first, so the first request to the saved URL already
     /// carries them. This replaces the browser context's whole cookie jar, so
-    /// cookies added after the capture are removed. A live session is never wiped,
-    /// because the browser isn't ours: saved cookies and storage entries are added
+    /// cookies added after the capture are removed. A [`Mode::Plain`](crate::Mode::Plain)
+    /// browser is never wiped, because it may be someone else's: saved cookies and storage entries are added
     /// or overwritten, and its other cookies and storage entries stay.
     ///
     /// Storage is written only when the saved URL loads on its own origin. If it

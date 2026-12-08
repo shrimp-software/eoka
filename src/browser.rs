@@ -319,7 +319,7 @@ pub struct Browser {
     /// `try_attach_existing`). `close()` must never send `Browser.close` to
     /// a process we don't own, regardless of `config.mode`.
     reused: bool,
-    /// Config, fingerprint (None in live-session mode) and evasion script
+    /// Config, fingerprint (None in `Mode::Plain`) and evasion script
     /// every page of this browser is set up with.
     setup: SessionSetup,
 }
@@ -674,7 +674,7 @@ impl Browser {
         Ok(())
     }
 
-    /// Gracefully close an owned browser, including owned live-session launches.
+    /// Gracefully close an owned browser, including [`Mode::Plain`](crate::Mode::Plain) launches.
     /// Attached browsers are only disconnected, regardless of configuration.
     /// Chrome has a bounded opportunity to flush state before forced termination.
     ///
