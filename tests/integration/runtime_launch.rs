@@ -135,7 +135,7 @@ async fn invalid_explicit_executables_do_not_create_runtime_or_touch_active_prof
     let profile = root.0.join("profile");
     std::fs::create_dir(&profile).unwrap();
     std::os::unix::fs::symlink(
-        format!("fixture-{}", std::process::id()),
+        format!("{}-{}", hostname(), std::process::id()),
         profile.join("SingletonLock"),
     )
     .unwrap();
@@ -210,11 +210,8 @@ async fn explicit_policy_rejects_active_profile_and_sandbox_extra_args() {
     let root = Directory::new();
     let profile = root.0.join("profile");
     std::fs::create_dir(&profile).unwrap();
-    std::os::unix::fs::symlink(
-        format!("fixture-{}", std::process::id()),
-        profile.join("SingletonLock"),
-    )
-    .unwrap();
+    let owner = LockOwner::spawn();
+    std::os::unix::fs::symlink(owner.lock_target(), profile.join("SingletonLock")).unwrap();
     let source = root.0.join("chrome");
     executable(&source, "#!/bin/sh\nexit 99\n");
     for policy in 0..2 {
@@ -262,8 +259,11 @@ async fn sandboxed_default_borrows_only_verifiably_sandboxed_profiles() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let _ = std::fs::remove_file(profile.join("SingletonLock"));
-        std::os::unix::fs::symlink(format!("fixture-{pid}"), profile.join("SingletonLock"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            format!("{}-{pid}", hostname()),
+            profile.join("SingletonLock"),
+        )
+        .unwrap();
     };
 
     // An unsandboxed live process is never borrowed by a sandboxed launch.
@@ -474,5 +474,39 @@ async fn persistent_profile_restarts_preserve_storage_and_caller_files() {
             );
             assert_eq!(std::fs::read_dir(&runtime).unwrap().count(), 0);
         }
+    }
+}
+
+/// This host's name, as Chrome writes it into `SingletonLock`.
+fn hostname() -> String {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the buffer is valid for its whole length.
+    let status = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
+    assert_eq!(status, 0, "gethostname failed");
+    std::ffi::CStr::from_bytes_until_nul(&buffer)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A live process on this host, other than this one, that a fixture lock
+/// names as the profile's owner. Killed and reaped on drop.
+struct LockOwner(std::process::Child);
+
+impl LockOwner {
+    fn spawn() -> Self {
+        Self(Command::new("sleep").arg("60").spawn().unwrap())
+    }
+
+    fn lock_target(&self) -> String {
+        format!("{}-{}", hostname(), self.0.id())
+    }
+}
+
+impl Drop for LockOwner {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
