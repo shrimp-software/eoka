@@ -263,6 +263,13 @@ mod unix_ms {
 
     use serde::{Deserialize, Deserializer, Serializer};
 
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "serde's serialize_with passes a reference; SystemTime is 8 bytes only on Windows"
+        )
+    )]
     pub(super) fn serialize<S: Serializer>(value: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
         let since = value
             .duration_since(SystemTime::UNIX_EPOCH)

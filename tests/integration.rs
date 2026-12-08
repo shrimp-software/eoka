@@ -87,3 +87,5 @@ mod stealth;
 mod temporary_headers;
 #[path = "integration/viewport.rs"]
 mod viewport;
+#[path = "integration/zz_macdebug.rs"]
+mod zz_macdebug;

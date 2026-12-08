@@ -162,6 +162,10 @@ pub(crate) fn launch_chrome_with_profile_dir(
         spawn_executable(&mut cmd, Some(cancelled))
             .map_err(|e| Error::launch(format!("Failed to launch Chrome: {e}")))?,
     );
+    #[cfg(windows)]
+    if let Some(child) = guard.child.as_ref() {
+        windows_tether::tether(child);
+    }
     #[expect(
         clippy::expect_used,
         reason = "the guard was created with a child above"
@@ -241,6 +245,85 @@ fn tether_to_owner(cmd: &mut Command) {
             }
             Ok(())
         });
+    }
+}
+
+/// Make Chrome exit when this process does, however it ends (Windows).
+///
+/// Chrome reads its `DevTools` pipe from C runtime descriptors 3 and 4, which
+/// `std::process::Command` cannot hand to a child, so Windows uses a job
+/// object instead: every spawned Chrome joins one job created with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, whose only handle this process holds
+/// and never closes. When the process exits or is killed, Windows closes
+/// that handle and terminates every Chrome still in the job. Unlike the Unix
+/// pipe this is not a clean `Browser.close`, but Windows releases the profile
+/// lock with the process. Helpers Chrome starts before it joins the job exit
+/// with the browser process.
+#[cfg(windows)]
+mod windows_tether {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    /// The job's handle, as an integer so the static is `Sync`.
+    static JOB: OnceLock<Option<usize>> = OnceLock::new();
+
+    fn create_job() -> Option<usize> {
+        // SAFETY: null attributes and name create an unnamed job with a
+        // non-inheritable handle; the info struct is plain data, zeroed
+        // except for the limit flags, and its size is passed alongside it.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                tracing::warn!(
+                    "Chrome will outlive a killed owner: CreateJobObjectW failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            // Breakaway stays possible for a Chrome helper that asks for it
+            // (otherwise its launch would fail); others stay in the job.
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            let size = u32::try_from(std::mem::size_of_val(&info)).unwrap_or(u32::MAX);
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&info).cast(),
+                size,
+            ) == 0
+            {
+                tracing::warn!(
+                    "Chrome will outlive a killed owner: SetInformationJobObject failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                return None;
+            }
+            Some(job as usize)
+        }
+    }
+
+    pub(super) fn tether(child: &Child) {
+        let Some(job) = *JOB.get_or_init(create_job) else {
+            return;
+        };
+        // SAFETY: both handles are live: the job's is never closed and the
+        // child's is owned by `child` for the duration of the call.
+        let assigned =
+            unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle() as HANDLE) };
+        if assigned == 0 {
+            tracing::warn!(
+                "Chrome will outlive a killed owner: AssignProcessToJobObject failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
     }
 }
 
