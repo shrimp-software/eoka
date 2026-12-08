@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eoka::{Browser, BrowserContext, BrowserPool, Expectation, LocatorSpec, Page, StealthConfig};
+use eoka::{Browser, BrowserConfig, BrowserContext, BrowserPool, Expectation, LocatorSpec, Page};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -78,9 +78,13 @@ async fn serve_fixture() -> BenchResult<String> {
     Ok(format!("http://{address}"))
 }
 
-fn config() -> StealthConfig {
-    let mut config = StealthConfig::default();
-    config.chrome_path = std::env::var("EOKA_TEST_CHROME_PATH").ok();
+fn configure(config: &mut BrowserConfig) {
+    config.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
+}
+
+fn config() -> BrowserConfig {
+    let mut config = BrowserConfig::default();
+    configure(&mut config);
     config
 }
 
@@ -290,7 +294,7 @@ async fn bench_startup(quick: bool) -> BenchResult<Value> {
     let mut close = Vec::new();
     for _ in 0..runs {
         let start = Instant::now();
-        let browser = Browser::launch_with_config(config()).await?;
+        let browser = Browser::launch_with(configure).await?;
         launch.push(ms(start.elapsed()));
         let start = Instant::now();
         let page = browser.new_blank_page().await?;
@@ -337,7 +341,7 @@ async fn bench_startup(quick: bool) -> BenchResult<Value> {
 async fn bench_pages(base: &str, quick: bool) -> BenchResult<Value> {
     println!("pages and contexts");
     let runs = if quick { 5 } else { 20 };
-    let browser = Browser::launch_with_config(config()).await?;
+    let browser = Browser::launch_with(configure).await?;
     let url = format!("{base}/");
 
     let blank = sample(runs, |_| async {
@@ -390,7 +394,7 @@ fn out_text(value: &str) -> Expectation {
 async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     println!("actions (one page, local fixture)");
     let runs = if quick { 10 } else { 40 };
-    let browser = Browser::launch_with_config(config()).await?;
+    let browser = Browser::launch_with(configure).await?;
     let page = browser.new_page(&format!("{base}/")).await?;
     let url = format!("{base}/");
     let mut results = BTreeMap::new();
@@ -506,7 +510,7 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
         return Ok(Value::Null);
     }
 
-    let browser = Browser::launch_with_config(config()).await?;
+    let browser = Browser::launch_with(configure).await?;
     let first = browser.new_page(&url).await?;
     let one_page = settled_pss().await;
     let processes_one = process_count();
@@ -520,7 +524,7 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
     drop(first);
     browser.close().await?;
 
-    let browser = Browser::launch_with_config(config()).await?;
+    let browser = Browser::launch_with(configure).await?;
     let mut contexts: Vec<(BrowserContext, Page)> = Vec::new();
     for _ in 0..n {
         let context = browser.new_context().await?;
@@ -534,7 +538,7 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
 
     let mut browsers = Vec::new();
     for _ in 0..n {
-        let browser = Browser::launch_with_config(config()).await?;
+        let browser = Browser::launch_with(configure).await?;
         let page = browser.new_page(&url).await?;
         browsers.push((browser, page));
     }
@@ -615,7 +619,7 @@ async fn open_sessions(
     let shared = match isolation {
         Isolation::Browsers => None,
         Isolation::Tabs | Isolation::Contexts => {
-            Some(Arc::new(Browser::launch_with_config(config()).await?))
+            Some(Arc::new(Browser::launch_with(configure).await?))
         }
     };
     let setup_start = Instant::now();
@@ -629,7 +633,7 @@ async fn open_sessions(
                 (None, Some(context), page)
             }
             (None, _) => {
-                let browser = Browser::launch_with_config(config()).await?;
+                let browser = Browser::launch_with(configure).await?;
                 let page = browser.new_page(url).await?;
                 (Some(browser), None, page)
             }
@@ -766,7 +770,7 @@ async fn main() -> BenchResult<()> {
     };
 
     let base = serve_fixture().await?;
-    let probe = Browser::launch_with_config(config()).await?;
+    let probe = Browser::launch_with(configure).await?;
     let chrome = probe.version().await?;
     probe.close().await?;
     println!("eoka {} on {chrome}\n", env!("CARGO_PKG_VERSION"));

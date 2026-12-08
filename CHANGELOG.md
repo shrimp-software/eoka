@@ -41,27 +41,14 @@ Next release: 0.27.0.
 - `stealth::build_evasion_script` and `build_evasion_script_for` take a
   `&Stealth` instead of the whole config.
 
-## [0.26.0] - 2026-12-07
-
-### Changed
-
-- A locator that matches nothing fails after 5s instead of waiting out the
-  30s action deadline, with `target_unavailable` and a message naming the
-  locator and up to three similar ones: `placeholder:Search matched nothing
-  after 5s; similar: placeholder:Search products`. The wait restarts on
-  navigation and lasts while the document is loading, so late elements still
-  resolve. `ActionOptions::missing_target_ms` (`with_missing_target_ms`)
-  sets it; targets that exist but are hidden, disabled or covered still wait
-  for the deadline.
-
 ### Fixed
 
 - Pages opened side by side in one browser all render. `new_page` and
   `new_blank_page` open each page in its own window (a user's browser
-  attached in `Mode::Plain` still gets tabs): a background tab renders no
+  connected in `Mode::Plain` still gets tabs): a background tab renders no
   animation frames, so a click or fill on any page but the front one waited
   out its deadline. Parallel tabs went from 2 tasks/s with timeouts to
-  29-35 tasks/s on 4 cores (`examples/bench.rs`).
+  31-39 tasks/s on 4 cores (`examples/bench.rs`).
 - A locator miss on a document more than about 60 elements deep no longer
   closes the CDP connection. The closed-shadow-root search walks the DOM in
   40-level calls, and a reply too deeply nested to parse fails only its own
@@ -77,6 +64,19 @@ Next release: 0.27.0.
 - `examples/bench.rs`: startup, page and context creation, action latency,
   memory (PSS) and parallel throughput against a local fixture, with JSON
   output. The Bench workflow runs it nightly on the pinned Chrome.
+
+## [0.26.0] - 2026-12-07
+
+### Changed
+
+- A locator that matches nothing fails after 5s instead of waiting out the
+  30s action deadline, with `target_unavailable` and a message naming the
+  locator and up to three similar ones: `placeholder:Search matched nothing
+  after 5s; similar: placeholder:Search products`. The wait restarts on
+  navigation and lasts while the document is loading, so late elements still
+  resolve. `ActionOptions::missing_target_ms` (`with_missing_target_ms`)
+  sets it; targets that exist but are hidden, disabled or covered still wait
+  for the deadline.
 
 ## [0.25.0] - 2026-12-07
 

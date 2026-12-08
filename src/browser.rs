@@ -259,7 +259,7 @@ async fn open_blank_page(
 ) -> Result<Page> {
     // Each page eoka opens in a browser it set up gets its own window, so
     // pages driven side by side all render; a user's own browser keeps tabs.
-    let new_window = !setup.config.live_session();
+    let new_window = setup.config.stealth().is_some();
     let target_id = connection
         .create_target("about:blank", browser_context, new_window)
         .await?;
