@@ -33,15 +33,15 @@ browser.close().await?;
 ## Tabs
 
 ```rust
-let page1 = browser.new_page("https://a.com").await?;
-let page2 = browser.new_page("https://b.com").await?;
+let page1 = browser.new_page("data:text/html,<title>one</title>").await?;
+let page2 = browser.new_page("data:text/html,<title>two</title>").await?;
 browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 ```
 
 Tab ids are `TargetId`s (`TabInfo::id`, `Page::target_id`), a type of their
 own like `FrameId`, `SessionId`, `RequestId`, `BrowserContextId` and
-`BackendNodeId`, so one kind of id cannot be passed where another goes. Each
+`BackendNodeId` (plus `DownloadId` and `NodeId`), so one kind of id cannot be passed where another goes. Each
 serializes as the bare string (or number) and converts from one:
 `browser.attach_page(&TargetId::from(id))` for an id read from `/json` or a
 file.

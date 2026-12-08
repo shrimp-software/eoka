@@ -117,11 +117,11 @@ instead of matching nothing.
 ## Finding elements
 
 ```rust
-page.locator("#button").element().await?;                    // CSS selector, first match
-page.locator("#email, [name='email']").element().await?;     // selector list: first match in the document
-page.locator(".item").all().await?;                  // all matches
-page.locator("text:Sign In").element().await?;               // by visible text, interactive first
-page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
+page.locator("#button").element().await?;                 // CSS selector, first match
+page.locator("#email, [name='email']").element().await?;  // selector list: first match in the document
+page.locator(".item").all().await?;                       // all matches, as pinned Element handles
+page.locator("text:Sign In").element().await?;            // by visible text, interactive first
+page.locator("text:Apple").nth(1);                        // 2nd match (interactive ones first, see below)
 page.locator("#popup").exists().await?;                   // Ok(false) on a miss; errors propagate
 
 // What a person or screen reader sees: implicit ARIA roles and accessible names.
@@ -131,7 +131,6 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
-page.locator("button").all().await?;            // every match as Element handles
 ```
 
 Locators, finders and expectations see into shadow roots and frames: CSS,

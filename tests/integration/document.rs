@@ -339,8 +339,8 @@ async fn test_text_lookup_after_page_initiated_navigation() {
         .locator("a")
         .all()
         .await
-        .expect("find_all after a page-initiated navigation");
-    assert!(!matches.is_empty(), "find_all returned no elements");
+        .expect("locator().all() after a page-initiated navigation");
+    assert!(!matches.is_empty(), "locator().all() returned no elements");
 
     browser.close().await.expect("Failed to close browser");
 }

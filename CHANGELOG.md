@@ -32,7 +32,7 @@ Next release: 0.27.0.
 
 ### Performance
 
-- `find_all` with 32 or more matches pins them with one `DOM.describeNode` of
+- `Locator::all` with 32 or more matches pins them with one `DOM.describeNode` of
   their common ancestor instead of one call per match (5,000 list items:
   218 ms to 90 ms). It falls back to a call per match when the matches sit
   deeper than 25 levels below that ancestor, the ancestor's subtree is far
@@ -46,14 +46,13 @@ Next release: 0.27.0.
 
 ### Changed
 
-- **Breaking:** `Page` drops 19 methods that duplicated a locator, `act`, an
-  `Expectation` or a config field (57 to 38 public methods). Element actions
+- **Breaking:** `Page` drops 18 more methods that duplicated a locator, `act`,
+  an `Expectation` or a config field (56 to 38 public methods). Element actions
   live on `Locator`: `page.click(x)` is `page.locator(x).click()`, and the
   same for `fill`, `hover`, `select` and `upload`. Finding too:
   `page.find(x)` is `page.locator(x).element()` (new; the first match, or the
   `nth` one, which `find` ignored), `page.exists(x)` is
-  `page.locator(x).exists()` (new) and `page.find_all(x)` is
-  `page.locator(x).all()`. Untargeted actions go through `act`:
+  `page.locator(x).exists()` (new). Untargeted actions go through `act`:
   `page.act(Action::back())`, `forward()`, `reload()`,
   `Action::press_key(..)` and `Action::insert_text(..)`. `goto` stays.
   `wait_for_network_idle(idle, timeout)` is
@@ -68,6 +67,12 @@ Next release: 0.27.0.
   which replaces `frame_ancestor_ids`. `ignore_cert_errors` is
   `BrowserConfig::ignore_cert_errors`. `debug_snapshot`, `PageState` and
   `BrowserConfig::debug_dir` are gone: read `url`, `title` and `screenshot`.
+- **Breaking:** `Page::find_all(target)` is gone; `page.locator(target).all()`
+  is the same call (pinned handles in document order).
+- **Breaking:** `ActionOptions::wait_for_target` and
+  `ActionDefaults::wait_for_target` (bool) are now `target: TargetWait`
+  (`Wait`, the default, or `FailFast`); `fail_fast()` is unchanged. Serialized
+  options keep the `wait_for_target` flag.
 - **Breaking:** `Page::act(action)` takes one `Action` and returns the same
   `ActionCall` builder every action method returns; `Page::explore` is gone.
   `page.act(a, options)` becomes `page.act(a).options(options).strict()`,
@@ -112,6 +117,10 @@ Next release: 0.27.0.
   `set_request_interception`, `install_request_route` and
   `remove_request_route` take a `&SessionId`; download `guid`s are a
   `DownloadId` (`DownloadWatch::cancel(&DownloadId)`).
+- **Breaking:** `FetchRequest::redirect` and `credentials` are the
+  `FetchRedirect` and `FetchCredentials` enums (same JSON strings).
+  `ActionReceipt::download_guid` is an `Option<DownloadId>` and
+  `LocatorQuery::Node { id }` a `NodeId` (both serialize as before).
 - `with_retry`/`Error::is_retryable` never retry an error from a raw
   `Mouse`, `Keyboard` or `Human` input command, whose input may have landed.
 - **Breaking:** `CdpProxyOptions { pass_through, runtime }` becomes

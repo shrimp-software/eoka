@@ -224,6 +224,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "reads the host's Chrome install"]
     fn test_find_chrome() {
         if let Ok(path) = find_chrome() {
             println!("Found Chrome at: {path:?}");
@@ -232,8 +233,10 @@ mod tests {
     }
 
     /// Verify that `find_chrome` returns an ELF binary, not a shell wrapper.
+    /// Reads the host's Chrome install, so it is not a pure unit test.
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "reads the host's Chrome install"]
     fn test_find_chrome_returns_elf() {
         if let Ok(path) = find_chrome() {
             assert!(

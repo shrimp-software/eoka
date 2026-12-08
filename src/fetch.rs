@@ -7,6 +7,34 @@ use std::collections::HashMap;
 /// Maximum retained response bytes accepted by bounded text inspection.
 pub const MAX_TEXT_FETCH_BYTES: usize = 16 * 1024 * 1024;
 
+/// The `redirect` mode of a [`FetchRequest`], as in the Fetch standard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum FetchRedirect {
+    /// Follow redirects (the default).
+    #[default]
+    Follow,
+    /// Return the redirect itself, as an opaque response.
+    Manual,
+    /// Fail on a redirect.
+    Error,
+}
+
+/// The `credentials` mode of a [`FetchRequest`], as in the Fetch standard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum FetchCredentials {
+    /// Send the page's cookies to every origin (the default).
+    #[default]
+    Include,
+    /// Send cookies only to the page's own origin.
+    SameOrigin,
+    /// Send no cookies.
+    Omit,
+}
+
 /// A request [`Page::fetch`] sends from inside the page, with its cookies.
 /// For text, not binary downloads. `Debug` omits header values, the body and
 /// URL queries.
@@ -22,10 +50,10 @@ pub struct FetchRequest {
     pub headers: HashMap<String, String>,
     /// Optional request body.
     pub body: Option<String>,
-    /// Browser redirect policy: follow, manual, or error.
-    pub redirect: String,
-    /// Browser credentials mode: include (the default), same-origin, or omit.
-    pub credentials: String,
+    /// What the browser does with a redirect.
+    pub redirect: FetchRedirect,
+    /// Which cookies and credentials the request carries.
+    pub credentials: FetchCredentials,
     /// Retained raw body-byte limit; zero requests headers only.
     pub max_bytes: usize,
 }
@@ -38,8 +66,8 @@ impl FetchRequest {
             method: "GET".into(),
             headers: HashMap::new(),
             body: None,
-            redirect: "follow".into(),
-            credentials: "include".into(),
+            redirect: FetchRedirect::Follow,
+            credentials: FetchCredentials::Include,
             max_bytes: 1024 * 1024,
         }
     }
@@ -126,19 +154,6 @@ impl Page {
             return Err(Error::invalid_argument(format!(
                 "max_bytes must not exceed {MAX_TEXT_FETCH_BYTES} bytes"
             )));
-        }
-        if !matches!(request.redirect.as_str(), "follow" | "manual" | "error") {
-            return Err(Error::invalid_argument(
-                "redirect must be follow, manual, or error",
-            ));
-        }
-        if !matches!(
-            request.credentials.as_str(),
-            "include" | "same-origin" | "omit"
-        ) {
-            return Err(Error::invalid_argument(
-                "credentials must be include, same-origin, or omit",
-            ));
         }
         let request = serde_json::to_string(request)?;
         let script = format!(

@@ -132,7 +132,7 @@ pub use stealth::{Fingerprint, HumanSpeed};
 
 // Chrome identifiers: one type per kind, so they cannot be mixed up.
 pub use ids::{
-    BackendNodeId, BrowserContextId, DownloadId, FrameId, RequestId, SessionId, TargetId,
+    BackendNodeId, BrowserContextId, DownloadId, FrameId, NodeId, RequestId, SessionId, TargetId,
 };
 
 // Pages, frames and JavaScript.
@@ -147,14 +147,16 @@ pub use action::{
     Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
     ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchPhase,
     DispatchState, Evidence, Expectation, InputMode, Locator, LocatorQuery, LocatorSpec,
-    ObserverFuture, OptionMatch, Pace, TextMatch, MAX_ACTION_TIMEOUT_MS,
+    ObserverFuture, OptionMatch, Pace, TargetWait, TextMatch, MAX_ACTION_TIMEOUT_MS,
 };
 
 // Network, cookies, fetch and downloads.
 pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
 };
-pub use fetch::{FetchRequest, FetchResponse, MAX_TEXT_FETCH_BYTES};
+pub use fetch::{
+    FetchCredentials, FetchRedirect, FetchRequest, FetchResponse, MAX_TEXT_FETCH_BYTES,
+};
 pub use network::{
     CapturedRequest, RequestCapture, RequestCaptureOptions, RequestCaptureStats, ResponseBody,
 };

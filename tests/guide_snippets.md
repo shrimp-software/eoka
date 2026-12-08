@@ -42,11 +42,11 @@ docs/actions.md:119
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-page.locator("#button").element().await?;                    // CSS selector, first match
-page.locator("#email, [name='email']").element().await?;     // selector list: first match in the document
-page.locator(".item").all().await?;                  // all matches
-page.locator("text:Sign In").element().await?;               // by visible text, interactive first
-page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
+page.locator("#button").element().await?;                 // CSS selector, first match
+page.locator("#email, [name='email']").element().await?;  // selector list: first match in the document
+page.locator(".item").all().await?;                       // all matches, as pinned Element handles
+page.locator("text:Sign In").element().await?;            // by visible text, interactive first
+page.locator("text:Apple").nth(1);                        // 2nd match (interactive ones first, see below)
 page.locator("#popup").exists().await?;                   // Ok(false) on a miss; errors propagate
 
 // What a person or screen reader sees: implicit ARIA roles and accessible names.
@@ -56,13 +56,12 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
-page.locator("button").all().await?;            // every match as Element handles
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:213
+docs/actions.md:212
 
 ```rust,no_run
 #![allow(unused)]
@@ -101,7 +100,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:250
+docs/actions.md:249
 
 ```rust,no_run
 #![allow(unused)]
@@ -119,7 +118,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:282
+docs/actions.md:281
 
 ```rust,no_run
 #![allow(unused)]
@@ -150,7 +149,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:319
+docs/actions.md:318
 
 ```rust,no_run
 #![allow(unused)]
@@ -177,7 +176,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:352
+docs/actions.md:351
 
 ```rust,no_run
 #![allow(unused)]
@@ -206,7 +205,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:380
+docs/actions.md:379
 
 ```rust,no_run
 #![allow(unused)]
@@ -225,7 +224,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:402
+docs/actions.md:401
 
 ```rust,no_run
 #![allow(unused)]
@@ -276,8 +275,8 @@ docs/browser.md:35
 use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let page1 = browser.new_page("https://a.com").await?;
-let page2 = browser.new_page("https://b.com").await?;
+let page1 = browser.new_page("data:text/html,<title>one</title>").await?;
+let page2 = browser.new_page("data:text/html,<title>two</title>").await?;
 browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 Ok(())
@@ -513,7 +512,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.goto("https://example.com").await?;
 page.goto("https://example.com")
-    .referrer("https://google.com")
+    .referrer("https://example.org/")
     .headers([("X-Request-Id", "42")])     // this navigation only
     .await?;
 page.act(Action::reload()).await?;
