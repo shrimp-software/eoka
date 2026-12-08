@@ -4,7 +4,7 @@
 //! detectable browser properties.
 
 use crate::stealth::fingerprint::Fingerprint;
-use crate::StealthConfig;
+use crate::Stealth;
 
 /// Prelude: native-function masking (`_eoka_mark`), the shared prototype patch
 /// helpers (`_eoka_patchMethod`/`_eoka_patchGetter`/`_eoka_instance`) and the
@@ -18,13 +18,13 @@ pub const NAVIGATOR_PROPS_EVASION: &str = include_str!("evasions/scripts/navigat
 /// Battery API fix - Proxy over the real `BatteryManager` with spoofed values.
 pub const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
 
-/// WebGL vendor/renderer spoof, gated by `StealthConfig::fingerprint_spoofing`.
+/// WebGL vendor/renderer spoof, gated by `Stealth::fingerprint_spoofing`.
 pub const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
 
-/// Canvas readback/export noise, gated by `StealthConfig::fingerprint_noise`.
+/// Canvas readback/export noise, gated by `Stealth::fingerprint_noise`.
 pub const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js");
 
-/// Audio buffer noise, gated by `StealthConfig::fingerprint_noise`.
+/// Audio buffer noise, gated by `Stealth::fingerprint_noise`.
 pub const AUDIO_EVASION: &str = include_str!("evasions/scripts/audio.js");
 
 /// Combined fingerprint evasion (WebGL + Canvas + Audio).
@@ -56,7 +56,7 @@ pub const BLUETOOTH_EVASION: &str = include_str!("evasions/scripts/bluetooth.js"
 pub const KEYBOARD_EVASION: &str = include_str!("evasions/scripts/keyboard.js");
 
 /// Build the complete evasion script for the given config and fingerprint.
-pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> String {
+pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
     let mut scripts = vec![
         NATIVE_TOSTRING_EVASION, // must be first: defines the _eoka_* helpers
         NAVIGATOR_PROPS_EVASION,
@@ -67,10 +67,10 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
         BLUETOOTH_EVASION,
     ];
 
-    if config.fingerprint_spoofing {
+    if stealth.fingerprint_spoofing {
         scripts.push(WEBGL_EVASION);
     }
-    if config.fingerprint_noise {
+    if stealth.fingerprint_noise {
         scripts.extend([CANVAS_EVASION, AUDIO_EVASION]);
     }
 
@@ -80,12 +80,12 @@ pub fn build_evasion_script_for(config: &StealthConfig, fp: &Fingerprint) -> Str
 /// The evasions that apply inside a dedicated worker: the shared prelude,
 /// `WorkerNavigator` values and (when enabled) the WebGL identity and canvas
 /// noise on `OffscreenCanvas`.
-pub(crate) fn build_worker_evasion_script(config: &StealthConfig, fp: &Fingerprint) -> String {
+pub(crate) fn build_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -> String {
     let mut scripts = vec![NATIVE_TOSTRING_EVASION, NAVIGATOR_PROPS_EVASION];
-    if config.fingerprint_spoofing {
+    if stealth.fingerprint_spoofing {
         scripts.push(WEBGL_EVASION);
     }
-    if config.fingerprint_noise {
+    if stealth.fingerprint_noise {
         scripts.push(CANVAS_EVASION);
     }
     assemble(&scripts, fp)
@@ -155,9 +155,9 @@ fn json(value: &impl serde::Serialize, fallback: &str) -> String {
 }
 
 /// Build the complete evasion script based on config.
-pub fn build_evasion_script(config: &StealthConfig) -> String {
-    let fp = Fingerprint::resolve(config.user_agent.as_deref(), config.timezone.as_deref());
-    build_evasion_script_for(config, &fp)
+pub fn build_evasion_script(stealth: &Stealth) -> String {
+    let fp = Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.as_deref());
+    build_evasion_script_for(stealth, &fp)
 }
 
 #[cfg(test)]

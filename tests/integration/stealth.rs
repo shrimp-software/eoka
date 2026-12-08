@@ -180,7 +180,8 @@ async fn webgl_renderer_is_not_software() {
 #[ignore = "requires Chrome"]
 async fn timezone_is_native_and_exact() {
     let fixture = blank_fixture().await;
-    let browser = launch(|c| c.timezone = Some("America/New_York".into())).await;
+    let browser =
+        launch(|c| c.stealth_mut().unwrap().timezone = Some("America/New_York".into())).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
         .eval(
@@ -293,7 +294,7 @@ async fn patched_apis_keep_native_shape() {
     let fixture = blank_fixture().await;
     // A Windows identity exercises the keyboard and voice fallbacks too.
     let browser = launch(|c| {
-        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
@@ -379,7 +380,7 @@ async fn worker_navigator_matches_the_page() {
 })()";
     let fixture = blank_fixture().await;
     let browser = launch(|c| {
-        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
@@ -402,7 +403,7 @@ async fn worker_navigator_matches_the_page() {
 #[ignore = "requires Chrome"]
 async fn headed_launch_has_webgl() {
     let fixture = blank_fixture().await;
-    let browser = launch(|c| c.headless = false).await;
+    let browser = launch(|c| c.launch.headless = false).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let renderer: Value = page
         .eval(
@@ -468,7 +469,7 @@ window.result = (async () => {
     })
     .await;
     let browser = launch(|c| {
-        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
@@ -528,7 +529,7 @@ window.result = new Promise(resolve => {
     })
     .await;
     let browser = launch(|c| {
-        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
@@ -587,8 +588,8 @@ async fn click_opened_popups_open_with_shared_worker_setup() {
 async fn replacements_look_native_from_another_realm() {
     let fixture = blank_fixture().await;
     let browser = launch(|c| {
-        c.fingerprint_noise = true;
-        c.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+        c.stealth_mut().unwrap().fingerprint_noise = true;
+        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
@@ -739,7 +740,7 @@ async fn fonts_check_does_not_contradict_measurement() {
     ];
     let fixture = blank_fixture().await;
     let browser = launch(|config| {
-        config.user_agent = Some(LINUX_UA.to_string());
+        config.stealth_mut().unwrap().user_agent = Some(LINUX_UA.to_string());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
@@ -822,7 +823,7 @@ const WEBRTC_PROBE: &str = r"(async () => {
 #[ignore = "requires Chrome"]
 async fn webrtc_bypasses_no_configured_proxy() {
     let fixture = blank_fixture().await;
-    let direct = launch(|c| c.geo_align = false).await;
+    let direct = launch(|c| c.stealth_mut().unwrap().geo_align = false).await;
     let page = direct.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval(WEBRTC_PROBE).await.unwrap();
     direct.close().await.unwrap();
@@ -830,7 +831,7 @@ async fn webrtc_bypasses_no_configured_proxy() {
 
     // Loopback fixtures bypass the (unreachable) proxy, so the page loads.
     let proxied = launch(|c| {
-        c.geo_align = false;
+        c.stealth_mut().unwrap().geo_align = false;
         c.proxy = Some(eoka::Proxy::new("http://127.0.0.1:9"));
     })
     .await;
@@ -848,7 +849,7 @@ async fn webrtc_bypasses_no_configured_proxy() {
 async fn user_feature_flags_merge_with_stealth_flags() {
     let fixture = blank_fixture().await;
     let browser = launch(|c| {
-        c.extra_args = vec![
+        c.launch.extra_args = vec![
             "--blink-settings=imagesEnabled=true".into(),
             "--disable-blink-features=NotificationTriggers".into(),
             "--disable-features=Translate".into(),

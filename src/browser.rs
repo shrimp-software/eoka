@@ -9,9 +9,11 @@ pub(crate) mod discovery;
 mod geo;
 mod launch;
 mod pool;
+mod start;
 
 pub use context::BrowserContext;
 pub use pool::BrowserPool;
+pub use start::{Connect, Launch};
 
 use launch::{prepare_browser_launch, LaunchCancellation};
 
@@ -24,7 +26,7 @@ use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::stealth::build_evasion_script_for;
 use crate::stealth::fingerprint::Fingerprint;
-use crate::StealthConfig;
+use crate::{BrowserConfig, Endpoint};
 
 /// Info about an open tab
 #[derive(Debug, Clone)]
@@ -68,7 +70,8 @@ pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride
 
 /// The page's identity for its out-of-process iframes and workers.
 fn child_setup(
-    config: &StealthConfig,
+    config: &BrowserConfig,
+    stealth: &crate::Stealth,
     fp: &Fingerprint,
     evasion_script: &str,
 ) -> crate::cdp::connection::ChildSetup {
@@ -99,7 +102,7 @@ fn child_setup(
             serde_json::json!({ "handleAuthRequests": true }),
         ));
     }
-    let worker_script = crate::stealth::evasions::build_worker_evasion_script(config, fp);
+    let worker_script = crate::stealth::evasions::build_worker_evasion_script(stealth, fp);
     crate::cdp::connection::ChildSetup {
         frame,
         worker: vec![
@@ -118,7 +121,7 @@ fn child_setup(
 /// [`SessionSetup::new`]; nothing in it changes afterwards.
 #[derive(Clone)]
 pub(crate) struct SessionSetup {
-    config: Arc<StealthConfig>,
+    config: Arc<BrowserConfig>,
     fingerprint: Option<Fingerprint>,
     evasion_script: Arc<str>,
     /// The page's identity for its out-of-process iframes and workers; `None`
@@ -129,14 +132,14 @@ pub(crate) struct SessionSetup {
 impl SessionSetup {
     /// Build the evasion script and child setup for `fingerprint` (none
     /// without one).
-    fn new(config: Arc<StealthConfig>, fingerprint: Option<Fingerprint>) -> Self {
-        let evasion_script: Arc<str> = fingerprint.as_ref().map_or_else(
+    fn new(config: Arc<BrowserConfig>, fingerprint: Option<Fingerprint>) -> Self {
+        let stealth = config.stealth().zip(fingerprint.as_ref());
+        let evasion_script: Arc<str> = stealth.map_or_else(
             || Arc::from(""),
-            |fp| build_evasion_script_for(&config, fp).into(),
+            |(stealth, fp)| build_evasion_script_for(stealth, fp).into(),
         );
-        let children = fingerprint
-            .as_ref()
-            .map(|fp| Arc::new(child_setup(&config, fp, &evasion_script)));
+        let children = stealth
+            .map(|(stealth, fp)| Arc::new(child_setup(&config, stealth, fp, &evasion_script)));
         Self {
             config,
             fingerprint,
@@ -162,12 +165,13 @@ impl SessionSetup {
             session.set_ignore_cert_errors(true).await?;
         }
 
-        if !self.config.live_session() {
+        if !self.config.is_plain() {
+            let viewport = self.config.viewport;
             session
                 .set_viewport(
-                    self.config.viewport_width,
-                    self.config.viewport_height,
-                    self.config.device_scale_factor,
+                    viewport.width,
+                    viewport.height,
+                    viewport.device_scale_factor,
                 )
                 .await?;
             if let (Some(fp), Some(children)) = (&self.fingerprint, &self.children) {
@@ -225,12 +229,12 @@ impl SessionSetup {
 /// credentials, CDP timeout and command filter. Without these credentials,
 /// [`SessionSetup::apply`] would enable auth interception that nothing
 /// answers, stalling proxied requests.
-async fn connect_transport(ws_url: &str, config: &StealthConfig) -> Result<Transport> {
+async fn connect_transport(ws_url: &str, config: &BrowserConfig) -> Result<Transport> {
     Transport::connect_with_proxy_auth(
         ws_url,
         config.proxy_credentials(),
         config.cdp_timeout,
-        config.filter_cdp(),
+        !config.is_plain(),
     )
     .await
 }
@@ -304,7 +308,7 @@ impl Browser {
             .transport()
             .browser_endpoint()
             .ok_or_else(|| Error::invalid_argument("this browser has no DevTools endpoint"))?;
-        let adopter = (!self.setup.config.live_session()).then(|| {
+        let adopter = (!self.setup.config.is_plain()).then(|| {
             let connection = self.connection.clone();
             let setup = self.setup.clone();
             let adopt: crate::cdp::proxy::Adopter =
@@ -338,47 +342,64 @@ impl Browser {
         .await
     }
 
-    /// Launch a new stealth browser with default config
-    ///
-    /// # Examples
+    /// Launch Chrome with the default stealth config: headless, ephemeral
+    /// profile. Await it, or set a whole config first with
+    /// [`Launch::config`].
     ///
     /// ```no_run
-    /// # #[tokio::main] async fn main() -> eoka::Result<()> {
+    /// # async fn run() -> eoka::Result<()> {
     /// let browser = eoka::Browser::launch().await?;
-    /// let page = browser.new_page("https://example.com").await?;
-    /// println!("{}", page.title().await?);
     /// browser.close().await?;
-    /// # Ok(()) }
+    /// # Ok(())
+    /// # }
     /// ```
-    pub async fn launch() -> Result<Self> {
-        Self::launch_with_config(StealthConfig::default()).await
+    pub fn launch() -> Launch {
+        Launch {
+            config: BrowserConfig::default(),
+        }
     }
 
     /// Launch with the default stealth config after applying inline changes.
     ///
-    /// This avoids constructing a full [`StealthConfig`] when only one or two
-    /// options need to change.
-    ///
-    /// # Examples
-    ///
     /// ```no_run
-    /// # #[tokio::main] async fn main() -> eoka::Result<()> {
+    /// # async fn run() -> eoka::Result<()> {
     /// let browser = eoka::Browser::launch_with(|config| {
-    ///     config.headless = false;
-    ///     config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
+    ///     config.launch.headless = false;
+    ///     if let Some(stealth) = config.stealth_mut() {
+    ///         stealth.timezone = Some("Europe/Berlin".into());
+    ///     }
     /// })
     /// .await?;
     /// # browser.close().await?;
-    /// # Ok(()) }
+    /// # Ok(())
+    /// # }
     /// ```
-    pub async fn launch_with(configure: impl FnOnce(&mut StealthConfig)) -> Result<Self> {
-        let mut config = StealthConfig::default();
+    pub fn launch_with(configure: impl FnOnce(&mut BrowserConfig)) -> Launch {
+        let mut config = BrowserConfig::default();
         configure(&mut config);
-        Self::launch_with_config(config).await
+        Launch { config }
     }
 
-    /// Launch with custom config
-    pub async fn launch_with_config(config: StealthConfig) -> Result<Self> {
+    /// Connect to a running Chrome at a `DevTools` port on `127.0.0.1` or a
+    /// browser WebSocket URL. Defaults to [`BrowserConfig::plain`], so a
+    /// user's own browser keeps its tabs untouched (no evasion scripts, full
+    /// CDP access); set another config with [`Connect::config`].
+    ///
+    /// ```no_run
+    /// # async fn run() -> eoka::Result<()> {
+    /// let browser = eoka::Browser::connect(9222).await?;
+    /// browser.disconnect().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn connect(endpoint: impl Into<Endpoint>) -> Connect {
+        Connect {
+            endpoint: endpoint.into(),
+            config: BrowserConfig::plain(),
+        }
+    }
+
+    async fn launch_configured(config: BrowserConfig) -> Result<Self> {
         let mut config = Arc::new(config);
         let launch_config = Arc::clone(&config);
         let cancellation = LaunchCancellation::new();
@@ -395,6 +416,9 @@ impl Browser {
             let config = Arc::make_mut(&mut config);
             config.mode = crate::Mode::Plain;
         }
+        let geo_align = config
+            .stealth()
+            .is_some_and(|stealth| stealth.geo_align && stealth.timezone.is_none());
         let transport = match prepared.child.take() {
             Some(child) => {
                 Transport::new_with_runtime_options(
@@ -402,7 +426,7 @@ impl Browser {
                     &prepared.ws_url,
                     config.proxy_credentials(),
                     config.cdp_timeout,
-                    config.filter_cdp(),
+                    !config.is_plain(),
                     prepared.runtime.take(),
                 )
                 .await?
@@ -412,10 +436,10 @@ impl Browser {
         let fingerprint = prepared.fingerprint.clone();
         let mut browser =
             Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
-        if spawned && browser.setup.config.geo_align && browser.setup.config.timezone.is_none() {
+        if spawned && geo_align {
             browser.align_geo().await;
         }
-        if spawned && !browser.setup.config.live_session() {
+        if spawned && !browser.setup.config.is_plain() {
             if let Some(children) = &browser.setup.children {
                 crate::cdp::connection::set_up_shared_workers(
                     browser.connection.transport(),
@@ -431,7 +455,7 @@ impl Browser {
     /// session setup for `fingerprint` (none without one).
     async fn from_transport(
         transport: Transport,
-        config: Arc<StealthConfig>,
+        config: Arc<BrowserConfig>,
         fingerprint: Option<Fingerprint>,
         reused: bool,
     ) -> Result<Self> {
@@ -477,39 +501,18 @@ impl Browser {
         }
     }
 
-    /// Connect to an existing Chrome instance at the given WebSocket CDP URL.
-    /// Obtain the URL from `curl http://localhost:9222/json/version` or use
-    /// `Browser::connect_port` for HTTP discovery.
-    ///
-    /// Defaults to `StealthConfig::live()` so attaching to a user's real browser
-    /// leaves their tabs untouched (no evasion script injection, full CDP access).
-    pub async fn connect(ws_url: &str) -> Result<Self> {
-        Self::connect_with_config(ws_url, StealthConfig::live()).await
-    }
-
-    /// Connect to an existing Chrome instance with a custom config.
-    /// Allows customizing CDP timeout, evasion scripts, proxy auth, etc.
-    pub async fn connect_with_config(ws_url: &str, config: StealthConfig) -> Result<Self> {
+    async fn connect_configured(endpoint: Endpoint, config: BrowserConfig) -> Result<Self> {
+        let ws_url = match endpoint {
+            Endpoint::Port(port) => discover_browser_ws(port).await?,
+            Endpoint::WebSocket(url) => url,
+        };
         let config = Arc::new(config);
-        let transport = connect_transport(ws_url, &config).await?;
-        // Skip the evasion script and fingerprint for live sessions.
-        let fingerprint = (!config.live_session()).then(|| {
-            Fingerprint::resolve(config.user_agent.as_deref(), config.timezone.as_deref())
+        let transport = connect_transport(&ws_url, &config).await?;
+        // Skip the evasion script and fingerprint for plain sessions.
+        let fingerprint = config.stealth().map(|stealth| {
+            Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.as_deref())
         });
         Self::from_transport(transport, config, fingerprint, true).await
-    }
-
-    /// Discover the `DevTools` URL on `127.0.0.1:<port>` and connect.
-    /// Equivalent to `curl http://127.0.0.1:<port>/json/version` then `Browser::connect`.
-    pub async fn connect_port(port: u16) -> Result<Self> {
-        let ws_url = discover_browser_ws(port).await?;
-        Self::connect(&ws_url).await
-    }
-
-    /// `connect_port` with a custom config.
-    pub async fn connect_port_with_config(port: u16, config: StealthConfig) -> Result<Self> {
-        let ws_url = discover_browser_ws(port).await?;
-        Self::connect_with_config(&ws_url, config).await
     }
 
     /// Create a new page and navigate to URL. Navigation is verified the

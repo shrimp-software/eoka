@@ -339,11 +339,13 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
         .port();
     let owner = support::browser_with(|c| {
         c.mode = eoka::Mode::Plain;
-        c.extra_args.push(format!("--remote-debugging-port={port}"));
+        c.launch
+            .extra_args
+            .push(format!("--remote-debugging-port={port}"));
     })
     .await;
     let relay = Relay::start(port).await;
-    let browser = Browser::connect_port(relay.port).await.unwrap();
+    let browser = Browser::connect(relay.port).await.unwrap();
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let element = page.find("#p").await.unwrap();

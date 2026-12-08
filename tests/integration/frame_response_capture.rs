@@ -82,7 +82,7 @@ impl Fixture {
 
 async fn open(fixture: &Fixture) -> (Browser, Page, String) {
     let browser = Browser::launch_with(|c| {
-        c.extra_args.extend([
+        c.launch.extra_args.extend([
             "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
             "--no-proxy-server".into(),
             "--site-per-process".into(),

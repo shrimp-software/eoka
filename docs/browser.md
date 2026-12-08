@@ -14,10 +14,10 @@ Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an as
 ```rust
 let browser = Browser::launch().await?;
 let browser = Browser::launch_with(|config| {
-    config.headless = false; // visible window
+    config.launch.headless = false; // visible window
     config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
 }).await?;
-let browser = Browser::launch_with_config(config).await?;
+let browser = Browser::launch().config(config).await?; // a BrowserConfig
 let page = browser.new_page("https://example.com").await?;
 for tab in browser.tabs().await? {
     if tab.url.contains("example.com") {
@@ -62,19 +62,22 @@ default context.
 
 Use `BrowserPool` when sessions need separate fingerprints or Chrome
 processes. Each acquired browser belongs to the caller and is never reused.
-The pool needs a fresh profile (`user_data_dir` unset). It saves Chrome's
+The pool needs fresh profiles (`Profile::Ephemeral`). It saves Chrome's
 startup and geo alignment's lookup on every acquire. If the pool is empty,
 `acquire` launches a browser itself.
 
 ## Connect to an existing Chrome
 
 Attach to a browser you already launched with `--remote-debugging-port` instead of
-spawning one. Defaults to `StealthConfig::live()` (`Mode::Plain`), so the user's
-tabs are left untouched (no evasion injection, full CDP access).
+spawning one. `Browser::connect` takes a port (HTTP discovery on `127.0.0.1`)
+or a browser WebSocket URL, and defaults to `BrowserConfig::plain()`
+(`Mode::Plain`), so the user's tabs are left untouched (no evasion injection,
+full CDP access). `.config(..)` sets another config, such as one with proxy
+credentials or `Mode::Stealth`.
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
-let browser = Browser::connect_port(9222).await?;           // HTTP discovery
+let browser = Browser::connect(9222).await?;                // HTTP discovery
 // or the ws:// URL from http://localhost:9222/json/version:
 let browser = Browser::connect("ws://127.0.0.1:9222/devtools/browser/...").await?;
 

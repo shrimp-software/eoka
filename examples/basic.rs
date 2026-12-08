@@ -17,7 +17,7 @@ async fn main() -> Result<()> {
 
     println!("Mode: {}", if visible { "visible" } else { "headless" });
     println!("Launching browser...");
-    let browser = Browser::launch_with(|c| c.headless = !visible).await?;
+    let browser = Browser::launch_with(|c| c.launch.headless = !visible).await?;
 
     // Get browser version
     let version = browser.version().await?;

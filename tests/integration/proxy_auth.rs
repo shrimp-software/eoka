@@ -29,7 +29,6 @@ async fn proxy_credentials_are_not_sent_to_origin_servers() {
     })
     .await;
     let browser = eoka::Browser::launch_with(|c| {
-        c.patch_binary = false;
         // Loopback origins bypass the (unreachable) proxy.
         c.proxy = Some(
             eoka::Proxy::new("http://127.0.0.1:9")
@@ -87,7 +86,6 @@ async fn proxy_challenge(in_context: bool) {
     })
     .await;
     let browser = eoka::Browser::launch_with(|c| {
-        c.patch_binary = false;
         c.proxy = Some(
             eoka::Proxy::new(proxy.url.trim_end_matches('/'))
                 .with_credentials("fixture-user", "fixture-password"),
@@ -138,24 +136,26 @@ async fn connected_browser_answers_proxy_challenges() {
         .port();
     // The owner routes through the proxy but holds no credentials.
     let owner = eoka::Browser::launch_with(|c| {
-        c.patch_binary = false;
         c.mode = eoka::Mode::Plain;
         c.proxy = Some(eoka::Proxy::new(proxy.url.trim_end_matches('/')));
-        c.extra_args.push(format!("--remote-debugging-port={port}"));
+        c.launch
+            .extra_args
+            .push(format!("--remote-debugging-port={port}"));
     })
     .await
     .unwrap();
-    let connected = eoka::Browser::connect_port_with_config(port, {
-        let mut c = eoka::StealthConfig::live();
-        c.proxy = Some(
-            eoka::Proxy::new(proxy.url.trim_end_matches('/'))
-                .with_credentials("fixture-user", "fixture-password"),
-        );
-        c.cdp_timeout = Duration::from_secs(5);
-        c
-    })
-    .await
-    .unwrap();
+    let connected = eoka::Browser::connect(port)
+        .config({
+            let mut c = eoka::BrowserConfig::plain();
+            c.proxy = Some(
+                eoka::Proxy::new(proxy.url.trim_end_matches('/'))
+                    .with_credentials("fixture-user", "fixture-password"),
+            );
+            c.cdp_timeout = Duration::from_secs(5);
+            c
+        })
+        .await
+        .unwrap();
     let page = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         connected.new_page("http://eoka-fixture.invalid/"),

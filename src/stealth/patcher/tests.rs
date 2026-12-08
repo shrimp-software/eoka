@@ -534,7 +534,7 @@ mod runtime_tests {
         fs::write(&source, &original).unwrap();
         fs::write(source_dir.join("icudtl.dat"), b"dependency").unwrap();
         let runtimes: Vec<_> = (0..8)
-            .map(|_| RuntimeDirectory::create(root.path().to_str()).unwrap())
+            .map(|_| RuntimeDirectory::create(Some(root.path())).unwrap())
             .collect();
         let paths = std::thread::scope(|scope| {
             let workers: Vec<_> = runtimes

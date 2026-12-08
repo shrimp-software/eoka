@@ -25,7 +25,7 @@ const SNIPPETS: &str = include_str!("../tests/guide_snippets.md");
 /// Names a fragment may use without defining, and their types.
 const BINDINGS: [(&str, &str); 8] = [
     ("browser", "eoka::Browser"),
-    ("config", "eoka::StealthConfig"),
+    ("config", "eoka::BrowserConfig"),
     ("page", "eoka::Page"),
     ("frame_id", "String"),
     ("target_id", "String"),

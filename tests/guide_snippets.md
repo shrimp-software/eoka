@@ -212,13 +212,13 @@ docs/browser.md:14
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, config: eoka::StealthConfig, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let browser = Browser::launch().await?;
 let browser = Browser::launch_with(|config| {
-    config.headless = false; // visible window
+    config.launch.headless = false; // visible window
     config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
 }).await?;
-let browser = Browser::launch_with_config(config).await?;
+let browser = Browser::launch().config(config).await?; // a BrowserConfig
 let page = browser.new_page("https://example.com").await?;
 for tab in browser.tabs().await? {
     if tab.url.contains("example.com") {
@@ -255,7 +255,7 @@ docs/browser.md:43
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, config: eoka::StealthConfig, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 // Isolated cookies, storage and cache inside one Chrome (~0.1s to open).
 let context = browser.new_context().await?;
 let page = context.new_page("https://example.com").await?;
@@ -270,7 +270,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:75
+docs/browser.md:78
 
 ```rust,no_run
 #![allow(unused)]
@@ -278,7 +278,7 @@ use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser, page: eoka::Page, target_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
 // Start Chrome yourself: chrome --remote-debugging-port=9222
-let browser = Browser::connect_port(9222).await?;           // HTTP discovery
+let browser = Browser::connect(9222).await?;                // HTTP discovery
 // or the ws:// URL from http://localhost:9222/json/version:
 let browser = Browser::connect("ws://127.0.0.1:9222/devtools/browser/...").await?;
 
@@ -292,7 +292,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:96
+docs/browser.md:99
 
 ```rust,no_run
 #![allow(unused)]
@@ -312,29 +312,32 @@ docs/configuration.md:16
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, config: eoka::StealthConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let browser = Browser::launch_with(|config| {
-    config.headless = false;
+    config.launch.headless = false;
     config.proxy = Some(
         eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
     );
+    if let Some(stealth) = config.stealth_mut() {
+        stealth.timezone = Some("Europe/Berlin".into());
+    }
 }).await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/configuration.md:71
+docs/configuration.md:100
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, config: eoka::StealthConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let browser = Browser::launch_with(|config| {
-    config.chrome_path = Some("/opt/chrome-for-testing/chrome".into());
-    config.runtime_dir = Some("/var/lib/my-app/browser-runtime".into());
-    config.sandbox = true;
+    config.launch.chrome_path = Some("/opt/chrome-for-testing/chrome".into());
+    config.launch.runtime_dir = Some("/var/lib/my-app/browser-runtime".into());
+    config.launch.sandbox = true;
 }).await?;
 assert!(browser.owns_process());
 println!("{}", browser.version().await?); // actual CDP browser product
@@ -344,23 +347,21 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:107
+docs/configuration.md:138
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, config: eoka::StealthConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let mut config = StealthConfig::default();
-config.headless = false;
-config.viewport_width = 1366;
-config.viewport_height = 768;
-config.timezone = Some("Europe/Berlin".into());
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let mut config = BrowserConfig::visible(); // headless: false
+config.viewport = Viewport::new(1366, 768);
+config.launch.profile = Profile::durable("/var/lib/my-app/profile");
+if let Some(stealth) = config.stealth_mut() {
+    stealth.timezone = Some("Europe/Berlin".into());
+}
 
-let browser = Browser::launch_with_config(config).await?;
-
-// Presets for advanced config composition
-let visible = StealthConfig::visible(); // headless: false
+let browser = Browser::launch().config(config).await?;
 Ok(())
 }
 fn main() {}
