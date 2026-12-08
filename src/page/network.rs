@@ -257,6 +257,19 @@ impl Page {
     ///
     /// Enables the CDP Network domain on this page (which advanced anti-bot
     /// scripts may be able to detect); it stays enabled after the capture stops.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
+    /// page.goto("https://example.com").await?;
+    /// for request in capture.requests() {
+    ///     println!("{} {} {:?}", request.method, request.url, request.status);
+    /// }
+    /// capture.stop().await;
+    /// # Ok(()) }
+    /// ```
     pub async fn capture_requests(
         &self,
         options: crate::network::RequestCaptureOptions,
