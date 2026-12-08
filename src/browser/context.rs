@@ -28,6 +28,26 @@ use crate::page::Page;
 ///
 /// [`Browser::new_context`]: crate::Browser::new_context
 /// [`Browser::watch_downloads`]: crate::Browser::watch_downloads
+///
+/// # Examples
+///
+/// ```no_run
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let browser = eoka::Browser::launch().await?;
+/// let context = browser.new_context().await?;
+/// let page = context.new_page("data:text/html,<p>isolated cookies</p>").await?;
+/// # drop(page);
+/// context.close().await?; // its pages close, its storage is discarded
+/// browser.close().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Dropping an open context schedules `Target.disposeBrowserContext` on a
+/// background task (needs a Tokio runtime; failures are logged at debug level),
+/// which closes its pages. Nothing is sent once the browser's connection has
+/// closed. Use [`close`](Self::close) to learn whether disposal succeeded.
 pub struct BrowserContext {
     id: String,
     connection: Connection,

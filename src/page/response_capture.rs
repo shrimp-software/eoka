@@ -21,6 +21,7 @@ use crate::{cdp::Session, Error, Result};
 /// Bounded, opt-in response interception for one frame, not its descendants.
 /// Matching responses briefly pause while captured, then continue unchanged.
 /// Body limits bound retention, not transient CDP messages or decoded bodies.
+#[non_exhaustive]
 pub struct FrameResponseCaptureOptions {
     /// CDP Fetch wildcard URL patterns; defaults to all URLs. Must be nonempty.
     pub url_patterns: Vec<String>,
@@ -57,6 +58,7 @@ impl Default for FrameResponseCaptureOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Why a requested body could not be captured. Raw CDP errors are not retained.
+#[non_exhaustive]
 pub enum CaptureBodyError {
     /// No body is available (including redirects, failed requests, or CDP errors).
     Unavailable,
@@ -69,6 +71,7 @@ pub enum CaptureBodyError {
 #[derive(Clone)]
 /// Response captured before delivery to the frame. Debug omits body contents.
 /// Headers are opt-in. Explicitly reading bodies or header values may expose secrets.
+#[non_exhaustive]
 pub struct CapturedFrameResponse {
     /// HTTP(S) URL without credentials, query, or fragment; at most 4096 bytes.
     pub url: String,
@@ -117,6 +120,7 @@ impl fmt::Debug for CapturedFrameResponse {
 
 #[derive(Debug, Clone, Default)]
 /// Retained evidence and explicit loss counters. Debug does not print bodies.
+#[non_exhaustive]
 pub struct FrameResponseCaptureReport {
     /// Retained responses in capture order.
     pub responses: Vec<CapturedFrameResponse>,

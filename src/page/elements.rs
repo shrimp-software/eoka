@@ -20,6 +20,15 @@ impl Page {
     /// Find the first element matching `target` (a [`LocatorSpec`] or a
     /// selector string, see [`Page::locator`]), in document order. Several
     /// matches are not an error.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let heading = page.find("h1").await?;
+    /// println!("{}", heading.text().await?);
+    /// # Ok(()) }
+    /// ```
     pub async fn find(&self, target: impl Into<LocatorSpec>) -> Result<Element> {
         let spec = target.into();
         crate::action::first_element(self, spec.clone())

@@ -176,6 +176,25 @@ kinds! {
 /// Evidence about an action, deliberately excluding input values and page
 /// text. Times serialize as Unix milliseconds (`started_at_ms`,
 /// `finished_at_ms`) and the duration as `elapsed_ms`.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::{ActionOutcome, DispatchState, Expectation};
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let receipt = page.click("#buy").expect(Expectation::visible("#thanks")).await?;
+/// assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+/// println!("took {:?}", receipt.elapsed);
+///
+/// // A failed action still carries what happened.
+/// if let Err(error) = page.click("#buy").expect(Expectation::visible("#thanks")).await {
+///     if let Some(receipt) = error.receipt() {
+///         let maybe_sent = receipt.dispatch != DispatchState::NotSent;
+///         println!("{}: input may have landed: {maybe_sent}", error.code());
+///     }
+/// }
+/// # Ok(()) }
+/// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]

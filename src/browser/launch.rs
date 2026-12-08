@@ -7,7 +7,7 @@ use super::discovery::find_chrome;
 use crate::cdp::transport::{
     chrome_version_output, launch_chrome_with_profile_dir, stop_child, RuntimeDirectory,
 };
-use crate::stealth::{fingerprint::Fingerprint, ChromePatcher};
+use crate::stealth::fingerprint::Fingerprint;
 use crate::{BrowserConfig, Error, Result};
 use args::stealth_args;
 use std::{
@@ -242,7 +242,7 @@ pub(super) fn prepare_browser_launch(
     // profile. Let that profile provide continuity instead of fresh spoofing.
     let patch_binary = config.stealth().is_some_and(|stealth| stealth.patch_binary);
     let chrome_path = if patch_binary && profile.owned {
-        ChromePatcher::for_launch(&chrome_path, runtime.path())?.get_patched_path()?
+        patched_chrome(&chrome_path, runtime.path())?
     } else {
         chrome_path
     };
@@ -384,3 +384,18 @@ fn is_full_version(version: &str) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// The cached patched copy of `chrome_path` (`Stealth::patch_binary`).
+#[cfg(feature = "patcher")]
+fn patched_chrome(chrome_path: &Path, runtime: &Path) -> Result<PathBuf> {
+    crate::stealth::ChromePatcher::for_launch(chrome_path, runtime)?.get_patched_path()
+}
+
+/// Without the `patcher` feature, `Stealth::patch_binary` refuses the launch
+/// rather than silently running an unpatched Chrome.
+#[cfg(not(feature = "patcher"))]
+fn patched_chrome(_chrome_path: &Path, _runtime: &Path) -> Result<PathBuf> {
+    Err(Error::launch(
+        "Stealth::patch_binary needs eoka's `patcher` cargo feature, which this build disabled",
+    ))
+}

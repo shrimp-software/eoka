@@ -61,6 +61,7 @@ pub(super) fn check_js_result(
 /// not. Cross-origin and out-of-process frames are routed through their own CDP
 /// session; no parent-to-child `contentWindow` access is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Frame {
     /// A frame ID from [`Page::frames`], including nested out-of-process frames.
     /// Detached or unrelated IDs are rejected.
@@ -112,6 +113,24 @@ type EvalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 /// a discarded result is never validated.
 ///
 /// Code is executed as written. Do not supply untrusted code.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::Frame;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let count: u32 = page.eval("document.querySelectorAll('li').length").await?;
+/// let sum: f64 = page
+///     .eval_fn("(a, b) => a + b", &[serde_json::json!(2), serde_json::json!(3)])
+///     .await?;
+/// let inner: String = page
+///     .eval("document.title")
+///     .frame(Frame::Selector("iframe#checkout".into()))
+///     .await?;
+/// page.eval::<()>("startPolling()").no_await().discard().await?;
+/// # drop((count, sum, inner));
+/// # Ok(()) }
+/// ```
 #[must_use = "evaluations do nothing until awaited"]
 pub struct Eval<'a, T> {
     page: &'a Page,

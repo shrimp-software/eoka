@@ -144,6 +144,7 @@ impl Connection {
 
     /// A check for whether eoka has attached a target itself. Holds the
     /// registry weakly, so it never outlives the connection's state.
+    #[cfg(feature = "cdp-proxy")]
     pub(crate) fn target_lookup(&self) -> impl Fn(&str) -> bool + Send + Sync + 'static {
         let targets = Arc::downgrade(&self.targets);
         move |target_id| {
@@ -154,6 +155,7 @@ impl Connection {
     }
 
     /// Drop eoka's state for a target, as if Chrome had destroyed it.
+    #[cfg(feature = "cdp-proxy")]
     pub(crate) async fn forget_target(&self, target_id: &str) {
         remove_target_state(&self.targets, target_id).await;
     }
@@ -387,6 +389,7 @@ pub struct Session {
 }
 
 impl Session {
+    #[cfg(feature = "recording")]
     pub(crate) fn recording_slot(&self) -> crate::recording::RecordingSlot {
         Arc::clone(&self.target.recording)
     }

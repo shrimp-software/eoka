@@ -52,25 +52,18 @@ async fn owned_live_close_flushes_netlog_and_persistent_cookies() {
     };
     let browser = launch(true).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
-    page.set_cookies_bulk(vec![SessionCookie {
-        name: "shutdown-fixture".into(),
-        value: "fixture-only".into(),
-        domain: "fixture.invalid".into(),
-        path: "/".into(),
-        secure: true,
-        http_only: true,
-        same_site: Some("Lax".into()),
-        expires: Some(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs_f64()
-                + 3600.0,
-        ),
-        partition_key: None,
-    }])
-    .await
-    .unwrap();
+    let mut cookie = SessionCookie::new("shutdown-fixture", "fixture-only", "fixture.invalid");
+    cookie.secure = true;
+    cookie.http_only = true;
+    cookie.same_site = Some("Lax".into());
+    cookie.expires = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            + 3600.0,
+    );
+    page.set_cookies_bulk(vec![cookie]).await.unwrap();
     let before: serde_json::Value = page
         .session()
         .send(

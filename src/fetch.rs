@@ -9,6 +9,7 @@ use std::collections::HashMap;
 /// Browser fetch request options. `Debug` omits header values, the body and URL queries.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct BrowserFetchRequest {
     /// Request URL.
     pub url: String,
@@ -50,6 +51,7 @@ impl BrowserFetchRequest {
 /// Browser fetch response. `Debug` omits header values, the body and URL queries.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct BrowserFetchResponse {
     /// Final response URL.
     pub url: String,
@@ -98,6 +100,7 @@ impl std::fmt::Debug for BrowserFetchResponse {
 /// Per-request result for `fetch_many`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct BrowserFetchOutcome {
     /// Request URL. May hold a query string, which `Debug` prints.
     pub url: String,

@@ -198,11 +198,11 @@ viewport or crop rather than a full page whose layout dimensions may change.
 use eoka::NativeRecordingOptions;
 use std::io::Write;
 
-let recording = page.start_recording(NativeRecordingOptions {
-    max_width: Some(1280),
-    max_height: Some(720),
-    fps: Some(30.0),
-}).await?;
+let mut options = NativeRecordingOptions::default();
+options.max_width = Some(1280);
+options.max_height = Some(720);
+options.fps = Some(30.0);
+let recording = page.start_recording(options).await?;
 // Drive the page while recording, then explicitly finalize.
 recording.stop().await?;
 let mut file = std::fs::OpenOptions::new()
@@ -237,7 +237,11 @@ about the core's raw stream.
 bytes with explicit EOF, and `close()` releases the stream. `cancel()` discards an
 unfinished recording with bounded cleanup; Drop attempts best-effort cleanup when
 an async runtime is available. `wait_for_failure()` observes target/session/transport
-loss without waiting behind recording commands.
+loss without waiting behind recording commands, and always ends: with the loss
+error (page close and browser exit included), or with `invalid_state` once the
+recording was closed or cancelled without a failure.
+
+Native recording needs the `recording` cargo feature (on by default).
 Recording failures are `Error`s whose codes distinguish `unsupported`,
 `precondition_failed`, `busy` (a recorder is already active), `invalid_argument`
 (options), `invalid_state` and `cleanup_uncertain`, which must not be treated as

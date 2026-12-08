@@ -13,7 +13,12 @@ readme = "README.md"
 authors = ["cbxss"]
 # Keep the published package lean: CI config and any example-generated
 # screenshots don't belong in the crate tarball.
-exclude = ["/.github", "*.png", "*.jpg", "*.jpeg"]
+exclude = ["/.github", "/public-api.txt", "*.png", "*.jpg", "*.jpeg"]
+
+[package.metadata.docs.rs]
+# docs.rs documents every feature and labels feature-gated items.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 # Async runtime (minimal features — net/io-util/rt needed for the async
@@ -31,9 +36,9 @@ serde_json = { version = "1", features = ["raw_value"] }
 # Logging
 tracing = "0.1"
 
-# Binary patching
-aho-corasick = "1"
-memmap2 = "0.9"
+# Binary patching (feature `patcher`)
+aho-corasick = { version = "1", optional = true }
+memmap2 = { version = "0.9", optional = true }
 
 # RNG (zero transitive deps)
 fastrand = "2"
@@ -45,6 +50,15 @@ base64 = "0.23"
 libc = "0.2"
 
 [features]
+# Every subsystem is on by default; `default-features = false` drops the
+# ones an application does not use (see docs/configuration.md#cargo-features).
+default = ["patcher", "cdp-proxy", "recording"]
+# Opt-in Chrome binary patching (`Stealth::patch_binary`, `stealth::ChromePatcher`).
+patcher = ["dep:aho-corasick", "dep:memmap2"]
+# Loopback CDP endpoint for other clients (`Browser::serve_cdp`, `cdp::CdpProxy`).
+cdp-proxy = []
+# Native MP4 screen recording (`Page::start_recording`, `NativeRecording`).
+recording = []
 schema = ["dep:schemars"]
 # Error and receipt fixtures for downstream tests (`eoka::testing`); not
 # part of the supported API.
@@ -58,7 +72,11 @@ optional = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# Examples are auto-discovered from examples/*.rs — no explicit [[example]] tables needed.
+# Examples are auto-discovered from examples/*.rs; only those that need an
+# optional feature have a table.
+[[example]]
+name = "cdp_proxy"
+required-features = ["cdp-proxy"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

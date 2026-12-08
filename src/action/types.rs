@@ -72,6 +72,18 @@ pub enum LocatorQuery {
 /// [`str::parse`] reads (`css:#id`, `text:Save`, `role:button:Save`,
 /// `label:Email`, `placeholder:Search`, `id:login`), and always serializes
 /// as the object. `Display` writes the one-line form.
+///
+/// # Examples
+///
+/// ```
+/// use eoka::LocatorSpec;
+///
+/// let css: LocatorSpec = "#login button".into(); // valid CSS stays CSS
+/// let role = LocatorSpec::role_named("button", "Sign in");
+/// let label = LocatorSpec::label("Email");
+/// let text = LocatorSpec::text("Forgot password?").nth(0);
+/// # drop((css, role, label, text));
+/// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "shorthand::LocatorInput")]
@@ -195,6 +207,23 @@ impl From<&LocatorSpec> for LocatorSpec {
 
 /// An observable completion condition. Values are not copied into receipts, and
 /// `Debug` prints only the kind.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::Expectation;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// // One condition that must become true after the click.
+/// page.click("#save").expect(Expectation::text("#status", "Saved")).await?;
+/// // Several at once, within the action's one deadline.
+/// page.click("text:Next")
+///     .expect(Expectation::all([
+///         Expectation::url_contains("/step-2"),
+///         Expectation::visible("h1"),
+///     ]))
+///     .await?;
+/// # Ok(()) }
+/// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -865,7 +894,7 @@ pub struct ActionOptions {
 /// Settings shared by every action started from one page handle.
 ///
 /// Deliberately has no expectation: an expectation describes one operation, so
-/// set it per call with [`ActionCall::expecting`](crate::ActionCall::expecting).
+/// set it per call with [`ActionCall::expect`](crate::ActionCall::expect).
 #[derive(Clone)]
 pub struct ActionDefaults {
     /// Wait for target actionability; false fails at once when the target is

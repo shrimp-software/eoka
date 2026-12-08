@@ -87,6 +87,7 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()>
 }
 
 /// Lowercase hexadecimal, two digits per byte.
+#[cfg(any(feature = "patcher", feature = "cdp-proxy"))]
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes

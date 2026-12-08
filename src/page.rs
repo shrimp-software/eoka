@@ -38,6 +38,7 @@ pub(crate) use wait::poll;
 
 /// A mouse button used by held pointer input methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MouseButton {
     /// Primary (usually left) mouse button.
     Left,
@@ -53,6 +54,30 @@ pub enum MouseButton {
 
 /// A browser page with stealth capabilities. Cheap to clone (`Arc`-backed
 /// shared state) — clones refer to the same tab.
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::Expectation;
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let browser = eoka::Browser::launch().await?;
+/// let page = browser
+///     .new_page("data:text/html,<input id=q><p id=out></p><button onclick=\"out.textContent=q.value\">Go</button>")
+///     .await?;
+/// page.fill("#q", "rust").await?;
+/// page.click("button").expect(Expectation::text("#out", "rust")).await?;
+/// let shown: String = page.eval("document.getElementById('out').textContent").await?;
+/// assert_eq!(shown, "rust");
+/// browser.close().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Dropping a `Page` (or every clone of it) does not close the tab: it stays
+/// open until [`Browser::close_tab`](crate::Browser::close_tab) or the browser
+/// closes. Per-page state (held input, temporary headers, the action gate) is
+/// shared by clones and released with the tab.
 #[derive(Clone)]
 pub struct Page {
     pub(crate) session: Session,
@@ -142,6 +167,7 @@ impl Page {
 
 /// Information about a frame/iframe
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FrameInfo {
     /// Frame ID
     pub id: String,
@@ -192,6 +218,7 @@ impl std::fmt::Debug for FrameSession {
 /// [`Page::click_at`]. The selector is evaluated in the frame's light DOM and
 /// in every shadow root in that document, including closed roots.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ShadowClickReceipt {
     /// Frame that owned the clicked node.
     pub frame_id: String,
@@ -205,6 +232,7 @@ pub struct ShadowClickReceipt {
 
 /// Debug information about page state
 #[derive(Debug, Clone, serde::Deserialize)]
+#[non_exhaustive]
 pub struct PageState {
     /// Current page URL.
     pub url: String,

@@ -30,6 +30,7 @@ use crate::{BrowserConfig, Endpoint};
 
 /// Info about an open tab
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TabInfo {
     /// Target ID of the tab.
     pub id: String,
@@ -202,6 +203,7 @@ impl SessionSetup {
 
     /// Give a page a CDP-proxy client opened eoka's identity; see
     /// [`crate::cdp::proxy::Adopter`].
+    #[cfg(feature = "cdp-proxy")]
     async fn adopt(self, connection: Connection, target_id: String, fresh: bool) -> Result<()> {
         if (connection.target_lookup())(&target_id) {
             return Ok(());
@@ -287,6 +289,29 @@ async fn discard_target(connection: &Connection, target_id: &str) {
 }
 
 /// The main stealth browser
+///
+/// # Examples
+///
+/// ```no_run
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let browser = eoka::Browser::launch().await?;
+/// let page = browser.new_page("data:text/html,<h1>Hi</h1>").await?;
+/// println!("{} tab(s) on {}", browser.tabs().await?.len(), browser.version().await?);
+/// # drop(page);
+/// browser.close().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Drop
+///
+/// Prefer [`close`](Self::close) (or [`disconnect`](Self::disconnect) for a
+/// Chrome eoka did not start): it sends `Browser.close`, waits up to 5s for
+/// the process to exit and reports cleanup errors. Dropping a `Browser` that
+/// owns its Chrome kills that process at once (synchronously, waiting for it to
+/// exit) and removes its ephemeral profile directory; failures are only
+/// logged, and native recordings get no `Browser.close`-time cleanup. Dropping
+/// a `Browser` connected to someone else's Chrome leaves that Chrome running;
+/// the `DevTools` socket closes once the last [`Page`] of it is dropped too.
 pub struct Browser {
     connection: Connection,
     download_slot: Arc<tokio::sync::Semaphore>,
@@ -302,6 +327,9 @@ pub struct Browser {
 impl Browser {
     /// Serve a loopback CDP endpoint for other clients (Playwright,
     /// Puppeteer, Browser Use) to drive this browser. Experimental.
+    ///
+    /// Needs the `cdp-proxy` cargo feature (on by default).
+    #[cfg(feature = "cdp-proxy")]
     pub async fn serve_cdp(
         &self,
         options: crate::cdp::CdpProxyOptions,
@@ -576,6 +604,15 @@ impl Browser {
     /// (a failed open, or geo alignment); the caller's result is unaffected.
     async fn discard_target(&self, target_id: &str) {
         discard_target(&self.connection, target_id).await;
+    }
+
+    /// Send a typed browser-level [`Command`](crate::cdp::Command) (no
+    /// page session), such as `Browser.getVersion` or `SystemInfo.getInfo`.
+    /// Page-level commands go through
+    /// [`Session::execute`](crate::cdp::Session::execute) on
+    /// [`Page::session`]. A stealth browser still refuses detectable commands.
+    pub async fn execute<C: crate::cdp::Command + Sync>(&self, command: &C) -> Result<C::Response> {
+        self.connection.transport().execute(command).await
     }
 
     /// Get the browser version
