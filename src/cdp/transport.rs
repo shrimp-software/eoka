@@ -13,6 +13,7 @@ use std::time::Duration;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
@@ -345,7 +346,7 @@ impl Transport {
                 self.cmd_timeout
             ))
         })??;
-        serde_json::from_value(result).map_err(Into::into)
+        parse_reply(&result)
     }
 
     /// Register a pending reply and serialize the command. Ids are unique among
@@ -601,3 +602,8 @@ impl Transport {
 }
 #[cfg(test)]
 mod tests;
+
+/// Parse a command's raw reply into the caller's type.
+pub(crate) fn parse_reply<R: DeserializeOwned>(reply: &RawValue) -> Result<R> {
+    reader::parse_lenient(reply.get()).map_err(Into::into)
+}

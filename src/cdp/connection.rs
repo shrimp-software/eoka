@@ -171,10 +171,15 @@ impl Connection {
     }
 
     /// Create a new target (tab), in `browser_context` when given.
+    /// Open a page at `url`. With `new_window` it gets a window of its own
+    /// instead of a background tab: a background tab is hidden, renders no
+    /// animation frames and so can't be acted on while another tab of its
+    /// window is in front.
     pub(crate) async fn create_target(
         &self,
         url: &str,
         browser_context: Option<&str>,
+        new_window: bool,
     ) -> Result<String> {
         let result: TargetCreateTargetResult = self
             .transport
@@ -183,6 +188,7 @@ impl Connection {
                 &TargetCreateTarget {
                     url,
                     browser_context_id: browser_context,
+                    new_window,
                 },
             )
             .await?;

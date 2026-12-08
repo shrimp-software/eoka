@@ -3,40 +3,72 @@
 use super::interception::{EventAction, FetchInterceptor};
 use super::*;
 
+/// The routing fields of a CDP message. A reply's result stays raw text:
+/// the command's caller parses it into its own type on its own task, so a
+/// large reply (a screenshot, a DOM tree) neither stalls the reader for every
+/// other session nor is built twice, and one that can't be parsed fails only
+/// its own command.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Envelope {
+    id: Option<u64>,
+    method: Option<String>,
+    session_id: Option<String>,
+    params: Option<Box<RawValue>>,
+    result: Option<Box<RawValue>>,
+    error: Option<Value>,
+}
+
 /// One parsed CDP message: a reply to a command, an event, or neither.
 enum Incoming {
-    Reply { id: u64, result: Result<Value> },
+    Reply {
+        id: u64,
+        result: Result<Box<RawValue>>,
+    },
     Event(CdpEvent),
     Other,
 }
 
 impl Incoming {
-    fn from_message(mut msg: Value) -> Self {
-        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
-            let result = match msg.get("error") {
+    fn from_message(message: Envelope) -> Self {
+        if let Some(id) = message.id {
+            let result = match message.error {
                 // CDP replies omit the method; `CommandResponse::wait` adds it.
                 Some(error) => Err(Error::cdp_parts(
                     None,
                     Some(error.get("code").and_then(Value::as_i64).unwrap_or(-1)),
-                    error_message(error),
+                    error_message(&error),
                 )),
-                None => Ok(msg.get_mut("result").map_or_else(|| json!({}), Value::take)),
+                None => Ok(message.result.unwrap_or_else(empty_result)),
             };
             return Self::Reply { id, result };
         }
-        let Some(Value::String(method)) = msg.get_mut("method").map(Value::take) else {
+        let Some(method) = message.method else {
             return Self::Other;
         };
-        let session_id = match msg.get_mut("sessionId").map(Value::take) {
-            Some(Value::String(session)) => Some(session),
-            _ => None,
+        let params = match message.params {
+            None => json!({}),
+            Some(params) => match parse_lenient(params.get()) {
+                Ok(params) => params,
+                // Too deeply nested to build: no consumer could read it.
+                Err(error) => {
+                    tracing::warn!(%method, %error, "Dropped an unreadable CDP event");
+                    return Self::Other;
+                }
+            },
         };
         Self::Event(CdpEvent {
             method,
-            params: msg.get_mut("params").map_or_else(|| json!({}), Value::take),
-            session_id,
+            params,
+            session_id: message.session_id,
         })
     }
+}
+
+/// The result of a reply that has none: an empty object.
+fn empty_result() -> Box<RawValue> {
+    #[expect(clippy::expect_used, reason = "a constant, valid JSON object")]
+    RawValue::from_string("{}".to_owned()).expect("{} is valid JSON")
 }
 
 impl Transport {
@@ -184,7 +216,7 @@ async fn read_frame(
 
 /// Parse a frame as JSON. An unreadable frame may own a paused request or a
 /// native completion, so it stops the reader rather than being dropped.
-fn decode(message: &Message) -> std::result::Result<Value, String> {
+fn decode(message: &Message) -> std::result::Result<Envelope, String> {
     let Ok(text) = message.to_text() else {
         tracing::warn!(
             bytes = message.len(),
@@ -192,7 +224,7 @@ fn decode(message: &Message) -> std::result::Result<Value, String> {
         );
         return Err("Invalid UTF-8 in CDP message".to_string());
     };
-    parse_message(text).map_err(|e| {
+    parse_lenient(text).map_err(|e| {
         tracing::warn!(
             line = e.line(),
             column = e.column(),
@@ -304,7 +336,7 @@ fn forget_session(pending: &PendingMap, sessions: &Sessions, session: &str) {
 
 /// Chrome can serialize binary postData as ill-formed UTF-16 escapes. Repair
 /// only after strict parsing fails; ordinary CDP traffic pays no extra scan.
-fn parse_message(text: &str) -> serde_json::Result<Value> {
+pub(super) fn parse_lenient<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
     match serde_json::from_str(text) {
         Ok(message) => Ok(message),
         Err(error) => match sanitize_unicode_escapes(text) {
@@ -397,7 +429,7 @@ mod tests {
         ] {
             assert!(sanitize_unicode_escapes(text).is_none());
             assert_eq!(
-                parse_message(text).unwrap(),
+                parse_lenient::<Value>(text).unwrap(),
                 serde_json::from_str::<Value>(text).unwrap()
             );
         }
@@ -421,7 +453,7 @@ mod tests {
         ] {
             let text = format!(r#"{{"body":"λ {escaped}","sessionId":"original"}}"#);
             assert_eq!(
-                parse_message(&text).unwrap(),
+                parse_lenient::<Value>(&text).unwrap(),
                 json!({"body": format!("λ {expected}"), "sessionId": "original"}),
                 "{text}"
             );
@@ -436,7 +468,7 @@ mod tests {
             r#"{"body":"\q"}"#,
             r#"{"body":\u00}"#,
         ] {
-            assert!(parse_message(text).is_err(), "{text}");
+            assert!(parse_lenient::<Value>(text).is_err(), "{text}");
         }
     }
 }

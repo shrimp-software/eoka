@@ -30,7 +30,7 @@ pub(super) type PendingMap = std::sync::Mutex<HashMap<u64, PendingRequest>>;
 /// A pending request waiting for a response, with the session it was sent to
 /// so a detached or crashed session can fail it at once.
 pub(super) struct PendingRequest {
-    pub(super) sender: oneshot::Sender<Result<Value>>,
+    pub(super) sender: oneshot::Sender<Result<Box<RawValue>>>,
     pub(super) session: Option<Arc<str>>,
     /// Answered by the browser process, so a renderer crash does not fail it.
     pub(super) survives_crash: bool,
@@ -97,13 +97,13 @@ impl Drop for PendingRegistration {
 
 pub(crate) struct CommandResponse {
     pub(super) registration: PendingRegistration,
-    pub(super) receiver: oneshot::Receiver<Result<Value>>,
+    pub(super) receiver: oneshot::Receiver<Result<Box<RawValue>>>,
     /// Replies carry only the command id; protocol errors get their method here.
     pub(super) method: Box<str>,
 }
 
 impl CommandResponse {
-    pub(crate) async fn wait(self) -> Result<Value> {
+    pub(crate) async fn wait(self) -> Result<Box<RawValue>> {
         let result = self
             .receiver
             .await

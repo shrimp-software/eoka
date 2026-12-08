@@ -99,7 +99,7 @@ async fn complete_command<C: serde::Serialize>(
     drop(transport);
     let completed = response.wait().await;
     written?;
-    completed
+    crate::cdp::transport::parse_reply(&completed?)
 }
 
 async fn layout_metrics(
