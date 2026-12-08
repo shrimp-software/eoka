@@ -58,7 +58,7 @@ let title: String = page.eval("document.title").no_await().await?;
 let sum: i64 = page.eval_fn("(a, b) => a + b", &[1.into(), 2.into()]).await?;
 let title: String = page
     .eval("document.title")
-    .frame(Frame::Selector("iframe#widget".into()))
+    .frame(Frame::element("iframe#widget"))
     .await?;
 
 for frame in page.frames().await? {
@@ -76,9 +76,9 @@ its options combine.
 `frames()` includes nested out-of-process iframes belonging to this page.
 Framed evaluation uses CDP isolated worlds without enabling `Runtime`; it
 can access cross-origin frame DOM, but not page-owned JavaScript globals.
-`Frame::Selector` requires a CSS selector matching exactly one frame element in
-the top document; use `Frame::Id` for nested frames. Bare URLs and numeric indices are
-not selectors. Ancestors are ordered from
+`Frame::element(target)` takes any locator (CSS, `text:`, `role:`, ...) that
+must match exactly one `iframe` or `frame` element; `Frame::Id` (or a `FrameId`
+converted with `.into()`) names a frame directly. Ancestors are ordered from
 the immediate parent to the root, excluding the queried frame. These are
 snapshot APIs, not stable navigation identities; reacquire IDs after navigation.
 Frame ids are `FrameId`s; Chrome gives a page's main frame its target's id,
@@ -93,14 +93,13 @@ cross-site iframes). Send frame-scoped commands such as
 reports with `LocatorSpec::new(LocatorQuery::BackendNode { id }).in_frame(frame.info.id)`. An out-of-process frame's session stays
 attached while any `FrameSession` of that process is alive.
 
-`page.frame_element_content_quad(frame_id, selector, index)` returns eight
+`page.locator(target).in_frame(frame_id).content_quad()` returns eight
 coordinates in content-corner order, preserving reflections through open and
 closed shadow-slot ancestry. Coordinates are relative to the owning CDP
-session's viewport, **not necessarily the root page or local iframe**. Selectors
-are limited to 4096 bytes and 64 matches; the index must be below 64. Missing,
-detached, fragmented and degenerate boxes fail. This is geometry, not a
-visibility/hit-test guarantee. Temporary remote objects are released on success;
-errors/cancellation schedule bounded best-effort cleanup.
+session's viewport, **not necessarily the root page or local iframe**. The
+locator must match one element (`.nth(i)` picks among several); missing,
+fragmented and degenerate boxes fail. This is geometry, not a visibility/hit-test
+guarantee.
 
 `page.frame_point_to_viewport(frame_id, x, y)` maps frame-local CSS points to the
 root viewport through nested/OOPIF borders, padding, scrolling and positive scaling.

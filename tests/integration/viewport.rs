@@ -152,14 +152,13 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
     original.set_viewport(640, 360, 2.0).await.unwrap();
     assert_viewport(&original, 640, 360, 2.0).await;
 
-    let borrowed = Browser::connect(port)
-        .viewport({
-            let mut viewport = eoka::Viewport::new(900, 700);
-            viewport.device_scale_factor = 3.0;
-            viewport
-        })
+    let refused = Browser::connect(port)
+        .viewport(eoka::Viewport::new(900, 700))
         .await
+        .err()
         .unwrap();
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    let borrowed = Browser::connect(port).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     assert_viewport(&attached, 640, 360, 2.0).await;
     attached.set_viewport(800, 450, 1.0).await.unwrap();

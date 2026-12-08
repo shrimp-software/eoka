@@ -130,7 +130,9 @@ pub use config::{BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, S
 pub use stealth::{Fingerprint, HumanSpeed};
 
 // Chrome identifiers: one type per kind, so they cannot be mixed up.
-pub use ids::{BackendNodeId, BrowserContextId, FrameId, RequestId, SessionId, TargetId};
+pub use ids::{
+    BackendNodeId, BrowserContextId, DownloadId, FrameId, RequestId, SessionId, TargetId,
+};
 
 // Pages, frames and JavaScript.
 pub use element::{BoundingBox, Element};
@@ -142,9 +144,9 @@ pub use page::{
 // Locate and act.
 pub use action::{
     Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
-    ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence,
-    Expectation, InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, OptionMatch, Pace,
-    TextMatch, MAX_ACTION_TIMEOUT_MS,
+    ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchPhase,
+    DispatchState, Evidence, Expectation, InputMode, Locator, LocatorQuery, LocatorSpec,
+    ObserverFuture, OptionMatch, Pace, TextMatch, MAX_ACTION_TIMEOUT_MS,
 };
 
 // Network, cookies, fetch and downloads.

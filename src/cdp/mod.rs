@@ -8,7 +8,7 @@
 //!
 //! ## Stealth Features
 //!
-//! - Blocks detectable commands like `Runtime.enable` (toggle via `Transport::connect_with_options`)
+//! - Blocks detectable commands like `Runtime.enable` (see [`CommandFilter`] for [`Transport::connect`])
 //! - Uses a single WebSocket transport over TCP
 
 mod command;
@@ -35,5 +35,7 @@ pub use connection::{Connection, Session};
 pub use discover::{auto_connect, discover_browser_ws, discover_pages, PageTarget};
 #[cfg(feature = "cdp-proxy")]
 pub use proxy::{CdpProxy, CdpProxyOptions, ProxyMode, RuntimeMode};
-pub use transport::{CdpEvent, CommandDispatch, RequestPause, Transport, EVENT_CHANNEL_CAPACITY};
+pub use transport::{
+    CdpEvent, CommandDispatch, CommandFilter, RequestPause, Transport, EVENT_CHANNEL_CAPACITY,
+};
 pub(crate) use types::*;

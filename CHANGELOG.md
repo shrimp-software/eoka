@@ -72,6 +72,26 @@ Next release: 0.27.0.
   `Expectation::{Url, Text}` (Rust field `matching`). The JSON wire form is
   unchanged (`exact`/`contains` booleans), so serialized actions and the
   JSON schemas read the same.
+- **Breaking:** `Locator::content_quad()` replaces
+  `Page::frame_element_content_quad(frame_id, selector, index)`
+  (`page.locator(sel).in_frame(id).nth(i).content_quad()`), and
+  `Frame::element(target)` (`Frame::Element(LocatorSpec)`) replaces
+  `Frame::Selector(String)`, so frame elements take any locator, not only CSS.
+  `FrameId` converts into `Frame`.
+- **Breaking:** settings that could not take effect now fail with
+  `invalid_argument` instead of being ignored: `patch_binary` with a durable
+  profile, `geo_align` together with `timezone`, `patch_binary`/`geo_align`
+  on `Browser::connect`, and a viewport on a plain connection.
+- **Breaking:** `cdp::Transport::connect(url, timeout, CommandFilter)`
+  replaces `connect` + `connect_with_options(.., filter_cdp: bool)`;
+  `DispatchObserver::before_dispatch` takes a `DispatchPhase`
+  (`Preparation`/`Input`) instead of `preparation: bool`.
+- **Breaking:** `Transport::send_to_session`, `send_to_session_with_dispatch`,
+  `set_request_interception`, `install_request_route` and
+  `remove_request_route` take a `&SessionId`; download `guid`s are a
+  `DownloadId` (`DownloadWatch::cancel(&DownloadId)`).
+- `with_retry`/`Error::is_retryable` never retry an error from a raw
+  `Mouse`, `Keyboard` or `Human` input command, whose input may have landed.
 - **Breaking:** `CdpProxyOptions { pass_through, runtime }` becomes
   `CdpProxyOptions { mode: ProxyMode }`: `ProxyMode::Stealth { runtime }`
   (default, `RuntimeMode::Emulate`) or `ProxyMode::PassThrough`, which had

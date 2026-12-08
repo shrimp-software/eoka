@@ -224,3 +224,19 @@ fn a_windows_install_names_its_version_by_directory() {
     );
     std::fs::remove_dir_all(install).unwrap();
 }
+
+#[test]
+fn launch_refuses_identity_settings_that_cannot_apply() {
+    let mut durable = BrowserConfig::default();
+    durable.launch.profile = crate::Profile::durable("/nonexistent/eoka-profile");
+    durable.stealth_mut().unwrap().patch_binary = true;
+    let mut both = BrowserConfig::default();
+    let stealth = both.stealth_mut().unwrap();
+    stealth.geo_align = true;
+    stealth.timezone = Some("Europe/Berlin".into());
+    for config in [durable, both] {
+        let error = validate_launch_identity(&config).unwrap_err();
+        assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
+    }
+    assert!(validate_launch_identity(&BrowserConfig::default()).is_ok());
+}

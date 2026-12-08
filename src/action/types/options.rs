@@ -39,16 +39,29 @@ pub enum Destination {
     CurrentOrNew,
 }
 
+/// Which command [`DispatchObserver::before_dispatch`] is about to allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DispatchPhase {
+    /// The action's first preparation command (scrolling, moving the pointer
+    /// to the target); announced once per action.
+    Preparation,
+    /// A primary input command that can change the page (a press, a key,
+    /// inserted text); announced before every one.
+    Input,
+}
+
 /// Persist dispatch intent before allowing any potentially mutating command.
 /// Implementations must return an error when intent cannot be made durable.
 pub trait DispatchObserver: Send + Sync {
-    /// Persist intent before a command can execute; preparation is tracked
-    /// separately. Called before every primary command, and once per action
-    /// before its first preparation command (a human move sends many).
+    /// Persist intent before a command can execute. Called with
+    /// [`DispatchPhase::Input`] before every primary command, and with
+    /// [`DispatchPhase::Preparation`] once per action before its first
+    /// preparation command (a human move sends many).
     ///
     /// An error refuses the command: the action fails with a `transport`
     /// error whose source is this error, and nothing more is sent.
-    fn before_dispatch(&self, preparation: bool) -> ObserverFuture<'_>;
+    fn before_dispatch(&self, phase: DispatchPhase) -> ObserverFuture<'_>;
 }
 
 /// What [`DispatchObserver::before_dispatch`] returns.

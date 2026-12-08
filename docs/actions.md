@@ -384,8 +384,9 @@ dropping the helper only schedules best-effort release. Cleanup failures require
 Use a locator with one deadline for actions. `eoka::with_retry(attempts,
 delay, operation)`, a free function, retries only
 `Error::is_retryable` errors: an action error qualifies only when no input
-was sent, so an uncertain timeout is never replayed. It remains available for
-caller-chosen read-only operations.
+was sent, so an uncertain timeout is never replayed, and a failed raw
+`Mouse`, `Keyboard` or `Human` input never qualifies. Reads and `eval` are
+retried on transient errors, so pass only script that is safe to run twice.
 
 ```rust
 let receipt = page

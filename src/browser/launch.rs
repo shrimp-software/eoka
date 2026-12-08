@@ -185,6 +185,25 @@ fn try_attach_existing(
     Ok(Some(ws_url))
 }
 
+/// Refuses stealth settings that could not take effect on this launch,
+/// instead of ignoring them.
+fn validate_launch_identity(config: &BrowserConfig) -> Result<()> {
+    let Some(stealth) = config.stealth() else {
+        return Ok(());
+    };
+    if stealth.patch_binary && matches!(config.launch.profile, crate::Profile::Durable { .. }) {
+        return Err(Error::invalid_argument(
+            "patch_binary needs an ephemeral profile: a durable profile keeps its own Chrome",
+        ));
+    }
+    if stealth.geo_align && stealth.timezone.is_some() {
+        return Err(Error::invalid_argument(
+            "geo_align and timezone both choose the timezone; set one",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn prepare_browser_launch(
     config: &BrowserConfig,
     cancelled: &AtomicBool,
@@ -192,6 +211,7 @@ pub(super) fn prepare_browser_launch(
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::launch("Browser launch was cancelled"));
     }
+    validate_launch_identity(config)?;
     let viewport = config.viewport;
     crate::cdp::types::EmulationSetDeviceMetricsOverride::new(
         viewport.width,
@@ -238,8 +258,7 @@ pub(super) fn prepare_browser_launch(
         None => validate_executable(&find_chrome()?)?,
     };
 
-    // Patching a browser binary is not appropriate for a durable user-owned
-    // profile. Let that profile provide continuity instead of fresh spoofing.
+    // Refused above for a durable profile; a borrowed one never patches.
     let patch_binary = config.stealth().is_some_and(|stealth| stealth.patch_binary);
     let chrome_path = if patch_binary && profile.owned {
         patched_chrome(&chrome_path, runtime.path())?

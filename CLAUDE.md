@@ -236,7 +236,9 @@ stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scro
 and navigation verify intrinsic results; an aborted navigation fails at once with
 `navigation_aborted`, and post-dispatch checks treat a destroyed context as
 "not yet". `eoka::with_retry` (a free function) retries only `Error::is_retryable` errors, so it never
-replays input that may have landed. An action error (`Detail::Action`, with
+replays input that may have landed (an action only when `NotSent`; raw
+`Mouse`/`Keyboard`/`Human` input errors carry `input_may_have_landed` and are
+never retryable; `eval` and reads are, on transient codes). An action error (`Detail::Action`, with
 `Error::receipt()` and `Error::cause()`) distinguishes not dispatched, uncertain, and verified outcomes. Low-level input, JavaScript and CDP remain primitives.
 `src/action/` owns this engine; persistence and file policy remain in eoka-tools.
 
@@ -447,7 +449,7 @@ not-found/not-visible carry their codes outside actions too; inside an action
 they map to `target_unavailable`, and
 `cdp_error`/`javascript_error`/`transport`/`io`/`serialization`/`patching`/`retry_exhausted`
 to `action_failed`. `Error::is_retryable` follows `ErrorCode::is_transient`
-(an action only when `NotSent`) and drives `with_retry`.
+(an action only when `NotSent`, never raw input) and drives `with_retry`.
 
 Receipts (`src/action/types/receipt.rs`) are typed: `ActionKind`, `Evidence`,
 `ClickEffect`, `SystemTime`/`Duration`; serde keeps the wire shape

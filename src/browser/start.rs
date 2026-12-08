@@ -61,13 +61,16 @@ pub struct Connect {
 }
 
 impl Connect {
-    /// Stealth or plain (the default, which leaves a user's own Chrome as it is).
+    /// Stealth or plain (the default, which leaves a user's own Chrome as it
+    /// is). Launch-only stealth settings (`patch_binary`, `geo_align`) fail
+    /// the connection with `invalid_argument`.
     pub fn mode(mut self, mode: Mode) -> Self {
         self.config.mode = mode;
         self
     }
 
-    /// The viewport new pages get (stealth mode only; plain pages keep their own).
+    /// The viewport new pages get. Stealth mode only: a plain connection with
+    /// a viewport fails with `invalid_argument`.
     pub fn viewport(mut self, viewport: Viewport) -> Self {
         self.config.viewport = viewport;
         self

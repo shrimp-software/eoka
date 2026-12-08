@@ -220,7 +220,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:390
+docs/actions.md:391
 
 ```rust,no_run
 #![allow(unused)]
@@ -554,7 +554,7 @@ let title: String = page.eval("document.title").no_await().await?;
 let sum: i64 = page.eval_fn("(a, b) => a + b", &[1.into(), 2.into()]).await?;
 let title: String = page
     .eval("document.title")
-    .frame(Frame::Selector("iframe#widget".into()))
+    .frame(Frame::element("iframe#widget"))
     .await?;
 
 for frame in page.frames().await? {
@@ -569,7 +569,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:120
+docs/pages.md:119
 
 ```rust,no_run
 #![allow(unused)]
@@ -588,7 +588,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:138
+docs/pages.md:137
 
 ```rust,no_run
 #![allow(unused)]
@@ -603,7 +603,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:169
+docs/pages.md:168
 
 ```rust,no_run
 #![allow(unused)]
@@ -625,7 +625,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:201
+docs/pages.md:200
 
 ```rust,no_run
 #![allow(unused)]

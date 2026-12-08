@@ -148,7 +148,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         )
         .await
         .unwrap();
-    let raw_session = raw["sessionId"].as_str().unwrap();
+    let raw_session = &eoka::SessionId::from(raw["sessionId"].as_str().unwrap());
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let result: Value = transport.send_to_session(raw_session, "Runtime.evaluate", &json!({

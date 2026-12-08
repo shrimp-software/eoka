@@ -127,7 +127,7 @@ impl RequestPause {
         dispatch: &CommandDispatch,
     ) -> Result<()> {
         transport
-            .send_to_session_with_dispatch::<_, Value>(
+            .send_to_session_with_dispatch_str::<_, Value>(
                 self.session_id.as_str(),
                 "Fetch.continueRequest",
                 &self.continue_params,
@@ -140,7 +140,7 @@ impl RequestPause {
     /// Continue on the originating transport.
     pub async fn continue_request(&self, transport: &Transport) -> Result<()> {
         transport
-            .send_to_session::<_, Value>(
+            .send_to_session_str::<_, Value>(
                 self.session_id.as_str(),
                 "Fetch.continueRequest",
                 &self.continue_params,

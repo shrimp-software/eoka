@@ -33,6 +33,7 @@ mod writer;
 use super::network_idle::{self, IdleRoutes, IdleState};
 use crate::error::{Error, Result};
 use crate::util::LockExt;
+pub use connect::CommandFilter;
 #[cfg(test)]
 use connect::TransportParts;
 pub use interception::RequestPause;
@@ -592,7 +593,7 @@ impl Transport {
     }
 
     /// Send a CDP command to a specific session
-    pub async fn send_to_session<C, R>(
+    pub(crate) async fn send_to_session_str<C, R>(
         &self,
         session_id: &str,
         method: &str,
@@ -611,7 +612,7 @@ impl Transport {
     /// use fails without dispatching another command. It is marked irrevocably
     /// immediately before sink insertion, after writer lock and sink readiness.
     /// Cancellation and errors never reset it; see [`CommandDispatch`].
-    pub async fn send_to_session_with_dispatch<C, R>(
+    pub(crate) async fn send_to_session_with_dispatch_str<C, R>(
         &self,
         session_id: &str,
         method: &str,
@@ -636,6 +637,72 @@ impl Transport {
         self.idle_routes.lock_unpoisoned().remove(session);
     }
 
+    /// Send a CDP command to a specific session.
+    pub async fn send_to_session<C, R>(
+        &self,
+        session_id: &crate::SessionId,
+        method: &str,
+        params: &C,
+    ) -> Result<R>
+    where
+        C: Serialize,
+        R: DeserializeOwned,
+    {
+        self.send_to_session_str(session_id.as_str(), method, params)
+            .await
+    }
+
+    /// Send one session command with cancellation-aware dispatch observation.
+    ///
+    /// The token is claimed on first poll, before validation. Reuse/concurrent
+    /// use fails without dispatching another command. It is marked irrevocably
+    /// immediately before sink insertion, after writer lock and sink readiness.
+    /// Cancellation and errors never reset it; see [`CommandDispatch`].
+    pub async fn send_to_session_with_dispatch<C, R>(
+        &self,
+        session_id: &crate::SessionId,
+        method: &str,
+        params: &C,
+        dispatch: &CommandDispatch,
+    ) -> Result<R>
+    where
+        C: Serialize,
+        R: DeserializeOwned,
+    {
+        self.send_to_session_with_dispatch_str(session_id.as_str(), method, params, dispatch)
+            .await
+    }
+
+    /// Configure manual request patterns while retaining proxy-auth interception.
+    /// Passing `None` restores the transport's base policy instead of blindly disabling Fetch.
+    /// Proxy authentication requires wildcard request-stage interception; consumers
+    /// must then apply their own narrower URL filters.
+    pub async fn set_request_interception(
+        &self,
+        session: &crate::SessionId,
+        patterns: Option<Vec<Value>>,
+    ) -> Result<()> {
+        self.set_request_interception_str(session.as_str(), patterns)
+            .await
+    }
+
+    /// Claim request pauses for one session; duplicate ownership is rejected.
+    /// Full/closed queues fall back to automatic continuation and increment `dropped`.
+    /// The consumer must resolve delivered pauses, including during shutdown.
+    pub fn install_request_route(
+        &self,
+        session: &crate::SessionId,
+        events: mpsc::Sender<RequestPause>,
+        dropped: Arc<AtomicU64>,
+    ) -> Result<()> {
+        self.install_request_route_str(session.as_str(), events, dropped)
+    }
+
+    /// Remove ownership of future pauses. Already-delivered pauses still need resolution.
+    pub fn remove_request_route(&self, session: &crate::SessionId) {
+        self.remove_request_route_str(session.as_str());
+    }
+
     /// Subscribe to CDP events. Each subscriber gets its own receiver; events
     /// published after subscribing are delivered to all live receivers as
     /// shared `Arc`s.
@@ -658,13 +725,13 @@ impl Transport {
     /// Passing `None` restores the transport's base policy instead of blindly disabling Fetch.
     /// Proxy authentication requires wildcard request-stage interception; consumers
     /// must then apply their own narrower URL filters.
-    pub async fn set_request_interception(
+    pub(crate) async fn set_request_interception_str(
         &self,
         session: &str,
         patterns: Option<Vec<Value>>,
     ) -> Result<()> {
         let (method, params) = request_interception_command(self.request_base_auth, patterns);
-        self.send_to_session::<_, Value>(session, method, &params)
+        self.send_to_session_str::<_, Value>(session, method, &params)
             .await?;
         Ok(())
     }
@@ -672,7 +739,7 @@ impl Transport {
     /// Claim request pauses for one session; duplicate ownership is rejected.
     /// Full/closed queues fall back to automatic continuation and increment `dropped`.
     /// The consumer must resolve delivered pauses, including during shutdown.
-    pub fn install_request_route(
+    pub(crate) fn install_request_route_str(
         &self,
         session: &str,
         events: mpsc::Sender<RequestPause>,
@@ -694,7 +761,7 @@ impl Transport {
     }
 
     /// Remove ownership of future pauses. Already-delivered pauses still need resolution.
-    pub fn remove_request_route(&self, session: &str) {
+    pub(crate) fn remove_request_route_str(&self, session: &str) {
         self.request_routes.lock_unpoisoned().remove(session);
     }
 

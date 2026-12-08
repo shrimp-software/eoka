@@ -541,6 +541,17 @@ impl Browser {
     }
 
     async fn connect_configured(endpoint: Endpoint, config: BrowserConfig) -> Result<Self> {
+        if let Some(stealth) = config.stealth() {
+            if stealth.patch_binary || stealth.geo_align {
+                return Err(Error::invalid_argument(
+                    "patch_binary and geo_align apply only when eoka launches Chrome",
+                ));
+            }
+        } else if config.viewport != crate::Viewport::default() {
+            return Err(Error::invalid_argument(
+                "a plain connection keeps each page's own viewport; set Mode::Stealth to override it",
+            ));
+        }
         let ws_url = match endpoint {
             Endpoint::Port(port) => discover_browser_ws(port).await?,
             Endpoint::WebSocket(url) => url,

@@ -11,6 +11,19 @@ pub(super) struct TransportParts {
     pub(super) browser_endpoint: Option<String>,
 }
 
+/// Which CDP commands a [`Transport`] refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum CommandFilter {
+    /// Refuse commands pages can detect (`Runtime.enable`, `Debugger.enable`,
+    /// `Console.enable`, ...) with a `cdp_error` naming `filter_cdp`. What
+    /// [`Mode::Stealth`](crate::Mode::Stealth) uses.
+    #[default]
+    BlockDetectable,
+    /// Send every command, as [`Mode::Plain`](crate::Mode::Plain) does.
+    AllowAll,
+}
+
 impl Transport {
     /// Create a new transport connecting to Chrome via WebSocket, with a
     /// 30-second command timeout.
@@ -175,21 +188,21 @@ impl Transport {
 
     /// Connect to an existing Chrome instance at the given WebSocket URL.
     /// Does not manage a Chrome process — caller owns the browser lifecycle.
-    /// `cdp_timeout` bounds connection establishment and each CDP command.
-    pub async fn connect(ws_url: &str, cdp_timeout: Duration) -> Result<Self> {
-        Self::connect_with_options(ws_url, cdp_timeout, true).await
-    }
-
-    /// Connect to an existing Chrome with full options control. Use
-    /// `filter_cdp = false` to allow `Runtime.enable` and friends — needed
-    /// when driving a user-owned browser where stealth filtering is unwanted.
-    /// `cdp_timeout` bounds connection establishment and each CDP command.
-    pub async fn connect_with_options(
+    /// `cdp_timeout` bounds connection establishment and each CDP command;
+    /// `filter` says whether detectable commands such as `Runtime.enable` are
+    /// refused.
+    pub async fn connect(
         ws_url: &str,
         cdp_timeout: Duration,
-        filter_cdp: bool,
+        filter: CommandFilter,
     ) -> Result<Self> {
-        Self::connect_with_proxy_auth(ws_url, None, cdp_timeout, filter_cdp).await
+        Self::connect_with_proxy_auth(
+            ws_url,
+            None,
+            cdp_timeout,
+            filter == CommandFilter::BlockDetectable,
+        )
+        .await
     }
 
     /// Connect with proxy credentials answered by the reader, as on launch.

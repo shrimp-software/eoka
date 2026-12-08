@@ -37,9 +37,13 @@ async fn mock(
             }
         }
     });
-    let transport = Transport::connect(&url, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let transport = Transport::connect(
+        &url,
+        Duration::from_secs(5),
+        crate::cdp::CommandFilter::BlockDetectable,
+    )
+    .await
+    .unwrap();
     (Connection::new(transport), commands, inject)
 }
 

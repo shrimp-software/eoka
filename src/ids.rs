@@ -196,6 +196,12 @@ string_id! {
 }
 
 string_id! {
+    /// Chrome's download id (`guid`), also the download's staging filename;
+    /// see [`DownloadBeginning::guid`](crate::DownloadBeginning::guid).
+    DownloadId
+}
+
+string_id! {
     /// A CDP browser context id (`browserContextId`); see
     /// [`BrowserContext::id`](crate::BrowserContext::id).
     BrowserContextId

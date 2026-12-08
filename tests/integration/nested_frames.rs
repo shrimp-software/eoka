@@ -106,39 +106,39 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             document.querySelector('#email').value='fixture@example.invalid';
             document.body.dataset.calls=String(Number(document.body.dataset.calls || 0)+1);
             return {host:location.hostname,email:document.querySelector('#email').value,mainGlobal:typeof pageOnly};
-        })()").frame(Frame::Selector("#outer".into())).await.unwrap();
+        })()").frame(Frame::element("#outer")).await.unwrap();
         assert_eq!(form["host"], if isolated { "b.test" } else { "a.test" });
         assert_eq!(form["email"], "fixture@example.invalid");
         assert_eq!(form["mainGlobal"], "undefined");
         assert_eq!(
             page.eval::<String>("document.body.dataset.calls")
-                .frame(Frame::Selector("#outer".into()))
+                .frame(Frame::element("#outer"))
                 .await
                 .unwrap(),
             "1"
         );
         assert_eq!(
             page.eval::<Value>("null")
-                .frame(Frame::Selector("#outer".into()))
+                .frame(Frame::element("#outer"))
                 .await
                 .unwrap(),
             Value::Null
         );
         // New combinations: frame + discard, frame + no_await, frame + json.
         page.eval("document.body.dataset.calls='2'")
-            .frame(Frame::Selector("#outer".into()))
+            .frame(Frame::element("#outer"))
             .discard()
             .await
             .unwrap();
         assert!(page
             .eval("(() => { throw new Error('framed') })()")
-            .frame(Frame::Selector("#outer".into()))
+            .frame(Frame::element("#outer"))
             .discard()
             .await
             .is_err());
         assert_eq!(
             page.eval::<Value>("new Promise(() => {})")
-                .frame(Frame::Selector("#outer".into()))
+                .frame(Frame::element("#outer"))
                 .no_await()
                 .await
                 .unwrap(),
@@ -146,7 +146,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         );
         assert_eq!(
             page.eval::<String>("document.body.dataset.calls")
-                .frame(Frame::Selector("#outer".into()))
+                .frame(Frame::element("#outer"))
                 .json(64)
                 .await
                 .unwrap(),
@@ -154,7 +154,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         );
         assert_eq!(
             page.eval::<Value>("'x'.repeat(65)")
-                .frame(Frame::Selector("#outer".into()))
+                .frame(Frame::element("#outer"))
                 .json(64)
                 .await
                 .unwrap_err()
@@ -162,7 +162,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             eoka::ErrorCode::ResultTooLarge
         );
         page.eval("document.body.dataset.calls='1'")
-            .frame(Frame::Selector("#outer".into()))
+            .frame(Frame::element("#outer"))
             .no_await()
             .discard()
             .await
@@ -174,7 +174,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .unwrap();
         assert_eq!(
             page.eval::<u32>("1+1")
-                .frame(Frame::Selector(r#"iframe[data-label="a'b"]"#.into()))
+                .frame(Frame::element(r#"iframe[data-label="a'b"]"#))
                 .await
                 .unwrap(),
             2
@@ -182,7 +182,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         for invalid in ["0", "#missing", "body", fixture.url.as_str()] {
             assert!(page
                 .eval::<Value>("document.body.dataset.wrong='yes'")
-                .frame(Frame::Selector(invalid.to_string()))
+                .frame(Frame::element(invalid))
                 .await
                 .is_err());
         }
@@ -195,7 +195,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         .unwrap();
         assert!(page
             .eval::<Value>("document.body.dataset.wrong='yes'")
-            .frame(Frame::Selector("iframe".into()))
+            .frame(Frame::element("iframe"))
             .await
             .is_err());
         page.eval("document.querySelector('#duplicate-frame').remove()")
@@ -205,7 +205,7 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .unwrap();
         assert!(!page
             .eval::<bool>("'wrong' in document.body.dataset")
-            .frame(Frame::Selector("#outer".into()))
+            .frame(Frame::element("#outer"))
             .await
             .unwrap());
         let targets: Value = page
@@ -237,20 +237,29 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .unwrap();
         assert_eq!(host, if isolated { "c.test" } else { "a.test" });
         let quad = page
-            .frame_element_content_quad(&inner.id, "#target", 0)
+            .locator("#target")
+            .in_frame(inner.id.clone())
+            .content_quad()
             .await
             .unwrap();
         assert!(quad[2] > quad[0] && quad[5] > quad[3]);
         assert!(page
-            .frame_element_content_quad(&inner.id, "#missing", 0)
+            .locator("#missing")
+            .in_frame(inner.id.clone())
+            .content_quad()
             .await
             .is_err());
         assert!(page
-            .frame_element_content_quad(&inner.id, "#target", 64)
+            .locator("#target")
+            .in_frame(inner.id.clone())
+            .nth(64)
+            .content_quad()
             .await
             .is_err());
         assert!(page
-            .frame_element_content_quad(&inner.id, &"x".repeat(4097), 0)
+            .locator("x".repeat(4097))
+            .in_frame(inner.id.clone())
+            .content_quad()
             .await
             .is_err());
         for mode in ["open", "closed"] {
@@ -269,7 +278,9 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
                 .await
                 .unwrap();
             let reflected = page
-                .frame_element_content_quad(&inner.id, "#target", 0)
+                .locator("#target")
+                .in_frame(inner.id.clone())
+                .content_quad()
                 .await
                 .unwrap();
             assert!(
@@ -283,7 +294,9 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .await
             .unwrap();
             let supported = page
-                .frame_element_content_quad(&inner.id, "#target", 0)
+                .locator("#target")
+                .in_frame(inner.id.clone())
+                .content_quad()
                 .await
                 .unwrap();
             assert!(supported[2] > supported[0]);
@@ -293,7 +306,9 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .await
             .unwrap();
         assert!(page
-            .frame_element_content_quad(&inner.id, "#target", 0)
+            .locator("#target")
+            .in_frame(inner.id.clone())
+            .content_quad()
             .await
             .is_err());
         page.eval::<bool>("(document.querySelector('#target').style.display='',true)")
@@ -302,7 +317,9 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .unwrap();
         page.eval::<bool>("(() => { for(let i=0;i<65;i++)document.body.appendChild(document.createElement('span'));return true; })()").frame(Frame::Id(inner.id.clone())).await.unwrap();
         assert!(page
-            .frame_element_content_quad(&inner.id, "span", 0)
+            .locator("span")
+            .in_frame(inner.id.clone())
+            .content_quad()
             .await
             .is_err());
         let null: Option<String> = page
@@ -330,7 +347,9 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .is_err());
         assert!(other.frame_ancestor_ids(&inner.id).await.is_err());
         assert!(other
-            .frame_element_content_quad(&inner.id, "#target", 0)
+            .locator("#target")
+            .in_frame(inner.id.clone())
+            .content_quad()
             .await
             .is_err());
         assert!(other
@@ -349,7 +368,9 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .is_err());
         assert!(page.frame_ancestor_ids(&inner.id).await.is_err());
         assert!(page
-            .frame_element_content_quad(&inner.id, "#target", 0)
+            .locator("#target")
+            .in_frame(inner.id.clone())
+            .content_quad()
             .await
             .is_err());
         assert!(page

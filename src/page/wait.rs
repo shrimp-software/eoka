@@ -137,8 +137,12 @@ impl Page {
 /// between attempts.
 ///
 /// Only errors for which [`Error::is_retryable`] holds are retried; any
-/// other error is returned at once. An action error is retried only when
-/// no input was sent, so a retry never repeats input that may have landed.
+/// other error is returned at once. Input is never repeated once it may have
+/// landed: an action error is retried only when its receipt says nothing was
+/// sent, and errors from raw [`Mouse`](crate::Mouse),
+/// [`Keyboard`](crate::Keyboard) and [`Human`](crate::stealth::Human) input
+/// are not retried. Other calls (`eval`, reads) are retried on transient
+/// errors, so retry only work that is safe to repeat.
 /// Once the attempts run out the error is `retry_exhausted`, carrying the last.
 ///
 /// ```no_run

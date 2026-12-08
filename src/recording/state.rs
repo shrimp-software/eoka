@@ -81,7 +81,7 @@ impl RecordingState {
             .ok_or_else(|| Error::transport("Recording connection dropped"))?;
         tokio::time::timeout(
             COMMAND_LIMIT,
-            transport.send_to_session(&self.session_id, method, params),
+            transport.send_to_session_str(&self.session_id, method, params),
         )
         .await
         .map_err(|_| Error::timeout(format!("{method} did not complete within 10 seconds")))?

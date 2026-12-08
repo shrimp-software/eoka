@@ -50,12 +50,13 @@ pub struct Stealth {
     /// public IP via a one-shot navigation to Cloudflare's trace endpoint
     /// before any real page is created. Keeps `Date`/`Intl` and the injected
     /// `navigator.languages` consistent with IP geolocation instead of a
-    /// random timezone. Ignored when `timezone` is set explicitly and when
-    /// attaching to an existing browser. Defaults to false.
+    /// random timezone. Refused with `invalid_argument` together with
+    /// `timezone`, or when connecting to a running Chrome. Defaults to false.
     pub geo_align: bool,
     /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
     /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
-    /// launches the original binary unchanged. See `stealth::patcher`.
+    /// launches the original binary unchanged. Refused with `invalid_argument`
+    /// for a durable profile or when connecting. See `stealth::patcher`.
     pub patch_binary: bool,
 }
 

@@ -107,7 +107,7 @@ async fn layout_metrics(
     session_id: &str,
 ) -> Result<PageGetLayoutMetricsResult> {
     transport
-        .send_to_session(session_id, "Page.getLayoutMetrics", &Empty {})
+        .send_to_session_str(session_id, "Page.getLayoutMetrics", &Empty {})
         .await
 }
 
@@ -618,7 +618,7 @@ async fn shared_worker_listener(
                 };
                 tokio::spawn(async move {
                     let _ = transport
-                        .send_to_session::<_, serde_json::Value>(
+                        .send_to_session_str::<_, serde_json::Value>(
                             &page,
                             "Runtime.runIfWaitingForDebugger",
                             &serde_json::json!({}),
@@ -662,7 +662,7 @@ async fn set_up_child(
     // service worker answers nothing until it is resumed, then runs the queued
     // commands before its own script, so awaiting each reply would deadlock.
     let replies = futures_util::future::join_all(queue.iter().map(|(method, params)| {
-        transport.send_to_session::<_, serde_json::Value>(&child, method, *params)
+        transport.send_to_session_str::<_, serde_json::Value>(&child, method, *params)
     }))
     .await;
     for ((method, _), reply) in queue.iter().zip(replies) {

@@ -289,7 +289,8 @@ async fn framed_actions_wait_for_parent_interception() {
 async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     struct RefusePrimary;
     impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             Box::pin(async move {
                 if preparation {
                     Ok(())
@@ -326,7 +327,8 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
 async fn refused_human_typing_sends_no_cleanup_key_up() {
     struct RefuseAfter(std::sync::atomic::AtomicUsize);
     impl eoka::DispatchObserver for RefuseAfter {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             Box::pin(async move {
                 if preparation || self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
                     Ok(())
@@ -338,7 +340,8 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
     }
     struct RefusePrimary;
     impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             Box::pin(async move {
                 if preparation {
                     Ok(())
@@ -494,7 +497,8 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
         primary: std::sync::atomic::AtomicUsize,
     }
     impl eoka::DispatchObserver for Count {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             let counter = if preparation {
                 &self.preparation
             } else {

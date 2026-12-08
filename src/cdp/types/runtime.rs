@@ -35,8 +35,6 @@ pub(crate) struct RemoteObject {
     pub value: Option<serde_json::Value>,
     #[serde(default)]
     pub description: Option<String>,
-    #[serde(default)]
-    pub object_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
