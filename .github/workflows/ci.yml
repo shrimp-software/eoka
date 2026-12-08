@@ -206,11 +206,6 @@ jobs:
               --output "$dir/chrome.zip"
             unzip -q "$dir/chrome.zip" -d "$dir"
             rm "$dir/chrome.zip"
-            # Chrome's Windows sandbox reads its executable as an app
-            # container; grant that read as Chrome's installer does.
-            if [ "$RUNNER_OS" = Windows ]; then
-              icacls "$(cygpath -w "$dir")" /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q
-            fi
           fi
           # Keep the launcher beside the ELF so the patcher finds Chrome's resources.
           printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/chrome" "$@"\n' > "$dir/chrome-linux64/google-chrome"
