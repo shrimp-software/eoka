@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let first = tabs.first().ok_or("No open page tabs")?;
 
-    let browser = Browser::connect_port(port).await?;
+    let browser = Browser::connect(port).await?;
     let page = browser.attach_page(&first.id).await?;
 
     println!("URL:   {}", page.url().await?);

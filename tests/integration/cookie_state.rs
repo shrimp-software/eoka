@@ -385,7 +385,8 @@ async fn restore_replaces_storage_of_the_saved_origin() {
 
 async fn resolver_browser() -> eoka::Browser {
     support::browser_with(|c| {
-        c.extra_args
+        c.launch
+            .extra_args
             .push("--host-resolver-rules=MAP *.test 127.0.0.1".into());
     })
     .await

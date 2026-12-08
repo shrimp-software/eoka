@@ -23,22 +23,22 @@ async fn main() -> Result<()> {
         .and_then(|i| args.get(i + 1))
         .map(Into::into);
     let mut config = if visible {
-        eoka::StealthConfig::visible()
+        eoka::BrowserConfig::visible()
     } else {
-        eoka::StealthConfig::default()
+        eoka::BrowserConfig::default()
     };
-    config.chrome_path = args
+    config.launch.chrome_path = args
         .iter()
         .position(|a| a == "--chrome")
         .and_then(|i| args.get(i + 1))
-        .cloned();
-    config.extra_args = args
+        .map(Into::into);
+    config.launch.extra_args = args
         .iter()
         .enumerate()
         .filter(|(_, a)| *a == "--chrome-arg")
         .filter_map(|(i, _)| args.get(i + 1).cloned())
         .collect();
-    let browser = Browser::launch_with_config(config).await?;
+    let browser = Browser::launch().config(config).await?;
     let pass_through = args.iter().any(|a| a == "--pass-through");
     let runtime = if args.iter().any(|a| a == "--forward-runtime") {
         eoka::cdp::RuntimeMode::Forward

@@ -31,13 +31,15 @@ async fn explicit_and_live_debug_ports_ignore_stale_profile_discovery() {
         .unwrap();
         let browser = Browser::launch_with(|config| {
             config.mode = eoka::Mode::Plain;
-            config.headless = false;
-            config.user_data_dir = Some(profile.to_string_lossy().into_owned());
+            config.launch.headless = false;
+            config.launch.profile = eoka::Profile::durable(&profile);
             config
+                .launch
                 .extra_args
                 .extend(["--no-first-run".into(), "--no-default-browser-check".into()]);
             if explicit {
                 config
+                    .launch
                     .extra_args
                     .push(format!("--remote-debugging-port={port}"));
             }

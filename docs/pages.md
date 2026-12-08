@@ -125,7 +125,7 @@ page.dismiss_dialog().await?;               // dismiss dialog
 `page.ignore_cert_errors` takes effect only for navigations issued after the
 call — too late for `new_page(url)`'s own initial navigate. For a bad cert on
 the very first load (e.g. an `.onion` service redirecting `http://` →
-untrusted `https://`), set `StealthConfig.ignore_cert_errors = true` instead,
+untrusted `https://`), set `BrowserConfig::ignore_cert_errors` instead,
 or use `new_blank_page()` + `ignore_cert_errors(true)` + `goto()`.
 
 ## Viewport and device scale
@@ -140,8 +140,8 @@ Dimensions are CSS pixels; 640×360 at device scale factor 2 produces a
 1280×720 PNG. Width and height must be positive and fit a signed 32-bit CDP
 dimension. Scale must be positive and finite.
 
-Non-live sessions apply `StealthConfig.viewport_width`, `viewport_height` and
-`device_scale_factor` at setup. Live attachment preserves existing metrics until
+Stealth sessions apply `BrowserConfig::viewport` (`width`, `height`,
+`device_scale_factor`) at setup. Plain sessions preserves existing metrics until
 explicitly changed. Overrides persist across navigation. Reset clears emulation
 and restores native window content dimensions/device scale; it does not resize
 the window or restore the configured launch override.

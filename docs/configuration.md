@@ -8,42 +8,71 @@ Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an as
 ## Config
 
 Most code does not need to construct a config. `Browser::launch()` starts with
-stealth defaults in headless mode. For a window, set `config.headless = false`
-or use `StealthConfig::visible()`.
+stealth defaults in headless mode. For a window, set
+`config.launch.headless = false` or use `BrowserConfig::visible()`.
 
-For small tweaks, mutate the default config inline:
+For small tweaks, change the default config inline:
 
 ```rust
 let browser = Browser::launch_with(|config| {
-    config.headless = false;
+    config.launch.headless = false;
     config.proxy = Some(
         eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
     );
+    if let Some(stealth) = config.stealth_mut() {
+        stealth.timezone = Some("Europe/Berlin".into());
+    }
 }).await?;
 ```
 
-`mode` is `Mode::Stealth` (fingerprint, evasions, CDP command filter) or
-`Mode::Plain` (none of these; used for a Chrome eoka did not spawn).
-`fingerprint_spoofing` (default true) reports the identity's WebGL
-vendor/renderer. `fingerprint_noise` (default false) adds per-identity canvas
-and audio noise; detectors such as CreepJS catch it, so it is opt-in. Proxy credentials answer only explicit proxy challenges.
+`BrowserConfig` groups its settings by what they act on:
 
-Server-side reputation signals (see `StealthConfig`):
+| Field | Type | What it sets |
+|---|---|---|
+| `mode` | `Mode` | `Mode::Stealth(Stealth)` (default) or `Mode::Plain` |
+| `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`; ignored when connecting |
+| `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
+| `proxy` | `Option<Proxy>` | proxy server and credentials |
+| `cdp_timeout` | `Duration` | CDP command and connection timeout |
+| `ignore_cert_errors` | `bool` | ignore TLS errors from each page's creation |
+| `debug_dir` | `Option<PathBuf>` | where `debug_screenshot` writes |
 
-- `X-Client-Data` is left as Chrome sends it, like a real install;
-  `--disable-field-trial-config` keeps Chromium's test-only variations out of it.
-- `geo_align: false` — opt-in. Aligns timezone and `navigator.languages` with
+`Mode::Stealth` gives every page a fingerprint, the evasion scripts and the
+configured viewport, and filters detectable CDP commands. Its `Stealth`
+settings exist only in that mode, so a plain session cannot carry them:
+
+- `fingerprint_spoofing` (default true) reports the identity's WebGL
+  vendor/renderer.
+- `fingerprint_noise` (default false) adds per-identity canvas and audio
+  noise; detectors such as CreepJS catch it, so it is opt-in.
+- `user_agent` and `timezone` pin the identity's values.
+- `geo_align` (default false) aligns timezone and `navigator.languages` with
   the browser's apparent public IP via a one-shot lookup before the first real
-  navigation. Ignored when `timezone` is set explicitly.
+  navigation. Ignored when `timezone` is set.
+- `patch_binary` (default false), see below.
+
+`Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,
+evasions or viewport override, and full CDP access. It is the default of
+`Browser::connect` and the mode of any Chrome eoka did not spawn.
+
+Proxy credentials answer only explicit proxy challenges. `X-Client-Data` is
+left as Chrome sends it, like a real install; `--disable-field-trial-config`
+keeps Chromium's test-only variations out of it.
+
+`LaunchOptions::profile` is a `Profile`: `Profile::Ephemeral` (default, a fresh
+profile deleted on close) or `Profile::Durable { user_data_dir, profile }`,
+kept across launches with its fingerprint identity. `Profile::durable(dir)`
+uses Chrome's default profile; `profile: Some("Profile 1".into())` picks a
+named one.
 
 ## Managed launch and ownership
 
-`chrome_path` selects an absolute, readable executable. A missing, non-executable,
+`launch.chrome_path` selects an absolute, readable executable. A missing, non-executable,
 or relative explicit path fails without discovering another browser. On Linux an
 installed wrapper script resolves to its associated ELF binary, never to an
 unrelated browser.
 
-Binary patching is opt-in (`patch_binary: true`). Stock Chrome and Chrome for
+Binary patching is opt-in (`Stealth::patch_binary`). Stock Chrome and Chrome for
 Testing contain no automation markers, so the default launches them unchanged.
 When enabled, the patcher rewrites only ChromeDriver's `$cdc_`, `$wdc_` and
 `$chromeDriver` inside non-executable sections, refuses binaries it cannot parse,
@@ -53,12 +82,12 @@ Linux copies are cached, verified and published atomically under
 `~/.cache/eoka/patched-chrome`; elsewhere they live in the launch's runtime
 directory.
 
-`runtime_dir` selects an absolute writable parent directory. Each owned launch
+`launch.runtime_dir` selects an absolute writable parent directory. Each owned launch
 creates a unique child there (0700 on Unix) containing its ephemeral profile,
 patch artifacts, and Chrome temporary files. `TMPDIR`, `TMP`, and `TEMP` are set
 only on child commands, never on the calling process. An explicit runtime root
 does not depend on the default temporary directory. The caller's root and any
-explicit `user_data_dir` are preserved, including existing profile permissions.
+durable profile directory are preserved, including existing profile permissions.
 
 On Unix, patch-cache directories must belong to the effective user and grant no
 group/other permissions (new directories use 0700). Their canonical ancestors
@@ -70,16 +99,16 @@ cannot reach outside the owned copy.
 
 ```rust
 let browser = Browser::launch_with(|config| {
-    config.chrome_path = Some("/opt/chrome-for-testing/chrome".into());
-    config.runtime_dir = Some("/var/lib/my-app/browser-runtime".into());
-    config.sandbox = true;
+    config.launch.chrome_path = Some("/opt/chrome-for-testing/chrome".into());
+    config.launch.runtime_dir = Some("/var/lib/my-app/browser-runtime".into());
+    config.launch.sandbox = true;
 }).await?;
 assert!(browser.owns_process());
 println!("{}", browser.version().await?); // actual CDP browser product
 browser.close().await?;
 ```
 
-Chrome's sandbox is enabled by default (`sandbox: true`). An unsupported
+Chrome's sandbox is enabled by default (`launch.sandbox: true`). An unsupported
 environment (some containers and CI runners) returns the launch error without
 retrying unsandboxed; set `sandbox: false` explicitly there. Sandbox-control
 switches in `extra_args` are rejected: use the boolean rather than conflicting
@@ -100,19 +129,19 @@ detection while the sidecar is still running. Direct SIGKILL of the sidecar or a
 process embedding this crate cannot execute destructors: it cannot guarantee
 Chrome or runtime cleanup. These are not portable parent-death OS guarantees.
 
-For reusable presets or advanced setup, start from a `StealthConfig` and set
-its fields. `StealthConfig`, `Proxy` and `Fingerprint` are `#[non_exhaustive]`,
-so new settings are not breaking changes and struct literals are not allowed:
+For reusable presets or advanced setup, start from a `BrowserConfig` and set
+its fields, then pass it to `Browser::launch().config(..)` (or
+`Browser::connect(..).config(..)`, or `BrowserPool::new`). The config types are
+`#[non_exhaustive]`, so new settings are not breaking changes and struct
+literals are not allowed outside eoka:
 
 ```rust
-let mut config = StealthConfig::default();
-config.headless = false;
-config.viewport_width = 1366;
-config.viewport_height = 768;
-config.timezone = Some("Europe/Berlin".into());
+let mut config = BrowserConfig::visible(); // headless: false
+config.viewport = Viewport::new(1366, 768);
+config.launch.profile = Profile::durable("/var/lib/my-app/profile");
+if let Some(stealth) = config.stealth_mut() {
+    stealth.timezone = Some("Europe/Berlin".into());
+}
 
-let browser = Browser::launch_with_config(config).await?;
-
-// Presets for advanced config composition
-StealthConfig::visible()   // headless: false
+let browser = Browser::launch().config(config).await?;
 ```

@@ -62,7 +62,7 @@ async fn shared_fixtures(count: usize) -> Vec<Fixture> {
         reply(&mut peer, &request, json!({"sessionId":session_id})).await;
         let page = Page::new(
             attached.await.unwrap().unwrap(),
-            Arc::new(crate::StealthConfig::default()),
+            Arc::new(crate::BrowserConfig::default()),
         );
         fixtures.push((connection, page, peer));
     }

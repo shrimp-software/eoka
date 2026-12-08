@@ -105,8 +105,8 @@ const _: fn() = || {
 };
 
 // Re-exports
-pub use browser::{Browser, BrowserContext, BrowserPool, TabInfo};
-pub use config::{Mode, Proxy, StealthConfig};
+pub use browser::{Browser, BrowserContext, BrowserPool, Connect, Launch, TabInfo};
+pub use config::{BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Viewport};
 pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
 };

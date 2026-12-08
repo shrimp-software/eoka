@@ -591,7 +591,7 @@ mod tests {
             });
             let connection = crate::cdp::Connection::new(transport);
             let session = connection.attach_to_target("root").await.unwrap();
-            let page = Page::new(session, Arc::new(crate::StealthConfig::default()));
+            let page = Page::new(session, Arc::new(crate::BrowserConfig::default()));
             if mode.starts_with("cancel") {
                 let operation = async {
                     let quad = page.frame_element_content_quad("root", "img", 0);

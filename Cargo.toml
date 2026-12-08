@@ -71,7 +71,7 @@ cast_precision_loss = "allow"
 # Coordinates and timings read best as x/y, dx/dy, t0/t1.
 similar_names = "allow"
 many_single_char_names = "allow"
-# StealthConfig's switches are public API.
+# Config structs' switches are public API.
 struct_excessive_bools = "allow"
 # Redacting Debug impls leave secrets out on purpose.
 missing_fields_in_debug = "allow"
