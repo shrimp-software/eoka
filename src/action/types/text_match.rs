@@ -8,6 +8,7 @@ use serde::{Deserialize, Deserializer, Serializer};
 /// On the wire (JSON) locators keep their `exact` flag and expectations their
 /// `contains` flag, so serialized actions read the same as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TextMatch {
     /// The value appears inside the text. Locators compare case-insensitively;
     /// expectations compare with case.

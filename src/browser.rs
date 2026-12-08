@@ -422,7 +422,7 @@ impl Browser {
     /// Connect to a running Chrome at a `DevTools` port on `127.0.0.1` or a
     /// browser WebSocket URL. Defaults to [`BrowserConfig::plain`], so a
     /// user's own browser keeps its tabs untouched (no evasion scripts, full
-    /// CDP access); set another config with [`Connect::config`].
+    /// CDP access); the [`Connect`] setters change mode, proxy credentials and the rest.
     ///
     /// ```no_run
     /// # async fn run() -> eoka::Result<()> {
