@@ -209,6 +209,10 @@ pub fn eoka::Action::requires_expectation(&self) -> bool
 pub fn eoka::Action::select<V: core::convert::Into<alloc::string::String>>(impl core::convert::Into<eoka::LocatorSpec>, impl core::iter::traits::collect::IntoIterator<Item = V>) -> Self
 pub fn eoka::Action::target(&self) -> core::option::Option<&eoka::LocatorSpec>
 pub fn eoka::Action::type_text(impl core::convert::Into<eoka::LocatorSpec>, impl core::convert::Into<alloc::string::String>) -> Self
+impl eoka::Action
+pub fn eoka::Action::serialize<__S>(&eoka::Action, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> eoka::Action
+pub fn eoka::Action::deserialize<__D>(__D) -> core::result::Result<eoka::Action, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::fmt::Debug for eoka::Action
 pub fn eoka::Action::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl serde_core::ser::Serialize for eoka::Action
