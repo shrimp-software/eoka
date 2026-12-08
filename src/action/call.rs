@@ -21,6 +21,28 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// `type_text` fails unless an editable element has focus. Input that opens a
 /// JavaScript dialog blocks until the deadline, and is then reported as an error.
 #[must_use = "actions do nothing until awaited"]
+///
+/// # Examples
+///
+/// ```no_run
+/// use eoka::{Expectation, LocatorSpec};
+/// use std::time::Duration;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// // Dispatch only: the receipt says what was seen, not what was proven.
+/// let receipt = page.click("#menu").await?;
+/// println!("{:?} {:?}", receipt.outcome, receipt.effect);
+///
+/// // Proven: Ok means the status text appeared within 5s.
+/// page.click("#submit")
+///     .expecting(Expectation::Text {
+///         target: LocatorSpec::css("#status"),
+///         value: "Done".into(),
+///         contains: false,
+///     })
+///     .timeout(Duration::from_secs(5))
+///     .await?;
+/// # Ok(()) }
+/// ```
 pub struct ActionCall {
     page: Page,
     action: Action,

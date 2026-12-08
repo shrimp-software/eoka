@@ -38,6 +38,9 @@ fixtures check browser behavior; they do not establish detector bypass.
 
 Keep changes focused and include tests for behavior changes. If a change affects
 the public API, document it in the matching guide under `docs/` and in `CHANGELOG.md`.
+Rust snippets in `docs/` compile as doctests: after editing a guide, run
+`EOKA_UPDATE_GUIDES=1 cargo test --lib guides` and commit
+`tests/guide_snippets.md`.
 
 CI runs `cargo semver-checks check-release --all-features` against the newest
 release on crates.io. A breaking change to the public API needs a minor version

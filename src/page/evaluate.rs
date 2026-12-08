@@ -268,6 +268,16 @@ impl Page {
     /// The result is decoded leniently through CDP `returnByValue`: `null`
     /// is a value, `undefined` is an error. Promises are awaited. See [`Eval`]
     /// for frames, strict JSON, discarding the result and not awaiting.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let links: u32 = page.eval("document.links.length").await?;
+    /// let title: String = page.eval("document.title").await?;
+    /// page.eval::<()>("window.scrollTo(0, 0)").discard().await?;
+    /// # Ok(()) }
+    /// ```
     pub fn eval<T>(&self, expression: &str) -> Eval<'_, T> {
         Eval::new(self, Source::Expression(expression.to_string()))
     }

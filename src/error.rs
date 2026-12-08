@@ -452,6 +452,26 @@ impl Error {
     }
 
     /// The receipt of a failed action.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use eoka::{ActionOptions, Expectation, LocatorSpec};
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let result = page
+    ///     .locator("#pay")
+    ///     .click(ActionOptions::expecting(Expectation::Visible {
+    ///         target: LocatorSpec::css("#receipt"),
+    ///     }))
+    ///     .await;
+    /// if let Err(error) = &result {
+    ///     if let Some(receipt) = error.receipt() {
+    ///         // Whether the click was sent decides whether a retry is safe.
+    ///         println!("{}: dispatch {:?}", error.code(), receipt.dispatch);
+    ///     }
+    /// }
+    /// # Ok(()) }
+    /// ```
     pub fn receipt(&self) -> Option<&crate::ActionReceipt> {
         match &self.detail {
             Detail::Action { receipt, .. } => Some(receipt),

@@ -23,12 +23,14 @@ async fn main() -> Result<()> {
     let version = browser.version().await?;
     println!("Browser version: {version}");
 
-    // Create a new page and navigate to example.com
+    // Create a new page and navigate to example.com. new_page (like goto)
+    // returns once the navigation has committed and the document is interactive, so
+    // no sleep is needed; to wait for content that arrives later, wait for
+    // that content (wait_for_text, wait_for_visible, wait_for_expectation).
     println!("Creating page and navigating to example.com...");
     let page = browser.new_page("https://example.com").await?;
-
-    // Wait for page to load
-    page.wait(Duration::from_secs(1)).await;
+    page.wait_for_text("Example Domain", Duration::from_secs(10))
+        .await?;
 
     // Get page info
     let url = page.url().await?;

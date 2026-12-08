@@ -537,6 +537,21 @@ impl Browser {
     /// cookies, storage and cache, like a separate profile, but opened in
     /// about 0.1s and without another Chrome process. Its pages get the same
     /// identity (fingerprint, user agent, timezone, proxy) as the browser's.
+    ///
+    /// # Examples
+    ///
+    /// Two sessions with separate cookies in one Chrome:
+    ///
+    /// ```no_run
+    /// # #[tokio::main] async fn main() -> eoka::Result<()> {
+    /// let browser = eoka::Browser::launch().await?;
+    /// let alice = browser.new_context().await?;
+    /// let bob = browser.new_context().await?;
+    /// let alice_page = alice.new_page("https://example.com/login").await?;
+    /// let bob_page = bob.new_page("https://example.com/login").await?;
+    /// # drop((alice_page, bob_page));
+    /// # Ok(()) }
+    /// ```
     pub async fn new_context(&self) -> Result<BrowserContext> {
         let id = self.connection.create_browser_context().await?;
         Ok(BrowserContext::new(
