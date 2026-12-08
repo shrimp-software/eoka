@@ -69,6 +69,13 @@ Next release: 0.27.0.
   session); `frame_sessions()` is gone. `ignore_cert_errors` is
   `BrowserConfig::ignore_cert_errors`. `debug_snapshot`, `PageState` and
   `BrowserConfig::debug_dir` are gone: read `url`, `title` and `screenshot`.
+- **Breaking:** launch-only and conflicting stealth settings can no longer be
+  written. `Stealth::patch_binary` moved to `LaunchOptions::patch_binary`
+  (`Connect` has no launch options; a patched launch never borrows a running
+  durable-profile Chrome, and now works with durable profiles).
+  `Stealth::timezone: Option<String>` and `Stealth::geo_align` became one
+  `timezone: Timezone` (`Random`, `Fixed(name)`, `GeoAligned`), and
+  `GeoAligned` now also works on `Browser::connect`.
 - **Breaking:** `Page::find_all(target)` is gone; `page.locator(target).all()`
   is the same call (pinned handles in document order).
 - **Breaking:** `ActionOptions::wait_for_target` and
@@ -107,10 +114,8 @@ Next release: 0.27.0.
   `Frame::element(target)` (`Frame::Element(LocatorSpec)`) replaces
   `Frame::Selector(String)`, so frame elements take any locator, not only CSS.
   `FrameId` converts into `Frame`.
-- **Breaking:** settings that could not take effect now fail with
-  `invalid_argument` instead of being ignored: `patch_binary` with a durable
-  profile, `geo_align` together with `timezone`, `patch_binary`/`geo_align`
-  on `Browser::connect`, and a viewport on a plain connection.
+- **Breaking:** a viewport on a plain connection (which keeps each page's own
+  viewport) now fails with `invalid_argument` instead of being ignored.
 - **Breaking:** `cdp::Transport::connect(url, timeout, CommandFilter)`
   replaces `connect` + `connect_with_options(.., filter_cdp: bool)`;
   `DispatchObserver::before_dispatch` takes a `DispatchPhase`
@@ -262,7 +267,7 @@ Next release: 0.27.0.
   CdpProxyOptions, RuntimeMode}`, `Page::start_recording`, `NativeRecording`,
   `NativeRecordingOptions`, `RecordingChunk`) and the `aho-corasick` and
   `memmap2` dependencies. Without `patcher`, a launch with
-  `Stealth::patch_binary = true` fails with a `launch` error. CI builds and
+  `LaunchOptions::patch_binary = true` fails with a `launch` error. CI builds and
   lints `--no-default-features`.
 - **`#[non_exhaustive]`** on `CapturedRequest`, `ResponseBody`,
   `RequestCaptureOptions`, `RequestCaptureStats`, `DownloadBeginning`,

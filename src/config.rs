@@ -43,21 +43,36 @@ pub struct Stealth {
     pub fingerprint_noise: bool,
     /// Custom user agent (`None`: the installed Chrome's, else a realistic one).
     pub user_agent: Option<String>,
-    /// IANA timezone such as `America/New_York` (`None`: random from common
-    /// US/EU timezones).
-    pub timezone: Option<String>,
+    /// Where the timezone comes from (default [`Timezone::Random`]).
+    pub timezone: Timezone,
+}
+
+/// Where a stealth identity's timezone comes from.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Timezone {
+    /// Random from common US/EU timezones (a durable profile keeps the one it
+    /// drew first).
+    #[default]
+    Random,
+    /// This IANA timezone, such as `America/New_York`.
+    Fixed(String),
     /// Resolve timezone and interface language from the browser's apparent
-    /// public IP via a one-shot navigation to Cloudflare's trace endpoint
-    /// before any real page is created. Keeps `Date`/`Intl` and the injected
-    /// `navigator.languages` consistent with IP geolocation instead of a
-    /// random timezone. Refused with `invalid_argument` together with
-    /// `timezone`, or when connecting to a running Chrome. Defaults to false.
-    pub geo_align: bool,
-    /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
-    /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
-    /// launches the original binary unchanged. Refused with `invalid_argument`
-    /// for a durable profile or when connecting. See `stealth::patcher`.
-    pub patch_binary: bool,
+    /// public IP, through a one-shot navigation to Cloudflare's trace
+    /// endpoint before any real page is created. Keeps `Date`/`Intl` and the
+    /// injected `navigator.languages` consistent with IP geolocation. A
+    /// failed lookup keeps a random timezone.
+    GeoAligned,
+}
+
+impl Timezone {
+    /// The fixed IANA name, if any.
+    pub(crate) fn fixed(&self) -> Option<&str> {
+        match self {
+            Self::Fixed(name) => Some(name),
+            Self::Random | Self::GeoAligned => None,
+        }
+    }
 }
 
 impl Default for Stealth {
@@ -66,9 +81,7 @@ impl Default for Stealth {
             fingerprint_spoofing: true,
             fingerprint_noise: false,
             user_agent: None,
-            timezone: None,
-            geo_align: false,
-            patch_binary: false,
+            timezone: Timezone::Random,
         }
     }
 }
@@ -138,6 +151,12 @@ pub struct LaunchOptions {
     /// Extra Chrome command-line arguments appended after eoka's, such as
     /// `--use-fake-ui-for-media-stream` to auto-grant the camera.
     pub extra_args: Vec<String>,
+    /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
+    /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
+    /// launches the original binary unchanged. Like `chrome_path`, it asks
+    /// for a Chrome eoka starts, so a durable profile's running Chrome is not
+    /// borrowed. See `stealth::ChromePatcher`.
+    pub patch_binary: bool,
 }
 
 impl Default for LaunchOptions {
@@ -149,6 +168,7 @@ impl Default for LaunchOptions {
             sandbox: true,
             profile: Profile::Ephemeral,
             extra_args: Vec::new(),
+            patch_binary: false,
         }
     }
 }
@@ -163,6 +183,7 @@ impl std::fmt::Debug for LaunchOptions {
             sandbox,
             profile,
             extra_args,
+            patch_binary,
         } = self;
         f.debug_struct("LaunchOptions")
             .field("headless", headless)
@@ -172,6 +193,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("profile", profile)
             // Arguments can embed credentials, such as --proxy-server=user:pass@host.
             .field("extra_args", &extra_args.len())
+            .field("patch_binary", patch_binary)
             .finish()
     }
 }
@@ -229,7 +251,7 @@ impl Default for Viewport {
 /// config.launch.headless = false;
 /// config.cdp_timeout = Duration::from_secs(60);
 /// if let Some(stealth) = config.stealth_mut() {
-///     stealth.timezone = Some("Europe/Berlin".into());
+///     stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
 /// }
 /// let browser = eoka::Browser::launch().config(config).await?;
 /// browser.close().await?;
@@ -319,7 +341,7 @@ impl BrowserConfig {
     /// The configured user agent and timezone (none in plain mode).
     pub(crate) fn identity(&self) -> (Option<&str>, Option<&str>) {
         self.stealth().map_or((None, None), |stealth| {
-            (stealth.user_agent.as_deref(), stealth.timezone.as_deref())
+            (stealth.user_agent.as_deref(), stealth.timezone.fixed())
         })
     }
 }
@@ -516,12 +538,8 @@ mod tests {
 
     #[test]
     fn binary_patching_is_opt_in() {
-        assert!(!BrowserConfig::default()
-            .stealth()
-            .is_some_and(|s| s.patch_binary));
-        assert!(!BrowserConfig::visible()
-            .stealth()
-            .is_some_and(|s| s.patch_binary));
+        assert!(!BrowserConfig::default().launch.patch_binary);
+        assert!(!BrowserConfig::visible().launch.patch_binary);
     }
 
     #[test]

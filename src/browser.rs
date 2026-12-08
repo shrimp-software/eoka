@@ -405,7 +405,7 @@ impl Browser {
     /// let browser = eoka::Browser::launch_with(|config| {
     ///     config.launch.headless = false;
     ///     if let Some(stealth) = config.stealth_mut() {
-    ///         stealth.timezone = Some("Europe/Berlin".into());
+    ///         stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
     ///     }
     /// })
     /// .await?;
@@ -457,7 +457,7 @@ impl Browser {
         }
         let geo_align = config
             .stealth()
-            .is_some_and(|stealth| stealth.geo_align && stealth.timezone.is_none());
+            .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
         let transport = match prepared.child.take() {
             Some(child) => {
                 Transport::new_with_runtime_options(
@@ -475,7 +475,7 @@ impl Browser {
         let fingerprint = prepared.fingerprint.clone();
         let mut browser =
             Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
-        if spawned && geo_align {
+        if geo_align {
             browser.align_geo().await;
         }
         if spawned && !browser.setup.config.is_plain() {
@@ -541,13 +541,7 @@ impl Browser {
     }
 
     async fn connect_configured(endpoint: Endpoint, config: BrowserConfig) -> Result<Self> {
-        if let Some(stealth) = config.stealth() {
-            if stealth.patch_binary || stealth.geo_align {
-                return Err(Error::invalid_argument(
-                    "patch_binary and geo_align apply only when eoka launches Chrome",
-                ));
-            }
-        } else if config.viewport != crate::Viewport::default() {
+        if config.is_plain() && config.viewport != crate::Viewport::default() {
             return Err(Error::invalid_argument(
                 "a plain connection keeps each page's own viewport; set Mode::Stealth to override it",
             ));
@@ -560,9 +554,16 @@ impl Browser {
         let transport = connect_transport(&ws_url, &config).await?;
         // Skip the evasion script and fingerprint for plain sessions.
         let fingerprint = config.stealth().map(|stealth| {
-            Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.as_deref())
+            Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.fixed())
         });
-        Self::from_transport(transport, config, fingerprint, true).await
+        let geo_align = config
+            .stealth()
+            .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
+        let mut browser = Self::from_transport(transport, config, fingerprint, true).await?;
+        if geo_align {
+            browser.align_geo().await;
+        }
+        Ok(browser)
     }
 
     /// Create a new page and navigate to URL. Navigation is verified the
