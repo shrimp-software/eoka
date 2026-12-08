@@ -1,0 +1,595 @@
+<!-- Generated from docs/*.md by src/guides.rs; do not edit. Regenerate: EOKA_UPDATE_GUIDES=1 cargo test --lib guides -->
+
+docs/actions.md:64
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.find("#button").await?;                    // CSS selector, first match
+page.find("#email, [name='email']").await?;     // selector list: first match in the document
+page.find_all(".item").await?;                  // all matches
+page.find_by_text("Sign In").await?;            // by visible text, interactive first
+page.locator_text("Apple").nth(1);              // 2nd match (interactive ones first, see below)
+page.exists("#popup").await;                    // bool
+
+// What a person or screen reader sees: implicit ARIA roles and accessible names.
+page.locator_role_named("button", "save")         // <button>Save draft</button>
+    .click(ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#saved") }))
+    .await?;
+page.locator_role("link").count().await?;                        // every exposed link
+page.locator_label("email").fill("a@b.c", ActionOptions::default()).await?; // <label>, aria-label(ledby)
+page.locator("button").all().await?;            // every match as Element handles
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:157
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page, frame_id: String, options: eoka::ScreenshotOptions) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.click("#button").await?;     // dispatched; outcome unknown
+if receipt.effect.as_deref() == Some("none") { /* nothing visibly happened */ }
+// By visible text and with human-like mouse movement (human: true; Action::Hover
+// takes it too). explore proves dispatch only; act requires an expectation.
+// page.action_options() is the handle's defaults (with_action_defaults) as options.
+let submit = LocatorSpec::text("Submit");
+page.explore(Action::Click { target: submit, human: true, double: false }, page.action_options()).await?;
+
+// Proven: VerifiedComplete, or Err with a receipt. Applies to this call only.
+page.click("#button")
+    .expecting(Expectation::Text {
+        target: LocatorSpec::css("#status"),
+        value: "Done".into(),
+        contains: false,
+    })
+    .timeout(Duration::from_secs(5))
+    .await?;
+
+// Closed shadow roots (including widgets inside cross-origin frames): the
+// selector is searched through the frame's light DOM and every shadow root.
+// The node's center is mapped to viewport coordinates and clicked with
+// human-like movement.
+page.click_shadow("#consent").await?;                       // top frame
+page.click_shadow_in_frame(&frame_id, "input[type='checkbox']").await?;
+
+page.click_at(120.0, 80.0).await?;                          // raw click at viewport coordinates
+
+// Native held pointer input for drags. Call release_all_inputs before close
+// if an operation is interrupted.
+page.mouse_move(100.0, 100.0).await?;
+page.mouse_down(100.0, 100.0, eoka::MouseButton::Left).await?;
+page.mouse_move(300.0, 100.0).await?;
+page.mouse_up(300.0, 100.0, eoka::MouseButton::Left).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:200
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.fill("#email", "user@example.com").await?;     // clear + type + verify
+page.fill("#volume", "50").await?;                    // range: validates, sets, input/change
+page.type_into("#search", "query").await?;           // append; proves dispatch only
+// Key events at irregular pacing: InputMode::Human on Action::Fill or Action::Type.
+page.act(Action::Fill {
+    target: LocatorSpec::css("#email"),
+    value: "user@example.com".into(),
+    input_mode: InputMode::Human,
+}, page.action_options()).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:230
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let t = Duration::from_secs(10);
+page.wait_for("#results", t).await?;                // in DOM
+page.wait_for_visible("#email", t).await?;          // visible CSS + nonzero box
+page.wait_for_hidden(".loading", Duration::from_secs(5)).await?;
+page.wait_for_text("Success", t).await?;
+page.wait_for_url_contains("dashboard", t).await?;
+page.wait_for_expectation(&Expectation::Url { value: "/done".into(), contains: true }, t).await?;
+page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:252
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let elem = page.find("#btn").await?;
+elem.click().await?;
+elem.human_click().await?;          // human-like mouse movement
+elem.is_visible().await?;           // Result<bool>
+elem.bounding_box().await;          // Option<BoundingBox>; handles rotated elements
+elem.center().await?;               // (x, y) viewport coordinates
+elem.get_attribute("href").await?;  // Option<String>
+elem.tag_name().await?;
+elem.value().await?;
+elem.text().await?;
+elem.outer_html().await?;
+elem.is_enabled().await?;
+elem.is_checked().await?;
+elem.css("color").await?;
+elem.scroll_into_view().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:283
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.press_key("Enter").await?;
+page.dispatch_key("Ctrl+A").await?; // raw primitive for manual input sequences
+page.key_down("Shift").await?; // held across calls, with browser-native CDP input
+page.key_down("ArrowRight").await?;
+page.key_up("ArrowRight").await?;
+page.key_up("Shift").await?;
+page.release_all_inputs().await?; // cleanup interrupted held input
+page.select_all().await?;
+page.copy().await?;
+page.paste().await?;
+
+page.hover("#menu").await?;
+page.act(Action::Hover { target: LocatorSpec::css("#menu"), human: true }, page.action_options()).await?;
+
+page.select("#country", "US").await?;
+page.select_by_text("#country", "United States").await?;
+page.select_multiple("#tags", &["rust", "cdp"]).await?;
+
+page.upload_file("input[type='file']", "/path/to/file.pdf").await?;
+page.upload_files("input[type='file']", &["/a.pdf", "/b.pdf"]).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:314
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let human = page.human();
+let result = tokio::time::timeout(
+    std::time::Duration::from_secs(5),
+    human.drag_horizontal_by(120.0, 120.0, 150.0),
+).await;
+human.finish_drag_cleanup().await?;
+result??;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:334
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.locator("#save").click(
+    ActionOptions::expecting(Expectation::Visible { target: LocatorSpec::css("#confirmation") })
+        .with_timeout_ms(5_000),
+).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:14
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = Browser::launch().await?;
+let browser = Browser::launch_with(|config| {
+    config.launch.headless = false; // visible window
+    config.proxy = Some(eoka::Proxy::new("http://127.0.0.1:8080"));
+}).await?;
+let browser = Browser::launch().config(config).await?; // a BrowserConfig
+let page = browser.new_page("https://example.com").await?;
+for tab in browser.tabs().await? {
+    if tab.url.contains("example.com") {
+        browser.activate_tab(&tab.id).await?;
+    } else {
+        browser.close_tab(&tab.id).await?;
+    }
+}
+browser.close().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:34
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let page1 = browser.new_page("https://a.com").await?;
+let page2 = browser.new_page("https://b.com").await?;
+browser.activate_tab(page1.target_id()).await?;
+browser.close_tab(page2.target_id()).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:43
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+// Isolated cookies, storage and cache inside one Chrome (~0.1s to open).
+let context = browser.new_context().await?;
+let page = context.new_page("https://example.com").await?;
+context.close().await?; // closes its pages and discards its storage
+
+// Browsers launched ahead of time; acquire() hands one over at once.
+let pool = eoka::BrowserPool::new(config, 4).await?;
+let browser = pool.acquire().await?; // a replacement launches in the background
+pool.close().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:78
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page, target_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
+// Start Chrome yourself: chrome --remote-debugging-port=9222
+let browser = Browser::connect(9222).await?;                // HTTP discovery
+// or the ws:// URL from http://localhost:9222/json/version:
+let browser = Browser::connect("ws://127.0.0.1:9222/devtools/browser/...").await?;
+
+for tab in browser.tabs().await? {
+    println!("{} — {}", tab.title, tab.url);
+}
+let page = browser.attach_page(&target_id).await?;
+browser.disconnect().await?;                                // leaves Chrome running
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:99
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
+println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
+Ok(())
+}
+fn main() {}
+```
+
+docs/configuration.md:16
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = Browser::launch_with(|config| {
+    config.launch.headless = false;
+    config.proxy = Some(
+        eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
+    );
+    if let Some(stealth) = config.stealth_mut() {
+        stealth.timezone = Some("Europe/Berlin".into());
+    }
+}).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/configuration.md:100
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = Browser::launch_with(|config| {
+    config.launch.chrome_path = Some("/opt/chrome-for-testing/chrome".into());
+    config.launch.runtime_dir = Some("/var/lib/my-app/browser-runtime".into());
+    config.launch.sandbox = true;
+}).await?;
+assert!(browser.owns_process());
+println!("{}", browser.version().await?); // actual CDP browser product
+browser.close().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/configuration.md:138
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let mut config = BrowserConfig::visible(); // headless: false
+config.viewport = Viewport::new(1366, 768);
+config.launch.profile = Profile::durable("/var/lib/my-app/profile");
+if let Some(stealth) = config.stealth_mut() {
+    stealth.timezone = Some("Europe/Berlin".into());
+}
+
+let browser = Browser::launch().config(config).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/network.md:11
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page, headers: std::collections::HashMap<String, String>, saved_cookies: Vec<eoka::SessionCookie>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let cookies = page.cookies().await?;        // for the current URL
+let every_site = page.all_cookies().await?; // whole browser context
+
+// Like Playwright's storageState: cookies for every site in this page's browser
+// context, so protect it like a password. This includes a browser you attached to.
+// Storage covers the current origin only. Restoring replaces all cookies, except
+// on a live session, where saved cookies are merged in and nothing is deleted.
+let state = page.capture_state().await?;
+page.restore_state(&state).await?;
+
+page.set_cookie("name", "value", Some("example.com"), None).await?;
+page.delete_cookie("name", None).await?;
+page.clear_all_cookies().await?;
+page.set_cookies_bulk(saved_cookies).await?;
+
+// Persistent extra headers for every request from this tab.
+page.set_extra_headers(headers).await?;
+page.clear_extra_headers().await?;
+
+// Page-scoped, bounded capture; oldest requests are evicted first.
+let capture = page.capture_requests(eoka::RequestCaptureOptions::default()).await?;
+page.goto("https://example.com").await?;
+for request in capture.requests() {
+    println!("{} {}", request.method, request.url);
+}
+let first = capture.requests().into_iter().next().unwrap();
+let body = capture.response_body(&first.request_id).await?;
+let retained = capture.stop().await;
+Ok(())
+}
+fn main() {}
+```
+
+docs/network.md:50
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet() -> std::result::Result<(), Box<dyn std::error::Error>> {
+let session = eoka::BrowserSession::load("session.json")?;
+let header = session.cookie_header_for("https://example.com/account")?;
+let cookies = session.cookies_for_url("https://example.com/account")?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/network.md:58
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let request = eoka::BoundedFetchRequest::get("/api/me");
+let response = page.fetch_bounded(&request).await?;
+assert!(response.bytes_read <= 8192);
+Ok(())
+}
+fn main() {}
+```
+
+docs/pages.md:15
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page, headers: std::collections::HashMap<String, String>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.goto("https://example.com").await?;
+page.goto_with_referrer("https://example.com", "https://google.com").await?;
+page.goto_with_headers("https://example.com", headers).await?;
+page.reload().await?;
+page.back().await?;
+page.forward().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/pages.md:37
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page, options: eoka::ScreenshotOptions) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.url().await?;
+page.title().await?;
+page.content().await?;              // full HTML
+page.text().await?;                 // visible text
+page.screenshot().await?;           // PNG bytes
+page.screenshot_jpeg(80).await?;    // JPEG at quality 80
+page.screenshot_with_options(&options).await?; // typed format/crop/full-page bytes
+page.debug_state().await?;          // PageState with element counts
+page.debug_screenshot("step1").await?; // timestamped screenshot
+Ok(())
+}
+fn main() {}
+```
+
+docs/pages.md:51
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+use eoka::Frame;
+
+let count: i32 = page.eval("document.querySelectorAll('li').length").await?;
+page.eval("window.scrollTo(0, 1000)").discard().await?;
+let title: String = page.eval("document.title").no_await().await?;
+let sum: i64 = page.eval_fn("(a, b) => a + b", &[1.into(), 2.into()]).await?;
+let title: String = page
+    .eval("document.title")
+    .frame(Frame::Selector("iframe#widget".into()))
+    .await?;
+
+for frame in page.frames().await? {
+    let title: String = page
+        .eval("document.title")
+        .frame(Frame::Id(frame.id.clone()))
+        .await?;
+    let ancestors = page.frame_ancestor_ids(&frame.id).await?;
+}
+Ok(())
+}
+fn main() {}
+```
+
+docs/pages.md:116
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.set_bypass_csp(true).await?;           // disable CSP
+page.set_javascript_enabled(false).await?;  // disable JS entirely (before navigation)
+page.set_user_agent("custom UA").await?;
+page.ignore_cert_errors(true).await?;
+page.accept_dialog(None).await?;            // accept alert/confirm
+page.dismiss_dialog().await?;               // dismiss dialog
+Ok(())
+}
+fn main() {}
+```
+
+docs/pages.md:133
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.set_viewport(640, 360, 2.0).await?;
+let png = page.screenshot().await?;
+page.reset_viewport().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/pages.md:164
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+use eoka::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+
+let webp = page.screenshot_with_options(&ScreenshotOptions {
+    format: ScreenshotFormat::Webp,
+    quality: Some(90),
+    clip: Some(ScreenshotClip { x: 20.0, y: 100.0, width: 320.0, height: 180.0 }),
+    full_page: false,
+}).await?;
+let full_png = page.screenshot_with_options(&ScreenshotOptions {
+    full_page: true,
+    ..Default::default()
+}).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/pages.md:197
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+use eoka::NativeRecordingOptions;
+use std::io::Write;
+
+let recording = page.start_recording(NativeRecordingOptions {
+    max_width: Some(1280),
+    max_height: Some(720),
+    fps: Some(30.0),
+}).await?;
+// Drive the page while recording, then explicitly finalize.
+recording.stop().await?;
+let mut file = std::fs::OpenOptions::new()
+    .write(true).create_new(true).open("capture.mp4")?;
+loop {
+    let chunk = recording.read_chunk().await?;
+    file.write_all(&chunk.data)?;
+    if chunk.eof { break; }
+}
+recording.close().await?;
+file.flush()?;
+Ok(())
+}
+fn main() {}
+```
