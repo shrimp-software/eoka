@@ -738,7 +738,10 @@ async fn verify_properties(
 }
 
 /// Waits for a download to begin in one of `frames` and returns its GUID.
-async fn await_download(events: &mut Events, frames: &[String]) -> Result<Option<String>> {
+async fn await_download(
+    events: &mut Events,
+    frames: &[String],
+) -> Result<Option<crate::DownloadId>> {
     loop {
         match &*events.recv().await.map_err(|error| {
             Error::transport_io("Download event stream lost", std::io::Error::other(error))
@@ -749,7 +752,7 @@ async fn await_download(events: &mut Events, frames: &[String]) -> Result<Option
                         .as_str()
                         .is_some_and(|id| frames.iter().any(|f| f == id)) =>
             {
-                return Ok(params["guid"].as_str().map(str::to_owned));
+                return Ok(params["guid"].as_str().map(crate::DownloadId::from));
             }
             _ => {}
         }

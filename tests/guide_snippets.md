@@ -271,8 +271,8 @@ docs/browser.md:35
 use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let page1 = browser.new_page("https://a.com").await?;
-let page2 = browser.new_page("https://b.com").await?;
+let page1 = browser.new_page("data:text/html,<title>one</title>").await?;
+let page2 = browser.new_page("data:text/html,<title>two</title>").await?;
 browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 Ok(())
@@ -508,7 +508,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.goto("https://example.com").await?;
 page.goto("https://example.com")
-    .referrer("https://google.com")
+    .referrer("https://example.org/")
     .headers([("X-Request-Id", "42")])     // this navigation only
     .await?;
 page.reload().await?;

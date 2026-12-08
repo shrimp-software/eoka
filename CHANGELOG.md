@@ -90,6 +90,10 @@ Next release: 0.27.0.
   `set_request_interception`, `install_request_route` and
   `remove_request_route` take a `&SessionId`; download `guid`s are a
   `DownloadId` (`DownloadWatch::cancel(&DownloadId)`).
+- **Breaking:** `FetchRequest::redirect` and `credentials` are the
+  `FetchRedirect` and `FetchCredentials` enums (same JSON strings).
+  `ActionReceipt::download_guid` is an `Option<DownloadId>` and
+  `LocatorQuery::Node { id }` a `NodeId` (both serialize as before).
 - `with_retry`/`Error::is_retryable` never retry an error from a raw
   `Mouse`, `Keyboard` or `Human` input command, whose input may have landed.
 - **Breaking:** `CdpProxyOptions { pass_through, runtime }` becomes

@@ -15,7 +15,7 @@ Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an as
 ```rust
 page.goto("https://example.com").await?;
 page.goto("https://example.com")
-    .referrer("https://google.com")
+    .referrer("https://example.org/")
     .headers([("X-Request-Id", "42")])     // this navigation only
     .await?;
 page.reload().await?;

@@ -86,7 +86,7 @@ fn only_node_and_backend_node_queries_are_pinned() {
     let backend = spec(LocatorQuery::BackendNode { id: 7.into() });
     assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
     assert!(is_pinned(&backend));
-    let node = spec(LocatorQuery::Node { id: 3 });
+    let node = spec(LocatorQuery::Node { id: 3.into() });
     assert_eq!(pinned(&node), Some(json!({"nodeId": 3})));
     assert!(is_pinned(&node));
     for query in [

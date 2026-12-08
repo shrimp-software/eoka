@@ -452,6 +452,14 @@ pub fn eoka::Expectation::value(impl core::convert::Into<eoka::LocatorSpec>, imp
 pub fn eoka::Expectation::visible(impl core::convert::Into<eoka::LocatorSpec>) -> Self
 impl core::fmt::Debug for eoka::Expectation
 pub fn eoka::Expectation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum eoka::FetchCredentials
+pub eoka::FetchCredentials::Include
+pub eoka::FetchCredentials::Omit
+pub eoka::FetchCredentials::SameOrigin
+#[non_exhaustive] pub enum eoka::FetchRedirect
+pub eoka::FetchRedirect::Error
+pub eoka::FetchRedirect::Follow
+pub eoka::FetchRedirect::Manual
 #[non_exhaustive] pub enum eoka::Frame
 pub eoka::Frame::Element(eoka::LocatorSpec)
 pub eoka::Frame::Id(eoka::FrameId)
@@ -476,7 +484,7 @@ pub eoka::LocatorQuery::Label
 pub eoka::LocatorQuery::Label::matching: eoka::TextMatch
 pub eoka::LocatorQuery::Label::text: alloc::string::String
 pub eoka::LocatorQuery::Node
-pub eoka::LocatorQuery::Node::id: i32
+pub eoka::LocatorQuery::Node::id: eoka::NodeId
 pub eoka::LocatorQuery::Placeholder
 pub eoka::LocatorQuery::Placeholder::text: alloc::string::String
 pub eoka::LocatorQuery::Role
@@ -586,7 +594,7 @@ pub eoka::ActionReceipt::already_satisfied: bool
 pub eoka::ActionReceipt::cleanup_pending: bool
 pub eoka::ActionReceipt::destination_target_id: core::option::Option<eoka::TargetId>
 pub eoka::ActionReceipt::dispatch: eoka::DispatchState
-pub eoka::ActionReceipt::download_guid: core::option::Option<alloc::string::String>
+pub eoka::ActionReceipt::download_guid: core::option::Option<eoka::DownloadId>
 pub eoka::ActionReceipt::effect: core::option::Option<eoka::ClickEffect>
 pub eoka::ActionReceipt::elapsed: core::time::Duration
 pub eoka::ActionReceipt::finished_at: std::time::SystemTime
@@ -898,11 +906,11 @@ pub type eoka::Eval<'a, T>::Output = core::result::Result<T, eoka::Error>
 pub fn eoka::Eval<'a, T>::into_future(self) -> Self::IntoFuture
 #[non_exhaustive] pub struct eoka::FetchRequest
 pub eoka::FetchRequest::body: core::option::Option<alloc::string::String>
-pub eoka::FetchRequest::credentials: alloc::string::String
+pub eoka::FetchRequest::credentials: eoka::FetchCredentials
 pub eoka::FetchRequest::headers: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub eoka::FetchRequest::max_bytes: usize
 pub eoka::FetchRequest::method: alloc::string::String
-pub eoka::FetchRequest::redirect: alloc::string::String
+pub eoka::FetchRequest::redirect: eoka::FetchRedirect
 pub eoka::FetchRequest::url: alloc::string::String
 impl eoka::FetchRequest
 pub fn eoka::FetchRequest::get(impl core::convert::Into<alloc::string::String>) -> Self
@@ -1117,6 +1125,21 @@ pub fn eoka::NativeRecording::drop(&mut self)
 pub eoka::NativeRecordingOptions::fps: core::option::Option<f64>
 pub eoka::NativeRecordingOptions::max_height: core::option::Option<u32>
 pub eoka::NativeRecordingOptions::max_width: core::option::Option<u32>
+pub struct eoka::NodeId(_)
+impl eoka::NodeId
+pub const fn eoka::NodeId::get(self) -> i32
+impl core::cmp::PartialEq<i32> for eoka::NodeId
+pub fn eoka::NodeId::eq(&self, &i32) -> bool
+impl core::convert::From<eoka::NodeId> for i32
+pub fn i32::from(eoka::NodeId) -> Self
+impl core::convert::From<i32> for eoka::NodeId
+pub fn eoka::NodeId::from(i32) -> Self
+impl core::fmt::Display for eoka::NodeId
+pub fn eoka::NodeId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl schemars::JsonSchema for eoka::NodeId
+pub fn eoka::NodeId::inline_schema() -> bool
+pub fn eoka::NodeId::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
+pub fn eoka::NodeId::schema_name() -> alloc::borrow::Cow<'static, str>
 pub struct eoka::Page
 impl eoka::Page
 pub fn eoka::Page::act(&self, eoka::Action) -> eoka::ActionCall

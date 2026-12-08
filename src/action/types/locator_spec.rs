@@ -14,7 +14,7 @@ pub enum LocatorQuery {
     /// Resolve a pinned frontend node from an Element handle.
     Node {
         /// Chrome DOM node identifier for the original document.
-        id: i32,
+        id: crate::NodeId,
     },
     /// Match a CSS selector.
     Css {
