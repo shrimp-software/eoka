@@ -132,6 +132,10 @@ pub(crate) fn node_left_document(error: &Error) -> bool {
 }
 
 /// Why Chrome refused `Page.startScreenRecording`.
+#[cfg_attr(
+    not(any(feature = "recording", test)),
+    expect(dead_code, reason = "only native recording starts a screen recording")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordingStartFailure {
     /// This Chrome build has no native recorder (method missing or disabled).
@@ -145,6 +149,10 @@ pub(crate) enum RecordingStartFailure {
 /// Classifies a failed `Page.startScreenRecording`. Kept apart from
 /// [`cdp_failure`] because its needles ("inactive", "not attached") overlap
 /// the lifecycle conditions there.
+#[cfg_attr(
+    not(any(feature = "recording", test)),
+    expect(dead_code, reason = "only native recording starts a screen recording")
+)]
 pub(crate) fn recording_start_failure(error: &Error) -> Option<RecordingStartFailure> {
     let (_, code) = error.cdp_context()?;
     let text = error.message().to_ascii_lowercase();

@@ -348,6 +348,35 @@ async fn borrowed_disconnect_stops_owned_recording_without_browser_close() {
 }
 
 #[tokio::test]
+async fn wait_for_failure_ends_after_close_and_after_disconnect() {
+    let (connection, page, mut peer) = fixture().await;
+    let recording = Arc::new(start(&page, &mut peer).await);
+    let closing = Arc::clone(&recording);
+    let task = tokio::spawn(async move { closing.close().await });
+    let request = command(&mut peer, "Page.stopScreenRecording").await;
+    reply(&mut peer, &request, json!({"stream":"start-stream"})).await;
+    let request = command(&mut peer, "IO.close").await;
+    reply(&mut peer, &request, json!({})).await;
+    task.await.unwrap().unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(1), recording.wait_for_failure())
+        .await
+        .unwrap();
+    assert_eq!(ended.code(), ErrorCode::InvalidState);
+
+    let recording = start(&page, &mut peer).await;
+    drop(peer);
+    let ended = tokio::time::timeout(Duration::from_secs(2), recording.wait_for_failure())
+        .await
+        .unwrap();
+    assert!(matches!(
+        ended.code(),
+        ErrorCode::Transport | ErrorCode::PreconditionFailed
+    ));
+    drop(recording);
+    drop(connection);
+}
+
+#[tokio::test]
 async fn failed_stream_close_retains_target_and_retry_closes_without_double_stop() {
     let (connection, page, mut peer) = fixture().await;
     let recording = Arc::new(start(&page, &mut peer).await);

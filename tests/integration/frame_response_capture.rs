@@ -138,11 +138,10 @@ async fn received_bytes(page: &Page, expected: &[u8]) {
 }
 
 fn options() -> FrameResponseCaptureOptions {
-    FrameResponseCaptureOptions {
-        capture_bodies: true,
-        url_patterns: vec!["*/data*".into(), "*/slow".into()],
-        ..Default::default()
-    }
+    let mut options = FrameResponseCaptureOptions::default();
+    options.capture_bodies = true;
+    options.url_patterns = vec!["*/data*".into(), "*/slow".into()];
+    options
 }
 
 #[tokio::test]

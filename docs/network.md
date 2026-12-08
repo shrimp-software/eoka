@@ -72,8 +72,10 @@ For native files, `browser.watch_downloads(&staging_directory)` exclusively conf
 exposes beginning/progress events, cancellation, popup ancestry, and explicit
 `stop()` cleanup. Only owned browsers are supported. Target discovery is enabled
 for the watch and stays enabled afterwards; `stop()` restores only the download
-behavior. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails;
-failed restoration prevents further watchers on that browser. Drop schedules
+behavior. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails:
+`next_event()` returns a `transport` error within about a second of the browser
+closing, and `next_event_timeout(duration)` returns `Ok(None)` when no event
+arrives in time. Both are cancel-safe. Failed restoration prevents further watchers on that browser. Drop schedules
 bounded restoration but cannot confirm it to the caller.
 
 Navigate to an attachment with

@@ -122,13 +122,7 @@ async fn exported_header_matches_what_the_browser_sends() {
 }
 
 fn cookie(name: &str, domain: &str) -> SessionCookie {
-    SessionCookie {
-        name: name.into(),
-        value: "1".into(),
-        domain: domain.into(),
-        path: "/".into(),
-        ..Default::default()
-    }
+    SessionCookie::new(name, "1", domain)
 }
 
 #[tokio::test]
@@ -221,13 +215,10 @@ async fn recording_fixture(seen: Seen) -> support::HttpFixture {
 }
 
 fn state_for(url: &str, cookies: Vec<SessionCookie>) -> eoka::BrowserState {
-    eoka::BrowserState {
-        cookies,
-        local_storage: Default::default(),
-        session_storage: Default::default(),
-        user_agent: String::new(),
-        url: url.to_owned(),
-    }
+    let mut state = eoka::BrowserState::default();
+    state.cookies = cookies;
+    state.url = String::from(url);
+    state
 }
 
 const CLIENT_HINTS: &str = "(async () => { const d = await navigator.userAgentData.getHighEntropyValues(['platformVersion', 'architecture', 'fullVersionList']); return JSON.stringify([navigator.userAgent, navigator.userAgentData.platform, d.platformVersion, d.architecture, d.fullVersionList]); })()";
@@ -458,10 +449,7 @@ async fn partitioned_cookies_keep_their_partition() {
     let mut partitioned = cookie("chips", "embed.test");
     partitioned.secure = true;
     partitioned.same_site = Some("None".into());
-    partitioned.partition_key = Some(eoka::CookiePartitionKey {
-        top_level_site: "https://top.test".into(),
-        has_cross_site_ancestor: false,
-    });
+    partitioned.partition_key = Some(eoka::CookiePartitionKey::new("https://top.test"));
     page.set_cookies_bulk(vec![partitioned.clone(), cookie("plain", "embed.test")])
         .await
         .unwrap();

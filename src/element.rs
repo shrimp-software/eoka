@@ -41,6 +41,19 @@ impl BoundingBox {
 /// crash or a cross-site navigation) numbers its nodes from scratch, so the old
 /// id may name a different node. While the page is crashed, uses fail with
 /// `target_crashed`.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let link = page.find("a.details").await?;
+/// let href = link.get_attribute("href").await?;
+/// if link.is_visible().await? {
+///     link.click().await?;
+/// }
+/// println!("{href:?}");
+/// # Ok(()) }
+/// ```
 pub struct Element {
     pub(crate) page: Page,
     pub(crate) backend_node_id: i64,

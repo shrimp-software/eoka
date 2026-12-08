@@ -14,6 +14,7 @@ use std::collections::HashMap;
 /// A captured HTTP request with its response. `Debug` omits header values, the
 /// request body and URL queries.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct CapturedRequest {
     /// CDP request ID (use with [`RequestCapture::response_body`]).
     pub request_id: String,
@@ -64,6 +65,7 @@ impl std::fmt::Debug for CapturedRequest {
 }
 
 /// Response body - either text or binary. `Debug` prints only the length.
+#[non_exhaustive]
 pub enum ResponseBody {
     /// Textual response body.
     Text(String),

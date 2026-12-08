@@ -6,15 +6,6 @@
 //! chromiumoxide, it uses a custom CDP implementation with stealth filtering to avoid detection
 //! by Cloudflare, `DataDome`, `PerimeterX`, and other anti-bot systems.
 //!
-//! ## Features
-//!
-//! - **Stealth by Default** - Native-shaped JS evasions, isolated-world locators,
-//!   CDP command filtering, human-like mouse/typing (binary patching is opt-in)
-//! - **Puppeteer-like API** - `click()`, `type()`, `wait_for()`, `screenshot()`, etc.
-//! - **Direct CDP Transport** - No separate `WebDriver` server or browser-driver dependency
-//! - **Verified actions** - Strict locators, one deadline and receipts that say what was proven
-//! - **Fast** - Lazy evasion scripts, one CDP writer task, cached isolated worlds
-//!
 //! ## Quick Start
 //!
 //! ```rust,no_run
@@ -36,14 +27,23 @@
 //!         .await?;
 //!     assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
 //!
-//!     // Screenshot
-//!     let png = page.screenshot().await?;
-//!     std::fs::write("screenshot.png", png)?;
-//!
 //!     browser.close().await?;
 //!     Ok(())
 //! }
 //! ```
+//!
+//! ## Find your way
+//!
+//! | Task | Start with | Guide |
+//! |------|------------|-------|
+//! | Launch, connect, configure | [`Browser::launch`], [`Browser::launch_with`], [`Browser::connect`], [`BrowserConfig`], [`BrowserPool`], [`BrowserContext`] | `docs/browser.md`, `docs/configuration.md` |
+//! | Open and read pages | [`Browser::new_page`], [`Page`], [`Page::eval`] ([`Eval`]), [`Frame`] | `docs/pages.md` |
+//! | Locate and act | [`Page::locator`] ([`Locator`], [`LocatorSpec`]), [`Page::click`] and the other action methods ([`ActionCall`]), [`Expectation`], [`ActionReceipt`], [`Page::act`] ([`Action`]) | `docs/actions.md` |
+//! | Network, cookies, downloads | [`Page::capture_requests`] ([`RequestCapture`]), [`BrowserSession`], [`SessionCookie`], [`Browser::watch_downloads`] ([`DownloadWatch`]) | `docs/network.md` |
+//! | Capture and recording | [`FrameResponseCapture`], `NativeRecording` (feature `recording`) | `docs/pages.md` |
+//! | Errors | [`Error`], [`ErrorCode`], [`Detail`], [`Error::receipt`] | `docs/actions.md` |
+//! | Raw CDP | [`cdp::Command`], [`cdp::Session::execute`], [`Browser::execute`] | `docs/browser.md` |
+//! | Stealth details | [`Fingerprint`], [`HumanSpeed`], [`stealth`] | `docs/configuration.md` |
 //!
 //! ## Configuration
 //!
@@ -64,7 +64,21 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! ## Cargo features
+//!
+//! | Feature | Default | Enables |
+//! |---------|---------|---------|
+//! | `patcher` | on | `Stealth::patch_binary` and `stealth::ChromePatcher`; pulls in `aho-corasick` and `memmap2`. Without it, a launch with `patch_binary = true` fails with a `launch` error. |
+//! | `cdp-proxy` | on | `Browser::serve_cdp` and `cdp::{CdpProxy, CdpProxyOptions, RuntimeMode}` |
+//! | `recording` | on | `Page::start_recording`, `NativeRecording`, `NativeRecordingOptions`, `RecordingChunk` |
+//! | `schema` | off | `schemars::JsonSchema` for the action types |
+//! | `test-util` | off | `eoka::testing` error and receipt fixtures (unsupported) |
+//!
+//! `default-features = false` drops the three subsystems; their API disappears
+//! rather than failing at run time.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 // Every public type must be nameable from the crate's public paths.
 #![deny(unnameable_types)]
@@ -77,17 +91,17 @@ pub mod cdp;
 mod config;
 mod download;
 mod element;
-pub use action::{
-    Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
-    ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence,
-    Expectation, InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, OptionMatch, Pace,
-    MAX_ACTION_TIMEOUT_MS,
-};
 mod error;
 mod fetch;
 mod keyboard;
 mod network;
 mod page;
+#[cfg(feature = "recording")]
+mod recording;
+// Without the feature, the per-target recording slot and its cleanup hooks
+// compile to no-ops, so the connection code needs no cfg of its own.
+#[cfg(not(feature = "recording"))]
+#[path = "recording/disabled.rs"]
 mod recording;
 mod session;
 pub mod stealth;
@@ -106,14 +120,33 @@ const _: fn() = || {
     assert_send_sync::<ActionCall>();
 };
 
-// Re-exports
+// The public surface, grouped by task. Beyond it: `eoka::cdp` (raw CDP and the
+// typed `Command` escape hatch) and `eoka::stealth`.
+
+// Launch, connect and configure.
 pub use browser::{Browser, BrowserContext, BrowserPool, Connect, Launch, TabInfo};
 pub use config::{BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Viewport};
+pub use stealth::{Fingerprint, HumanSpeed};
+
+// Pages, frames and JavaScript.
+pub use element::{BoundingBox, Element};
+pub use page::{
+    with_retry, DialogResponse, Eval, Frame, FrameInfo, FrameSession, Keyboard, Mouse, MouseButton,
+    Page, PageState, WaitUntil,
+};
+
+// Locate and act.
+pub use action::{
+    Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
+    ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence,
+    Expectation, InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, OptionMatch, Pace,
+    MAX_ACTION_TIMEOUT_MS,
+};
+
+// Network, cookies, fetch and downloads.
 pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
 };
-pub use element::{BoundingBox, Element};
-pub use error::{Detail, Error, ErrorCode, Result};
 pub use fetch::{
     BoundedFetchRequest, BoundedFetchResponse, BrowserFetchOutcome, BrowserFetchRequest,
     BrowserFetchResponse, MAX_TEXT_FETCH_BYTES,
@@ -121,18 +154,19 @@ pub use fetch::{
 pub use network::{
     CapturedRequest, RequestCapture, RequestCaptureOptions, RequestCaptureStats, ResponseBody,
 };
-pub use page::{
-    with_retry, DialogResponse, Eval, Frame, FrameInfo, FrameSession, Keyboard, Mouse, MouseButton,
-    Page, PageState, WaitUntil,
-};
+pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
+
+// Capture and recording.
 pub use page::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,
     FrameResponseCaptureReport,
 };
 pub use page::{Screenshot, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
+#[cfg(feature = "recording")]
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk};
-pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
-pub use stealth::{Fingerprint, HumanSpeed};
+
+// Errors.
+pub use error::{Detail, Error, ErrorCode, Result};
 
 /// The README's examples compile as doctests, so the front page keeps up with
 /// the API.

@@ -10,7 +10,6 @@
     clippy::cast_sign_loss,
     clippy::case_sensitive_file_extension_comparisons,
     clippy::format_push_string,
-    clippy::match_wildcard_for_single_variants,
     clippy::unreadable_literal,
     reason = "browser scenarios assert exact values and fail loudly"
 )]
@@ -69,6 +68,7 @@ mod network_idle;
 mod owned_shutdown;
 #[path = "integration/page_coverage.rs"]
 mod page_coverage;
+#[cfg(feature = "patcher")]
 #[path = "integration/patcher.rs"]
 mod patcher;
 #[path = "integration/proxy_auth.rs"]

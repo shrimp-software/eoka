@@ -237,7 +237,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:14
+docs/browser.md:15
 
 ```rust,no_run
 #![allow(unused)]
@@ -264,7 +264,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:34
+docs/browser.md:35
 
 ```rust,no_run
 #![allow(unused)]
@@ -280,7 +280,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:48
+docs/browser.md:49
 
 ```rust,no_run
 #![allow(unused)]
@@ -301,7 +301,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:83
+docs/browser.md:84
 
 ```rust,no_run
 #![allow(unused)]
@@ -323,7 +323,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:123
+docs/browser.md:124
 
 ```rust,no_run
 #![allow(unused)]
@@ -337,7 +337,36 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:16
+docs/browser.md:148
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+#[derive(serde::Serialize)]
+struct GetHistogram<'a> {
+    name: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+struct Histogram {
+    histogram: serde_json::Value,
+}
+
+impl eoka::cdp::Command for GetHistogram<'_> {
+    const METHOD: &'static str = "Browser.getHistogram";
+    type Response = Histogram;
+}
+
+let startup = browser.execute(&GetHistogram { name: "Startup.FirstWebContents.NonEmptyPaint3" }).await?;
+println!("{}", startup.histogram);
+Ok(())
+}
+fn main() {}
+```
+
+docs/configuration.md:17
 
 ```rust,no_run
 #![allow(unused)]
@@ -358,7 +387,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:100
+docs/configuration.md:101
 
 ```rust,no_run
 #![allow(unused)]
@@ -378,7 +407,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:138
+docs/configuration.md:139
 
 ```rust,no_run
 #![allow(unused)]
@@ -604,11 +633,11 @@ async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error
 use eoka::NativeRecordingOptions;
 use std::io::Write;
 
-let recording = page.start_recording(NativeRecordingOptions {
-    max_width: Some(1280),
-    max_height: Some(720),
-    fps: Some(30.0),
-}).await?;
+let mut options = NativeRecordingOptions::default();
+options.max_width = Some(1280);
+options.max_height = Some(720);
+options.fps = Some(30.0);
+let recording = page.start_recording(options).await?;
 // Drive the page while recording, then explicitly finalize.
 recording.stop().await?;
 let mut file = std::fs::OpenOptions::new()

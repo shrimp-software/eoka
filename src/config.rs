@@ -211,6 +211,22 @@ impl Default for Viewport {
 /// Non-exhaustive, so a new setting is not a breaking change: start from
 /// [`BrowserConfig::default`] (or a preset) and set fields, or configure
 /// inside [`crate::Browser::launch_with`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::time::Duration;
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let mut config = eoka::BrowserConfig::default();
+/// config.launch.headless = false;
+/// config.cdp_timeout = Duration::from_secs(60);
+/// if let Some(stealth) = config.stealth_mut() {
+///     stealth.timezone = Some("Europe/Berlin".into());
+/// }
+/// let browser = eoka::Browser::launch().config(config).await?;
+/// browser.close().await?;
+/// # Ok(()) }
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct BrowserConfig {

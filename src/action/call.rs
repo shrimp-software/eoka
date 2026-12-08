@@ -58,6 +58,32 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 ///     .await?;
 /// # Ok(()) }
 /// ```
+///
+/// # Cancellation
+///
+/// Dropping the future (a `tokio::select!` branch that lost, an outer
+/// `tokio::time::timeout`, an aborted task) stops the action at its next
+/// await point; nothing is retried and no receipt is produced:
+///
+/// - Before dispatch, nothing reached the page; input reservations are
+///   released at once.
+/// - A CDP command already written to the socket is not recalled: Chrome may
+///   still apply that input. A [`DispatchObserver`](crate::DispatchObserver),
+///   if set, was called before the input was sent, so a durable caller knows
+///   the outcome is uncertain.
+/// - Held input (a pressed mouse button or key, a drag in progress) is
+///   released by a background task, bounded to 5s, that keeps the page's
+///   action gate until it ends, so the next action on that page waits for the
+///   release. If the release fails, later actions on the page fail with
+///   `input_state` until [`Page::release_all_inputs`](crate::Page::release_all_inputs)
+///   succeeds.
+/// - Watchers (new-tab destination, click effects, event subscriptions) are
+///   dropped with the future; no background task outlives it except that
+///   bounded release.
+///
+/// Prefer [`timeout`](Self::timeout) over an outer timeout: it ends the action
+/// the same way, but returns an error with a receipt that says whether input
+/// was dispatched.
 pub struct ActionCall {
     page: Page,
     action: Action,

@@ -11,6 +11,7 @@ use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Resu
 
 /// A read-only observation of a resolved control, without its input value.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ControlState {
     /// Whether the node is attached to the document.
     pub connected: bool,
@@ -92,6 +93,18 @@ impl Locator {
     }
 
     /// Click once.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use eoka::Expectation;
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// page.locator("role:button:Add to cart")
+    ///     .click()
+    ///     .expect(Expectation::text("#cart-count", "1"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     pub fn click(&self) -> ActionCall {
         self.call(Action::click(&self.spec))
     }

@@ -70,6 +70,14 @@ impl Cleanup {
 impl Page {
     /// Resolve, prepare and execute an action once, then verify its result.
     /// The returned error retains a receipt when completion is uncertain.
+    ///
+    /// # Cancellation
+    ///
+    /// Dropping the future ends the action as described for
+    /// [`ActionCall`](crate::ActionCall#cancellation): unsent input is
+    /// discarded, sent input is not recalled, and held input is released in
+    /// the background (bounded, holding the page's action gate) before the
+    /// next action on the page runs.
     pub async fn act(&self, action: Action, options: ActionOptions) -> Result<ActionReceipt> {
         self.run_action(action, options, false, None).await
     }

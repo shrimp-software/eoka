@@ -16,7 +16,9 @@ mod runtime;
 pub(crate) use runtime::*;
 mod emulation;
 pub(crate) use emulation::*;
+#[cfg(feature = "recording")]
 mod recording;
+#[cfg(feature = "recording")]
 pub(crate) use recording::*;
 
 /// Empty params for CDP commands that take no arguments

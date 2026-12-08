@@ -116,7 +116,7 @@ async fn capture_evicts_oldest_requests_first() {
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
     let capture = page
-        .capture_requests(RequestCaptureOptions { max_requests: 2 })
+        .capture_requests(RequestCaptureOptions::default().max_requests(2))
         .await
         .unwrap();
     for i in 0..4 {

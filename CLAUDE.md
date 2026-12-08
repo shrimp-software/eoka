@@ -15,6 +15,7 @@ cargo run --example detection_test   # Bot detection tests (sannysoft, browserle
 cargo run --example rebrowser_test   # Rebrowser bot detector test
 cargo run --example detection_test -- --visible  # Visible browser
 cargo run --example request_capture  # HTTP request capture demo
+cargo run --example cart             # Add-to-cart flow against a local fixture
 cargo run --release --example bench  # Performance: startup, actions, memory, throughput (--quick, --json, --only)
 ```
 
@@ -50,10 +51,36 @@ cargo fmt --all --check
 cargo clippy --all-features --all-targets --locked -- -D warnings
 cargo test --all-features --locked
 cargo build --examples --locked
+cargo check --no-default-features --lib --locked
+cargo clippy --no-default-features --lib --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
 cargo +1.85.0 check --lib --all-features --locked
 cargo semver-checks check-release --all-features   # needs cargo-semver-checks
 xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignored --test-threads=1
 ```
+
+### Features and the public API snapshot
+
+`patcher` (stealth/patcher*, `aho-corasick`, `memmap2`), `cdp-proxy`
+(cdp/proxy*, `Browser::serve_cdp`) and `recording` (src/recording/,
+`NativeRecording`, `Page::start_recording`) are default features. Gate new
+code of those subsystems with `#[cfg(feature = "...")]`; without `recording`,
+`src/recording/disabled.rs` stands in for the per-target slot so
+`cdp/connection.rs` needs no cfg. `Stealth::patch_binary` stays without
+`patcher` and fails the launch. CI builds and lints `--no-default-features`.
+
+`public-api.txt` is the whole public surface (CI job "Public API snapshot").
+After a public API change, regenerate and commit it:
+
+```bash
+rustup toolchain install nightly-2026-12-07 --profile minimal
+cargo install cargo-public-api --version 0.53.0 --locked
+cargo +nightly-2026-12-07 public-api --all-features -s \
+  --omit blanket-impls,auto-trait-impls,auto-derived-impls > public-api.txt
+```
+
+Growing public structs and enums are `#[non_exhaustive]`; give a struct users
+build a constructor or `Default` (fields stay public for assignment).
 
 CI's Semver job runs `cargo semver-checks` against the newest eoka on
 crates.io: a breaking public API change needs a minor bump (0.x) in
@@ -67,7 +94,7 @@ eoka-tools port of unreleased breaking changes on eoka-tools' `eoka-next`
 branch (the downstream job builds it when present).
 
 Pull requests run only the fast checks (fmt, clippy, Linux unit tests, semver,
-examples, MSRV, cargo-deny); the merge queue and pushes to main also run the
+public-API snapshot, examples, no-default-features, rustdoc, MSRV, cargo-deny); the merge queue and pushes to main also run the
 browser suites, downstream eoka-tools and macOS/Windows unit tests. A
 `downstream-breaking` label on the PR lets the queue merge with downstream red.
 CI pins Chrome for Testing in `.github/chrome-version` (156.0.8078.80), runs
@@ -102,6 +129,7 @@ src/
 ├── page/text_candidates.js # The one text matcher (text locators)
 ├── element.rs          # Element handles, pinned to backend node ids
 ├── network.rs          # Captured request types; network/{capture,store}.rs (RequestCapture)
+├── recording.rs        # Native MP4 recording (feature `recording`); recording/disabled.rs stands in without it
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
 ├── error.rs            # Error struct + Detail; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
 ├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after, Redacted, without_query, write_private
@@ -109,9 +137,10 @@ src/
 ├── cdp/
 │   ├── transport.rs    # WebSocket commands, cancellation and routes
 │   ├── transport/      # Connect, pending commands, reader, writer task, Fetch interception, shutdown, Chrome process lifecycle
+│   ├── command.rs      # Public typed escape hatch: `Command` + `Session::execute`/`Transport::execute`
 │   ├── connection.rs   # Connection and shared target/session state
 │   ├── connection/     # Session commands grouped by page/network/document/input
-│   ├── proxy.rs        # Browser::serve_cdp loopback endpoint; proxy/runtime.rs emulates Runtime.enable
+│   ├── proxy.rs        # Browser::serve_cdp loopback endpoint (feature `cdp-proxy`); proxy/runtime.rs emulates Runtime.enable
 │   ├── headers.rs      # Target-scoped temporary header cleanup and recovery
 │   ├── network_idle.rs # Private CDP request tracking, independent of capture
 │   ├── discover.rs     # DevTools HTTP discovery (/json/version, /json)
@@ -121,7 +150,7 @@ src/
 └── stealth/
     ├── evasions.rs     # Script selection and fingerprint substitution
     ├── evasions/scripts/ # JavaScript assets, embedded at compile time
-    ├── patcher.rs      # Opt-in binary patching; patcher/{sections,cache,macos}.rs
+    ├── patcher.rs      # Opt-in binary patching (feature `patcher`); patcher/{sections,cache,macos}.rs
     ├── human.rs        # Human facade (moves, clicks, typing, drags); human/profile.rs is the one timing profile
     ├── fingerprint.rs  # Fingerprint generation and persistence
     └── fingerprint/catalog.rs # Platform defaults and lookup tables
@@ -416,7 +445,7 @@ Receipts (`src/action/types/receipt.rs`) are typed: `ActionKind`, `Evidence`,
 
 ## Evasion Scripts
 
-JavaScript lives in `src/stealth/evasions/scripts/`; public constants and script
+JavaScript lives in `src/stealth/evasions/scripts/`; the constants and script
 assembly remain in `src/stealth/evasions.rs`. `include_str!` embeds these assets
 at compile time, so no runtime file reads are needed.
 
@@ -432,11 +461,14 @@ at compile time, so no runtime file reads are needed.
 | `BLUETOOTH_EVASION` | navigator.bluetooth API |
 | `KEYBOARD_EVASION` | navigator.keyboard.getLayoutMap() |
 
-`FINGERPRINT_EVASION` is WebGL + canvas + audio.
+The constants are crate-private; `eoka::stealth` exports only the assembled
+`build_evasion_script`/`build_evasion_script_for`.
 
 ## Common Tasks
 
 ### Add new CDP command
+Callers can send any command themselves through `eoka::cdp::Command` and
+`Session::execute`; eoka's own schemas stay crate-private.
 1. Add types to the matching domain in `src/cdp/types/`
 2. Add the `Session` method to the matching module in `src/cdp/connection/`
 3. Check whether the command should be blocked in `transport.rs`; keep Fetch routing policy in `transport/interception.rs`
@@ -466,8 +498,8 @@ Minimal by design:
 - `libc` - Unix process handling
 - `schemars` - optional JSON schemas (`schema` feature)
 - `serde`/`serde_json` - serialization
-- `aho-corasick` - binary patching (opt-in)
-- `memmap2` - memory-mapped file I/O
+- `aho-corasick` - binary patching (feature `patcher`)
+- `memmap2` - memory-mapped file I/O for the patcher (feature `patcher`)
 - `fastrand` - human simulation randomness
 - `base64` - screenshot/response encoding
 - `tracing` - logging
@@ -475,8 +507,12 @@ Minimal by design:
 ## Exported Types
 
 Modules are private (`#![deny(unnameable_types)]` keeps every public type
-nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
-`eoka::cdp` escape hatch and `eoka::stealth`. Highlights:
+nameable); the `pub use` block in `src/lib.rs` (grouped by task: launch and
+config, pages, locate and act, network, capture and recording, errors) is the
+API, plus the flat `eoka::cdp` escape hatch (with the typed `Command`) and
+`eoka::stealth` (`Human`, `HumanSpeed`, `Fingerprint` and its field types,
+`find_chrome`, `build_evasion_script(_for)`, `random_user_agent`,
+`ChromePatcher`). Highlights:
 `Browser`, `Page`, `Eval`, `Frame`, `FrameSession`, `Element`, `BoundingBox`, `Locator`, `Action`, `ActionCall`,
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `ActionKind`, `Evidence`, `ClickEffect`, `ObserverFuture`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
@@ -485,5 +521,5 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `NativeRecording`, `Screenshot` (with `ScreenshotExtent`), `WaitUntil`,
 `Mouse`, `Keyboard`, `DialogResponse`, `with_retry`, `Fingerprint`, `HumanSpeed` and
 `BrowserConfig` (with `Mode`, `Stealth`, `LaunchOptions`, `Profile`,
-`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
+`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `Command`, `CdpProxy`, `CdpProxyOptions` and
 `RuntimeMode`.
