@@ -181,7 +181,7 @@ async fn webgl_renderer_is_not_software() {
 async fn timezone_is_native_and_exact() {
     let fixture = blank_fixture().await;
     let browser = launch(|c| {
-        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into())
+        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
