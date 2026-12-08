@@ -316,6 +316,14 @@ impl Browser {
         crate::cdp::proxy::serve(endpoint, options, adopter).await
     }
 
+    /// Whether the connection to Chrome is still open. `false` once Chrome
+    /// exits or crashes, the `DevTools` socket drops, or the browser is closed;
+    /// every later call then fails with [`ErrorCode::Transport`](crate::ErrorCode::Transport).
+    /// A closed connection never reopens: launch or connect a new `Browser`.
+    pub fn is_connected(&self) -> bool {
+        !self.connection.transport().is_closed()
+    }
+
     /// Whether this handle owns the Chrome process, rather than borrowing it.
     pub fn owns_process(&self) -> bool {
         !self.reused

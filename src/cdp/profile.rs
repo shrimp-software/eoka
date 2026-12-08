@@ -2,16 +2,39 @@
 //! port file and its process argv. Used to attach to (or refuse) a Chrome
 //! that already owns a profile.
 
-/// Read the pid out of `<user_data_dir>/SingletonLock`. Chrome writes this
-/// as a symlink whose target is `<hostname>-<pid>` — a POSIX-only mechanism
-/// (Windows Chrome uses a named mutex instead), so this is `None` outside
-/// Unix. Also `None` when no lock is present (nothing else has this profile
-/// open).
-pub(crate) fn read_singleton_lock(user_data_dir: &std::path::Path) -> Option<u32> {
+/// The Chrome that `<user_data_dir>/SingletonLock` names. Chrome writes the
+/// lock as a symlink whose target is `<hostname>-<pid>`, a POSIX-only
+/// mechanism (Windows Chrome uses a named mutex instead).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LockOwner {
+    pub(crate) host: String,
+    pub(crate) pid: u32,
+}
+
+impl LockOwner {
+    /// Whether the recorded owner can still hold the profile: a live process
+    /// on this host that is not this process. A lock from another host (a
+    /// container restarted under a new hostname, a profile copied from
+    /// elsewhere) names a pid that means nothing here, and a pid that is
+    /// this process or a zombie was reused or has already exited.
+    pub(crate) fn is_live(&self) -> bool {
+        self.pid != std::process::id()
+            && local_hostname().is_none_or(|host| host == self.host)
+            && pid_is_alive(self.pid)
+    }
+}
+
+/// Read `<user_data_dir>/SingletonLock`. `None` when no lock is present
+/// (nothing else has this profile open) and outside Unix.
+pub(crate) fn read_singleton_lock(user_data_dir: &std::path::Path) -> Option<LockOwner> {
     #[cfg(unix)]
     {
         let target = std::fs::read_link(user_data_dir.join("SingletonLock")).ok()?;
-        target.to_str()?.rsplit('-').next()?.parse().ok()
+        let (host, pid) = target.to_str()?.rsplit_once('-')?;
+        Some(LockOwner {
+            host: host.to_owned(),
+            pid: pid.parse().ok()?,
+        })
     }
     #[cfg(not(unix))]
     {
@@ -20,11 +43,37 @@ pub(crate) fn read_singleton_lock(user_data_dir: &std::path::Path) -> Option<u32
     }
 }
 
-/// Whether `pid` refers to a live process.
+/// This machine's hostname as Chrome records it in `SingletonLock`.
+#[cfg(unix)]
+pub(crate) fn local_hostname() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the buffer is valid for its whole length; gethostname writes at
+    // most that many bytes.
+    let status = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
+    if status != 0 {
+        return None;
+    }
+    let name = std::ffi::CStr::from_bytes_until_nul(&buffer).ok()?;
+    name.to_str().ok().map(str::to_owned)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn local_hostname() -> Option<String> {
+    None
+}
+
+/// Whether `pid` refers to a live process. A zombie (exited, not yet reaped
+/// by its parent) is not live: it holds nothing open.
 pub(crate) fn pid_is_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
-        std::path::Path::new(&format!("/proc/{pid}")).exists()
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                let (_, rest) = stat.rsplit_once(") ")?;
+                rest.chars().next()
+            })
+            .is_some_and(|state| !matches!(state, 'Z' | 'X' | 'x'))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -134,7 +183,13 @@ mod tests {
     fn read_singleton_lock_parses_trailing_pid() {
         let dir = temp_profile_dir("lock");
         symlink("some-host-54321", dir.join("SingletonLock")).unwrap();
-        assert_eq!(read_singleton_lock(&dir), Some(54321));
+        assert_eq!(
+            read_singleton_lock(&dir),
+            Some(LockOwner {
+                host: "some-host".into(),
+                pid: 54321
+            })
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -173,6 +228,41 @@ mod tests {
     #[test]
     fn pid_is_alive_true_for_self() {
         assert!(pid_is_alive(std::process::id()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreaped_exited_child_is_not_alive() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pid_is_alive(pid) {
+            assert!(std::time::Instant::now() < deadline, "{pid} never exited");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_lock_from_another_host_or_this_process_is_not_live() {
+        let here = local_hostname().unwrap();
+        let parent = std::os::unix::process::parent_id();
+        let live = LockOwner {
+            host: here.clone(),
+            pid: parent,
+        };
+        assert!(live.is_live());
+        let elsewhere = LockOwner {
+            host: format!("{here}-elsewhere"),
+            pid: parent,
+        };
+        assert!(!elsewhere.is_live());
+        let this_process = LockOwner {
+            host: here,
+            pid: std::process::id(),
+        };
+        assert!(!this_process.is_live());
     }
 
     #[test]

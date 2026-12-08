@@ -141,6 +141,8 @@ pub(crate) fn launch_chrome_with_profile_dir(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped()); // We need stderr to get the DevTools URL
+    #[cfg(unix)]
+    tether_to_owner(&mut cmd);
 
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::launch("Browser launch was cancelled"));
@@ -194,6 +196,52 @@ pub(crate) fn launch_chrome_with_profile_dir(
     tracing::info!("Chrome DevTools URL: {}", ws_url);
 
     Ok((guard.take()?, ws_url))
+}
+
+/// Chrome's `DevTools` pipe switch: Chrome reads protocol messages from fd 3
+/// and writes replies to fd 4, and shuts down cleanly once fd 3 reaches end
+/// of file.
+#[cfg(unix)]
+const OWNER_TETHER_SWITCH: &str = "--remote-debugging-pipe";
+
+/// Make Chrome exit when this process does, however it ends.
+///
+/// Chrome's stdin becomes a pipe whose write end only the returned `Child`
+/// holds (`ChildStdin`, close-on-exec), and the child duplicates its read end
+/// onto fd 3 with fd 4 on `/dev/null`. Nothing is ever written: when this
+/// process exits, is killed or drops the `Child`, the kernel closes the write
+/// end, Chrome reads end of file on its `DevTools` pipe and closes the browser
+/// as `Browser.close` would, flushing the profile and releasing its lock.
+/// Without it a `SIGKILL`ed or crashed owner leaves Chrome running, holding
+/// its profile. The WebSocket endpoint is unaffected.
+#[cfg(unix)]
+fn tether_to_owner(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    cmd.stdin(Stdio::piped()).arg(OWNER_TETHER_SWITCH);
+    // SAFETY: the closure runs between fork and exec, after the standard
+    // streams are in place, and only makes async-signal-safe calls (`dup2`,
+    // `open`, `close`); it allocates nothing and takes no locks.
+    unsafe {
+        cmd.pre_exec(|| {
+            const PIPE_READ: libc::c_int = 3;
+            const PIPE_WRITE: libc::c_int = 4;
+            if libc::dup2(libc::STDIN_FILENO, PIPE_READ) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+            if null < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if null != PIPE_WRITE {
+                if libc::dup2(null, PIPE_WRITE) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(null);
+            }
+            Ok(())
+        });
+    }
 }
 
 fn drain_chrome_stderr(
