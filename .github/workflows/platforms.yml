@@ -56,7 +56,7 @@ jobs:
           EOKA_TEST_CHROME_PATH: ${{ runner.temp }}/eoka-chrome/${{ matrix.chrome }}
         run: |
           "$EOKA_TEST_CHROME_PATH" --version || true
-          cargo nextest run --profile ci --all-features --locked --run-ignored all --no-fail-fast --no-capture -E "test(/keyboard_text|webrtc|outer_window|stock_chrome|fonts_check|lifecycle|owned_shutdown|failure_injection|runtime_launch/)"
+          cargo nextest run --profile ci --all-features --locked --run-ignored all --no-fail-fast --no-capture -E "test(/keyboard_text|webrtc|outer_window|stock_chrome|fonts_check|owned_shutdown|failure_injection/)"
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

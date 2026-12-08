@@ -527,6 +527,87 @@ async fn chrome_exits_cleanly_when_its_owner_is_killed() {
     let _ = std::fs::remove_dir_all(&profile);
 }
 
+/// The owner of a launched Chrome is killed outright (`TerminateProcess` on
+/// Windows), so no `Drop` runs: Chrome still exits, and its profile launches
+/// again. Linux checks the same with Chrome's pid and lock in
+/// [`chrome_exits_cleanly_when_its_owner_is_killed`]; elsewhere the browser's
+/// `DevTools` port going dark shows it exited.
+#[cfg(not(target_os = "linux"))]
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn chrome_exits_when_its_owner_is_killed() {
+    const OWNER_PROFILE: &str = "EOKA_TEST_OWNER_PROFILE";
+    if let Ok(profile) = std::env::var(OWNER_PROFILE) {
+        let browser =
+            support::browser_with(|c| c.launch.profile = eoka::Profile::durable(&profile)).await;
+        let _page = browser.new_page("about:blank").await.unwrap();
+        println!("OWNER_READY");
+        tokio::time::sleep(NEVER * 10).await;
+        return;
+    }
+
+    let profile = std::env::temp_dir().join(format!("eoka-owner-killed-{}", std::process::id()));
+    let mut owner = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "failure_injection::chrome_exits_when_its_owner_is_killed",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(OWNER_PROFILE, &profile)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = std::io::BufReader::new(owner.stdout.take().unwrap());
+    let ready = tokio::task::spawn_blocking(move || {
+        use std::io::BufRead;
+        stdout
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.contains("OWNER_READY"))
+    });
+    assert!(
+        tokio::time::timeout(NEVER, ready)
+            .await
+            .expect("the owner never launched Chrome")
+            .unwrap(),
+        "the owner exited without launching Chrome"
+    );
+    let port: u16 = std::fs::read_to_string(profile.join("DevToolsActivePort"))
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let listening = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(listening());
+
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while listening() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Chrome on port {port} outlived its killed owner"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let browser = prompt(
+        "relaunch",
+        Box::pin(support::browser_with(|c| {
+            c.launch.profile = eoka::Profile::durable(&profile);
+        })),
+    )
+    .await;
+    browser.new_page("about:blank").await.unwrap();
+    browser.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&profile);
+}
+
 /// A profile copied from another machine, or kept across a container restart
 /// under a new hostname, carries a lock whose pid means nothing here.
 #[cfg(unix)]
