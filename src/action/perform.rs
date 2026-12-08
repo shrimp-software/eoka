@@ -325,7 +325,10 @@ pub(super) async fn perform(
 ) -> Result<Verification> {
     let required = || node.ok_or_else(|| Error::cdp_msg("Action target missing"));
     let property = |field, expected| Verification::Properties { field, expected };
-    let _navigation_guard = if action.is_navigation() {
+    // A navigation with headers holds the same per-target lock through its
+    // temporary headers guard, so it must not take it twice.
+    let with_headers = matches!(action, Action::Navigate { headers, .. } if !headers.is_empty());
+    let _navigation_guard = if action.is_navigation() && !with_headers {
         Some(page.session().navigation_guard().await?)
     } else {
         None
