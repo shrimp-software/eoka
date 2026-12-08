@@ -43,10 +43,16 @@ configured viewport, and filters detectable CDP commands. Its `Stealth`
 settings exist only in that mode, so a plain session cannot carry them:
 
 - `fingerprint_spoofing` (default true) reports the identity's WebGL
-  vendor/renderer.
+  vendor/renderer in place of a software rasterizer (SwiftShader, llvmpipe)
+  or a GPU the claimed platform could not have. A real GPU that fits the
+  platform is reported as is, so its name agrees with its limits and pixels.
 - `fingerprint_noise` (default false) adds per-identity canvas and audio
   noise; detectors such as CreepJS catch it, so it is opt-in.
-- `user_agent` and `timezone` pin the identity's values.
+- `user_agent` and `timezone` pin the identity's values. Without a
+  `timezone`, the identity takes the host's own zone (`TZ` or
+  `/etc/localtime`) when it names a region, else a random US zone; behind a
+  proxy or on a UTC server, set `timezone`, `geo_align` or the proxy's
+  `country`.
 - `geo_align` (default false) aligns timezone, `navigator.languages`, the
   `Intl` locale and geolocation with the browser's apparent public IP via a
   one-shot lookup before the first real navigation. Ignored when `timezone`

@@ -43,14 +43,15 @@ pub struct Stealth {
     pub fingerprint_noise: bool,
     /// Custom user agent (`None`: the installed Chrome's, else a realistic one).
     pub user_agent: Option<String>,
-    /// IANA timezone such as `America/New_York` (`None`: random from common
-    /// US/EU timezones).
+    /// IANA timezone such as `America/New_York` (`None`: the host's own
+    /// zone when it names a region, else a random US zone; set `geo_align`
+    /// when a proxy or a UTC server makes the host's zone wrong).
     pub timezone: Option<String>,
     /// Resolve timezone and interface language from the browser's apparent
     /// public IP via a one-shot navigation to Cloudflare's trace endpoint
     /// before any real page is created. Keeps `Date`/`Intl` and the injected
     /// `navigator.languages` consistent with IP geolocation instead of a
-    /// random timezone. Ignored when `timezone` is set explicitly and when
+    /// default timezone. Ignored when `timezone` is set explicitly and when
     /// attaching to an existing browser. Defaults to false.
     pub geo_align: bool,
     /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
