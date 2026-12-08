@@ -60,7 +60,7 @@ impl Incoming {
         Self::Event(CdpEvent {
             method,
             params,
-            session_id: message.session_id,
+            session_id: message.session_id.map(crate::SessionId::from),
         })
     }
 }
@@ -119,7 +119,7 @@ impl Transport {
                 params,
                 session_id,
             } = &mut event;
-            let session = session_id.as_deref();
+            let session = session_id.as_ref().map(crate::SessionId::as_str);
             // Before private routing, which consumes monitor-session events.
             session_lifecycle(&pending, &sessions, &lifecycle, method, session, params);
             if network_idle::route_event(&idle_routes, session, method, params) {

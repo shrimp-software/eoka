@@ -68,7 +68,7 @@ docs/actions.md:210
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(page: eoka::Page, frame_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(page: eoka::Page, frame_id: eoka::FrameId) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let receipt = page.click("#button").await?;     // dispatched; outcome unknown
 if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
 // By visible text, with human-like mouse movement (hover takes .human() too).
@@ -280,7 +280,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:49
+docs/browser.md:56
 
 ```rust,no_run
 #![allow(unused)]
@@ -301,13 +301,13 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:84
+docs/browser.md:91
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, page: eoka::Page, target_id: String) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, page: eoka::Page, target_id: eoka::TargetId) -> std::result::Result<(), Box<dyn std::error::Error>> {
 // Start Chrome yourself: chrome --remote-debugging-port=9222
 let browser = Browser::connect(9222).await?;                // HTTP discovery
 // or the ws:// URL from http://localhost:9222/json/version:
@@ -323,7 +323,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:124
+docs/browser.md:131
 
 ```rust,no_run
 #![allow(unused)]
@@ -337,7 +337,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:148
+docs/browser.md:155
 
 ```rust,no_run
 #![allow(unused)]
@@ -567,7 +567,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:117
+docs/pages.md:120
 
 ```rust,no_run
 #![allow(unused)]
@@ -586,7 +586,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:135
+docs/pages.md:138
 
 ```rust,no_run
 #![allow(unused)]
@@ -601,7 +601,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:166
+docs/pages.md:169
 
 ```rust,no_run
 #![allow(unused)]
@@ -623,7 +623,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:198
+docs/pages.md:201
 
 ```rust,no_run
 #![allow(unused)]

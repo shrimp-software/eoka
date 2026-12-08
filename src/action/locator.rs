@@ -79,7 +79,7 @@ impl Locator {
         self
     }
     /// Restrict resolution to a pinned frame identifier.
-    pub fn in_frame(mut self, frame_id: impl Into<String>) -> Self {
+    pub fn in_frame(mut self, frame_id: impl Into<crate::FrameId>) -> Self {
         self.spec.frame_id = Some(frame_id.into());
         self
     }
@@ -482,20 +482,24 @@ impl Node {
 /// A fresh node with its own object group, on the session that owns
 /// `spec`'s frame, and that frame's id.
 async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
-    let mut node = Node::new(page.session().clone(), spec.frame_id.clone(), None);
+    let mut node = Node::new(
+        page.session().clone(),
+        spec.frame_id.clone().map(String::from),
+        None,
+    );
     // Locators always run in an isolated world, so page scripts can neither
     // observe them nor patch the DOM APIs they use. A page target's main
     // frame id is its target id.
     let frame_id = match &spec.frame_id {
         Some(frame_id) => {
-            let target = page.frame_target_id(frame_id).await?;
-            if target != page.target_id() {
+            let target = page.frame_target_id(frame_id.as_str()).await?;
+            if *page.target_id() != target {
                 node.session = page.session().attach_frame_target(&target).await?;
                 node.attached = true;
             }
-            frame_id.clone()
+            frame_id.as_str().to_owned()
         }
-        None => page.target_id().to_owned(),
+        None => page.target_id().as_str().to_owned(),
     };
     Ok((node, frame_id))
 }
@@ -796,7 +800,7 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
 /// The first of the page's child frames, in tree order, where `spec` matches.
 async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     for frame in page.frame_sessions().await?.into_iter().skip(1) {
-        let frame_id = frame.info.id.clone();
+        let frame_id = frame.info.id.as_str().to_owned();
         let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
         match query_frame(node, &frame_id, spec, pick).await {
             Ok(None) => {}
@@ -976,7 +980,7 @@ async fn closed_shadow_roots(node: &Node, world: World) -> Result<Vec<String>> {
         return Ok(Vec::new());
     };
     let key = (
-        node.session.session_id().to_owned(),
+        node.session.session_id().as_str().to_owned(),
         world.context,
         world.token,
     );
@@ -1177,7 +1181,10 @@ fn worlds() -> MutexGuard<'static, HashMap<(String, String), World>> {
 /// check or a lost-context error and call [`forget_isolated_world`]. The
 /// token, set inside the world, also catches a reused context id.
 async fn isolated_world(session: &Session, frame_id: &str) -> Result<World> {
-    let key = (session.session_id().to_owned(), frame_id.to_owned());
+    let key = (
+        session.session_id().as_str().to_owned(),
+        frame_id.to_owned(),
+    );
     if let Some(world) = worlds().get(&key).copied() {
         return Ok(world);
     }
@@ -1206,7 +1213,10 @@ async fn isolated_world(session: &Session, frame_id: &str) -> Result<World> {
 }
 
 fn forget_isolated_world(session: &Session, frame_id: &str) {
-    worlds().remove(&(session.session_id().to_owned(), frame_id.to_owned()));
+    worlds().remove(&(
+        session.session_id().as_str().to_owned(),
+        frame_id.to_owned(),
+    ));
 }
 
 #[cfg(test)]
@@ -1295,7 +1305,7 @@ mod tests {
             frame_id: None,
             index: None,
         };
-        let backend = spec(LocatorQuery::BackendNode { id: 7 });
+        let backend = spec(LocatorQuery::BackendNode { id: 7.into() });
         assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
         assert!(is_pinned(&backend));
         let node = spec(LocatorQuery::Node { id: 3 });
@@ -1337,8 +1347,8 @@ mod tests {
     /// The context id of the page's cached top-frame world, if any.
     fn cached_world(page: &Page) -> Option<i64> {
         let key = (
-            page.session().session_id().to_owned(),
-            page.target_id().to_owned(),
+            page.session().session_id().as_str().to_owned(),
+            page.target_id().as_str().to_owned(),
         );
         worlds().get(&key).map(|world| world.context)
     }
@@ -1389,7 +1399,7 @@ mod tests {
         // A wait on the pinned node fails at once instead of polling.
         let pinned = LocatorSpec {
             query: LocatorQuery::BackendNode {
-                id: old.backend_node_id,
+                id: old.backend_node_id.into(),
             },
             frame_id: None,
             index: None,
@@ -1471,7 +1481,7 @@ mod tests {
             .expect(crate::Expectation::Text {
                 target: LocatorSpec {
                     query: LocatorQuery::BackendNode {
-                        id: button.backend_node_id,
+                        id: button.backend_node_id.into(),
                     },
                     frame_id: None,
                     index: None,

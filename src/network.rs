@@ -11,13 +11,15 @@ use store::RequestStore;
 
 use std::collections::HashMap;
 
+use crate::RequestId;
+
 /// A captured HTTP request with its response. `Debug` omits header values, the
 /// request body and URL queries.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct CapturedRequest {
     /// CDP request ID (use with [`RequestCapture::response_body`]).
-    pub request_id: String,
+    pub request_id: RequestId,
     /// Request URL.
     pub url: String,
     /// HTTP method.

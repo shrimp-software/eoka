@@ -604,7 +604,7 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
         .find(|node| node["role"]["value"] == "button" && node["name"]["value"] == "Deep")
         .and_then(|node| node["backendDOMNodeId"].as_i64())
         .unwrap();
-    let pinned = LocatorSpec::new(eoka::LocatorQuery::BackendNode { id });
+    let pinned = LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: id.into() });
     for human in [false, true] {
         page.explore(
             Action::Click {

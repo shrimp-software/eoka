@@ -27,8 +27,8 @@ const BINDINGS: [(&str, &str); 7] = [
     ("browser", "eoka::Browser"),
     ("config", "eoka::BrowserConfig"),
     ("page", "eoka::Page"),
-    ("frame_id", "String"),
-    ("target_id", "String"),
+    ("frame_id", "eoka::FrameId"),
+    ("target_id", "eoka::TargetId"),
     ("headers", "std::collections::HashMap<String, String>"),
     ("saved_cookies", "Vec<eoka::SessionCookie>"),
 ];

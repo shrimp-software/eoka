@@ -50,14 +50,14 @@ impl DestinationWatch {
             };
             live.insert(id.to_owned());
             if info["type"] == "page"
-                && info["openerId"] == self.origin.target_id()
+                && info["openerId"] == self.origin.target_id().as_str()
                 && !self.existing.contains(id)
             {
                 self.add_candidate(id)?;
             }
         }
         self.candidates.retain(|id, _| live.contains(id));
-        if !live.contains(self.origin.target_id()) {
+        if !live.contains(self.origin.target_id().as_str()) {
             self.origin_closed = true;
         }
         Ok(())
@@ -85,7 +85,9 @@ impl DestinationWatch {
                     if method == "Target.targetCreated" || method == "Target.targetInfoChanged" =>
                 {
                     let info = &params["targetInfo"];
-                    if info["type"] == "page" && info["openerId"] == self.origin.target_id() {
+                    if info["type"] == "page"
+                        && info["openerId"] == self.origin.target_id().as_str()
+                    {
                         if let Some(id) = info["targetId"]
                             .as_str()
                             .filter(|id| !self.existing.contains(*id))
@@ -96,7 +98,7 @@ impl DestinationWatch {
                 }
                 Ok(CdpEvent { method, params, .. }) if method == "Target.targetDestroyed" => {
                     if let Some(id) = params["targetId"].as_str() {
-                        if id == self.origin.target_id() {
+                        if id == self.origin.target_id().as_str() {
                             self.origin_closed = true;
                         }
                         self.candidates.remove(id);
@@ -117,7 +119,7 @@ impl DestinationWatch {
         let mut matches = Vec::new();
         if self.scope != Destination::NewTab && !self.origin_closed {
             match observe(&self.origin, expect, Some(seen)).await? {
-                Observation::Matches => matches.push(self.origin.target_id().to_owned()),
+                Observation::Matches => matches.push(self.origin.target_id().as_str().to_owned()),
                 Observation::Closed => self.origin_closed = true,
                 Observation::Pending => {}
             }
@@ -188,7 +190,7 @@ async fn observe(page: &Page, expect: &Expectation, seen: Option<&Seen>) -> Resu
             match events.recv().await.as_deref() {
                 Ok(CdpEvent { method, params, .. })
                     if method == "Target.targetDestroyed"
-                        && params["targetId"] == page.target_id() =>
+                        && params["targetId"] == page.target_id().as_str() =>
                 {
                     return Ok(Observation::Closed);
                 }

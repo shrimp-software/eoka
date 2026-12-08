@@ -22,7 +22,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 #[non_exhaustive]
 pub struct PageTarget {
     /// Target ID.
-    pub id: String,
+    pub id: crate::TargetId,
     /// Target title.
     #[serde(default)]
     pub title: String,

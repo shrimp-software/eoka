@@ -148,7 +148,7 @@ async fn all_cookies_reads_the_pages_own_browser_context() {
         .await
         .unwrap();
     let other_page = browser
-        .attach_page(target["targetId"].as_str().unwrap())
+        .attach_page(&target["targetId"].as_str().unwrap().into())
         .await
         .unwrap();
     other_page

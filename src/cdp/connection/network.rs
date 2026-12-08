@@ -12,13 +12,13 @@ impl Session {
         headers: std::collections::HashMap<String, String>,
     ) -> Result<()> {
         let _scope = self.target.headers.lock().await?;
-        crate::cdp::headers::set_headers(&self.transport, &self.session_id, headers).await
+        crate::cdp::headers::set_headers(&self.transport, self.session_id.as_str(), headers).await
     }
 
     pub(crate) async fn temporary_headers(&self) -> Result<crate::cdp::headers::TemporaryHeaders> {
         self.target
             .headers
-            .temporary(self.transport.clone(), &self.session_id)
+            .temporary(self.transport.clone(), self.session_id.as_str())
             .await
     }
 
@@ -26,7 +26,7 @@ impl Session {
     pub(crate) async fn clear_extra_headers(&self) -> Result<()> {
         self.target
             .headers
-            .clear(self.transport.clone(), &self.session_id)
+            .clear(self.transport.clone(), self.session_id.as_str())
             .await
     }
 
@@ -62,7 +62,7 @@ impl Session {
     /// default context, even from a session in a different context.
     pub(crate) async fn get_all_cookies(&self) -> Result<Vec<Cookie>> {
         self.target.headers.wait().await?;
-        let info = self.transport.target_info(&self.target_id).await?;
+        let info = self.transport.target_info(self.target_id.as_str()).await?;
         let context = info["targetInfo"]["browserContextId"]
             .as_str()
             .ok_or_else(|| crate::Error::cdp_msg("Target has no browser context"))?;

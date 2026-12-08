@@ -81,6 +81,9 @@ the top document; use `Frame::Id` for nested frames. Bare URLs and numeric indic
 not selectors. Ancestors are ordered from
 the immediate parent to the root, excluding the queried frame. These are
 snapshot APIs, not stable navigation identities; reacquire IDs after navigation.
+Frame ids are `FrameId`s; Chrome gives a page's main frame its target's id,
+but a `TargetId` is not accepted where a `FrameId` goes: convert with
+`FrameId::from(target_id.as_str())`.
 Explicit JavaScript `null` decodes as JSON null (or `None`); `undefined` still errors.
 
 `page.frame_sessions()` returns the same frames, each with `parent_id` and the

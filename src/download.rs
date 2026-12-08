@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
 #[non_exhaustive]
 pub struct DownloadBeginning {
     /// Initiating frame.
-    pub frame_id: String,
+    pub frame_id: crate::FrameId,
     /// Chrome's download identifier and staging filename.
     pub guid: String,
     /// Resource URL; may contain secrets and must not be logged verbatim.

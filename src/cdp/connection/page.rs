@@ -68,7 +68,7 @@ impl ViewportState {
         let session_id: Arc<str> = if self.controller.is_some() {
             let attached = session
                 .transport
-                .attach_to_target(&session.target_id)
+                .attach_to_target(session.target_id.as_str())
                 .await?;
             self.metrics = None;
             attached.into()
@@ -300,7 +300,7 @@ impl Session {
         tokio::spawn(child_listener(
             events,
             Arc::downgrade(self.transport()),
-            self.session_id().to_owned(),
+            self.session_id().as_str().to_owned(),
             setup,
         ));
         Ok(())
@@ -503,7 +503,7 @@ pub(super) async fn child_listener(
                 params,
                 session_id: Some(source),
             }) if method == "Target.attachedToTarget"
-                && parents.lock_unpoisoned().contains(source) =>
+                && parents.lock_unpoisoned().contains(source.as_str()) =>
             {
                 let Some(child) = params["sessionId"].as_str().map(str::to_owned) else {
                     continue;

@@ -39,6 +39,13 @@ browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 ```
 
+Tab ids are `TargetId`s (`TabInfo::id`, `Page::target_id`), a type of their
+own like `FrameId`, `SessionId`, `RequestId`, `BrowserContextId` and
+`BackendNodeId`, so one kind of id cannot be passed where another goes. Each
+serializes as the bare string (or number) and converts from one:
+`browser.attach_page(&TargetId::from(id))` for an id read from `/json` or a
+file.
+
 Each page eoka opens gets its own window, so pages driven at the same time
 all render (a background tab gets no animation frames, and actions on it
 would wait out their deadline). Attached to your own browser in

@@ -53,8 +53,8 @@ impl Page {
             let (loss, _) = watch::channel(None);
             let state = Arc::new(RecordingState {
                 transport: Arc::downgrade(&transport),
-                session_id: self.session.session_id().into(),
-                target_id: self.session.target_id().into(),
+                session_id: self.session.session_id().as_str().into(),
+                target_id: self.session.target_id().as_str().into(),
                 lifecycle: tokio::sync::Mutex::new(Lifecycle::new()),
                 loss,
                 finished: AtomicBool::new(false),

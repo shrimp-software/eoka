@@ -787,7 +787,10 @@ async fn binary_frames_preserve_event_payloads_and_command_replies() {
         .unwrap();
     assert_eq!(event.method, "Fixture.binary");
     assert_eq!(event.params, params);
-    assert_eq!(event.session_id.as_deref(), Some("binary-session"));
+    assert_eq!(
+        event.session_id.as_ref().map(crate::SessionId::as_str),
+        Some("binary-session")
+    );
     let reply = async {
         let command = peer.next().await.unwrap().unwrap();
         let command: Value = serde_json::from_str(command.to_text().unwrap()).unwrap();

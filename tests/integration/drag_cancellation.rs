@@ -102,7 +102,7 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
             loop {
                 let eoka::cdp::CdpEvent { method, params, .. } = &*events.recv().await.unwrap();
                 if method == "Target.detachedFromTarget"
-                    && params["sessionId"] == page.session().session_id()
+                    && params["sessionId"] == page.session().session_id().as_str()
                 {
                     break;
                 }

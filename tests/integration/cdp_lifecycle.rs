@@ -18,7 +18,7 @@ async fn commands_on_a_closed_tab_fail_at_detachment_not_at_the_deadline() {
         async move {
             transport
                 .send_to_session::<_, Value>(
-                    &session,
+                    session.as_str(),
                     "Runtime.evaluate",
                     &json!({"expression":"new Promise(() => {})","awaitPromise":true}),
                 )
@@ -109,7 +109,7 @@ async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
             method, session_id, ..
         } = &*event;
         assert!(
-            !(method.starts_with("Network.") && session_id.as_deref() == Some(&session)),
+            !(method.starts_with("Network.") && session_id.as_ref() == Some(&session)),
             "clearing headers re-enabled Network: {method}"
         );
     }

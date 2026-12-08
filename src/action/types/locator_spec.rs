@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::shorthand;
-use crate::Result;
+use crate::{BackendNodeId, FrameId, Result};
 
 /// A query evaluated afresh immediately before an action.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -57,7 +57,7 @@ pub enum LocatorQuery {
     /// Resolve a pinned node without retargeting a replacement.
     BackendNode {
         /// Pinned Chrome backend node identifier.
-        id: i64,
+        id: BackendNodeId,
     },
 }
 
@@ -188,7 +188,7 @@ pub struct LocatorSpec {
     pub query: LocatorQuery,
     #[serde(default)]
     /// Pinned frame identifier, or the main frame when absent.
-    pub frame_id: Option<String>,
+    pub frame_id: Option<FrameId>,
     #[serde(default)]
     /// Explicit zero-based match index; absence requires a unique match.
     pub index: Option<usize>,
@@ -269,7 +269,7 @@ impl LocatorSpec {
 
     /// Resolve in the frame `frame_id` instead of the main frame.
     #[must_use]
-    pub fn in_frame(mut self, frame_id: impl Into<String>) -> Self {
+    pub fn in_frame(mut self, frame_id: impl Into<FrameId>) -> Self {
         self.frame_id = Some(frame_id.into());
         self
     }
