@@ -51,7 +51,7 @@ Next release: 0.27.0.
   (`Connect` has no launch options; a patched launch never borrows a running
   durable-profile Chrome, and now works with durable profiles).
   `Stealth::timezone: Option<String>` and `Stealth::geo_align` became one
-  `timezone: Timezone` (`Random`, `Fixed(name)`, `GeoAligned`), and
+  `timezone: Timezone` (`Host`, `Fixed(name)`, `GeoAligned`), and
   `GeoAligned` now also works on `Browser::connect`.
 - **Breaking:** `Page::find_all(target)` is gone; `page.locator(target).all()`
   is the same call (pinned handles in document order).
@@ -112,6 +112,17 @@ Next release: 0.27.0.
   `CdpProxyOptions { mode: ProxyMode }`: `ProxyMode::Stealth { runtime }`
   (default, `RuntimeMode::Emulate`) or `ProxyMode::PassThrough`, which had
   silently overridden `runtime`.
+- Stealth identities agree with the host. Without a configured timezone the
+  identity uses the host's own zone (`TZ` or `/etc/localtime`) when it names
+  a region, else a random US zone; it used to pick from 12 zones worldwide
+  (Tokyo, Moscow, Sao Paulo...) for an en-US browser on the same IP. The
+  WebGL evasion reports a real GPU that fits the claimed platform as is and
+  replaces only software rasterizers and mismatched GPUs, so the name no
+  longer contradicts the GPU's limits, extensions and pixels; with the debug
+  extension off, Chrome's `null` is returned instead of a spoofed name.
+  `examples/population.rs` launches N fresh browsers and reports how their
+  fingerprints spread (before this change, 20 sessions on one SwiftShader
+  host claimed 6 GPUs and 11 timezones).
 
 - `#[non_exhaustive]` on `ScreenshotFormat`, `ScreenshotExtent`,
   `NativeDownloadState`, `ActionDefaults` and `cdp::CdpEvent`.

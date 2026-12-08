@@ -192,7 +192,8 @@ impl Fingerprint {
             // Chrome reports deviceMemory capped at 8 (spec: one of
             // 0.25..8); 16/32 are impossible values and an instant tell.
             device_memory: *choose(&[4, 8, 8]),
-            timezone: choose(catalog::COMMON_TIMEZONES).to_string(),
+            timezone: catalog::host_timezone()
+                .unwrap_or_else(|| choose(catalog::FALLBACK_TIMEZONES).to_string()),
             languages: vec!["en-US".to_string(), "en".to_string()],
             webgl_vendor,
             webgl_renderer,

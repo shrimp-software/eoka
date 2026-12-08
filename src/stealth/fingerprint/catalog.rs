@@ -2,24 +2,68 @@
 
 use super::{choose, Platform, SpeechVoice};
 
-/// Common timezones for random selection (balanced across regions)
-pub(super) const COMMON_TIMEZONES: &[&str] = &[
-    // Americas (4)
+/// Fallback timezones when the host's own zone is unusable (UTC servers,
+/// Windows). Every identity speaks en-US, so these are US zones, repeated
+/// roughly in proportion to population.
+pub(super) const FALLBACK_TIMEZONES: &[&str] = &[
+    "America/New_York",
+    "America/New_York",
+    "America/New_York",
     "America/New_York",
     "America/Chicago",
+    "America/Chicago",
+    "America/Chicago",
+    "America/Denver",
+    "America/Phoenix",
     "America/Los_Angeles",
-    "America/Sao_Paulo",
-    // Europe (4)
-    "Europe/London",
-    "Europe/Paris",
-    "Europe/Berlin",
-    "Europe/Moscow",
-    // Asia-Pacific (4)
-    "Asia/Tokyo",
-    "Asia/Shanghai",
-    "Asia/Kolkata",
-    "Australia/Sydney",
+    "America/Los_Angeles",
+    "America/Los_Angeles",
 ];
+
+/// IANA areas that name a place people live. `Etc/UTC`, `UTC` and the like
+/// mark a server, so they never stand in for a user's zone.
+const REGIONAL_AREAS: &[&str] = &[
+    "Africa/",
+    "America/",
+    "Asia/",
+    "Atlantic/",
+    "Australia/",
+    "Europe/",
+    "Indian/",
+    "Pacific/",
+];
+
+/// Whether `zone` is an IANA name for a populated region.
+pub(super) fn is_regional_timezone(zone: &str) -> bool {
+    REGIONAL_AREAS
+        .iter()
+        .any(|area| zone.strip_prefix(area).is_some_and(|rest| !rest.is_empty()))
+        && zone
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_-+".contains(&byte))
+}
+
+/// The host's IANA zone from `TZ` or the `/etc/localtime` link, when it
+/// names a populated region. The browser's IP is the host's unless a proxy
+/// is set, so this is the zone a detector expects.
+pub(super) fn host_timezone() -> Option<String> {
+    static ZONE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ZONE.get_or_init(|| {
+        let from_env = std::env::var("TZ")
+            .ok()
+            .map(|zone| zone.trim_start_matches(':').to_string());
+        let from_link = || {
+            let target = std::fs::read_link("/etc/localtime").ok()?;
+            let target = target.to_str()?;
+            let (_, zone) = target.rsplit_once("zoneinfo/")?;
+            Some(zone.to_string())
+        };
+        from_env
+            .filter(|zone| is_regional_timezone(zone))
+            .or_else(|| from_link().filter(|zone| is_regional_timezone(zone)))
+    })
+    .clone()
+}
 
 /// Recent Chrome versions as (major, full) pairs.
 pub(super) const CHROME_VERSIONS: &[(&str, &str)] = &[

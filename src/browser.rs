@@ -535,7 +535,10 @@ impl Browser {
                 );
             }
             Err(error) => {
-                tracing::warn!("Geo alignment failed, keeping random timezone: {}", error);
+                tracing::warn!(
+                    "Geo alignment failed, keeping the default timezone: {}",
+                    error
+                );
             }
         }
     }

@@ -16,6 +16,7 @@ cargo run --example rebrowser_test   # Rebrowser bot detector test
 cargo run --example detection_test -- --visible  # Visible browser
 cargo run --example request_capture  # HTTP request capture demo
 cargo run --example cart             # Add-to-cart flow against a local fixture
+cargo run --release --example population -- -n 20  # Fingerprint spread over fresh sessions
 cargo run --release --example bench  # Performance: startup, actions, memory, throughput (--quick, --json, --only)
 ```
 
