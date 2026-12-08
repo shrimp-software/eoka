@@ -55,10 +55,18 @@ jobs:
         run: |
           set +e
           f='test(service_worker_matches_the_page)'
-          echo "=== stock"; cargo nextest run --all-features --locked --run-ignored all -E "$f" --no-capture --retries 0 2>&1 | grep -E "AbortError|PASS|FAIL \[" 
-          sed -i "s/const c = new OffscreenCanvas(1, 1).getContext('webgl');/const c = null;/" tests/integration/stealth.rs
-          grep -c "const c = null;" tests/integration/stealth.rs
-          echo "=== no webgl in worker"; cargo nextest run --all-features --locked --run-ignored all -E "$f" --no-capture --retries 0 2>&1 | grep -E "AbortError|PASS|FAIL \[|panicked|left|right"
+          run() { echo "=== $1"; RUST_LOG=eoka=debug cargo nextest run --all-features --locked --run-ignored all -E "$f" --no-capture --retries 0 > "$RUNNER_TEMP/$1.log" 2>&1; grep -E "AbortError|panicked at|PASS \[|FAIL \[" "$RUNNER_TEMP/$1.log" | cut -c1-300; }
+          python3 - <<'PY'
+          import re
+          p='tests/integration/stealth.rs'; s=open(p).read()
+          s=s.replace('c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());','VARIANT', 1)
+          open(p,'w').write(s)
+          PY
+          cp tests/integration/stealth.rs /tmp/base.rs
+          sed 's/VARIANT/c.mode = eoka::Mode::Plain;/' /tmp/base.rs > tests/integration/stealth.rs; run plain
+          sed 's/VARIANT/c.launch.headless = false;/' /tmp/base.rs > tests/integration/stealth.rs; run headed
+          sed 's/VARIANT//' /tmp/base.rs > tests/integration/stealth.rs; run stealth
+          grep -iE "worker|attach|runIfWaiting|service" "$RUNNER_TEMP/stealth.log" | cut -c1-300 | head -60
           exit 0
       - name: Upload test report
         if: always()
