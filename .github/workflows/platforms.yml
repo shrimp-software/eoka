@@ -1,0 +1,67 @@
+name: Platforms
+
+# Browser tests against real Chrome for Testing on macOS and Windows.
+on:
+  push:
+    branches: ['claude/project-thread-7waqw7']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  browser:
+    name: Browser (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: mac-arm64
+            chrome: chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+          - os: windows-2025
+            platform: win64
+            chrome: chrome-win64/chrome.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: browser
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest
+      - name: Install Chrome for Testing
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          version=$(cat .github/chrome-version)
+          dir="$RUNNER_TEMP/eoka-chrome"
+          mkdir -p "$dir"
+          curl --fail --location --retry 3 \
+            "https://storage.googleapis.com/chrome-for-testing-public/${version}/${PLATFORM}/chrome-${PLATFORM}.zip" \
+            --output "$dir/chrome.zip"
+          unzip -q "$dir/chrome.zip" -d "$dir"
+          rm "$dir/chrome.zip"
+      - name: Run browser tests
+        shell: bash
+        env:
+          EOKA_TEST_CHROME_PATH: ${{ runner.temp }}/eoka-chrome/${{ matrix.chrome }}
+        run: |
+          "$EOKA_TEST_CHROME_PATH" --version || true
+          cargo nextest run --profile ci --all-features --locked --run-ignored all --no-fail-fast
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-${{ matrix.os }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
