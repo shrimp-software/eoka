@@ -19,6 +19,10 @@ use std::{
     },
 };
 
+/// The interface language every launch passes as `--lang`; a fingerprint
+/// whose first language differs gets `Emulation.setLocaleOverride`.
+pub(super) const CHROME_LANG: &str = "en-US";
+
 /// Cancels a blocking launch when dropped (the launching future was dropped).
 pub(super) struct LaunchCancellation(Arc<AtomicBool>);
 

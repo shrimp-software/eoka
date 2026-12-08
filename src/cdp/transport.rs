@@ -222,6 +222,8 @@ pub struct Transport {
     request_routes: RequestRoutes,
     idle_routes: IdleRoutes,
     request_base_auth: bool,
+    /// Proxy credentials of sessions whose proxy is not the browser's.
+    session_auth: interception::SessionAuth,
     /// Timeout for CDP commands
     cmd_timeout: std::time::Duration,
     /// How long a renderer command waits before its page is probed, and how
@@ -654,6 +656,29 @@ impl Transport {
         receiver
     }
 
+    /// Answer `session`'s proxy auth challenges with `credentials` instead
+    /// of the browser's: a session in a context with its own proxy, or one
+    /// of its child frames. `None` answers none of them. Forgotten when the
+    /// session detaches.
+    pub(crate) fn set_session_proxy_auth(
+        &self,
+        session: &str,
+        credentials: Option<(String, String)>,
+    ) {
+        self.session_auth
+            .lock_unpoisoned()
+            .insert(session.to_owned(), credentials);
+    }
+
+    /// Whether `session`'s proxy auth challenges are answered, so Fetch
+    /// must stay on for it.
+    fn answers_auth(&self, session: &str) -> bool {
+        match self.session_auth.lock_unpoisoned().get(session) {
+            Some(credentials) => credentials.is_some(),
+            None => self.request_base_auth,
+        }
+    }
+
     /// Configure manual request patterns while retaining proxy-auth interception.
     /// Passing `None` restores the transport's base policy instead of blindly disabling Fetch.
     /// Proxy authentication requires wildcard request-stage interception; consumers
@@ -663,7 +688,7 @@ impl Transport {
         session: &str,
         patterns: Option<Vec<Value>>,
     ) -> Result<()> {
-        let (method, params) = request_interception_command(self.request_base_auth, patterns);
+        let (method, params) = request_interception_command(self.answers_auth(session), patterns);
         self.send_to_session::<_, Value>(session, method, &params)
             .await?;
         Ok(())

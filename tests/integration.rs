@@ -73,6 +73,8 @@ mod page_coverage;
 mod patcher;
 #[path = "integration/proxy_auth.rs"]
 mod proxy_auth;
+#[path = "integration/proxy_contexts.rs"]
+mod proxy_contexts;
 #[path = "integration/reliability.rs"]
 mod reliability;
 #[path = "integration/request_capture.rs"]
