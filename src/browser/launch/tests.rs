@@ -33,6 +33,15 @@ fn lock_live(dir: &std::path::Path) -> FakeOwner {
         .arg("60")
         .spawn()
         .unwrap();
+    // Until execve finishes, the child's argv is empty or still ours.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while crate::cdp::profile::read_process_argv(owner.id()).is_none_or(|argv| {
+        argv.first()
+            .is_none_or(|program| !program.ends_with("sleep"))
+    }) {
+        assert!(std::time::Instant::now() < deadline, "sleep never started");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let host = crate::cdp::profile::local_hostname().unwrap();
     symlink(format!("{host}-{}", owner.id()), dir.join("SingletonLock")).unwrap();
     FakeOwner(owner)
