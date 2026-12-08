@@ -128,6 +128,17 @@ impl Page {
     /// Newly attached, previously untracked tabs require a full navigation or
     /// reload first; Eoka never reloads automatically. The timeout bounds the
     /// complete wait, including any pending header cleanup.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// page.click("text:Load more").await?;
+    /// page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(10))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn wait_for_network_idle(&self, idle: Duration, timeout: Duration) -> Result<()> {
         self.session.wait_for_network_idle(idle, timeout).await
     }
