@@ -313,7 +313,7 @@ impl<'a> IntoFuture for NewContext<'a> {
 }
 
 /// A country's identity from the built-in table.
-fn country_identity(country: &str) -> Result<Identity> {
+pub(super) fn country_identity(country: &str) -> Result<Identity> {
     let (timezone, geolocation) =
         geo::country_defaults(country).ok_or_else(|| unknown_country(country))?;
     Ok(Identity {

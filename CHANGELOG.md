@@ -391,7 +391,9 @@ Next release: 0.27.0.
   random, `sticky(key)` per session, `rotate(key)` as the rotate-on-block hook
   and `report_blocked` with a cooldown; `ProxyPool::parse` reads a proxy list
   and `Proxy::parse` one line (`scheme://user:pass@host:port`, `host:port`,
-  `host:port:user:pass`). `Proxy` gains `country` (`with_country`).
+  `host:port:user:pass`). `Proxy` gains `country` (`with_country`); a
+  launched stealth browser whose `config.proxy` has one takes that country's
+  timezone, languages and geolocation without a lookup.
 - **Geo identity per context.** A context on a proxy matches its timezone,
   `Intl` locale, `navigator.languages`, `Accept-Language` and geolocation to
   the proxy's country, or to a lookup of its exit IP through the proxy;

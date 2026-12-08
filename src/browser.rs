@@ -542,6 +542,16 @@ impl Browser {
     }
 
     async fn launch_configured(config: BrowserConfig) -> Result<Self> {
+        // A proxy with a known country gives the identity its timezone and
+        // languages without the geo lookup.
+        let proxy_country = config
+            .stealth()
+            .filter(|stealth| stealth.timezone.is_none())
+            .and(config.proxy.as_ref())
+            .and_then(|proxy| proxy.country.clone());
+        if let Some(country) = &proxy_country {
+            context::country_identity(country)?;
+        }
         let mut config = Arc::new(config);
         let launch_config = Arc::clone(&config);
         let cancellation = LaunchCancellation::new();
@@ -578,7 +588,9 @@ impl Browser {
         let fingerprint = prepared.fingerprint.clone();
         let mut browser =
             Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
-        if spawned && geo_align {
+        if let (true, Some(country)) = (spawned, proxy_country) {
+            browser.adopt_country(&country)?;
+        } else if spawned && geo_align {
             browser.align_geo().await;
         }
         if spawned && !browser.setup.config.is_plain() {
@@ -612,6 +624,24 @@ impl Browser {
             setup: SessionSetup::new(config, fingerprint),
             context_children: Arc::default(),
         })
+    }
+
+    /// Take timezone, languages and geolocation from `country` (the
+    /// configured proxy's).
+    fn adopt_country(&mut self, country: &str) -> Result<()> {
+        let identity = context::country_identity(country)?;
+        if let Some(mut fp) = self.setup.fingerprint.take() {
+            fp.timezone = identity.timezone;
+            fp.languages = identity.languages;
+            let route = ProxyRoute::Browser(self.setup.config.proxy_credentials());
+            self.setup = SessionSetup::build(
+                Arc::clone(&self.setup.config),
+                Some(fp),
+                route,
+                identity.geolocation,
+            );
+        }
+        Ok(())
     }
 
     /// Align timezone and languages with the browser's apparent public IP.

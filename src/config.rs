@@ -370,9 +370,10 @@ pub struct Proxy {
     pub username: Option<String>,
     /// Password answered to explicit `Proxy` auth challenges.
     pub password: Option<String>,
-    /// Two-letter country the proxy exits in, uppercase (`"DE"`). A context
-    /// on this proxy takes its timezone, languages and geolocation from it
-    /// without looking up its IP.
+    /// Two-letter country the proxy exits in, uppercase (`"DE"`). A launched
+    /// stealth browser (without an explicit `timezone`) or a context on this
+    /// proxy takes its timezone, languages and geolocation from it without
+    /// looking up its IP; an unknown country fails with `invalid_argument`.
     pub country: Option<String>,
 }
 

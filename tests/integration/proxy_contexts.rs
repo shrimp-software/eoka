@@ -351,3 +351,18 @@ async fn a_pool_rotates_a_blocked_session_onto_another_proxy() {
     assert_eq!(pool.available(), 1);
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local proxy only"]
+async fn a_browser_proxy_with_a_country_sets_the_browser_identity() {
+    let log: Log = Arc::default();
+    let proxy = site("paris", None, Arc::clone(&log)).await;
+    let browser = support::browser_with(|c| {
+        c.proxy = Some(eoka::Proxy::new(proxy_server(&proxy)).with_country("FR"));
+    })
+    .await;
+    let page = browser.new_page("http://paris.invalid/").await.unwrap();
+    let reported: String = page.eval("probe()").await.unwrap();
+    assert_eq!(reported, expected("Europe/Paris", "fr-FR", "fr-FR,fr", -60));
+    browser.close().await.unwrap();
+}

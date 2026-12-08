@@ -50,7 +50,8 @@ settings exist only in that mode, so a plain session cannot carry them:
 - `geo_align` (default false) aligns timezone, `navigator.languages`, the
   `Intl` locale and geolocation with the browser's apparent public IP via a
   one-shot lookup before the first real navigation. Ignored when `timezone`
-  is set.
+  is set. A `config.proxy` with a `country` (`Proxy::with_country`) sets the
+  same from that country without the lookup.
 - `patch_binary` (default false), see below.
 
 `Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,
