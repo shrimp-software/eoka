@@ -1,4 +1,4 @@
-use eoka::{Browser, Frame, Page};
+use eoka::{Browser, Frame, FrameId, Page};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -98,7 +98,10 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             page.frame_ancestor_ids(&ancestry[0]).await.unwrap(),
             vec![ancestry[1].clone()]
         );
-        assert!(page.frame_ancestor_ids("unrelated-id").await.is_err());
+        assert!(page
+            .frame_ancestor_ids(&"unrelated-id".into())
+            .await
+            .is_err());
         let form: Value = page.eval(r"(() => {
             document.querySelector('#email').value='fixture@example.invalid';
             document.body.dataset.calls=String(Number(document.body.dataset.calls || 0)+1);
@@ -218,7 +221,8 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             // The removed duplicate iframe can remain listed until destruction.
             // Assert the routing of the two fixture frames we actually exercise.
             .filter(|t| {
-                t["type"] == "iframe" && (t["targetId"] == inner.id || t["targetId"] == ancestry[0])
+                t["type"] == "iframe"
+                    && (t["targetId"] == inner.id.as_str() || t["targetId"] == ancestry[0].as_str())
             })
             .count();
         if isolated {
@@ -363,9 +367,9 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
 const PAINT: &str =
     "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))";
 
-async fn assert_coordinates(page: &Page, frame_id: &str) {
+async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
     page.eval::<bool>(PAINT)
-        .frame(Frame::Id(frame_id.to_string()))
+        .frame(Frame::Id(frame_id.clone()))
         .await
         .unwrap();
     let (x, y) = page
@@ -410,7 +414,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
     page.mouse().click(x, y).await.unwrap();
     let clicked: [f64; 2] = page
         .eval("JSON.parse(document.body.dataset.clicked)")
-        .frame(Frame::Id(frame_id.to_string()))
+        .frame(Frame::Id(frame_id.clone()))
         .await
         .expect("click reached inner button");
     assert!((clicked[0] - 60.0).abs() < 1.0);
@@ -429,17 +433,17 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
         scaled
     );
     page.eval::<bool>("(delete document.body.dataset.clicked, true)")
-        .frame(Frame::Id(frame_id.to_string()))
+        .frame(Frame::Id(frame_id.clone()))
         .await
         .unwrap();
     page.eval::<bool>(PAINT)
-        .frame(Frame::Id(frame_id.to_string()))
+        .frame(Frame::Id(frame_id.clone()))
         .await
         .unwrap();
     page.mouse().click(scaled.0, scaled.1).await.unwrap();
     let clicked: [f64; 2] = page
         .eval("JSON.parse(document.body.dataset.clicked)")
-        .frame(Frame::Id(frame_id.to_string()))
+        .frame(Frame::Id(frame_id.clone()))
         .await
         .expect("scaled click reached inner button");
     assert!((clicked[0] - 60.0).abs() <= 2.0 && (clicked[1] - 60.0).abs() <= 2.0);
@@ -507,7 +511,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
         page.eval::<bool>(&format!("(() => {{ const host=document.getElementById('{mode}-host'); window.fixtureRoot=host.attachShadow({{mode:'{mode}'}}); fixtureRoot.innerHTML='<div style=\"transform:scaleX(-1)\"><slot></slot></div>'; return true; }})()")).no_await().await.unwrap();
         assert_eq!(
             page.eval::<i32>("1")
-                .frame(Frame::Id(frame_id.to_string()))
+                .frame(Frame::Id(frame_id.clone()))
                 .await
                 .unwrap(),
             1
@@ -602,8 +606,10 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         drop(frames);
         page.explore(
             eoka::Action::Click {
-                target: eoka::LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: button })
-                    .in_frame(inner.info.id.clone()),
+                target: eoka::LocatorSpec::new(eoka::LocatorQuery::BackendNode {
+                    id: button.into(),
+                })
+                .in_frame(inner.info.id.clone()),
                 pace: eoka::Pace::Native,
                 count: eoka::ClickCount::Single,
             },

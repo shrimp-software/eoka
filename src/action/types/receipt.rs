@@ -5,6 +5,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::TargetId;
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -182,7 +184,7 @@ kinds! {
 pub struct ActionReceipt {
     /// Page that satisfied the completion expectation, if known.
     #[serde(default)]
-    pub destination_target_id: Option<String>,
+    pub destination_target_id: Option<TargetId>,
     /// When the action was admitted.
     #[serde(rename = "started_at_ms", with = "unix_ms")]
     #[cfg_attr(feature = "schema", schemars(with = "u64"))]
@@ -196,7 +198,7 @@ pub struct ActionReceipt {
     /// Action kind, without submitted values.
     pub action: ActionKind,
     /// Chrome target identifier.
-    pub target_id: String,
+    pub target_id: TargetId,
     /// Conservative classification of the result.
     pub outcome: ActionOutcome,
     /// Evidence about primary command dispatch.
@@ -240,7 +242,7 @@ pub struct ActionReceipt {
 impl ActionReceipt {
     /// A receipt for `action` on the page `target_id` that has not dispatched
     /// anything yet; the runner fills in the rest.
-    pub(crate) fn new(action: ActionKind, target_id: impl Into<String>) -> Self {
+    pub(crate) fn new(action: ActionKind, target_id: impl Into<TargetId>) -> Self {
         Self {
             destination_target_id: None,
             started_at: SystemTime::UNIX_EPOCH,

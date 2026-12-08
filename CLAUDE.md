@@ -132,6 +132,7 @@ src/
 ├── recording.rs        # Native MP4 recording (feature `recording`); recording/disabled.rs stands in without it
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
 ├── error.rs            # Error struct + Detail; error/code.rs (ErrorCode), error/classify.rs (CDP error text)
+├── ids.rs              # TargetId, FrameId, SessionId, RequestId, BrowserContextId, BackendNodeId (transparent newtypes)
 ├── util.rs             # lock_unpoisoned, spawn_detached (Drop cleanup), deadline_after, Redacted, without_query, write_private
 ├── action/             # Action engine: runner, perform, locator, destination
 ├── cdp/

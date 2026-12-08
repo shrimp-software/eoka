@@ -140,7 +140,8 @@ impl RecordingState {
                             || (matches!(
                                 method.as_str(),
                                 "Inspector.detached" | "Inspector.targetCrashed"
-                            ) && session_id.as_deref() == Some(state.session_id.as_str())) =>
+                            ) && session_id.as_ref().map(crate::SessionId::as_str)
+                                == Some(state.session_id.as_str())) =>
                         {
                             Some(error::precondition(format!(
                                 "recording target lost: {method}"

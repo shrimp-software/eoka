@@ -6,7 +6,7 @@ pub eoka::cdp::RuntimeMode::Forward
 pub struct eoka::cdp::CdpEvent
 pub eoka::cdp::CdpEvent::method: alloc::string::String
 pub eoka::cdp::CdpEvent::params: serde_json::value::Value
-pub eoka::cdp::CdpEvent::session_id: core::option::Option<alloc::string::String>
+pub eoka::cdp::CdpEvent::session_id: core::option::Option<eoka::SessionId>
 pub struct eoka::cdp::CdpProxy
 impl eoka::cdp::CdpProxy
 pub fn eoka::cdp::CdpProxy::close(self)
@@ -26,14 +26,14 @@ pub struct eoka::cdp::Connection
 impl eoka::cdp::Connection
 pub fn eoka::cdp::Connection::transport(&self) -> &alloc::rcs::arc::Arc<eoka::cdp::Transport>
 #[non_exhaustive] pub struct eoka::cdp::PageTarget
-pub eoka::cdp::PageTarget::id: alloc::string::String
+pub eoka::cdp::PageTarget::id: eoka::TargetId
 pub eoka::cdp::PageTarget::kind: alloc::string::String
 pub eoka::cdp::PageTarget::title: alloc::string::String
 pub eoka::cdp::PageTarget::url: alloc::string::String
 pub eoka::cdp::PageTarget::web_socket_debugger_url: alloc::string::String
 pub struct eoka::cdp::RequestPause
 pub eoka::cdp::RequestPause::params: serde_json::value::Value
-pub eoka::cdp::RequestPause::session_id: alloc::string::String
+pub eoka::cdp::RequestPause::session_id: eoka::SessionId
 impl eoka::cdp::RequestPause
 pub async fn eoka::cdp::RequestPause::continue_request(&self, &eoka::cdp::Transport) -> eoka::Result<()>
 pub async fn eoka::cdp::RequestPause::continue_request_with_dispatch(&self, &eoka::cdp::Transport, &eoka::cdp::CommandDispatch) -> eoka::Result<()>
@@ -42,8 +42,8 @@ impl eoka::cdp::Session
 pub async fn eoka::cdp::Session::execute<C: eoka::cdp::Command + core::marker::Sync>(&self, &C) -> eoka::Result<<C as eoka::cdp::Command>::Response>
 impl eoka::cdp::Session
 pub async fn eoka::cdp::Session::send<C, R>(&self, &str, &C) -> eoka::Result<R> where C: serde_core::ser::Serialize, R: serde_core::de::DeserializeOwned
-pub fn eoka::cdp::Session::session_id(&self) -> &str
-pub fn eoka::cdp::Session::target_id(&self) -> &str
+pub fn eoka::cdp::Session::session_id(&self) -> &eoka::SessionId
+pub fn eoka::cdp::Session::target_id(&self) -> &eoka::TargetId
 pub fn eoka::cdp::Session::transport(&self) -> &alloc::rcs::arc::Arc<eoka::cdp::Transport>
 pub struct eoka::cdp::Transport
 impl eoka::cdp::Transport
@@ -344,11 +344,13 @@ pub eoka::ErrorCode::PreconditionFailed
 pub eoka::ErrorCode::ResultTooLarge
 pub eoka::ErrorCode::RetryExhausted
 pub eoka::ErrorCode::Serialization
+pub eoka::ErrorCode::TargetClosed
 pub eoka::ErrorCode::TargetCrashed
 pub eoka::ErrorCode::TargetStale
 pub eoka::ErrorCode::TargetUnavailable
 pub eoka::ErrorCode::Timeout
 pub eoka::ErrorCode::Transport
+pub eoka::ErrorCode::Unresponsive
 pub eoka::ErrorCode::Unsupported
 pub eoka::ErrorCode::UnsupportedInput
 pub eoka::ErrorCode::ValueMismatch
@@ -441,7 +443,7 @@ pub fn eoka::Expectation::visible(impl core::convert::Into<eoka::LocatorSpec>) -
 impl core::fmt::Debug for eoka::Expectation
 pub fn eoka::Expectation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum eoka::Frame
-pub eoka::Frame::Id(alloc::string::String)
+pub eoka::Frame::Id(eoka::FrameId)
 pub eoka::Frame::Selector(alloc::string::String)
 #[non_exhaustive] pub enum eoka::HumanSpeed
 pub eoka::HumanSpeed::Fast
@@ -453,7 +455,7 @@ pub eoka::InputMode::Human
 pub eoka::InputMode::Sequential
 #[non_exhaustive] pub enum eoka::LocatorQuery
 pub eoka::LocatorQuery::BackendNode
-pub eoka::LocatorQuery::BackendNode::id: i64
+pub eoka::LocatorQuery::BackendNode::id: eoka::BackendNodeId
 pub eoka::LocatorQuery::Css
 pub eoka::LocatorQuery::Css::selector: alloc::string::String
 pub eoka::LocatorQuery::Label
@@ -561,7 +563,7 @@ pub fn eoka::ActionOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::f
 pub eoka::ActionReceipt::action: eoka::ActionKind
 pub eoka::ActionReceipt::already_satisfied: bool
 pub eoka::ActionReceipt::cleanup_pending: bool
-pub eoka::ActionReceipt::destination_target_id: core::option::Option<alloc::string::String>
+pub eoka::ActionReceipt::destination_target_id: core::option::Option<eoka::TargetId>
 pub eoka::ActionReceipt::dispatch: eoka::DispatchState
 pub eoka::ActionReceipt::download_guid: core::option::Option<alloc::string::String>
 pub eoka::ActionReceipt::effect: core::option::Option<eoka::ClickEffect>
@@ -570,8 +572,23 @@ pub eoka::ActionReceipt::finished_at: std::time::SystemTime
 pub eoka::ActionReceipt::outcome: eoka::ActionOutcome
 pub eoka::ActionReceipt::preparation_may_have_executed: bool
 pub eoka::ActionReceipt::started_at: std::time::SystemTime
-pub eoka::ActionReceipt::target_id: alloc::string::String
+pub eoka::ActionReceipt::target_id: eoka::TargetId
 pub eoka::ActionReceipt::verification: core::option::Option<eoka::Evidence>
+pub struct eoka::BackendNodeId(_)
+impl eoka::BackendNodeId
+pub const fn eoka::BackendNodeId::get(self) -> i64
+impl core::cmp::PartialEq<i64> for eoka::BackendNodeId
+pub fn eoka::BackendNodeId::eq(&self, &i64) -> bool
+impl core::convert::From<eoka::BackendNodeId> for i64
+pub fn i64::from(eoka::BackendNodeId) -> Self
+impl core::convert::From<i64> for eoka::BackendNodeId
+pub fn eoka::BackendNodeId::from(i64) -> Self
+impl core::fmt::Display for eoka::BackendNodeId
+pub fn eoka::BackendNodeId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl schemars::JsonSchema for eoka::BackendNodeId
+pub fn eoka::BackendNodeId::inline_schema() -> bool
+pub fn eoka::BackendNodeId::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
+pub fn eoka::BackendNodeId::schema_name() -> alloc::borrow::Cow<'static, str>
 #[non_exhaustive] pub struct eoka::BoundedFetchRequest
 pub eoka::BoundedFetchRequest::body: core::option::Option<alloc::string::String>
 pub eoka::BoundedFetchRequest::headers: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
@@ -605,10 +622,10 @@ impl eoka::BoundingBox
 pub fn eoka::BoundingBox::center(&self) -> (f64, f64)
 pub struct eoka::Browser
 impl eoka::Browser
-pub async fn eoka::Browser::activate_tab(&self, &str) -> eoka::Result<()>
-pub async fn eoka::Browser::attach_page(&self, &str) -> eoka::Result<eoka::Page>
+pub async fn eoka::Browser::activate_tab(&self, &eoka::TargetId) -> eoka::Result<()>
+pub async fn eoka::Browser::attach_page(&self, &eoka::TargetId) -> eoka::Result<eoka::Page>
 pub async fn eoka::Browser::close(self) -> eoka::Result<()>
-pub async fn eoka::Browser::close_tab(&self, &str) -> eoka::Result<()>
+pub async fn eoka::Browser::close_tab(&self, &eoka::TargetId) -> eoka::Result<()>
 pub fn eoka::Browser::connect(impl core::convert::Into<eoka::Endpoint>) -> eoka::Connect
 pub async fn eoka::Browser::disconnect(self) -> eoka::Result<()>
 pub async fn eoka::Browser::execute<C: eoka::cdp::Command + core::marker::Sync>(&self, &C) -> eoka::Result<<C as eoka::cdp::Command>::Response>
@@ -643,13 +660,47 @@ pub fn eoka::BrowserConfig::default() -> Self
 pub struct eoka::BrowserContext
 impl eoka::BrowserContext
 pub async fn eoka::BrowserContext::close(self) -> eoka::Result<()>
-pub fn eoka::BrowserContext::id(&self) -> &str
+pub fn eoka::BrowserContext::id(&self) -> &eoka::BrowserContextId
 pub async fn eoka::BrowserContext::new_blank_page(&self) -> eoka::Result<eoka::Page>
 pub async fn eoka::BrowserContext::new_page(&self, &str) -> eoka::Result<eoka::Page>
 impl core::fmt::Debug for eoka::BrowserContext
 pub fn eoka::BrowserContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::ops::drop::Drop for eoka::BrowserContext
 pub fn eoka::BrowserContext::drop(&mut self)
+pub struct eoka::BrowserContextId(_)
+impl eoka::BrowserContextId
+pub fn eoka::BrowserContextId::as_str(&self) -> &str
+pub fn eoka::BrowserContextId::into_string(self) -> alloc::string::String
+impl core::borrow::Borrow<str> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&str> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::eq(&self, &&str) -> bool
+impl core::cmp::PartialEq<alloc::string::String> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::eq(&self, &alloc::string::String) -> bool
+impl core::cmp::PartialEq<eoka::BrowserContextId> for &str
+pub fn &str::eq(&self, &eoka::BrowserContextId) -> bool
+impl core::cmp::PartialEq<eoka::BrowserContextId> for str
+pub fn str::eq(&self, &eoka::BrowserContextId) -> bool
+impl core::cmp::PartialEq<str> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::eq(&self, &str) -> bool
+impl core::convert::AsRef<str> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::as_ref(&self) -> &str
+impl core::convert::From<&alloc::string::String> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::BrowserContextId> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::from(&eoka::BrowserContextId) -> Self
+impl core::convert::From<&str> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::from(alloc::string::String) -> Self
+impl core::convert::From<eoka::BrowserContextId> for alloc::string::String
+pub fn alloc::string::String::from(eoka::BrowserContextId) -> Self
+impl core::fmt::Display for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl schemars::JsonSchema for eoka::BrowserContextId
+pub fn eoka::BrowserContextId::inline_schema() -> bool
+pub fn eoka::BrowserContextId::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
+pub fn eoka::BrowserContextId::schema_name() -> alloc::borrow::Cow<'static, str>
 #[non_exhaustive] pub struct eoka::BrowserFetchOutcome
 pub eoka::BrowserFetchOutcome::error: core::option::Option<alloc::string::String>
 pub eoka::BrowserFetchOutcome::response: core::option::Option<eoka::BrowserFetchResponse>
@@ -729,7 +780,7 @@ pub eoka::CapturedRequest::headers: std::collections::hash::map::HashMap<alloc::
 pub eoka::CapturedRequest::method: alloc::string::String
 pub eoka::CapturedRequest::mime_type: core::option::Option<alloc::string::String>
 pub eoka::CapturedRequest::post_data: core::option::Option<alloc::string::String>
-pub eoka::CapturedRequest::request_id: alloc::string::String
+pub eoka::CapturedRequest::request_id: eoka::RequestId
 pub eoka::CapturedRequest::resource_type: core::option::Option<alloc::string::String>
 pub eoka::CapturedRequest::response_headers: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>
 pub eoka::CapturedRequest::status: core::option::Option<i32>
@@ -755,7 +806,7 @@ pub eoka::CookiePartitionKey::top_level_site: alloc::string::String
 impl eoka::CookiePartitionKey
 pub fn eoka::CookiePartitionKey::new(impl core::convert::Into<alloc::string::String>) -> Self
 #[non_exhaustive] pub struct eoka::DownloadBeginning
-pub eoka::DownloadBeginning::frame_id: alloc::string::String
+pub eoka::DownloadBeginning::frame_id: eoka::FrameId
 pub eoka::DownloadBeginning::guid: alloc::string::String
 pub eoka::DownloadBeginning::suggested_filename: alloc::string::String
 pub eoka::DownloadBeginning::url: alloc::string::String
@@ -846,8 +897,42 @@ pub fn eoka::Fingerprint::nav_platform(&self) -> &'static str
 pub fn eoka::Fingerprint::random() -> Self
 pub fn eoka::Fingerprint::resolve(core::option::Option<&str>, core::option::Option<&str>) -> Self
 pub fn eoka::Fingerprint::resolve_for_profile(core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&std::path::Path>) -> core::io::error::Result<Self>
+pub struct eoka::FrameId(_)
+impl eoka::FrameId
+pub fn eoka::FrameId::as_str(&self) -> &str
+pub fn eoka::FrameId::into_string(self) -> alloc::string::String
+impl core::borrow::Borrow<str> for eoka::FrameId
+pub fn eoka::FrameId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&str> for eoka::FrameId
+pub fn eoka::FrameId::eq(&self, &&str) -> bool
+impl core::cmp::PartialEq<alloc::string::String> for eoka::FrameId
+pub fn eoka::FrameId::eq(&self, &alloc::string::String) -> bool
+impl core::cmp::PartialEq<eoka::FrameId> for &str
+pub fn &str::eq(&self, &eoka::FrameId) -> bool
+impl core::cmp::PartialEq<eoka::FrameId> for str
+pub fn str::eq(&self, &eoka::FrameId) -> bool
+impl core::cmp::PartialEq<str> for eoka::FrameId
+pub fn eoka::FrameId::eq(&self, &str) -> bool
+impl core::convert::AsRef<str> for eoka::FrameId
+pub fn eoka::FrameId::as_ref(&self) -> &str
+impl core::convert::From<&alloc::string::String> for eoka::FrameId
+pub fn eoka::FrameId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::FrameId> for eoka::FrameId
+pub fn eoka::FrameId::from(&eoka::FrameId) -> Self
+impl core::convert::From<&str> for eoka::FrameId
+pub fn eoka::FrameId::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for eoka::FrameId
+pub fn eoka::FrameId::from(alloc::string::String) -> Self
+impl core::convert::From<eoka::FrameId> for alloc::string::String
+pub fn alloc::string::String::from(eoka::FrameId) -> Self
+impl core::fmt::Display for eoka::FrameId
+pub fn eoka::FrameId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl schemars::JsonSchema for eoka::FrameId
+pub fn eoka::FrameId::inline_schema() -> bool
+pub fn eoka::FrameId::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
+pub fn eoka::FrameId::schema_name() -> alloc::borrow::Cow<'static, str>
 #[non_exhaustive] pub struct eoka::FrameInfo
-pub eoka::FrameInfo::id: alloc::string::String
+pub eoka::FrameInfo::id: eoka::FrameId
 pub eoka::FrameInfo::name: core::option::Option<alloc::string::String>
 pub eoka::FrameInfo::url: alloc::string::String
 pub struct eoka::FrameResponseCapture
@@ -875,7 +960,7 @@ pub eoka::FrameResponseCaptureReport::responses: alloc::vec::Vec<eoka::CapturedF
 pub eoka::FrameResponseCaptureReport::worker_failed: bool
 pub struct eoka::FrameSession
 pub eoka::FrameSession::info: eoka::FrameInfo
-pub eoka::FrameSession::parent_id: core::option::Option<alloc::string::String>
+pub eoka::FrameSession::parent_id: core::option::Option<eoka::FrameId>
 impl eoka::FrameSession
 pub fn eoka::FrameSession::is_out_of_process(&self) -> bool
 pub fn eoka::FrameSession::session(&self) -> &eoka::cdp::Session
@@ -915,7 +1000,7 @@ pub fn eoka::Locator::fill(&self, impl core::convert::Into<alloc::string::String
 pub fn eoka::Locator::first(self) -> Self
 pub fn eoka::Locator::focus(&self) -> eoka::ActionCall
 pub fn eoka::Locator::hover(&self) -> eoka::ActionCall
-pub fn eoka::Locator::in_frame(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn eoka::Locator::in_frame(self, impl core::convert::Into<eoka::FrameId>) -> Self
 pub fn eoka::Locator::nth(self, usize) -> Self
 pub fn eoka::Locator::scroll_into_view(&self) -> eoka::ActionCall
 pub fn eoka::Locator::select<V: core::convert::Into<alloc::string::String>>(&self, impl core::iter::traits::collect::IntoIterator<Item = V>) -> eoka::ActionCall
@@ -926,12 +1011,12 @@ pub fn eoka::Locator::submit(&self) -> eoka::ActionCall
 pub fn eoka::Locator::type_text(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
 pub fn eoka::Locator::upload<P: core::convert::AsRef<std::path::Path>>(&self, impl core::iter::traits::collect::IntoIterator<Item = P>) -> eoka::ActionCall
 #[non_exhaustive] pub struct eoka::LocatorSpec
-pub eoka::LocatorSpec::frame_id: core::option::Option<alloc::string::String>
+pub eoka::LocatorSpec::frame_id: core::option::Option<eoka::FrameId>
 pub eoka::LocatorSpec::index: core::option::Option<usize>
 pub eoka::LocatorSpec::query: eoka::LocatorQuery
 impl eoka::LocatorSpec
 pub fn eoka::LocatorSpec::css(impl core::convert::Into<alloc::string::String>) -> Self
-pub fn eoka::LocatorSpec::in_frame(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn eoka::LocatorSpec::in_frame(self, impl core::convert::Into<eoka::FrameId>) -> Self
 pub fn eoka::LocatorSpec::label(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::LocatorSpec::new(eoka::LocatorQuery) -> Self
 pub fn eoka::LocatorSpec::nth(self, usize) -> Self
@@ -979,7 +1064,7 @@ pub fn eoka::Page::action_options(&self) -> eoka::ActionOptions
 pub async fn eoka::Page::reset_viewport(&self) -> eoka::Result<()>
 pub fn eoka::Page::session(&self) -> &eoka::cdp::Session
 pub async fn eoka::Page::set_viewport(&self, u32, u32, f64) -> eoka::Result<()>
-pub fn eoka::Page::target_id(&self) -> &str
+pub fn eoka::Page::target_id(&self) -> &eoka::TargetId
 pub fn eoka::Page::with_action_defaults(&self, eoka::ActionDefaults) -> Self
 impl eoka::Page
 pub async fn eoka::Page::all_cookies(&self) -> eoka::Result<alloc::vec::Vec<eoka::SessionCookie>>
@@ -1006,7 +1091,7 @@ pub async fn eoka::Page::set_javascript_enabled(&self, bool) -> eoka::Result<()>
 pub async fn eoka::Page::set_user_agent(&self, &str) -> eoka::Result<()>
 pub async fn eoka::Page::url(&self) -> eoka::Result<alloc::string::String>
 impl eoka::Page
-pub async fn eoka::Page::capture_frame_responses(&self, &str, eoka::FrameResponseCaptureOptions) -> eoka::Result<eoka::FrameResponseCapture>
+pub async fn eoka::Page::capture_frame_responses(&self, &eoka::FrameId, eoka::FrameResponseCaptureOptions) -> eoka::Result<eoka::FrameResponseCapture>
 impl eoka::Page
 pub fn eoka::Page::click(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::ActionCall
 pub async fn eoka::Page::exists(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Result<bool>
@@ -1028,10 +1113,10 @@ pub fn eoka::Page::eval_fn<T>(&self, &str, &[serde_json::value::Value]) -> eoka:
 impl eoka::Page
 pub async fn eoka::Page::fetch_bounded(&self, &eoka::BoundedFetchRequest) -> eoka::Result<eoka::BoundedFetchResponse>
 impl eoka::Page
-pub async fn eoka::Page::frame_ancestor_ids(&self, &str) -> eoka::Result<alloc::vec::Vec<alloc::string::String>>
-pub async fn eoka::Page::frame_element_content_quad(&self, &str, &str, usize) -> eoka::Result<[f64; 8]>
-pub async fn eoka::Page::frame_point_for_input(&self, &str, f64, f64) -> eoka::Result<(f64, f64)>
-pub async fn eoka::Page::frame_point_to_viewport(&self, &str, f64, f64) -> eoka::Result<(f64, f64)>
+pub async fn eoka::Page::frame_ancestor_ids(&self, &eoka::FrameId) -> eoka::Result<alloc::vec::Vec<eoka::FrameId>>
+pub async fn eoka::Page::frame_element_content_quad(&self, &eoka::FrameId, &str, usize) -> eoka::Result<[f64; 8]>
+pub async fn eoka::Page::frame_point_for_input(&self, &eoka::FrameId, f64, f64) -> eoka::Result<(f64, f64)>
+pub async fn eoka::Page::frame_point_to_viewport(&self, &eoka::FrameId, f64, f64) -> eoka::Result<(f64, f64)>
 pub async fn eoka::Page::frame_sessions(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameSession>>
 pub async fn eoka::Page::frames(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameInfo>>
 impl eoka::Page
@@ -1073,9 +1158,9 @@ pub fn eoka::RecordingChunk::new(alloc::vec::Vec<u8>, bool) -> Self
 pub struct eoka::RequestCapture
 impl eoka::RequestCapture
 pub fn eoka::RequestCapture::drain_completed(&self) -> alloc::vec::Vec<eoka::CapturedRequest>
-pub fn eoka::RequestCapture::get(&self, &str) -> core::option::Option<eoka::CapturedRequest>
+pub fn eoka::RequestCapture::get(&self, &eoka::RequestId) -> core::option::Option<eoka::CapturedRequest>
 pub fn eoka::RequestCapture::requests(&self) -> alloc::vec::Vec<eoka::CapturedRequest>
-pub async fn eoka::RequestCapture::response_body(&self, &str) -> eoka::Result<eoka::ResponseBody>
+pub async fn eoka::RequestCapture::response_body(&self, &eoka::RequestId) -> eoka::Result<eoka::ResponseBody>
 pub fn eoka::RequestCapture::stats(&self) -> eoka::RequestCaptureStats
 pub async fn eoka::RequestCapture::stop(self) -> alloc::vec::Vec<eoka::CapturedRequest>
 pub async fn eoka::RequestCapture::wait_for(&self, impl core::ops::function::Fn(&eoka::CapturedRequest) -> bool, core::time::Duration) -> eoka::Result<eoka::CapturedRequest>
@@ -1093,6 +1178,40 @@ pub fn eoka::RequestCaptureOptions::default() -> Self
 pub eoka::RequestCaptureStats::evicted: u64
 pub eoka::RequestCaptureStats::failed: u64
 pub eoka::RequestCaptureStats::lost_events: u64
+pub struct eoka::RequestId(_)
+impl eoka::RequestId
+pub fn eoka::RequestId::as_str(&self) -> &str
+pub fn eoka::RequestId::into_string(self) -> alloc::string::String
+impl core::borrow::Borrow<str> for eoka::RequestId
+pub fn eoka::RequestId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&str> for eoka::RequestId
+pub fn eoka::RequestId::eq(&self, &&str) -> bool
+impl core::cmp::PartialEq<alloc::string::String> for eoka::RequestId
+pub fn eoka::RequestId::eq(&self, &alloc::string::String) -> bool
+impl core::cmp::PartialEq<eoka::RequestId> for &str
+pub fn &str::eq(&self, &eoka::RequestId) -> bool
+impl core::cmp::PartialEq<eoka::RequestId> for str
+pub fn str::eq(&self, &eoka::RequestId) -> bool
+impl core::cmp::PartialEq<str> for eoka::RequestId
+pub fn eoka::RequestId::eq(&self, &str) -> bool
+impl core::convert::AsRef<str> for eoka::RequestId
+pub fn eoka::RequestId::as_ref(&self) -> &str
+impl core::convert::From<&alloc::string::String> for eoka::RequestId
+pub fn eoka::RequestId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::RequestId> for eoka::RequestId
+pub fn eoka::RequestId::from(&eoka::RequestId) -> Self
+impl core::convert::From<&str> for eoka::RequestId
+pub fn eoka::RequestId::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for eoka::RequestId
+pub fn eoka::RequestId::from(alloc::string::String) -> Self
+impl core::convert::From<eoka::RequestId> for alloc::string::String
+pub fn alloc::string::String::from(eoka::RequestId) -> Self
+impl core::fmt::Display for eoka::RequestId
+pub fn eoka::RequestId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl schemars::JsonSchema for eoka::RequestId
+pub fn eoka::RequestId::inline_schema() -> bool
+pub fn eoka::RequestId::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
+pub fn eoka::RequestId::schema_name() -> alloc::borrow::Cow<'static, str>
 pub struct eoka::Screenshot<'a>
 impl eoka::Screenshot<'_>
 pub fn eoka::Screenshot<'_>::extent(self, eoka::ScreenshotExtent) -> Self
@@ -1123,6 +1242,40 @@ impl eoka::SessionCookie
 pub fn eoka::SessionCookie::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::fmt::Debug for eoka::SessionCookie
 pub fn eoka::SessionCookie::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct eoka::SessionId(_)
+impl eoka::SessionId
+pub fn eoka::SessionId::as_str(&self) -> &str
+pub fn eoka::SessionId::into_string(self) -> alloc::string::String
+impl core::borrow::Borrow<str> for eoka::SessionId
+pub fn eoka::SessionId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&str> for eoka::SessionId
+pub fn eoka::SessionId::eq(&self, &&str) -> bool
+impl core::cmp::PartialEq<alloc::string::String> for eoka::SessionId
+pub fn eoka::SessionId::eq(&self, &alloc::string::String) -> bool
+impl core::cmp::PartialEq<eoka::SessionId> for &str
+pub fn &str::eq(&self, &eoka::SessionId) -> bool
+impl core::cmp::PartialEq<eoka::SessionId> for str
+pub fn str::eq(&self, &eoka::SessionId) -> bool
+impl core::cmp::PartialEq<str> for eoka::SessionId
+pub fn eoka::SessionId::eq(&self, &str) -> bool
+impl core::convert::AsRef<str> for eoka::SessionId
+pub fn eoka::SessionId::as_ref(&self) -> &str
+impl core::convert::From<&alloc::string::String> for eoka::SessionId
+pub fn eoka::SessionId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::SessionId> for eoka::SessionId
+pub fn eoka::SessionId::from(&eoka::SessionId) -> Self
+impl core::convert::From<&str> for eoka::SessionId
+pub fn eoka::SessionId::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for eoka::SessionId
+pub fn eoka::SessionId::from(alloc::string::String) -> Self
+impl core::convert::From<eoka::SessionId> for alloc::string::String
+pub fn alloc::string::String::from(eoka::SessionId) -> Self
+impl core::fmt::Display for eoka::SessionId
+pub fn eoka::SessionId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl schemars::JsonSchema for eoka::SessionId
+pub fn eoka::SessionId::inline_schema() -> bool
+pub fn eoka::SessionId::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
+pub fn eoka::SessionId::schema_name() -> alloc::borrow::Cow<'static, str>
 #[non_exhaustive] pub struct eoka::Stealth
 pub eoka::Stealth::fingerprint_noise: bool
 pub eoka::Stealth::fingerprint_spoofing: bool
@@ -1133,9 +1286,43 @@ pub eoka::Stealth::user_agent: core::option::Option<alloc::string::String>
 impl core::default::Default for eoka::Stealth
 pub fn eoka::Stealth::default() -> Self
 #[non_exhaustive] pub struct eoka::TabInfo
-pub eoka::TabInfo::id: alloc::string::String
+pub eoka::TabInfo::id: eoka::TargetId
 pub eoka::TabInfo::title: alloc::string::String
 pub eoka::TabInfo::url: alloc::string::String
+pub struct eoka::TargetId(_)
+impl eoka::TargetId
+pub fn eoka::TargetId::as_str(&self) -> &str
+pub fn eoka::TargetId::into_string(self) -> alloc::string::String
+impl core::borrow::Borrow<str> for eoka::TargetId
+pub fn eoka::TargetId::borrow(&self) -> &str
+impl core::cmp::PartialEq<&str> for eoka::TargetId
+pub fn eoka::TargetId::eq(&self, &&str) -> bool
+impl core::cmp::PartialEq<alloc::string::String> for eoka::TargetId
+pub fn eoka::TargetId::eq(&self, &alloc::string::String) -> bool
+impl core::cmp::PartialEq<eoka::TargetId> for &str
+pub fn &str::eq(&self, &eoka::TargetId) -> bool
+impl core::cmp::PartialEq<eoka::TargetId> for str
+pub fn str::eq(&self, &eoka::TargetId) -> bool
+impl core::cmp::PartialEq<str> for eoka::TargetId
+pub fn eoka::TargetId::eq(&self, &str) -> bool
+impl core::convert::AsRef<str> for eoka::TargetId
+pub fn eoka::TargetId::as_ref(&self) -> &str
+impl core::convert::From<&alloc::string::String> for eoka::TargetId
+pub fn eoka::TargetId::from(&alloc::string::String) -> Self
+impl core::convert::From<&eoka::TargetId> for eoka::TargetId
+pub fn eoka::TargetId::from(&eoka::TargetId) -> Self
+impl core::convert::From<&str> for eoka::TargetId
+pub fn eoka::TargetId::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for eoka::TargetId
+pub fn eoka::TargetId::from(alloc::string::String) -> Self
+impl core::convert::From<eoka::TargetId> for alloc::string::String
+pub fn alloc::string::String::from(eoka::TargetId) -> Self
+impl core::fmt::Display for eoka::TargetId
+pub fn eoka::TargetId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl schemars::JsonSchema for eoka::TargetId
+pub fn eoka::TargetId::inline_schema() -> bool
+pub fn eoka::TargetId::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
+pub fn eoka::TargetId::schema_name() -> alloc::borrow::Cow<'static, str>
 #[non_exhaustive] pub struct eoka::Viewport
 pub eoka::Viewport::device_scale_factor: f64
 pub eoka::Viewport::height: u32

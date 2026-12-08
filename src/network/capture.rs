@@ -10,6 +10,7 @@ use crate::cdp::transport::CdpEvent;
 use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::util::LockExt;
+use crate::RequestId;
 
 /// Options for [`Page::capture_requests`](crate::Page::capture_requests).
 #[derive(Debug, Clone)]
@@ -107,7 +108,7 @@ pub struct RequestCapture {
 impl RequestCapture {
     pub(crate) async fn start(page: &Page, options: RequestCaptureOptions) -> Result<Self> {
         let session = page.session();
-        let session_id = session.session_id().to_owned();
+        let session_id = session.session_id().as_str().to_owned();
         // Subscribe before enabling so no early event is missed.
         let mut events = session.transport().subscribe();
         session.network_enable().await?;
@@ -159,8 +160,8 @@ impl RequestCapture {
     }
 
     /// A retained request by its CDP request ID.
-    pub fn get(&self, request_id: &str) -> Option<CapturedRequest> {
-        self.shared.store().get(request_id)
+    pub fn get(&self, request_id: &RequestId) -> Option<CapturedRequest> {
+        self.shared.store().get(request_id.as_str())
     }
 
     /// Remove and return requests that finished loading, oldest first.
@@ -206,8 +207,12 @@ impl RequestCapture {
     /// available once its response is complete. Any capture on the page reads
     /// any of its requests' bodies, including ones another capture saw; Chrome
     /// evicts bodies under memory pressure.
-    pub async fn response_body(&self, request_id: &str) -> Result<ResponseBody> {
-        let (body, base64_encoded) = self.page.session.get_response_body(request_id).await?;
+    pub async fn response_body(&self, request_id: &RequestId) -> Result<ResponseBody> {
+        let (body, base64_encoded) = self
+            .page
+            .session
+            .get_response_body(request_id.as_str())
+            .await?;
         if base64_encoded {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD

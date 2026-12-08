@@ -256,7 +256,7 @@ pub(super) struct LocatorObject {
     query: LocatorQuery,
     #[serde(default)]
     /// Pinned frame identifier, or the main frame when absent.
-    frame_id: Option<String>,
+    frame_id: Option<crate::FrameId>,
     #[serde(default)]
     /// Explicit zero-based match index; absence requires a unique match.
     index: Option<usize>,

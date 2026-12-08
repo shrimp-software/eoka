@@ -121,7 +121,7 @@ async fn destination_survives_the_origin_window_closing() {
     let receipt = result.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     let destination = browser
-        .attach_page(receipt.destination_target_id.as_deref().unwrap())
+        .attach_page(receipt.destination_target_id.as_ref().unwrap())
         .await
         .unwrap();
     assert!(destination.url().await.unwrap().ends_with("/ready"));
@@ -130,7 +130,7 @@ async fn destination_survives_the_origin_window_closing() {
         .await
         .unwrap()
         .iter()
-        .any(|tab| tab.id == origin.target_id()));
+        .any(|tab| tab.id == *origin.target_id()));
     browser.close().await.unwrap();
 }
 
@@ -348,12 +348,12 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_ne!(
-        receipt.destination_target_id.as_deref(),
+        receipt.destination_target_id.as_ref(),
         Some(page.target_id())
     );
     assert_eq!(page.url().await.unwrap(), "about:blank");
     let destination = browser
-        .attach_page(receipt.destination_target_id.as_deref().unwrap())
+        .attach_page(receipt.destination_target_id.as_ref().unwrap())
         .await
         .unwrap();
     assert!(destination

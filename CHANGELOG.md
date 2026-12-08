@@ -46,6 +46,42 @@ Next release: 0.27.0.
 
 ### Changed
 
+- **Typed Chrome ids.** New `TargetId`, `FrameId`, `SessionId`, `RequestId`
+  and `BrowserContextId` (newtypes over `String`) and `BackendNodeId` (over
+  `i64`), so a target id passed where a frame id goes no longer compiles.
+  Each serializes as the bare value (`#[serde(transparent)]`; JSON and JSON
+  schemas are byte-identical), implements `Display`, `AsRef<str>`,
+  `Borrow<str>`, `as_str()`/`into_string()`, `From<&str>`/`From<String>`,
+  and compares with `str`/`&str`/`String`; there is no `Deref`. They replace
+  plain strings in:
+  - `TabInfo::id`, `Page::target_id()` and `ActionReceipt::target_id`/
+    `destination_target_id` (`TargetId`); `Browser::attach_page`,
+    `activate_tab` and `close_tab` take `&TargetId`;
+  - `FrameInfo::id`, `FrameSession::parent_id`, `Frame::Id`,
+    `LocatorSpec::frame_id`, `DownloadBeginning::frame_id` (`FrameId`);
+    `LocatorSpec::in_frame`/`Locator::in_frame` take `impl Into<FrameId>`;
+    `Page::frame_ancestor_ids` (now `Vec<FrameId>`),
+    `frame_element_content_quad`, `frame_point_to_viewport`,
+    `frame_point_for_input` and `capture_frame_responses` take `&FrameId`;
+  - `CapturedRequest::request_id` (`RequestId`); `RequestCapture::get` and
+    `response_body` take `&RequestId`;
+  - `BrowserContext::id()` (`&BrowserContextId`);
+  - `LocatorQuery::BackendNode::id` (`BackendNodeId`);
+  - in `eoka::cdp`: `Session::session_id()`/`target_id()`,
+    `CdpEvent::session_id`, `RequestPause::session_id` and `PageTarget::id`.
+    The raw `Transport` methods keep taking `&str`.
+
+  Migration: pass ids you got from eoka unchanged (`browser.close_tab(&tab.id)`,
+  `browser.close_tab(page.target_id())`); wrap ids from elsewhere
+  (`browser.attach_page(&TargetId::from(id))`, `Frame::Id(id.into())`,
+  `LocatorQuery::BackendNode { id: id.into() }`); use `.as_str()` where a
+  `&str` is needed and `.as_ref()` instead of `.as_deref()` on an
+  `Option<TargetId>`; compare `tab.id == *page.target_id()`. Chrome gives a
+  page's main frame its target's id; convert explicitly with
+  `FrameId::from(target_id.as_str())`.
+- `src/action/types.rs` is split into `locator_spec`, `expectation`,
+  `action`, `options` and `tests` modules; public paths are unchanged.
+
 - **A leaner `Page`: 93 public methods become 63**, with every capability
   kept. One way to wait, builders instead of method families, raw input
   behind `page.mouse()`/`page.keyboard()`, and no pace in a method name.

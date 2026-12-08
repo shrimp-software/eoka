@@ -93,6 +93,7 @@ mod download;
 mod element;
 mod error;
 mod fetch;
+mod ids;
 mod keyboard;
 mod network;
 mod page;
@@ -127,6 +128,9 @@ const _: fn() = || {
 pub use browser::{Browser, BrowserContext, BrowserPool, Connect, Launch, TabInfo};
 pub use config::{BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Viewport};
 pub use stealth::{Fingerprint, HumanSpeed};
+
+// Chrome identifiers: one type per kind, so they cannot be mixed up.
+pub use ids::{BackendNodeId, BrowserContextId, FrameId, RequestId, SessionId, TargetId};
 
 // Pages, frames and JavaScript.
 pub use element::{BoundingBox, Element};

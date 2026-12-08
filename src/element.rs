@@ -89,9 +89,9 @@ impl Element {
     fn action_target(&self) -> LocatorSpec {
         LocatorSpec {
             query: LocatorQuery::BackendNode {
-                id: self.backend_node_id,
+                id: self.backend_node_id.into(),
             },
-            frame_id: self.frame_id.clone(),
+            frame_id: self.frame_id.clone().map(crate::FrameId::from),
             index: None,
         }
     }

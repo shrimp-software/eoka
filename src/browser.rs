@@ -26,14 +26,14 @@ use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::stealth::build_evasion_script_for;
 use crate::stealth::fingerprint::Fingerprint;
-use crate::{BrowserConfig, Endpoint};
+use crate::{BrowserConfig, Endpoint, TargetId};
 
 /// Info about an open tab
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TabInfo {
     /// Target ID of the tab.
-    pub id: String,
+    pub id: TargetId,
     /// Tab title.
     pub title: String,
     /// URL currently loaded in the tab.
@@ -515,7 +515,7 @@ impl Browser {
         let outcome = async {
             let page = self.new_blank_page().await?;
             let result = geo::lookup(&page).await;
-            self.discard_target(page.target_id()).await;
+            self.discard_target(page.target_id().as_str()).await;
             result
         }
         .await;
@@ -560,7 +560,7 @@ impl Browser {
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
         if let Err(error) = page.goto(url).await {
-            self.discard_target(page.target_id()).await;
+            self.discard_target(page.target_id().as_str()).await;
             return Err(error);
         }
         Ok(page)
@@ -592,7 +592,7 @@ impl Browser {
     /// # Ok(()) }
     /// ```
     pub async fn new_context(&self) -> Result<BrowserContext> {
-        let id = self.connection.create_browser_context().await?;
+        let id = self.connection.create_browser_context().await?.into();
         Ok(BrowserContext::new(
             id,
             self.connection.clone(),
@@ -628,7 +628,7 @@ impl Browser {
             .into_iter()
             .filter(|t| t.r#type == "page")
             .map(|t| TabInfo {
-                id: t.target_id,
+                id: t.target_id.into(),
                 title: t.title,
                 url: t.url,
             })
@@ -637,20 +637,20 @@ impl Browser {
 
     /// Attach to an existing browser target (e.g., a popup opened by `window.open()`).
     /// Use `tabs()` to discover popup target IDs, then call this to get a Page handle.
-    pub async fn attach_page(&self, target_id: &str) -> Result<Page> {
-        let session = self.connection.attach_to_target(target_id).await?;
+    pub async fn attach_page(&self, target_id: &TargetId) -> Result<Page> {
+        let session = self.connection.attach_to_target(target_id.as_str()).await?;
         self.setup.apply(&session, false).await?;
         Ok(Page::new(session, Arc::clone(&self.setup.config)))
     }
 
     /// Activate (focus) a tab by target ID
-    pub async fn activate_tab(&self, target_id: &str) -> Result<()> {
-        self.connection.activate_target(target_id).await
+    pub async fn activate_tab(&self, target_id: &TargetId) -> Result<()> {
+        self.connection.activate_target(target_id.as_str()).await
     }
 
     /// Close a specific tab by target ID
-    pub async fn close_tab(&self, target_id: &str) -> Result<()> {
-        self.connection.close_target(target_id).await?;
+    pub async fn close_tab(&self, target_id: &TargetId) -> Result<()> {
+        self.connection.close_target(target_id.as_str()).await?;
         Ok(())
     }
 

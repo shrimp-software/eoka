@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use crate::cdp::Session;
 use crate::error::Result;
-use crate::BrowserConfig;
+use crate::{BrowserConfig, FrameId, TargetId};
 
 pub(crate) use input::{
     coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
@@ -156,7 +156,7 @@ impl Page {
     pub(crate) fn document(&self) -> u64 {
         self.session
             .transport()
-            .document_epoch(self.session.session_id())
+            .document_epoch(self.session.session_id().as_str())
     }
 
     /// Get the underlying CDP session
@@ -165,7 +165,7 @@ impl Page {
     }
 
     /// Get the target ID for this page (tab identifier)
-    pub fn target_id(&self) -> &str {
+    pub fn target_id(&self) -> &TargetId {
         self.session.target_id()
     }
 }
@@ -175,7 +175,7 @@ impl Page {
 #[non_exhaustive]
 pub struct FrameInfo {
     /// Frame ID
-    pub id: String,
+    pub id: FrameId,
     /// Frame URL
     pub url: String,
     /// Frame name (if any)
@@ -189,7 +189,7 @@ pub struct FrameSession {
     /// The frame.
     pub info: FrameInfo,
     /// The parent frame's id; `None` for the page's main frame.
-    pub parent_id: Option<String>,
+    pub parent_id: Option<FrameId>,
     session: Session,
     attachment: Option<std::sync::Arc<frames::AttachedFrame>>,
 }

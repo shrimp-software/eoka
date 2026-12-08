@@ -253,7 +253,7 @@ pub struct CdpEvent {
     /// Event payload.
     pub params: Value,
     /// Session ID the event originated from, if any.
-    pub session_id: Option<String>,
+    pub session_id: Option<crate::SessionId>,
 }
 
 impl Transport {
