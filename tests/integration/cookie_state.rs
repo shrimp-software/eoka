@@ -34,12 +34,16 @@ async fn capture_and_restore_keep_other_sites_cookies() {
         .new_page(&format!("http://localhost:{port}/"))
         .await
         .unwrap();
-    sso.set_cookie("sso", "keep-me", None, None).await.unwrap();
+    sso.set_cookies([eoka::SessionCookie::new("sso", "keep-me", "")])
+        .await
+        .unwrap();
     let app = browser
         .new_page(&format!("http://127.0.0.1:{port}/"))
         .await
         .unwrap();
-    app.set_cookie("app", "1", None, None).await.unwrap();
+    app.set_cookies([eoka::SessionCookie::new("app", "1", "")])
+        .await
+        .unwrap();
 
     assert_eq!(names(&app).await, ["app"]);
     let all = app.all_cookies().await.unwrap();
@@ -48,7 +52,7 @@ async fn capture_and_restore_keep_other_sites_cookies() {
     let state = app.capture_state().await.unwrap();
     assert_eq!(state.cookies.len(), 2);
 
-    app.set_cookie("added_later", "1", None, None)
+    app.set_cookies([eoka::SessionCookie::new("added_later", "1", "")])
         .await
         .unwrap();
     app.restore_state(&state).await.unwrap();
@@ -131,7 +135,7 @@ async fn all_cookies_reads_the_pages_own_browser_context() {
     let browser = support::browser().await;
     let default_page = browser.new_blank_page().await.unwrap();
     default_page
-        .set_cookies_bulk(vec![cookie("default_context", "a.test")])
+        .set_cookies(vec![cookie("default_context", "a.test")])
         .await
         .unwrap();
 
@@ -152,7 +156,7 @@ async fn all_cookies_reads_the_pages_own_browser_context() {
         .await
         .unwrap();
     other_page
-        .set_cookies_bulk(vec![cookie("other_context", "b.test")])
+        .set_cookies(vec![cookie("other_context", "b.test")])
         .await
         .unwrap();
 
@@ -167,13 +171,15 @@ async fn restoring_into_a_live_session_deletes_nothing() {
     let server = support::HttpFixture::html(PAGE).await;
     let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let page = browser.new_page(&server.url).await.unwrap();
-    page.set_cookies_bulk(vec![
+    page.set_cookies(vec![
         cookie("bank", "bank.test"),
         cookie("mail", "mail.test"),
     ])
     .await
     .unwrap();
-    page.set_cookie("app", "1", None, None).await.unwrap();
+    page.set_cookies([eoka::SessionCookie::new("app", "1", "")])
+        .await
+        .unwrap();
 
     let mut state = page.capture_state().await.unwrap();
     state.cookies.retain(|c| c.name == "app");
@@ -415,7 +421,7 @@ async fn bulk_import_keeps_host_only_cookies_host_only() {
         .chain([host_prefixed])
         .collect();
     page.clear_all_cookies().await.unwrap();
-    page.set_cookies_bulk(saved.clone()).await.unwrap();
+    page.set_cookies(saved.clone()).await.unwrap();
 
     let mut after = page.all_cookies().await.unwrap();
     after.sort_by(|a, b| a.name.cmp(&b.name));
@@ -450,7 +456,7 @@ async fn partitioned_cookies_keep_their_partition() {
     partitioned.secure = true;
     partitioned.same_site = Some("None".into());
     partitioned.partition_key = Some(eoka::CookiePartitionKey::new("https://top.test"));
-    page.set_cookies_bulk(vec![partitioned.clone(), cookie("plain", "embed.test")])
+    page.set_cookies(vec![partitioned.clone(), cookie("plain", "embed.test")])
         .await
         .unwrap();
 
@@ -467,7 +473,7 @@ async fn partitioned_cookies_keep_their_partition() {
     );
 
     page.clear_all_cookies().await.unwrap();
-    page.set_cookies_bulk(saved).await.unwrap();
+    page.set_cookies(saved).await.unwrap();
     let restored = page.all_cookies().await.unwrap();
     let chips = restored.iter().find(|c| c.name == "chips").unwrap();
     assert_eq!(chips.partition_key, partitioned.partition_key);

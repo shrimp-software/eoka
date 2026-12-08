@@ -387,7 +387,7 @@ fn out_text(value: &str) -> Expectation {
     Expectation::Text {
         target: LocatorSpec::css("#out"),
         value: value.into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     }
 }
 

@@ -145,15 +145,11 @@ async fn connected_browser_answers_proxy_challenges() {
     .await
     .unwrap();
     let connected = eoka::Browser::connect(port)
-        .config({
-            let mut c = eoka::BrowserConfig::plain();
-            c.proxy = Some(
-                eoka::Proxy::new(proxy.url.trim_end_matches('/'))
-                    .with_credentials("fixture-user", "fixture-password"),
-            );
-            c.cdp_timeout = Duration::from_secs(5);
-            c
-        })
+        .proxy(
+            eoka::Proxy::new(proxy.url.trim_end_matches('/'))
+                .with_credentials("fixture-user", "fixture-password"),
+        )
+        .cdp_timeout(Duration::from_secs(5))
         .await
         .unwrap();
     let page = tokio::time::timeout(

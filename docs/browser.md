@@ -85,8 +85,9 @@ Attach to a browser you already launched with `--remote-debugging-port` instead 
 spawning one. `Browser::connect` takes a port (HTTP discovery on `127.0.0.1`)
 or a browser WebSocket URL, and defaults to `BrowserConfig::plain()`
 (`Mode::Plain`), so the user's tabs are left untouched (no evasion injection,
-full CDP access). `.config(..)` sets another config, such as one with proxy
-credentials or `Mode::Stealth`.
+full CDP access). Its setters (`.mode(..)`, `.proxy(..)`, `.viewport(..)`,
+`.cdp_timeout(..)`, `.ignore_cert_errors()`, `.debug_dir(..)`) cover what
+applies to a running Chrome, such as proxy credentials or `Mode::Stealth`.
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
@@ -147,8 +148,9 @@ Pages the client opens get eoka's fingerprint and evasions, and keep them after
 the client disconnects. The default `RuntimeMode::Emulate` keeps
 `Runtime.enable` off Chrome and synthesizes the execution-context events those
 clients need; console and page-error events are not delivered. Set
-`options.runtime = RuntimeMode::Forward` to get them, at the cost of a
-`Runtime.enable` detectors can see. Run
+`options.mode = ProxyMode::Stealth { runtime: RuntimeMode::Forward }` to get
+them, at the cost of a `Runtime.enable` detectors can see, or
+`ProxyMode::PassThrough` to forward all traffic unchanged. Run
 `cargo run --example cdp_proxy` for a ready endpoint.
 
 `serve_cdp` needs the `cdp-proxy` cargo feature (on by default).

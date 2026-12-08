@@ -67,10 +67,8 @@ async fn main() -> Result<()> {
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button onclick="this.textContent='Submitted'">Submit</button>"#)
         .await?;
     let skip = |target, expect| {
-        page.explore(
-            Action::click(target),
-            page.action_options().fail_fast().with_expect(expect),
-        )
+        page.act(Action::click(target))
+            .options(page.action_options().fail_fast().with_expect(expect))
     };
     let missing = skip(LocatorSpec::css("#nonexistent"), None).await;
     assert!(missing
@@ -82,7 +80,7 @@ async fn main() -> Result<()> {
         Some(Expectation::Text {
             target: LocatorSpec::css("button"),
             value: "Submitted".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         }),
     )
     .await?;
@@ -252,8 +250,12 @@ async fn main() -> Result<()> {
     println!("23. HTTP page: ok (url={url}, title={title})");
 
     // === Cookies ===
-    page.set_cookie("test_cookie", "test_value", Some("127.0.0.1"), Some("/"))
-        .await?;
+    page.set_cookies([eoka::SessionCookie::new(
+        "test_cookie",
+        "test_value",
+        "127.0.0.1",
+    )])
+    .await?;
     let cookies = page.cookies().await?;
     let found = cookies
         .iter()

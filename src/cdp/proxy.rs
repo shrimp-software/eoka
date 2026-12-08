@@ -42,11 +42,32 @@ pub struct CdpProxyOptions {
     /// Append one JSON line per CDP message (direction, kind, id, method,
     /// session) to this file. Parameters and results are never logged.
     pub log_path: Option<PathBuf>,
-    /// Forward traffic unchanged: no fingerprint setup on client pages and no
-    /// `sourceURL` stripping.
-    pub pass_through: bool,
-    /// How client `Runtime.enable` calls are handled.
-    pub runtime: RuntimeMode,
+    /// Whether client pages get eoka's identity, or traffic passes unchanged.
+    pub mode: ProxyMode,
+}
+
+/// What the proxy does to client traffic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProxyMode {
+    /// Give pages a client opens eoka's identity (fingerprint, evasions),
+    /// strip `sourceURL` markers, and handle `Runtime.enable` as `runtime`
+    /// says. The default, with [`RuntimeMode::Emulate`].
+    Stealth {
+        /// How client `Runtime.enable` calls are handled.
+        runtime: RuntimeMode,
+    },
+    /// Forward traffic unchanged: no fingerprint setup on client pages, no
+    /// `sourceURL` stripping, and `Runtime.enable` reaches Chrome.
+    PassThrough,
+}
+
+impl Default for ProxyMode {
+    fn default() -> Self {
+        Self::Stealth {
+            runtime: RuntimeMode::default(),
+        }
+    }
 }
 
 /// Handling of a client's `Runtime.enable`, which makes Chrome serialize
@@ -156,13 +177,15 @@ pub(crate) async fn serve(
         port: local.port(),
         log,
         started: Instant::now(),
-        adopter: if options.pass_through { None } else { adopter },
-        pass_through: options.pass_through,
+        adopter: match options.mode {
+            ProxyMode::PassThrough => None,
+            ProxyMode::Stealth { .. } => adopter,
+        },
+        pass_through: options.mode == ProxyMode::PassThrough,
         utility_alias: identifier_alias(),
-        runtime: if options.pass_through {
-            RuntimeMode::Forward
-        } else {
-            options.runtime
+        runtime: match options.mode {
+            ProxyMode::PassThrough => RuntimeMode::Forward,
+            ProxyMode::Stealth { runtime } => runtime,
         },
     });
     let ws_url = shared.proxy_ws(&shared.upstream_browser_path);
@@ -953,7 +976,9 @@ mod tests {
     async fn emulated_runtime_enable_never_reaches_chrome() {
         let (port, mut received) = fake_chrome().await;
         let options = CdpProxyOptions {
-            runtime: RuntimeMode::Emulate,
+            mode: ProxyMode::Stealth {
+                runtime: RuntimeMode::Emulate,
+            },
             ..Default::default()
         };
         let proxy = serve(

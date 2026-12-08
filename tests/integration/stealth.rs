@@ -898,7 +898,7 @@ async fn human_paths_start_at_the_pointer() {
     let fixture = HttpFixture::html("<!doctype html><body style='height:5000px;margin:0'><script>window.events = []; addEventListener('mousemove', e => events.push(['move', e.clientX, e.clientY, e.movementX, e.movementY])); addEventListener('wheel', e => events.push(['wheel', e.clientX, e.clientY, e.deltaY]));</script>").await;
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let human = page.human().with_speed(eoka::HumanSpeed::Fast);
+    let human = eoka::stealth::Human::new(&page).with_speed(eoka::HumanSpeed::Fast);
     human.move_to(100.0, 120.0).await.unwrap();
     page.eval::<Value>("window.events = []").await.unwrap();
     human.move_to(500.0, 400.0).await.unwrap();

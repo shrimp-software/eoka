@@ -1,4 +1,4 @@
-use eoka::{Browser, BrowserConfig, SessionCookie};
+use eoka::{Browser, SessionCookie};
 use std::path::PathBuf;
 
 struct Directory(PathBuf);
@@ -63,7 +63,7 @@ async fn owned_live_close_flushes_netlog_and_persistent_cookies() {
             .as_secs_f64()
             + 3600.0,
     );
-    page.set_cookies_bulk(vec![cookie]).await.unwrap();
+    page.set_cookies(vec![cookie]).await.unwrap();
     let before: serde_json::Value = page
         .session()
         .send(
@@ -111,11 +111,7 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
     .await
     .unwrap();
     let borrowed = Browser::connect(port)
-        .config({
-            let mut c = BrowserConfig::default();
-            c.mode = eoka::Mode::default();
-            c
-        })
+        .mode(eoka::Mode::default())
         .await
         .unwrap();
     borrowed.close().await.unwrap();

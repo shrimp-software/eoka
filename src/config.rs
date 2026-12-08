@@ -232,7 +232,7 @@ impl Default for Viewport {
 pub struct BrowserConfig {
     /// Stealth (default, with its identity settings) or a plain session.
     pub mode: Mode,
-    /// How a launch starts Chrome; ignored when connecting.
+    /// How a launch starts Chrome.
     pub launch: LaunchOptions,
     /// Page viewport.
     pub viewport: Viewport,
@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn debug_output_omits_values_from_actions_and_network_types() {
-        use crate::{Action, BrowserFetchRequest, CapturedRequest, Expectation, LocatorSpec};
+        use crate::{Action, CapturedRequest, Expectation, FetchRequest, LocatorSpec};
         let headers = std::collections::HashMap::from([("Cookie".into(), "header-secret".into())]);
         let printed = format!(
             "{:?} {:?} {:?} {:?} {:?} {:?}",
@@ -488,10 +488,10 @@ mod tests {
                 timestamp: 0.0,
                 complete: false,
             },
-            BrowserFetchRequest {
+            FetchRequest {
                 headers,
                 body: Some("body-secret".into()),
-                ..BrowserFetchRequest::get("https://x.test/?t=url-secret")
+                ..FetchRequest::get("https://x.test/?t=url-secret")
             },
             crate::ResponseBody::Text("body-secret".into()),
         );

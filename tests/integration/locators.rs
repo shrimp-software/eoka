@@ -6,7 +6,7 @@ fn expect_text(selector: &str, value: &str) -> ActionOptions {
     ActionOptions::expecting(Expectation::Text {
         target: LocatorSpec::css(selector),
         value: value.into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     })
     .with_timeout(std::time::Duration::from_secs(3))
 }
@@ -78,7 +78,7 @@ async fn role_locators_match_implicit_roles_and_accessible_names() {
         LocatorSpec::new(LocatorQuery::Role {
             role: "button".into(),
             name: Some(name.into()),
-            exact: true,
+            matching: eoka::TextMatch::Exact,
         })
     };
     assert_eq!(count(exact("Save draft")).await, 1);
@@ -115,7 +115,7 @@ async fn label_locators_find_controls_by_label_text() {
     }
     let exact = LocatorSpec::new(LocatorQuery::Label {
         text: "Email".into(),
-        exact: true,
+        matching: eoka::TextMatch::Exact,
     });
     assert_eq!(page.locator(exact).count().await.unwrap(), 0);
     browser.close().await.unwrap();

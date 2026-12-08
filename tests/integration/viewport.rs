@@ -1,7 +1,5 @@
 use base64::Engine;
-use eoka::{
-    Browser, BrowserConfig, ErrorCode, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat,
-};
+use eoka::{Browser, ErrorCode, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -155,13 +153,10 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
     assert_viewport(&original, 640, 360, 2.0).await;
 
     let borrowed = Browser::connect(port)
-        .config({
-            let mut c = BrowserConfig::default();
-            c.mode = eoka::Mode::Plain;
-            c.viewport.width = 900;
-            c.viewport.height = 700;
-            c.viewport.device_scale_factor = 3.0;
-            c
+        .viewport({
+            let mut viewport = eoka::Viewport::new(900, 700);
+            viewport.device_scale_factor = 3.0;
+            viewport
         })
         .await
         .unwrap();
@@ -495,12 +490,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         .await
         .unwrap();
     let borrowed = Browser::connect(port)
-        .config({
-            let mut c = BrowserConfig::default();
-            c.mode = eoka::Mode::Plain;
-            c.cdp_timeout = Duration::from_secs(5);
-            c
-        })
+        .cdp_timeout(Duration::from_secs(5))
         .await
         .unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();

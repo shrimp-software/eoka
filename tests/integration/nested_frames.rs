@@ -604,17 +604,13 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
             inner.parent_id.clone().unwrap()
         );
         drop(frames);
-        page.explore(
-            eoka::Action::Click {
-                target: eoka::LocatorSpec::new(eoka::LocatorQuery::BackendNode {
-                    id: button.into(),
-                })
+        page.act(eoka::Action::Click {
+            target: eoka::LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: button.into() })
                 .in_frame(inner.info.id.clone()),
-                pace: eoka::Pace::Native,
-                count: eoka::ClickCount::Single,
-            },
-            eoka::ActionOptions::default(),
-        )
+            pace: eoka::Pace::Native,
+            count: eoka::ClickCount::Single,
+        })
+        .options(eoka::ActionOptions::default())
         .await
         .unwrap();
         let clicked: String = page

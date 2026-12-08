@@ -19,7 +19,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:54
+docs/actions.md:55
 
 ```rust,no_run
 #![allow(unused)]
@@ -35,7 +35,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:116
+docs/actions.md:117
 
 ```rust,no_run
 #![allow(unused)]
@@ -62,7 +62,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:210
+docs/actions.md:211
 
 ```rust,no_run
 #![allow(unused)]
@@ -101,7 +101,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:247
+docs/actions.md:248
 
 ```rust,no_run
 #![allow(unused)]
@@ -119,7 +119,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:279
+docs/actions.md:280
 
 ```rust,no_run
 #![allow(unused)]
@@ -145,7 +145,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:307
+docs/actions.md:308
 
 ```rust,no_run
 #![allow(unused)]
@@ -172,7 +172,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:340
+docs/actions.md:341
 
 ```rust,no_run
 #![allow(unused)]
@@ -201,14 +201,14 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:368
+docs/actions.md:369
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let human = page.human();
+let human = eoka::stealth::Human::new(&page);
 let result = tokio::time::timeout(
     std::time::Duration::from_secs(5),
     human.drag_horizontal_by(120.0, 120.0, 150.0),
@@ -220,7 +220,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:389
+docs/actions.md:390
 
 ```rust,no_run
 #![allow(unused)]
@@ -301,7 +301,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:91
+docs/browser.md:92
 
 ```rust,no_run
 #![allow(unused)]
@@ -323,7 +323,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:141
+docs/browser.md:142
 
 ```rust,no_run
 #![allow(unused)]
@@ -337,7 +337,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:165
+docs/browser.md:167
 
 ```rust,no_run
 #![allow(unused)]
@@ -433,7 +433,7 @@ docs/network.md:11
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, page: eoka::Page, headers: std::collections::HashMap<String, String>, saved_cookies: Vec<eoka::SessionCookie>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, page: eoka::Page, headers: std::collections::HashMap<String, String>) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let cookies = page.cookies().await?;        // for the current URL
 let every_site = page.all_cookies().await?; // whole browser context
 
@@ -444,10 +444,11 @@ let every_site = page.all_cookies().await?; // whole browser context
 let state = page.capture_state().await?;
 page.restore_state(&state).await?;
 
-page.set_cookie("name", "value", Some("example.com"), None).await?;
+// One setter for one cookie or many; an empty domain means this page's host.
+page.set_cookies([eoka::SessionCookie::new("name", "value", "example.com")]).await?;
 page.delete_cookie("name", None).await?;
 page.clear_all_cookies().await?;
-page.set_cookies_bulk(saved_cookies).await?;
+page.set_cookies(every_site).await?;
 
 // Persistent extra headers for every request from this tab.
 page.set_extra_headers(headers).await?;
@@ -467,7 +468,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:51
+docs/network.md:52
 
 ```rust,no_run
 #![allow(unused)]
@@ -482,15 +483,16 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:59
+docs/network.md:60
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let request = eoka::BoundedFetchRequest::get("/api/me");
-let response = page.fetch_bounded(&request).await?;
+let mut request = eoka::FetchRequest::get("/api/me");
+request.max_bytes = 8192;
+let response = page.fetch(&request).await?;
 assert!(response.bytes_read <= 8192);
 Ok(())
 }

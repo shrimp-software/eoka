@@ -19,10 +19,11 @@ let every_site = page.all_cookies().await?; // whole browser context
 let state = page.capture_state().await?;
 page.restore_state(&state).await?;
 
-page.set_cookie("name", "value", Some("example.com"), None).await?;
+// One setter for one cookie or many; an empty domain means this page's host.
+page.set_cookies([eoka::SessionCookie::new("name", "value", "example.com")]).await?;
 page.delete_cookie("name", None).await?;
 page.clear_all_cookies().await?;
-page.set_cookies_bulk(saved_cookies).await?;
+page.set_cookies(every_site).await?;
 
 // Persistent extra headers for every request from this tab.
 page.set_extra_headers(headers).await?;
@@ -54,18 +55,20 @@ let header = session.cookie_header_for("https://example.com/account")?;
 let cookies = session.cookies_for_url("https://example.com/account")?;
 ```
 
-For bounded text inspection with the page's credentials:
+To fetch from inside the page, with its cookies:
 
 ```rust
-let request = eoka::BoundedFetchRequest::get("/api/me");
-let response = page.fetch_bounded(&request).await?;
+let mut request = eoka::FetchRequest::get("/api/me");
+request.max_bytes = 8192;
+let response = page.fetch(&request).await?;
 assert!(response.bytes_read <= 8192);
 ```
 
-`max_bytes` accepts zero (headers only) through `MAX_TEXT_FETCH_BYTES` (16 MiB).
-Known binary MIME bodies are omitted. Reading cancels at the limit and reports
-conservative truncation; incomplete trailing UTF-8 is omitted. This bounds retained
-text, not Chrome's native buffers. The original `Page::fetch` API is unchanged.
+`max_bytes` (default 1 MiB) accepts zero (headers only) through
+`MAX_TEXT_FETCH_BYTES` (16 MiB). Known binary MIME bodies are omitted. Reading
+cancels at the limit and reports conservative truncation; incomplete trailing
+UTF-8 is omitted. This bounds retained text, not Chrome's native buffers. For
+several URLs, join several `fetch` futures.
 
 For native files, `browser.watch_downloads(&staging_directory)` exclusively configures
 `allowAndName` and subscribes before the caller triggers input. `DownloadWatch`

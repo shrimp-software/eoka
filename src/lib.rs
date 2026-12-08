@@ -70,7 +70,7 @@
 //! | Feature | Default | Enables |
 //! |---------|---------|---------|
 //! | `patcher` | on | `Stealth::patch_binary` and `stealth::ChromePatcher`; pulls in `aho-corasick` and `memmap2`. Without it, a launch with `patch_binary = true` fails with a `launch` error. |
-//! | `cdp-proxy` | on | `Browser::serve_cdp` and `cdp::{CdpProxy, CdpProxyOptions, RuntimeMode}` |
+//! | `cdp-proxy` | on | `Browser::serve_cdp` and `cdp::{CdpProxy, CdpProxyOptions, ProxyMode, RuntimeMode}` |
 //! | `recording` | on | `Page::start_recording`, `NativeRecording`, `NativeRecordingOptions`, `RecordingChunk` |
 //! | `schema` | off | `schemars::JsonSchema` for the action types |
 //! | `test-util` | off | `eoka::testing` error and receipt fixtures (unsupported) |
@@ -144,17 +144,14 @@ pub use action::{
     Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
     ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence,
     Expectation, InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, OptionMatch, Pace,
-    MAX_ACTION_TIMEOUT_MS,
+    TextMatch, MAX_ACTION_TIMEOUT_MS,
 };
 
 // Network, cookies, fetch and downloads.
 pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
 };
-pub use fetch::{
-    BoundedFetchRequest, BoundedFetchResponse, BrowserFetchOutcome, BrowserFetchRequest,
-    BrowserFetchResponse, MAX_TEXT_FETCH_BYTES,
-};
+pub use fetch::{FetchRequest, FetchResponse, MAX_TEXT_FETCH_BYTES};
 pub use network::{
     CapturedRequest, RequestCapture, RequestCaptureOptions, RequestCaptureStats, ResponseBody,
 };

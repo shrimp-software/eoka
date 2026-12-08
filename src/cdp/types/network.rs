@@ -115,12 +115,6 @@ mod cookie_tests {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(crate) struct NetworkSetCookieResult {
-    #[serde(default)]
-    pub success: bool,
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkDeleteCookies {

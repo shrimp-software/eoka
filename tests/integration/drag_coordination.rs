@@ -13,7 +13,7 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
             .await
             .unwrap();
         page.eval("events=[]").no_await().discard().await.unwrap();
-        let human = page.human().with_speed(HumanSpeed::Fast);
+        let human = eoka::stealth::Human::new(&page).with_speed(HumanSpeed::Fast);
         if horizontal {
             human.drag_horizontal_by(120.0, 120.0, 80.0).await.unwrap();
         } else {

@@ -68,8 +68,21 @@ impl Cleanup {
 }
 
 impl Page {
-    /// Resolve, prepare and execute an action once, then verify its result.
-    /// The returned error retains a receipt when completion is uncertain.
+    /// Run any [`Action`] (built from data, such as an agent's JSON) through
+    /// the same [`ActionCall`](crate::ActionCall) builder every action method
+    /// returns: `.expect(..)`, `.strict()`, `.human()`, `.timeout(..)` and
+    /// `.options(..)` apply as they do to `page.click(..)`.
+    ///
+    /// ```no_run
+    /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
+    /// use eoka::{Action, Expectation};
+    ///
+    /// page.act(Action::click("#save"))
+    ///     .expect(Expectation::text("#status", "Saved"))
+    ///     .strict()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     ///
     /// # Cancellation
     ///
@@ -78,15 +91,8 @@ impl Page {
     /// discarded, sent input is not recalled, and held input is released in
     /// the background (bounded, holding the page's action gate) before the
     /// next action on the page runs.
-    pub async fn act(&self, action: Action, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run_action(action, options, false, None).await
-    }
-
-    /// Execute one exploratory action with the same actionability and deadline checks.
-    /// Without intrinsic or caller-supplied completion evidence, successful dispatch
-    /// returns `Ok` with `ActionOutcome::OutcomeUnknown`, never verified completion.
-    pub async fn explore(&self, action: Action, options: ActionOptions) -> Result<ActionReceipt> {
-        self.run_action(action, options, true, None).await
+    pub fn act(&self, action: Action) -> crate::ActionCall {
+        crate::ActionCall::new(self, action)
     }
 
     pub(crate) async fn run_action(
@@ -515,9 +521,9 @@ impl Page {
                 return Ok(Observed::new(false, "no download started"));
             }
             Expectation::Focused { target } => (target, "focused", Value::Bool(true), false),
-            Expectation::Url { value, contains } => {
+            Expectation::Url { value, matching } => {
                 let url = self.url().await?;
-                let holds = if *contains {
+                let holds = if *matching == TextMatch::Contains {
                     url.contains(value)
                 } else {
                     url == *value
@@ -529,8 +535,13 @@ impl Page {
             Expectation::Text {
                 target,
                 value,
-                contains,
-            } => (target, "text", Value::String(value.clone()), *contains),
+                matching,
+            } => (
+                target,
+                "text",
+                Value::String(value.clone()),
+                *matching == TextMatch::Contains,
+            ),
             Expectation::Value { target, value } => {
                 (target, "value", Value::String(value.clone()), false)
             }

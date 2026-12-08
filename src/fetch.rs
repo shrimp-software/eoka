@@ -1,186 +1,152 @@
-//! Browser-side fetch helpers.
+//! [`Page::fetch`]: bounded text requests from inside the page.
 
-mod bounded;
-
-pub use bounded::{BoundedFetchRequest, BoundedFetchResponse, MAX_TEXT_FETCH_BYTES};
+use crate::{Error, Page, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Browser fetch request options. `Debug` omits header values, the body and URL queries.
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Maximum retained response bytes accepted by bounded text inspection.
+pub const MAX_TEXT_FETCH_BYTES: usize = 16 * 1024 * 1024;
+
+/// A request [`Page::fetch`] sends from inside the page, with its cookies.
+/// For text, not binary downloads. `Debug` omits header values, the body and
+/// URL queries.
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
-pub struct BrowserFetchRequest {
-    /// Request URL.
+pub struct FetchRequest {
+    /// HTTP(S) URL or a page-relative URL.
     pub url: String,
-    /// HTTP method. Defaults to `GET`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub method: Option<String>,
-    /// Request headers.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    /// HTTP method.
+    pub method: String,
+    /// Request headers permitted by the browser.
     pub headers: HashMap<String, String>,
-    /// Request body.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional request body.
     pub body: Option<String>,
-    /// Fetch credentials mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credentials: Option<String>,
-    /// Fetch redirect mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redirect: Option<String>,
-    /// Maximum response body characters to return.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_body_chars: Option<usize>,
+    /// Browser redirect policy: follow, manual, or error.
+    pub redirect: String,
+    /// Browser credentials mode: include (the default), same-origin, or omit.
+    pub credentials: String,
+    /// Retained raw body-byte limit; zero requests headers only.
+    pub max_bytes: usize,
 }
 
-impl BrowserFetchRequest {
-    /// Create a GET request.
+impl FetchRequest {
+    /// A credentialed GET retaining at most 1 MiB of the response body.
     pub fn get(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
-            method: None,
+            method: "GET".into(),
             headers: HashMap::new(),
             body: None,
-            credentials: None,
-            redirect: None,
-            max_body_chars: None,
+            redirect: "follow".into(),
+            credentials: "include".into(),
+            max_bytes: 1024 * 1024,
         }
     }
 }
 
-/// Browser fetch response. `Debug` omits header values, the body and URL queries.
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// A response from [`Page::fetch`]. No binary bodies are returned. `Debug` omits header
+/// values, the body and URL queries.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
-pub struct BrowserFetchResponse {
-    /// Final response URL.
+pub struct FetchResponse {
+    /// Final URL; may contain credentials or query secrets.
     pub url: String,
-    /// HTTP status code.
+    /// HTTP status; zero for an opaque response.
     pub status: u16,
-    /// HTTP status text.
+    /// HTTP reason phrase.
     pub status_text: String,
-    /// Whether the status is in the 2xx range.
-    pub ok: bool,
-    /// Response headers.
+    /// Native fetch response type.
+    pub r#type: String,
+    /// Whether the browser followed a redirect.
+    pub redirected: bool,
+    /// Browser-readable response headers.
     pub headers: HashMap<String, String>,
-    /// Response body text, possibly truncated.
+    /// Decoded text; incomplete trailing UTF-8 is omitted on truncation.
     pub body: String,
-    /// Whether the body was truncated to `max_body_chars`.
+    /// Reading stopped at the limit before observing EOF.
     pub truncated: bool,
+    /// Raw response bytes retained for decoding.
+    pub bytes_read: usize,
+    /// Why no body was inspected: binary, `headers_only`, or opaque.
+    pub body_omitted: Option<String>,
 }
 
-impl std::fmt::Debug for BrowserFetchRequest {
+impl std::fmt::Debug for FetchRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BrowserFetchRequest")
+        f.debug_struct("FetchRequest")
             .field("url", &crate::util::without_query(&self.url))
             .field("method", &self.method)
             .field("header_names", &self.headers.keys())
             .field("body_bytes", &self.body.as_ref().map(String::len))
-            .field("credentials", &self.credentials)
             .field("redirect", &self.redirect)
-            .field("max_body_chars", &self.max_body_chars)
+            .field("credentials", &self.credentials)
+            .field("max_bytes", &self.max_bytes)
             .finish()
     }
 }
 
-impl std::fmt::Debug for BrowserFetchResponse {
+impl std::fmt::Debug for FetchResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BrowserFetchResponse")
+        f.debug_struct("FetchResponse")
             .field("url", &crate::util::without_query(&self.url))
             .field("status", &self.status)
             .field("status_text", &self.status_text)
-            .field("ok", &self.ok)
+            .field("type", &self.r#type)
+            .field("redirected", &self.redirected)
             .field("header_names", &self.headers.keys())
             .field("body_bytes", &self.body.len())
             .field("truncated", &self.truncated)
+            .field("bytes_read", &self.bytes_read)
+            .field("body_omitted", &self.body_omitted)
             .finish()
     }
 }
 
-/// Per-request result for `fetch_many`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct BrowserFetchOutcome {
-    /// Request URL. May hold a query string, which `Debug` prints.
-    pub url: String,
-    /// Successful response.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response: Option<BrowserFetchResponse>,
-    /// Browser fetch error.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-pub(crate) fn fetch_script(request: &BrowserFetchRequest) -> crate::Result<String> {
-    let request_json = serde_json::to_string(request)?;
-    Ok(format!(
-        r#"(async () => {{
-  const request = {request_json};
-  const maxBodyChars = request.maxBodyChars ?? null;
-  const init = {{
-    method: request.method ?? "GET",
-    headers: request.headers ?? {{}},
-    body: request.body ?? undefined,
-    credentials: request.credentials ?? "same-origin",
-    redirect: request.redirect ?? "follow"
-  }};
-  const response = await fetch(request.url, init);
-  const headers = Object.fromEntries(response.headers.entries());
-  const text = await response.text();
-  const truncated = maxBodyChars !== null && text.length > maxBodyChars;
-  return {{
-    url: response.url,
-    status: response.status,
-    statusText: response.statusText,
-    ok: response.ok,
-    headers,
-    body: truncated ? text.slice(0, maxBodyChars) : text,
-    truncated
-  }};
-}})()"#
-    ))
-}
-
-pub(crate) fn fetch_many_script(requests: &[BrowserFetchRequest]) -> crate::Result<String> {
-    let requests_json = serde_json::to_string(requests)?;
-    Ok(format!(
-        r#"(async () => {{
-  const requests = {requests_json};
-  const run = async (request) => {{
-    try {{
-      const maxBodyChars = request.maxBodyChars ?? null;
-      const response = await fetch(request.url, {{
-        method: request.method ?? "GET",
-        headers: request.headers ?? {{}},
-        body: request.body ?? undefined,
-        credentials: request.credentials ?? "same-origin",
-        redirect: request.redirect ?? "follow"
-      }});
-      const text = await response.text();
-      const truncated = maxBodyChars !== null && text.length > maxBodyChars;
-      return {{
-        url: request.url,
-        response: {{
-          url: response.url,
-          status: response.status,
-          statusText: response.statusText,
-          ok: response.ok,
-          headers: Object.fromEntries(response.headers.entries()),
-          body: truncated ? text.slice(0, maxBodyChars) : text,
-          truncated
-        }}
-      }};
-    }} catch (error) {{
-      return {{
-        url: request.url,
-        error: error instanceof Error ? error.message : String(error)
-      }};
-    }}
-  }};
-  return Promise.all(requests.map(run));
-}})()"#
-    ))
+impl Page {
+    /// Fetch `request.url` from inside the page with its credentials, and
+    /// return at most `max_bytes` of the decoded text body.
+    ///
+    /// `max_bytes` accepts zero (headers only) through
+    /// [`MAX_TEXT_FETCH_BYTES`] (16 MiB). Known binary MIME bodies are omitted
+    /// (`body_omitted`). Reading cancels at the limit and reports
+    /// truncation; incomplete trailing UTF-8 is dropped. This bounds the
+    /// retained text, not Chrome's native buffers. For several URLs, join the
+    /// futures: each call is one independent `fetch` in the page.
+    ///
+    /// ```no_run
+    /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
+    /// let response = page.fetch(&eoka::FetchRequest::get("/api/me")).await?;
+    /// println!("{} {}", response.status, response.body);
+    /// # Ok(()) }
+    /// ```
+    pub async fn fetch(&self, request: &FetchRequest) -> Result<FetchResponse> {
+        if request.max_bytes > MAX_TEXT_FETCH_BYTES {
+            return Err(Error::invalid_argument(format!(
+                "max_bytes must not exceed {MAX_TEXT_FETCH_BYTES} bytes"
+            )));
+        }
+        if !matches!(request.redirect.as_str(), "follow" | "manual" | "error") {
+            return Err(Error::invalid_argument(
+                "redirect must be follow, manual, or error",
+            ));
+        }
+        if !matches!(
+            request.credentials.as_str(),
+            "include" | "same-origin" | "omit"
+        ) {
+            return Err(Error::invalid_argument(
+                "credentials must be include, same-origin, or omit",
+            ));
+        }
+        let request = serde_json::to_string(request)?;
+        let script = format!(
+            "(async () => {{ const request = {request}; {} }})()",
+            include_str!("fetch.js")
+        );
+        self.eval(&script).await
+    }
 }
 
 #[cfg(test)]
@@ -188,20 +154,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fetch_script_embeds_request_as_json() {
-        let mut request = BrowserFetchRequest::get("https://example.com/?q='x'");
-        request.headers.insert("x-test".into(), "1".into());
-        request.max_body_chars = Some(10);
-        let script = fetch_script(&request).unwrap();
-        assert!(script.contains(r#""url":"https://example.com/?q='x'""#));
-        assert!(script.contains("maxBodyChars"));
-        assert!(script.contains("response.text()"));
-    }
-
-    #[test]
-    fn fetch_many_script_uses_promise_all() {
-        let script = fetch_many_script(&[BrowserFetchRequest::get("https://example.com")]).unwrap();
-        assert!(script.contains("Promise.all"));
-        assert!(script.contains("catch (error)"));
+    fn debug_redacts_query_header_values_and_body() {
+        let mut request = FetchRequest::get("https://example.test/api?token=secret-query");
+        request
+            .headers
+            .insert("authorization".into(), "secret-header".into());
+        request.body = Some("secret-body".into());
+        let response = FetchResponse {
+            url: request.url.clone(),
+            status: 200,
+            status_text: "OK".into(),
+            r#type: "basic".into(),
+            redirected: false,
+            headers: request.headers.clone(),
+            body: "secret-body".into(),
+            truncated: false,
+            bytes_read: 11,
+            body_omitted: None,
+        };
+        for debug in [format!("{request:?}"), format!("{response:?}")] {
+            assert!(debug.contains("https://example.test/api"), "{debug}");
+            assert!(debug.contains("authorization"), "{debug}");
+            assert!(debug.contains("body_bytes"), "{debug}");
+            for secret in ["secret-query", "secret-header", "secret-body"] {
+                assert!(!debug.contains(secret), "{debug}");
+            }
+        }
     }
 }

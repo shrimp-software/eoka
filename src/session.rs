@@ -45,8 +45,10 @@ pub struct SessionCookie {
 }
 
 impl SessionCookie {
-    /// A host-only session cookie for `domain` on path `/`; set the other
-    /// public fields afterwards (`secure`, `expires`, `partition_key`, ...).
+    /// A session cookie for `domain` on path `/`: host-only without a leading
+    /// dot, and for the current page's host when `domain` is empty (see
+    /// [`Page::set_cookies`](crate::Page::set_cookies)). Set the other public
+    /// fields afterwards (`secure`, `expires`, `partition_key`, ...).
     ///
     /// ```
     /// let mut cookie = eoka::SessionCookie::new("sid", "abc", ".example.com");

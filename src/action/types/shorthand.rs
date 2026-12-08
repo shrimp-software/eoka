@@ -13,7 +13,7 @@ use serde::{
     Deserialize, Deserializer,
 };
 
-use super::{LocatorQuery, LocatorSpec};
+use super::{LocatorQuery, LocatorSpec, TextMatch};
 use crate::{Error, ErrorCode};
 
 const FORMS: &str = "css:<selector>, text:<text>, role:<role> or role:<role>:<name>, \
@@ -52,12 +52,12 @@ pub(super) fn parse(source: &str) -> Result<LocatorSpec, Error> {
         },
         "text" => LocatorQuery::Text {
             text: rest.into(),
-            exact: false,
+            matching: TextMatch::Contains,
         },
         "placeholder" => LocatorQuery::Placeholder { text: rest.into() },
         "label" => LocatorQuery::Label {
             text: rest.into(),
-            exact: false,
+            matching: TextMatch::Contains,
         },
         "role" => {
             let (role, name) = rest.split_once(':').unwrap_or((rest, ""));
@@ -65,7 +65,7 @@ pub(super) fn parse(source: &str) -> Result<LocatorSpec, Error> {
             LocatorQuery::Role {
                 role: role.trim().into(),
                 name: (!name.is_empty()).then(|| name.into()),
-                exact: false,
+                matching: TextMatch::Contains,
             }
         }
         "id" => LocatorQuery::Css {
@@ -186,25 +186,29 @@ impl fmt::Display for LocatorSpec {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.query {
             LocatorQuery::Css { selector } => write!(formatter, "css:{selector}")?,
-            LocatorQuery::Text { text, exact } => {
+            LocatorQuery::Text { text, matching } => {
                 write!(formatter, "text:{text}")?;
-                if *exact {
+                if *matching == TextMatch::Exact {
                     formatter.write_str(" (exact)")?;
                 }
             }
             LocatorQuery::Placeholder { text } => write!(formatter, "placeholder:{text}")?,
-            LocatorQuery::Label { text, exact } => {
+            LocatorQuery::Label { text, matching } => {
                 write!(formatter, "label:{text}")?;
-                if *exact {
+                if *matching == TextMatch::Exact {
                     formatter.write_str(" (exact)")?;
                 }
             }
-            LocatorQuery::Role { role, name, exact } => {
+            LocatorQuery::Role {
+                role,
+                name,
+                matching,
+            } => {
                 write!(formatter, "role:{role}")?;
                 if let Some(name) = name {
                     write!(formatter, ":{name}")?;
                 }
-                if *exact {
+                if *matching == TextMatch::Exact {
                     formatter.write_str(" (exact)")?;
                 }
             }
@@ -326,7 +330,7 @@ mod tests {
             parse(" text:Sign in: now "),
             LocatorQuery::Text {
                 text: "Sign in: now".into(),
-                exact: false
+                matching: TextMatch::Contains
             }
         );
         assert_eq!(
@@ -339,7 +343,7 @@ mod tests {
             parse("label:Email address"),
             LocatorQuery::Label {
                 text: "Email address".into(),
-                exact: false
+                matching: TextMatch::Contains
             }
         );
         assert_eq!(
@@ -347,7 +351,7 @@ mod tests {
             LocatorQuery::Role {
                 role: "button".into(),
                 name: None,
-                exact: false
+                matching: TextMatch::Contains
             }
         );
         assert_eq!(
@@ -355,7 +359,7 @@ mod tests {
             LocatorQuery::Role {
                 role: "link".into(),
                 name: Some("Sign in: now".into()),
-                exact: false
+                matching: TextMatch::Contains
             }
         );
         assert_eq!(
@@ -363,7 +367,7 @@ mod tests {
             LocatorQuery::Role {
                 role: "textbox".into(),
                 name: None,
-                exact: false
+                matching: TextMatch::Contains
             }
         );
         assert_eq!(
@@ -430,14 +434,14 @@ mod tests {
             query("text:Log in"),
             LocatorQuery::Text {
                 text: "Log in".into(),
-                exact: false
+                matching: TextMatch::Contains
             }
         );
         assert_eq!(
             query("text:Open settings"),
             LocatorQuery::Text {
                 text: "Open settings".into(),
-                exact: false
+                matching: TextMatch::Contains
             }
         );
         assert!(matches!(query("role:link"), LocatorQuery::Role { .. }));
@@ -481,7 +485,7 @@ mod tests {
             super::super::Expectation::Text {
                 target: LocatorSpec::css("#status"),
                 value: "Saved".into(),
-                contains: false,
+                matching: TextMatch::Exact,
             }
         );
     }

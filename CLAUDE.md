@@ -159,16 +159,16 @@ src/
 
 ## Action contract
 
-`Page::explore(Action, ActionOptions)` is the opt-in agent exploration entry point.
-It preserves actionability, one deadline, durable dispatch hooks and
-cleanup. Without intrinsic or explicit completion evidence, `Ok(receipt)` has
-`OutcomeUnknown`; inspect the receipt. `Page::act` remains strict.
+`Page::act(Action)` runs a serialized action through `ActionCall`, the one
+action builder. It preserves actionability, one deadline, durable dispatch
+hooks and cleanup. Without intrinsic or explicit completion evidence,
+`Ok(receipt)` has `OutcomeUnknown`; inspect the receipt, or add `.strict()`.
 
 Text fill/type use `InputMode::Sequential` by default and check (`input_target.js`, no layout reads) the original
 input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Human input has one profile
-(`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
+(`src/stealth/human/profile.rs`, `HumanSpeed`): `stealth::Human::new(&page)`,
 `Pace::Human` (at `Normal`) and `InputMode::Human`
 take their paths, click timing and key rhythm from it, and every input event
 is built by `page/input/coordinated.rs`. Human typing averages ~240ms a
@@ -212,12 +212,12 @@ click/type/key/submit/drag, `.referrer(..)`/`.headers(..)` edit a `goto`
 options. Arguments that can never work (an unknown key name, a role no
 element can have, a non-UTF-8 upload path) fail with `invalid_argument`
 before dispatch. No method name carries a pace (`.human()` does). A plain
-`.await` runs like `explore`: it proves dispatch only (`OutcomeUnknown`) unless
+`.await` proves dispatch only (`OutcomeUnknown`) unless
 the action verifies itself. `Page::locator`, `find` and the action methods
 take `impl Into<LocatorSpec>` (a string with a one-line prefix is that
 locator unless it reads as CSS, decided once in `From<&str>`; otherwise CSS.
-`LocatorSpec::css` never guesses). `Page::act(Action, ActionOptions)` is the
-strict serialized entry, `Page::explore` the lenient one; both give receipts,
+`LocatorSpec::css` never guesses). `Page::act(Action)` is the serialized entry
+(the same `ActionCall`, `.strict()` to require an expectation); it gives receipts,
 strict execution-time resolution, actionability checks, one deadline,
 per-target serialization and bounded held-input cleanup. `Action` has 13 kinds
 (click, hover, fill, type, select, upload, press_key, submit, focus,
@@ -528,9 +528,9 @@ API, plus the flat `eoka::cdp` escape hatch (with the typed `Command`) and
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `ActionKind`, `Evidence`, `ClickEffect`, `ObserverFuture`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
-`DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
+`DownloadWatch`, `FetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `Screenshot` (with `ScreenshotExtent`), `WaitUntil`,
 `Mouse`, `Keyboard`, `DialogResponse`, `with_retry`, `Fingerprint`, `HumanSpeed` and
 `BrowserConfig` (with `Mode`, `Stealth`, `LaunchOptions`, `Profile`,
-`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `Command`, `CdpProxy`, `CdpProxyOptions` and
-`RuntimeMode`.
+`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `Command`, `CdpProxy`, `CdpProxyOptions`,
+`ProxyMode` and `RuntimeMode`.

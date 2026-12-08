@@ -110,7 +110,7 @@ impl Page {
     }
 
     /// This handle's [`crate::ActionDefaults`] as [`crate::ActionOptions`], the
-    /// options its shorthand actions run with. Set `expect` for [`Page::act`].
+    /// options its shorthand actions run with. Set `expect` per call with [`ActionCall::expect`](crate::ActionCall::expect).
     pub fn action_options(&self) -> crate::ActionOptions {
         self.action_defaults.options()
     }

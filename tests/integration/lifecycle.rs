@@ -21,7 +21,7 @@ async fn test_cookies() {
     page.goto(&fixture.url).await.expect("Failed to navigate");
 
     // Set a cookie
-    page.set_cookie("test_cookie", "test_value", None, Some("/"))
+    page.set_cookies([eoka::SessionCookie::new("test_cookie", "test_value", "")])
         .await
         .expect("Failed to set cookie");
 

@@ -40,9 +40,10 @@ Fill, select, upload, focus, hover, scroll and navigation verify their own
 result. A click, typing, key press, submit or drag cannot know what the page
 should do, so without `.expect(..)` a successful await proves dispatch only
 and the outcome is `OutcomeUnknown`; always inspect the receipt. `.strict()`
-refuses those actions without an expectation instead. `Page::act(action,
-options)` is the same contract for a serialized `Action` (strict), and
-`Page::explore` its lenient twin.
+refuses those actions without an expectation instead. `Page::act(action)`
+runs a serialized `Action` (from an agent's JSON, say) through the same
+builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
+to it too.
 
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
@@ -366,7 +367,7 @@ Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:
 
 ```rust
-let human = page.human();
+let human = eoka::stealth::Human::new(&page);
 let result = tokio::time::timeout(
     std::time::Duration::from_secs(5),
     human.drag_horizontal_by(120.0, 120.0, 150.0),

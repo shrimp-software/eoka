@@ -10,6 +10,7 @@ mod receipt;
 mod shorthand;
 #[cfg(test)]
 mod tests;
+mod text_match;
 
 pub use action::{Action, ClickCount, OptionMatch, Pace};
 pub use expectation::Expectation;
@@ -21,3 +22,4 @@ pub use options::{
     MAX_ACTION_TIMEOUT_MS,
 };
 pub use receipt::{ActionKind, ActionOutcome, ActionReceipt, ClickEffect, DispatchState, Evidence};
+pub use text_match::TextMatch;

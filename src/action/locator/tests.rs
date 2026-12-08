@@ -1,4 +1,5 @@
 use super::*;
+use crate::TextMatch;
 use std::time::Duration;
 
 #[test]
@@ -94,17 +95,17 @@ fn only_node_and_backend_node_queries_are_pinned() {
         },
         LocatorQuery::Text {
             text: "a".into(),
-            exact: false,
+            matching: TextMatch::Contains,
         },
         LocatorQuery::Placeholder { text: "a".into() },
         LocatorQuery::Role {
             role: "button".into(),
             name: None,
-            exact: false,
+            matching: TextMatch::Contains,
         },
         LocatorQuery::Label {
             text: "a".into(),
-            exact: false,
+            matching: TextMatch::Contains,
         },
     ] {
         let spec = spec(query);
@@ -263,7 +264,7 @@ async fn pinned_frame_element_works(page: &Page) {
                 index: None,
             },
             value: "clicked".into(),
-            contains: false,
+            matching: TextMatch::Exact,
         })
         .timeout(Duration::from_secs(5))
         .await

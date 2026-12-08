@@ -5,7 +5,10 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
 use super::Browser;
-use crate::{BrowserConfig, Endpoint, Result};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::{BrowserConfig, Endpoint, Mode, Proxy, Result, Viewport};
 
 type BrowserFuture = Pin<Box<dyn Future<Output = Result<Browser>> + Send>>;
 
@@ -35,7 +38,21 @@ impl IntoFuture for Launch {
 }
 
 /// A connection to a running Chrome, made when awaited. Built by
-/// [`Browser::connect`].
+/// [`Browser::connect`]. It starts as [`BrowserConfig::plain`]; the setters
+/// cover every setting that applies to a browser eoka did not launch, so
+/// launch options cannot be passed here.
+///
+/// ```no_run
+/// # async fn demo() -> eoka::Result<()> {
+/// use std::time::Duration;
+///
+/// let browser = eoka::Browser::connect(9222)
+///     .mode(eoka::Mode::default()) // stealth on the attached pages
+///     .proxy(eoka::Proxy::new("http://proxy:8080").with_credentials("user", "pass"))
+///     .cdp_timeout(Duration::from_secs(60))
+///     .await?;
+/// # drop(browser); Ok(()) }
+/// ```
 #[must_use = "a connection does nothing until awaited"]
 #[derive(Debug, Clone)]
 pub struct Connect {
@@ -44,10 +61,40 @@ pub struct Connect {
 }
 
 impl Connect {
-    /// Connect with `config` instead of [`BrowserConfig::plain`]. Its
-    /// [`crate::LaunchOptions`] are ignored.
-    pub fn config(mut self, config: BrowserConfig) -> Self {
-        self.config = config;
+    /// Stealth or plain (the default, which leaves a user's own Chrome as it is).
+    pub fn mode(mut self, mode: Mode) -> Self {
+        self.config.mode = mode;
+        self
+    }
+
+    /// The viewport new pages get (stealth mode only; plain pages keep their own).
+    pub fn viewport(mut self, viewport: Viewport) -> Self {
+        self.config.viewport = viewport;
+        self
+    }
+
+    /// Answer the browser's explicit `Proxy` challenges with these
+    /// credentials. The server itself was chosen when Chrome started.
+    pub fn proxy(mut self, proxy: Proxy) -> Self {
+        self.config.proxy = Some(proxy);
+        self
+    }
+
+    /// CDP command and WebSocket connection timeout (default 30s).
+    pub fn cdp_timeout(mut self, timeout: Duration) -> Self {
+        self.config.cdp_timeout = timeout;
+        self
+    }
+
+    /// Ignore TLS certificate errors on every page eoka opens or attaches.
+    pub fn ignore_cert_errors(mut self) -> Self {
+        self.config.ignore_cert_errors = true;
+        self
+    }
+
+    /// Directory for debug screenshots (defaults to the current directory).
+    pub fn debug_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config.debug_dir = Some(dir.into());
         self
     }
 }

@@ -131,8 +131,8 @@ process embedding this crate cannot execute destructors: it cannot guarantee
 Chrome or runtime cleanup. These are not portable parent-death OS guarantees.
 
 For reusable presets or advanced setup, start from a `BrowserConfig` and set
-its fields, then pass it to `Browser::launch().config(..)` (or
-`Browser::connect(..).config(..)`, or `BrowserPool::new`). The config types are
+its fields, then pass it to `Browser::launch().config(..)` (or `BrowserPool::new`;
+`Browser::connect(..)` has its own setters, since launch options do not apply). The config types are
 `#[non_exhaustive]`, so new settings are not breaking changes and struct
 literals are not allowed outside eoka:
 
@@ -154,7 +154,7 @@ Three subsystems are on by default and can be left out:
 | Feature | Enables |
 |---|---|
 | `patcher` | Binary patching: `Stealth::patch_binary` and `eoka::stealth::ChromePatcher` (pulls in `aho-corasick` and `memmap2`) |
-| `cdp-proxy` | `Browser::serve_cdp` and `eoka::cdp::{CdpProxy, CdpProxyOptions, RuntimeMode}` |
+| `cdp-proxy` | `Browser::serve_cdp` and `eoka::cdp::{CdpProxy, CdpProxyOptions, ProxyMode, RuntimeMode}` |
 | `recording` | Native recording: `Page::start_recording`, `NativeRecording`, `NativeRecordingOptions`, `RecordingChunk` |
 
 ```toml

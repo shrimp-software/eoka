@@ -46,6 +46,37 @@ Next release: 0.27.0.
 
 ### Changed
 
+- **Breaking:** `Page::act(action)` takes one `Action` and returns the same
+  `ActionCall` builder every action method returns; `Page::explore` is gone.
+  `page.act(a, options)` becomes `page.act(a).options(options).strict()`,
+  `page.explore(a, options)` becomes `page.act(a).options(options)`.
+- **Breaking:** one cookie setter: `Page::set_cookies(impl IntoIterator<Item =
+  SessionCookie>)` replaces `set_cookie` and `set_cookies_bulk`. An empty
+  `domain` (`SessionCookie::new(name, value, "")`) scopes the cookie to the
+  current page's URL, as `set_cookie(name, value, None, None)` did.
+- **Breaking:** one fetch: `Page::fetch(&FetchRequest) -> FetchResponse` is
+  the former bounded fetch (byte limit, binary bodies omitted), now with a
+  `credentials` mode and a 1 MiB default limit. `fetch_many`,
+  `fetch_bounded`, `BrowserFetchRequest`, `BrowserFetchResponse`,
+  `BrowserFetchOutcome`, `BoundedFetchRequest` and `BoundedFetchResponse` are
+  gone; join several `fetch` futures for a batch.
+- **Breaking:** `Page::human()` is gone; build the low-level facade with
+  `eoka::stealth::Human::new(&page)` (which now takes a `&Page`). Actions keep
+  `.human()`.
+- **Breaking:** `Browser::connect(..)` drops `.config(BrowserConfig)`, whose
+  launch options were ignored, for setters that apply to a running Chrome:
+  `.mode(..)`, `.viewport(..)`, `.proxy(..)`, `.cdp_timeout(..)`,
+  `.ignore_cert_errors()` and `.debug_dir(..)`.
+- **Breaking:** `TextMatch { Contains, Exact }` replaces the `exact: bool` of
+  `LocatorQuery::{Text, Role, Label}` and the `contains: bool` of
+  `Expectation::{Url, Text}` (Rust field `matching`). The JSON wire form is
+  unchanged (`exact`/`contains` booleans), so serialized actions and the
+  JSON schemas read the same.
+- **Breaking:** `CdpProxyOptions { pass_through, runtime }` becomes
+  `CdpProxyOptions { mode: ProxyMode }`: `ProxyMode::Stealth { runtime }`
+  (default, `RuntimeMode::Emulate`) or `ProxyMode::PassThrough`, which had
+  silently overridden `runtime`.
+
 - `#[non_exhaustive]` on `ScreenshotFormat`, `ScreenshotExtent`,
   `NativeDownloadState`, `ActionDefaults` and `cdp::CdpEvent`.
   `ActionDefaults` gains `with_timeout(Duration)`, `fail_fast()` and
