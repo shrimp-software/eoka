@@ -151,23 +151,6 @@ impl Session {
         self.send_void("Page.enable", &PageEnable {}).await
     }
 
-    /// Navigate to a URL, optionally with a custom Referer header
-    pub(crate) async fn navigate(
-        &self,
-        url: &str,
-        referrer: Option<&str>,
-    ) -> Result<PageNavigateResult> {
-        let _scope = self.target.headers.lock().await?;
-        self.send(
-            "Page.navigate",
-            &PageNavigate {
-                url: url.to_string(),
-                referrer: referrer.map(String::from),
-            },
-        )
-        .await
-    }
-
     /// Bypass CSP enforcement for the current page.
     /// Must be called before navigation to take effect.
     pub(crate) async fn set_bypass_csp(&self, enabled: bool) -> Result<()> {
@@ -379,7 +362,7 @@ impl Session {
     /// Capture a screenshot without adding a second scale to the viewport DPR.
     pub(crate) async fn capture_screenshot(
         &self,
-        options: &crate::ScreenshotOptions,
+        options: &crate::page::ScreenshotOptions,
     ) -> Result<Vec<u8>> {
         options.validate()?;
         let options = *options;
@@ -387,8 +370,9 @@ impl Session {
             "Screenshot exceeded its deadline; native completion is pending",
             "Screenshot task",
             move |viewport, transport, session_id| async move {
+                use crate::ScreenshotExtent;
                 use base64::Engine;
-                let clip = if let Some(clip) = options.clip {
+                let clip = if let ScreenshotExtent::Clip(clip) = options.extent {
                     Some(PageViewport {
                         x: clip.x,
                         y: clip.y,
@@ -396,7 +380,7 @@ impl Session {
                         height: clip.height,
                         scale: 1.0,
                     })
-                } else if options.full_page {
+                } else if options.extent == ScreenshotExtent::FullPage {
                     let layout = layout_metrics(&transport, &session_id).await?;
                     Some(PageViewport {
                         x: layout.css_content_size.x,
@@ -425,7 +409,7 @@ impl Session {
                         format: Some(options.format),
                         quality: options.quality,
                         clip,
-                        capture_beyond_viewport: Some(options.full_page || options.clip.is_some()),
+                        capture_beyond_viewport: Some(options.extent != ScreenshotExtent::Viewport),
                     },
                 )
                 .await?;

@@ -30,7 +30,7 @@ async fn main() -> Result<()> {
     // Test 1: bot.sannysoft.com
     println!("\n--- Test 1: bot.sannysoft.com ---\n");
     let page = browser.new_page("https://bot.sannysoft.com").await?;
-    page.wait(Duration::from_secs(3)).await;
+    settle(&page, Duration::from_secs(6)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("sannysoft.png", screenshot)?;
@@ -72,7 +72,7 @@ async fn main() -> Result<()> {
     println!("\n--- Test 2: arh.antoinevastel.com ---\n");
     page.goto("https://arh.antoinevastel.com/bots/areyouheadless")
         .await?;
-    page.wait(Duration::from_secs(2)).await;
+    settle(&page, Duration::from_secs(4)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("areyouheadless.png", screenshot)?;
@@ -93,7 +93,7 @@ async fn main() -> Result<()> {
     // Test 3: Incolumitas Bot Detector
     println!("\n--- Test 3: bot.incolumitas.com ---\n");
     page.goto("https://bot.incolumitas.com").await?;
-    page.wait(Duration::from_secs(5)).await; // This one takes longer
+    settle(&page, Duration::from_secs(10)).await; // This one takes longer
 
     let screenshot = page.screenshot().await?;
     std::fs::write("incolumitas.png", screenshot)?;
@@ -123,7 +123,7 @@ async fn main() -> Result<()> {
     println!("\n--- Test 4: CreepJS ---\n");
     page.goto("https://abrahamjuliot.github.io/creepjs/")
         .await?;
-    page.wait(Duration::from_secs(8)).await; // CreepJS takes a while to run all tests
+    settle(&page, Duration::from_secs(16)).await; // CreepJS takes a while to run all tests
 
     let screenshot = page.screenshot().await?;
     std::fs::write("creepjs.png", screenshot)?;
@@ -149,7 +149,7 @@ async fn main() -> Result<()> {
     // Test 5: Pixelscan
     println!("\n--- Test 5: Pixelscan ---\n");
     page.goto("https://pixelscan.net/").await?;
-    page.wait(Duration::from_secs(5)).await;
+    settle(&page, Duration::from_secs(10)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("pixelscan.png", screenshot)?;
@@ -177,7 +177,7 @@ async fn main() -> Result<()> {
     // Test 6: BrowserLeaks WebRTC
     println!("\n--- Test 6: BrowserLeaks ---\n");
     page.goto("https://browserleaks.com/javascript").await?;
-    page.wait(Duration::from_secs(3)).await;
+    settle(&page, Duration::from_secs(6)).await;
 
     let screenshot = page.screenshot().await?;
     std::fs::write("browserleaks.png", screenshot)?;
@@ -217,4 +217,15 @@ async fn main() -> Result<()> {
     println!("  - browserleaks.png");
 
     Ok(())
+}
+
+/// Let the page's own checks finish: wait until its requests have been idle
+/// for a second, giving up after `limit` (some pages poll forever).
+async fn settle(page: &eoka::Page, limit: Duration) {
+    if let Err(error) = page
+        .wait_for_network_idle(Duration::from_secs(1), limit)
+        .await
+    {
+        println!("  (network still busy: {error})");
+    }
 }

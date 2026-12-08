@@ -284,7 +284,7 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
         .await?;
     if result["result"]["value"] != true {
         return Err(Error::input_state(
-            "No editable element has focus; focus one, or use type_into",
+            "No editable element has focus; focus one, or type into a locator",
         ));
     }
     Ok(())

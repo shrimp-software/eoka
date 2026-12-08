@@ -165,7 +165,7 @@ async fn stopping_a_capture_keeps_the_network_domain() {
         .unwrap();
     let retained = first.stop().await;
     assert!(retained.iter().any(|r| r.request_id == request.request_id));
-    assert!(page.get_response_body(&request.request_id).await.is_ok());
+    assert!(second.response_body(&request.request_id).await.is_ok());
 
     page.eval("fetch('/api/after')").discard().await.unwrap();
     second
@@ -174,9 +174,16 @@ async fn stopping_a_capture_keeps_the_network_domain() {
         .unwrap();
     drop(second);
 
+    // A capture started later reads bodies of requests it never saw.
+    let third = page
+        .capture_requests(RequestCaptureOptions::default())
+        .await
+        .unwrap();
+    assert!(third.response_body(&request.request_id).await.is_ok());
+
     // Explicitly disabling Network is what discards bodies.
     support::set_network_domain(&page, false).await;
-    assert!(page.get_response_body(&request.request_id).await.is_err());
+    assert!(third.response_body(&request.request_id).await.is_err());
     browser.close().await.unwrap();
 }
 

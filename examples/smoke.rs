@@ -13,9 +13,11 @@ async fn main() -> Result<()> {
 
     // === Element finding ===
     page.goto(r#"data:text/html,<button id="btn">Click Me</button><input type="text" class="input" value="test">"#).await?;
-    page.wait_for("#btn", Duration::from_secs(5)).await?;
-    assert!(page.exists("#btn").await);
-    assert!(!page.exists("#nope").await);
+    page.wait_until(Expectation::visible("#btn"))
+        .timeout(Duration::from_secs(5))
+        .await?;
+    assert!(page.exists("#btn").await?);
+    assert!(!page.exists("#nope").await?);
     let text: String = page
         .eval("document.getElementById('btn').textContent")
         .await?;
@@ -24,7 +26,6 @@ async fn main() -> Result<()> {
 
     // === Click ===
     page.goto(r#"data:text/html,<button id="btn" onclick="this.textContent='Clicked!'">Click Me</button>"#).await?;
-    page.wait_for("#btn", Duration::from_secs(5)).await?;
     page.locator("#btn")
         .click()
         .expect(Expectation::text("#btn", "Clicked!"))
@@ -37,11 +38,11 @@ async fn main() -> Result<()> {
 
     // === Text finding + tag_name on focusable element ===
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button>Submit</button><div>Hello World</div>"#).await?;
-    let link = page.find_by_text("Sign In").await?;
+    let link = page.find("text:Sign In").await?;
     let tag = link.tag_name().await?;
     assert_eq!(tag, "a");
-    assert!(page.find_by_text("Hello World").await.is_ok());
-    assert!(page.find_by_text("Goodbye").await.is_err());
+    assert!(page.exists("text:Hello World").await?);
+    assert!(!page.exists("text:Goodbye").await?);
     println!("3. Text finding: ok");
 
     // === Element inspection on UNFOCUSABLE elements (the bug fix) ===
@@ -66,9 +67,7 @@ async fn main() -> Result<()> {
     let skip = |target, expect| {
         page.explore(
             Action::click(target),
-            page.action_options()
-                .with_wait_for_target(false)
-                .with_expect(expect),
+            page.action_options().fail_fast().with_expect(expect),
         )
     };
     let missing = skip(LocatorSpec::css("#nonexistent"), None).await;
@@ -91,7 +90,6 @@ async fn main() -> Result<()> {
     // === Fill ===
     page.goto(r#"data:text/html,<input id="email" type="text" value="old">"#)
         .await?;
-    page.wait_for("#email", Duration::from_secs(5)).await?;
     page.fill("#email", "new@test.com").await?;
     let val: String = page.eval("document.getElementById('email').value").await?;
     assert_eq!(val, "new@test.com");
@@ -100,8 +98,8 @@ async fn main() -> Result<()> {
     // === Type into ===
     page.goto(r#"data:text/html,<input id="inp" type="text">"#)
         .await?;
-    page.wait_for("#inp", Duration::from_secs(5)).await?;
-    page.type_into("#inp", "hello")
+    page.locator("#inp")
+        .type_text("hello")
         .expect(Expectation::Value {
             target: LocatorSpec::css("#inp"),
             value: "hello".into(),
@@ -113,13 +111,15 @@ async fn main() -> Result<()> {
 
     // === Wait for text ===
     page.goto(r"data:text/html,<script>setTimeout(() => { document.body.innerHTML = '<div>Loaded!</div>'; }, 200);</script>").await?;
-    page.wait_for_text("Loaded!", Duration::from_secs(5))
+    page.wait_until(Expectation::visible("text:Loaded!"))
+        .timeout(Duration::from_secs(5))
         .await?;
     println!("8. Wait for text: ok");
 
     // === Wait for visible ===
     page.goto(r#"data:text/html,<div id="box" style="display:none">Hidden</div><script>setTimeout(() => document.getElementById('box').style.display='block', 200);</script>"#).await?;
-    page.wait_for_visible("#box", Duration::from_secs(5))
+    page.wait_until(Expectation::visible("#box"))
+        .timeout(Duration::from_secs(5))
         .await?;
     println!("9. Wait for visible: ok");
 
@@ -132,7 +132,8 @@ async fn main() -> Result<()> {
     // === Debug state ===
     page.goto("data:text/html,<form><input><input><button>Go</button></form><a>Link</a>")
         .await?;
-    let state = page.debug_state().await?;
+    let state = page.debug_snapshot("smoke").await?;
+    std::fs::remove_file(&state.screenshot)?;
     assert_eq!(state.input_count, 2);
     assert_eq!(state.button_count, 1);
     assert_eq!(state.link_count, 1);
@@ -159,11 +160,11 @@ async fn main() -> Result<()> {
     page.goto(r#"data:text/html,<div id="vis">Visible</div><div id="hid" style="display:none">Hidden</div>"#).await?;
     let vis = page.find("#vis").await?;
     assert!(vis.is_visible().await?);
-    let bbox = vis.bounding_box().await;
+    let bbox = vis.bounding_box().await?;
     assert!(bbox.is_some());
     let hid = page.find("#hid").await?;
     assert!(!hid.is_visible().await?);
-    let bbox = hid.bounding_box().await;
+    let bbox = hid.bounding_box().await?;
     assert!(bbox.is_none());
     println!("14. is_visible + bounding_box: ok");
 
@@ -195,10 +196,11 @@ async fn main() -> Result<()> {
     assert_eq!(text, "Hello World");
     println!("17. Element::text: ok");
 
-    // === wait_for_url_contains ===
-    page.wait_for_url_contains("data:", Duration::from_secs(5))
+    // === wait_until a URL ===
+    page.wait_until(Expectation::url_contains("data:"))
+        .timeout(Duration::from_secs(5))
         .await?;
-    println!("18. wait_for_url_contains: ok");
+    println!("18. wait_until url_contains: ok");
 
     // === locator_text with an explicit index ===
     page.goto(r"data:text/html,<div>Apple</div><span>Apple</span><p>Apple</p><div>Banana</div>")
@@ -210,15 +212,14 @@ async fn main() -> Result<()> {
 
     // === with_retry ===
     // A thrown page exception is `javascript_error`, which is retryable.
-    let result = page
-        .with_retry(3, Duration::from_millis(100), || async {
-            page.eval::<String>(
-                "window.__attempts = (window.__attempts || 0) + 1; \
+    let result = eoka::with_retry(3, Duration::from_millis(100), || async {
+        page.eval::<String>(
+            "window.__attempts = (window.__attempts || 0) + 1; \
                  if (window.__attempts < 3) throw new Error('not yet'); 'done'",
-            )
-            .await
-        })
-        .await?;
+        )
+        .await
+    })
+    .await?;
     assert_eq!(result, "done");
     println!("20. with_retry: ok");
 
@@ -232,11 +233,11 @@ async fn main() -> Result<()> {
     assert!(!text.contains("<p>"));
     println!("21. content + text: ok");
 
-    // === screenshot_jpeg ===
-    let jpeg = page.screenshot_jpeg(80).await?;
+    // === JPEG screenshot ===
+    let jpeg = page.screenshot().jpeg(80).await?;
     assert!(jpeg.len() > 100);
     assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
-    println!("22. screenshot_jpeg: ok ({} bytes)", jpeg.len());
+    println!("22. JPEG screenshot: ok ({} bytes)", jpeg.len());
 
     // === Real page (last because cross-origin nav disrupts CDP) ===
     // goto returns once the navigation commits and the document is interactive.

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 /// request body and URL queries.
 #[derive(Clone)]
 pub struct CapturedRequest {
-    /// CDP request ID (use with `get_response_body`).
+    /// CDP request ID (use with [`RequestCapture::response_body`]).
     pub request_id: String,
     /// Request URL.
     pub url: String,

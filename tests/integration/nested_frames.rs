@@ -407,7 +407,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
             .unwrap(),
         (x, y)
     );
-    page.click_at(x, y).await.unwrap();
+    page.mouse().click(x, y).await.unwrap();
     let clicked: [f64; 2] = page
         .eval("JSON.parse(document.body.dataset.clicked)")
         .frame(Frame::Id(frame_id.to_string()))
@@ -436,7 +436,7 @@ async fn assert_coordinates(page: &Page, frame_id: &str) {
         .frame(Frame::Id(frame_id.to_string()))
         .await
         .unwrap();
-    page.click_at(scaled.0, scaled.1).await.unwrap();
+    page.mouse().click(scaled.0, scaled.1).await.unwrap();
     let clicked: [f64; 2] = page
         .eval("JSON.parse(document.body.dataset.clicked)")
         .frame(Frame::Id(frame_id.to_string()))

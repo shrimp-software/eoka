@@ -66,6 +66,118 @@ pub enum LocatorQuery {
     },
 }
 
+/// ARIA roles a role locator can match: WAI-ARIA 1.2 and 1.3 concrete roles,
+/// plus the DPUB (`doc-*`) and graphics (`graphics-*`) modules.
+const ARIA_ROLES: &[&str] = &[
+    "alert",
+    "alertdialog",
+    "application",
+    "article",
+    "banner",
+    "blockquote",
+    "button",
+    "caption",
+    "cell",
+    "checkbox",
+    "code",
+    "columnheader",
+    "combobox",
+    "comment",
+    "complementary",
+    "contentinfo",
+    "definition",
+    "deletion",
+    "dialog",
+    "directory",
+    "document",
+    "emphasis",
+    "feed",
+    "figure",
+    "form",
+    "generic",
+    "grid",
+    "gridcell",
+    "group",
+    "heading",
+    "image",
+    "img",
+    "insertion",
+    "link",
+    "list",
+    "listbox",
+    "listitem",
+    "log",
+    "main",
+    "mark",
+    "marquee",
+    "math",
+    "menu",
+    "menubar",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "meter",
+    "navigation",
+    "none",
+    "note",
+    "option",
+    "paragraph",
+    "presentation",
+    "progressbar",
+    "radio",
+    "radiogroup",
+    "region",
+    "row",
+    "rowgroup",
+    "rowheader",
+    "scrollbar",
+    "search",
+    "searchbox",
+    "sectionfooter",
+    "sectionheader",
+    "separator",
+    "slider",
+    "spinbutton",
+    "status",
+    "strong",
+    "subscript",
+    "suggestion",
+    "superscript",
+    "switch",
+    "tab",
+    "table",
+    "tablist",
+    "tabpanel",
+    "term",
+    "textbox",
+    "time",
+    "timer",
+    "toolbar",
+    "tooltip",
+    "tree",
+    "treegrid",
+    "treeitem",
+];
+
+/// Refuse a role no element can have, so a typo (`buton`) fails at once
+/// instead of matching nothing until the deadline.
+pub(crate) fn validate_role(role: &str) -> Result<()> {
+    let role = role.trim().to_ascii_lowercase();
+    if ARIA_ROLES.contains(&role.as_str())
+        || role
+            .strip_prefix("doc-")
+            .is_some_and(|rest| !rest.is_empty())
+        || role
+            .strip_prefix("graphics-")
+            .is_some_and(|rest| !rest.is_empty())
+    {
+        return Ok(());
+    }
+    Err(crate::Error::invalid_argument(format!(
+        "{role:?} is not an ARIA role (such as button, link, textbox, checkbox, heading)"
+    )))
+}
+
 /// A serializable locator. Frame identifiers and backend nodes are pinned identities.
 ///
 /// It deserializes from its object form or from the one-line form that
@@ -88,8 +200,9 @@ pub struct LocatorSpec {
 }
 
 impl LocatorSpec {
-    /// Create a strict CSS locator specification. A string that is not
-    /// valid CSS but is a one-line locator (`text:Log in`) means that locator.
+    /// Create a strict CSS locator specification: `selector` is CSS and
+    /// nothing else. To accept the one-line forms too, convert a string
+    /// (`LocatorSpec::from("text:Log in")`) or parse one.
     pub fn css(selector: impl Into<String>) -> Self {
         Self {
             query: LocatorQuery::Css {
@@ -163,27 +276,33 @@ impl LocatorSpec {
     }
 }
 
-/// A selector string: CSS, or a one-line locator such as `text:Log in` when
-/// it is not valid CSS (checked by the browser when the locator resolves).
-/// So `page.locator("#save")` and `page.locator("role:button:Save")` both work;
-/// a string that is valid CSS, such as `label:hover`, keeps its CSS meaning.
+/// A selector string: a one-line locator such as `text:Log in`,
+/// `role:button:Save` or `css:#save` when it has one of those prefixes,
+/// otherwise CSS. So `page.locator("#save")` and
+/// `page.locator("role:button:Save")` both work. `label` and `text` also name
+/// elements (`<label>`, SVG `<text>`), so `label:hover` or `text::before`,
+/// where the rest is a CSS pseudo-class or pseudo-element, keeps its CSS
+/// meaning. The decision is made here, once; [`LocatorSpec::css`] never guesses.
 impl From<&str> for LocatorSpec {
     fn from(selector: &str) -> Self {
-        Self::css(selector)
+        match shorthand::parse(selector) {
+            Ok(spec) if !shorthand::reads_as_css(selector) => spec,
+            _ => Self::css(selector),
+        }
     }
 }
 
 /// The same rule as `From<&str>`.
 impl From<String> for LocatorSpec {
     fn from(selector: String) -> Self {
-        Self::css(selector)
+        Self::from(selector.as_str())
     }
 }
 
 /// The same rule as `From<&str>`.
 impl From<&String> for LocatorSpec {
     fn from(selector: &String) -> Self {
-        Self::css(selector.as_str())
+        Self::from(selector.as_str())
     }
 }
 
@@ -791,6 +910,22 @@ impl Action {
         )
     }
 
+    /// Refuse arguments that can never work before anything is sent: an
+    /// unknown key name or a role no element can have.
+    pub(crate) fn validate(&self) -> Result<()> {
+        if let Self::PressKey { key } = self {
+            crate::keyboard::validate_key_combo(key)?;
+        }
+        if let Some(LocatorSpec {
+            query: LocatorQuery::Role { role, .. },
+            ..
+        }) = self.target()
+        {
+            validate_role(role)?;
+        }
+        Ok(())
+    }
+
     /// Pace pointer and key input like a person: [`Pace::Human`] for clicks
     /// and hovers, [`InputMode::Human`] for fills and typing. Other actions
     /// have no human form and are refused.
@@ -865,7 +1000,7 @@ pub struct ActionOptions {
 /// Settings shared by every action started from one page handle.
 ///
 /// Deliberately has no expectation: an expectation describes one operation, so
-/// set it per call with [`ActionCall::expecting`](crate::ActionCall::expecting).
+/// set it per call with [`ActionCall::expect`](crate::ActionCall::expect).
 #[derive(Clone)]
 pub struct ActionDefaults {
     /// Wait for target actionability; false fails at once when the target is
@@ -974,20 +1109,21 @@ impl ActionOptions {
         }
     }
 
-    /// Set the total deadline in milliseconds (1 to 86400000).
+    /// Set the total deadline, including queueing and verification. It must
+    /// be between 1ms and 24h; a sub-millisecond remainder rounds up to a
+    /// whole millisecond.
     #[must_use]
-    pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
-        self.timeout_ms = timeout_ms;
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout_ms = duration_to_ms(timeout);
         self
     }
 
-    /// Set how long a target that matches nothing is waited for, in
-    /// milliseconds (default 5000), before the action fails with
-    /// `target_unavailable`. Raise it for elements that appear late; the
-    /// action deadline still bounds it.
+    /// Set how long a target that matches nothing is waited for (default
+    /// 5s) before the action fails with `target_unavailable`. Raise it for
+    /// elements that appear late; the action deadline still bounds it.
     #[must_use]
-    pub fn with_missing_target_ms(mut self, missing_target_ms: u64) -> Self {
-        self.missing_target_ms = missing_target_ms;
+    pub fn with_missing_target(mut self, wait: Duration) -> Self {
+        self.missing_target_ms = duration_to_ms(wait);
         self
     }
 
@@ -998,10 +1134,11 @@ impl ActionOptions {
         self
     }
 
-    /// Wait for target actionability (the default), or fail at once.
+    /// Fail at once, without sending input, when the target is missing or
+    /// not actionable, instead of waiting for it (the default).
     #[must_use]
-    pub fn with_wait_for_target(mut self, wait_for_target: bool) -> Self {
-        self.wait_for_target = wait_for_target;
+    pub fn fail_fast(mut self) -> Self {
+        self.wait_for_target = false;
         self
     }
 
@@ -1040,7 +1177,7 @@ mod tests {
         assert!(defaults.get("missing_target_ms").is_none());
         let options: ActionOptions = serde_json::from_value(defaults).unwrap();
         assert_eq!(options.missing_target_ms, 5_000);
-        let raised = ActionOptions::default().with_missing_target_ms(20_000);
+        let raised = ActionOptions::default().with_missing_target(Duration::from_secs(20));
         assert_eq!(
             serde_json::to_value(raised).unwrap()["missing_target_ms"],
             20_000

@@ -38,7 +38,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("Checking for cookie banners...");
     let _ = click_text_if_present(&page, "Accept").await;
     let _ = click_text_if_present(&page, "Close").await;
-    page.wait(Duration::from_millis(500)).await;
 
     // Take initial screenshot
     let screenshot = page.screenshot().await?;
@@ -58,7 +57,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Scroll down a bit to get the Add to Cart button area in view
     println!("\nScrolling to Add to Cart section...");
     page.eval("window.scrollBy(0, 300)").discard().await?;
-    page.wait(Duration::from_millis(500)).await;
 
     // Look for the Add to Cart button - Best Buy uses various selectors
     let add_to_cart_selectors = [
@@ -87,7 +85,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             if elem.is_visible().await.unwrap_or(false) {
                 println!("Button is visible, scrolling into view...");
                 elem.scroll_into_view().await?;
-                page.wait(Duration::from_millis(300)).await;
 
                 // Take screenshot before click
                 let screenshot = page.screenshot().await?;
@@ -106,11 +103,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Fallback: try clicking by text
     if !clicked {
         println!("Trying to find button by text...");
-        if let Ok(elem) = page.find_by_text("Add to Cart").await {
+        if let Ok(elem) = page.find(LocatorSpec::text("Add to Cart")).await {
             if elem.is_visible().await.unwrap_or(false) {
                 println!("Found visible 'Add to Cart' text element");
                 elem.scroll_into_view().await?;
-                page.wait(Duration::from_millis(300)).await;
 
                 let screenshot = page.screenshot().await?;
                 std::fs::write("bestbuy_2_before_click.png", screenshot)?;
@@ -127,16 +123,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         std::fs::write("bestbuy_error.png", screenshot)?;
         println!("Error screenshot saved: bestbuy_error.png");
 
-        let state = page.debug_state().await?;
+        let state = page.debug_snapshot("bestbuy_debug").await?;
         println!("Page state: {state:?}");
 
         browser.close().await?;
         return Ok(());
     }
 
-    // Wait for cart update / modal to appear
+    // The click proved `expected`; let the cart's follow-up requests settle.
     println!("\nWaiting for cart response...");
-    page.wait(Duration::from_secs(3)).await;
+    page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(10))
+        .await?;
 
     // Take screenshot after clicking
     let screenshot = page.screenshot().await?;
@@ -164,17 +161,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
 
     // Check if a modal appeared and handle it
-    if page.find_by_text("Go to Cart").await.is_ok() || page.find_by_text("View Cart").await.is_ok()
+    if page.exists(LocatorSpec::text("Go to Cart")).await?
+        || page.exists(LocatorSpec::text("View Cart")).await?
     {
         println!("Cart modal detected!");
 
         // Option to go to cart
         if click_text_if_present(&page, "Go to Cart").await? {
             println!("Clicking 'Go to Cart'...");
-            page.wait(Duration::from_secs(2)).await;
+            wait_for_cart(&page).await?;
         } else if click_text_if_present(&page, "View Cart").await? {
             println!("Clicking 'View Cart'...");
-            page.wait(Duration::from_secs(2)).await;
+            wait_for_cart(&page).await?;
         }
     }
 
@@ -212,8 +210,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Click the first match with human-like motion (as `find`/`find_by_text`
-/// picked it) and require `expected` to become true.
+/// Wait for the cart page to load after a click on a cart link.
+async fn wait_for_cart(page: &Page) -> Result<()> {
+    page.wait_until(Expectation::all([
+        Expectation::url_contains("cart"),
+        Expectation::DocumentReady,
+    ]))
+    .timeout(Duration::from_secs(10))
+    .await
+}
+
+/// Click the first match with human-like motion (as `find` picked it) and require `expected` to become true.
 async fn human_click(page: &Page, target: LocatorSpec, expected: &Expectation) -> Result<()> {
     page.locator(target.nth(0))
         .click()
@@ -227,7 +234,7 @@ async fn human_click(page: &Page, target: LocatorSpec, expected: &Expectation) -
 /// Click an element by text if it is there and actionable right now.
 /// `Ok(false)` means it was skipped and no click was sent.
 async fn click_text_if_present(page: &Page, text: &str) -> Result<bool> {
-    let options = page.action_options().with_wait_for_target(false);
+    let options = page.action_options().fail_fast();
     match page
         .locator(LocatorSpec::text(text))
         .click()

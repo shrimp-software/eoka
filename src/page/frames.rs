@@ -5,14 +5,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::evaluate::{check_js_result, decode_lenient};
-use super::{FrameInfo, FrameSession, Page, ShadowClickReceipt};
+use super::{FrameInfo, FrameSession, Page};
 use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
 use crate::error::classify::frame_discovery_raced;
 use crate::error::{Error, ErrorCode, Result};
-
-mod shadow;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

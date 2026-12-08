@@ -144,12 +144,13 @@ impl Locator {
             target: self.spec.clone(),
         })
     }
-    /// Set the file input's files and verify their names and sizes.
-    pub fn upload<P: Into<String>>(&self, files: impl IntoIterator<Item = P>) -> ActionCall {
-        self.call(Action::Upload {
-            target: self.spec.clone(),
-            files: files.into_iter().map(Into::into).collect(),
-        })
+    /// Set the file input's files and verify their names and sizes. A path
+    /// that is not valid UTF-8 fails when awaited, before anything is sent.
+    pub fn upload<P: AsRef<std::path::Path>>(
+        &self,
+        files: impl IntoIterator<Item = P>,
+    ) -> ActionCall {
+        crate::page::upload_call(&self.page, self.spec.clone(), files)
     }
     /// Drag the target by a viewport offset in CSS pixels.
     pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
@@ -395,40 +396,6 @@ where
             return Ok(found);
         }
     }
-}
-
-/// The first match's visibility, by the rule `properties.js` gives actions.
-pub(crate) enum Visibility {
-    /// Nothing matches.
-    Missing,
-    /// The first match is not visible.
-    Hidden,
-    /// The first match is visible; a handle to it when one was asked for.
-    Visible(Option<Element>),
-}
-
-/// The visibility of the first element `spec` matches, read from the same
-/// resolved node. With `element`, a visible match comes with its handle.
-pub(crate) async fn first_visibility(
-    page: &Page,
-    spec: LocatorSpec,
-    element: bool,
-) -> Result<Visibility> {
-    let spec = &with_first_index(spec);
-    in_one_document(page, |document| async move {
-        let Some(node) = resolve(page, spec).await? else {
-            return Ok(Visibility::Missing);
-        };
-        if node.properties().await?["visible"] != true {
-            return Ok(Visibility::Hidden);
-        }
-        Ok(Visibility::Visible(if element {
-            Some(node.element(page, document).await?)
-        } else {
-            None
-        }))
-    })
-    .await
 }
 
 /// Every element `spec` matches, in document (or text-priority) order.
@@ -772,20 +739,6 @@ async fn owner_frame(session: &Session, object: &str, group: &str) -> Result<Opt
     Ok(described["node"]["frameId"].as_str().map(str::to_owned))
 }
 
-/// The one-line locator a CSS-only string meant, when it is not CSS:
-/// `text:Log in`, `label:Email`, `role:button:Save` or `css:#save`. A string
-/// that parses as CSS never gets here, so it keeps its CSS meaning.
-fn one_line_form(spec: &LocatorSpec) -> Option<LocatorSpec> {
-    let LocatorQuery::Css { selector } = &spec.query else {
-        return None;
-    };
-    let meant = selector.parse::<LocatorSpec>().ok()?;
-    (meant.query != spec.query).then(|| LocatorSpec {
-        query: meant.query,
-        ..spec.clone()
-    })
-}
-
 /// Names the locator that did not parse.
 fn invalid_query(spec: &LocatorSpec) -> String {
     match &spec.query {
@@ -817,16 +770,11 @@ pub(super) enum Pick {
 /// first frame with a match answers alone: a strict query is ambiguous only
 /// within that frame.
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
+    if let LocatorQuery::Role { role, .. } = &spec.query {
+        super::types::validate_role(role)?;
+    }
     let (node, frame_id) = start(page, spec).await?;
     match query_frame(node, &frame_id, spec, pick).await {
-        Err(error) if error.code() == ErrorCode::InvalidArgument => {
-            // A string that is not CSS but is a one-line locator
-            // (`page.click("text:Log in")`) means that locator.
-            match one_line_form(spec) {
-                Some(meant) => Box::pin(query(page, &meant, pick)).await,
-                None => Err(error),
-            }
-        }
         Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
         result => result,
     }
@@ -1254,19 +1202,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn a_selector_that_is_a_one_line_locator_means_that_locator() {
-        let meant = |selector: &str| one_line_form(&LocatorSpec::css(selector).nth(1));
-        let text = meant("text:Log in").unwrap();
-        assert_eq!(text.to_string(), "text:Log in [match 1]");
-        assert_eq!(
-            meant("css:#save").unwrap().to_string(),
-            "css:#save [match 1]"
-        );
-        assert_eq!(
-            meant("label:Email").unwrap().to_string(),
-            "label:Email [match 1]"
-        );
-        assert!(meant("#save").is_none());
+    fn an_invalid_selector_is_named() {
         assert_eq!(
             invalid_query(&LocatorSpec::css("a[[")),
             "invalid CSS selector \"a[[\""

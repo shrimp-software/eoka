@@ -8,7 +8,8 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
     let page = browser.new_page("about:blank").await.unwrap();
     page.eval("document.body.innerHTML='<div style=\"width:1000px;height:600px\"></div>'; window.events=[]; for(const type of ['mousedown','mouseup','mousemove'])document.addEventListener(type,e=>events.push({type,buttons:e.buttons}),true)").no_await().discard().await.unwrap();
     for horizontal in [true, false] {
-        page.mouse_down(100.0, 100.0, MouseButton::Right)
+        page.mouse()
+            .down(100.0, 100.0, MouseButton::Right)
             .await
             .unwrap();
         page.eval("events=[]").no_await().discard().await.unwrap();
@@ -24,10 +25,12 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
             .iter()
             .any(|e| e["type"] == "mousedown" && e["buttons"] == 3));
         assert_eq!(events.last().unwrap()["buttons"], 2);
-        page.mouse_up(200.0, 120.0, MouseButton::Right)
+        page.mouse()
+            .up(200.0, 120.0, MouseButton::Right)
             .await
             .unwrap();
-        page.mouse_down(120.0, 120.0, MouseButton::Left)
+        page.mouse()
+            .down(120.0, 120.0, MouseButton::Left)
             .await
             .unwrap();
         page.eval("events=[]").no_await().discard().await.unwrap();
@@ -45,7 +48,7 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
                 .unwrap(),
             0
         );
-        page.mouse_move(130.0, 120.0).await.unwrap();
+        page.mouse().move_to(130.0, 120.0).await.unwrap();
         assert_eq!(
             page.eval::<u32>("events.at(-1).buttons")
                 .no_await()
@@ -53,7 +56,8 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
                 .unwrap(),
             1
         );
-        page.mouse_up(130.0, 120.0, MouseButton::Left)
+        page.mouse()
+            .up(130.0, 120.0, MouseButton::Left)
             .await
             .unwrap();
     }

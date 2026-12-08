@@ -19,7 +19,8 @@ async fn test_type_into_input() {
     .expect("Failed to navigate");
 
     // Type into the input
-    page.type_into("#input", "Hello World")
+    page.locator("#input")
+        .type_text("Hello World")
         .expect(eoka::Expectation::Value {
             target: eoka::LocatorSpec::css("#input"),
             value: "Hello World".into(),

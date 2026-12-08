@@ -99,8 +99,7 @@ src/
 ├── page.rs             # Page abstraction
 ├── page/evaluate.rs    # Eval builder behind Page::eval/eval_fn (frames, no_await, json, discard)
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation
-├── page/frames/shadow.rs # Clicking inside (closed) shadow roots
-├── page/text_candidates.js # The one text matcher (find_by_text, text locators)
+├── page/text_candidates.js # The one text matcher (text locators)
 ├── element.rs          # Element handles, pinned to backend node ids
 ├── network.rs          # Captured request types; network/{capture,store}.rs (RequestCapture)
 ├── session.rs          # Cookie import/export (incl. CHIPS partition keys); session/matching.rs scopes cookies
@@ -140,7 +139,7 @@ input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Human input has one profile
 (`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
-`Pace::Human` (at `Normal`), `InputMode::Human` and shadow clicks
+`Pace::Human` (at `Normal`) and `InputMode::Human`
 take their paths, click timing and key rhythm from it, and every input event
 is built by `page/input/coordinated.rs`. Human typing averages ~240ms a
 character inside the action's one deadline (30s default), so a human fill past
@@ -151,11 +150,14 @@ sourced; click timing, overshoot and the speed factors are choices (the
 CHANGELOG lists which). Human clicks aim inside the target, typed
 capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
-Locators, finders (`find`, `find_all`, `find_by_text`), waits and `Element`
+Locators, finders (`find`, `find_all`, `exists`), waits and `Element`
 reads all resolve in one cached isolated world per frame
 (`src/action/locator.rs`), never in the page's main world; pinned `Element`
-nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `find_by_text` take the first match and are never
-ambiguous. Waits and `wait_for_expectation` share one poll loop
+nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `exists` take the first match and are never
+ambiguous; `exists` returns `Result<bool>`. Waiting has one entry,
+`Page::wait_until(Expectation)` (a `WaitUntil` builder with `.timeout`,
+default the page's action deadline), plus `wait_for_network_idle`; there is
+no sleep helper. Waits and action expectations share one poll loop
 (`src/page/wait.rs`: 10/20/50ms backoff, one deadline, a navigation race or
 lost context is "not yet").
 `Expectation::DocumentReady`, `Enabled` and `All` express readiness within one
@@ -175,11 +177,16 @@ Every action method on `Page`, `Locator` and `Element` returns one builder,
 `.human()` sets `Pace::Human` (click/hover) or `InputMode::Human` (fill/type)
 and refuses other actions, `.timeout(Duration)` sets its deadline (1ms..=24h;
 sub-millisecond rounds up), `.strict()` requires an expectation for
-click/type/key/submit/drag, and `.options(..)` replaces all options. A plain
+click/type/key/submit/drag, `.referrer(..)`/`.headers(..)` edit a `goto`
+(other actions refuse them when awaited), and `.options(..)` replaces all
+options. Arguments that can never work (an unknown key name, a role no
+element can have, a non-UTF-8 upload path) fail with `invalid_argument`
+before dispatch. No method name carries a pace (`.human()` does). A plain
 `.await` runs like `explore`: it proves dispatch only (`OutcomeUnknown`) unless
 the action verifies itself. `Page::locator`, `find` and the action methods
-take `impl Into<LocatorSpec>` (a selector string is CSS, or a one-line
-locator when it is not valid CSS). `Page::act(Action, ActionOptions)` is the
+take `impl Into<LocatorSpec>` (a string with a one-line prefix is that
+locator unless it reads as CSS, decided once in `From<&str>`; otherwise CSS.
+`LocatorSpec::css` never guesses). `Page::act(Action, ActionOptions)` is the
 strict serialized entry, `Page::explore` the lenient one; both give receipts,
 strict execution-time resolution, actionability checks, one deadline,
 per-target serialization and bounded held-input cleanup. `Action` has 13 kinds
@@ -198,7 +205,7 @@ requires an editable focus. Page handles carry
 stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scroll
 and navigation verify intrinsic results; an aborted navigation fails at once with
 `navigation_aborted`, and post-dispatch checks treat a destroyed context as
-"not yet". `with_retry` retries only `Error::is_retryable` errors, so it never
+"not yet". `eoka::with_retry` (a free function) retries only `Error::is_retryable` errors, so it never
 replays input that may have landed. An action error (`Detail::Action`, with
 `Error::receipt()` and `Error::cause()`) distinguishes not dispatched, uncertain, and verified outcomes. Low-level input, JavaScript and CDP remain primitives.
 `src/action/` owns this engine; persistence and file policy remain in eoka-tools.
@@ -221,7 +228,7 @@ doctest: `src/guides.rs` wraps each fragment in an async fn (parameters
 `tests/guide_snippets.md`, which `cargo test --doc` compiles. After editing a
 guide run `EOKA_UPDATE_GUIDES=1 cargo test --lib guides` and commit the
 regenerated file; `cargo test --lib` fails while it is stale. Examples wait on
-page state (`wait_for_*`, expectations), never `page.wait` sleeps.
+page state (`wait_until`, expectations, network idle), never sleeps.
 
 ## Key Design Decisions
 
@@ -337,8 +344,8 @@ an explicitly configured user agent must match it; the detected Chrome version
 updates it. macOS identities claim Apple-silicon renderers and `arm`.
 
 ### Text Finding Priority
-`src/page/text_candidates.js` is shared by `find_by_text`, `wait_for_text`
-and text locators, in the isolated world:
+`src/page/text_candidates.js` is shared by every text locator (`find`,
+`wait_until`, actions), in the isolated world:
 1. Interactive elements: `a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]`
 2. Otherwise the innermost static match among `div, span, p, label, h1-h6, li, td, th`
 Locator queries (`src/action/resolve.js`) search the document and every
@@ -354,7 +361,7 @@ Arguments reach page scripts as JSON, never spliced into source.
 Chrome reports lifecycle conditions only as message text. The shared
 classification (session gone, context lost, node gone, not rendered) lives in
 `src/error/classify.rs`: `CdpFailure` plus the narrower checks frame discovery,
-shadow clicks, navigation races and recording start need. Add Chrome text
+navigation races and recording start need. Add Chrome text
 there, never at a call site; eoka's own conditions match on `ErrorCode`.
 CDP "box model" errors count as an unavailable element.
 Classification gates on `Error::raised_by_chrome()` (a `cdp_error` or
@@ -475,7 +482,8 @@ nameable); the `pub use` block in `src/lib.rs` is the API, plus the flat
 `InputMode`, `ActionKind`, `Evidence`, `ClickEffect`, `ObserverFuture`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
 `DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
-`NativeRecording`, `ScreenshotOptions`, `Fingerprint`, `HumanSpeed` and
+`NativeRecording`, `Screenshot` (with `ScreenshotExtent`), `WaitUntil`,
+`Mouse`, `Keyboard`, `DialogResponse`, `with_retry`, `Fingerprint`, `HumanSpeed` and
 `BrowserConfig` (with `Mode`, `Stealth`, `LaunchOptions`, `Profile`,
 `Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `CdpProxy`, `CdpProxyOptions` and
 `RuntimeMode`.

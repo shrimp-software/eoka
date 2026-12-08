@@ -60,17 +60,6 @@ pub(crate) fn is(error: &Error, failure: CdpFailure) -> bool {
     cdp_failure(error) == Some(failure)
 }
 
-/// Whether an error means the element is missing, gone or not rendered.
-pub(crate) fn element_unavailable(error: &Error) -> bool {
-    matches!(
-        error.code(),
-        super::ErrorCode::ElementNotFound | super::ErrorCode::ElementNotVisible
-    ) || matches!(
-        cdp_failure(error),
-        Some(CdpFailure::NodeGone | CdpFailure::NotRendered | CdpFailure::NotElement)
-    )
-}
-
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
     error.raised_by_chrome()
         && needles
@@ -342,14 +331,14 @@ mod tests {
             "Could not find node with given id",
         );
         assert!(is_node_gone(&stale));
-        assert!(element_unavailable(&stale));
+        assert!(is(&stale, CdpFailure::NodeGone));
     }
 
     #[test]
     fn test_box_model_error_is_element_but_not_stale() {
         let box_model = Error::cdp("DOM.getBoxModel", -32000, "box model could not be computed");
         // "box model" substring makes it an element error...
-        assert!(element_unavailable(&box_model));
+        assert!(is(&box_model, CdpFailure::NotRendered));
         // ...but it is not a stale-node error.
         assert!(!is_node_gone(&box_model));
     }
@@ -357,7 +346,7 @@ mod tests {
     #[test]
     fn test_element_not_found_is_element_but_not_stale() {
         let not_found = Error::element_not_found("x");
-        assert!(element_unavailable(&not_found));
+        assert_eq!(cdp_failure(&not_found), None);
         assert!(!is_node_gone(&not_found));
     }
 

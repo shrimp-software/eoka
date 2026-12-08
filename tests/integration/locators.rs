@@ -8,7 +8,7 @@ fn expect_text(selector: &str, value: &str) -> ActionOptions {
         value: value.into(),
         contains: false,
     })
-    .with_timeout_ms(3000)
+    .with_timeout(std::time::Duration::from_secs(3))
 }
 
 async fn value(page: &eoka::Page, selector: &str) -> String {
@@ -159,7 +159,9 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
         .strict()
         .await
         .unwrap();
-    page.find_by_text("Deep action").await.unwrap();
+    page.find(eoka::LocatorSpec::text("Deep action"))
+        .await
+        .unwrap();
     assert_eq!(
         page.locator(LocatorSpec::role_named("button", "deep"))
             .count()
@@ -192,7 +194,7 @@ async fn missing_target_fails_fast_with_similar_locators_but_late_ones_resolve()
     let error = page
         .locator("placeholder:Search".parse::<LocatorSpec>().unwrap())
         .fill("x")
-        .options(ActionOptions::default().with_missing_target_ms(1000))
+        .options(ActionOptions::default().with_missing_target(std::time::Duration::from_secs(1)))
         .strict()
         .await
         .unwrap_err();
@@ -265,7 +267,7 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
         ActionOptions::expecting(Expectation::Visible {
             target: spec.parse().unwrap(),
         })
-        .with_timeout_ms(5000)
+        .with_timeout(std::time::Duration::from_secs(5))
     };
 
     // Inside the closed shadow root of the top document.
@@ -307,9 +309,12 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
         .strict()
         .await
         .unwrap();
-    let subscribed = page.find_by_text("Subscribed!").await.unwrap();
+    let subscribed = page
+        .find(eoka::LocatorSpec::text("Subscribed!"))
+        .await
+        .unwrap();
     assert!(subscribed.is_visible().await.unwrap());
-    assert!(subscribed.bounding_box().await.is_some());
+    assert!(subscribed.bounding_box().await.unwrap().is_some());
     assert!(subscribed
         .outer_html()
         .await
@@ -354,7 +359,10 @@ async fn a_miss_in_a_very_deep_document_fails_alone_and_deep_closed_roots_resolv
         panic!("#absent matched");
     };
     assert_eq!(missing.code(), eoka::ErrorCode::ElementNotFound);
-    let button = page.find_by_text("Deep inside").await.unwrap();
+    let button = page
+        .find(eoka::LocatorSpec::text("Deep inside"))
+        .await
+        .unwrap();
     assert_eq!(button.tag_name().await.unwrap(), "button");
     browser.close().await.unwrap();
 }

@@ -18,6 +18,85 @@ Next release: 0.27.0.
 
 ### Changed
 
+- **A leaner `Page`: 93 public methods become 63**, with every capability
+  kept. One way to wait, builders instead of method families, raw input
+  behind `page.mouse()`/`page.keyboard()`, and no pace in a method name.
+  - **One way to wait.** `Page::wait_until(Expectation)` returns a
+    `WaitUntil` builder (`.timeout(Duration)`, default the page's action
+    deadline, 30s); `wait_for_network_idle` stays. The `wait_for*` family
+    and the `Page::wait` sleep are removed: wait for page state.
+  - **Navigation builder.** `goto(url)` takes `.referrer(..)` and
+    `.headers(..)` (new `ActionCall` switches; other actions refuse them when
+    awaited).
+  - **Screenshot builder.** `page.screenshot()` returns `Screenshot`:
+    `.jpeg(q)`, `.format(..)`, `.quality(..)`, `.full_page()` and
+    `.extent(ScreenshotExtent::{Viewport, FullPage, Clip(..)})`, one value so
+    a crop and a full page cannot both be set. `ScreenshotOptions` is no
+    longer public.
+  - **Honest returns.** `Page::exists` returns `Result<bool>` (a miss is
+    `Ok(false)`, a failure to look is an error); `Element::bounding_box`
+    returns `Result<Option<BoundingBox>>` (`None` only when not rendered);
+    `debug_snapshot` propagates every error instead of filling in "unknown".
+  - **Locator strings.** `LocatorSpec::css` is strictly CSS. Reading a
+    string as a one-line locator happens once, in `From<&str>`/`From<String>`:
+    a prefixed string (`text:Log in`, `role:link`) is that locator unless it
+    is `label:`/`text:` followed by a lowercase CSS pseudo-class or a
+    pseudo-element and no space (`label:hover`, `text::before`), which stay
+    CSS. The browser no longer retries an invalid CSS selector as a locator.
+  - **Validated vocabulary.** `press_key`, `Keyboard::down`/`up` and
+    `Action::PressKey` refuse an unknown key name or two non-modifier keys
+    (`"Entr"`, `"Ctrl+A+B"`) with `invalid_argument` before dispatch; new
+    named keys `Insert`, `CapsLock`, `ContextMenu`, `Pause`, `NumLock`,
+    `ScrollLock`, `PrintScreen`, and the `ControlOrMeta` modifier (Cmd on
+    macOS, Ctrl elsewhere). Role locators refuse a role no element can have
+    (`role:buton`): WAI-ARIA 1.2/1.3 roles plus `doc-*` and `graphics-*`.
+  - **Units at the edges.** `ActionOptions::with_timeout(Duration)` and
+    `with_missing_target(Duration)` replace the `_ms` builders (the
+    serialized `timeout_ms`/`missing_target_ms` fields are unchanged);
+    `upload` takes any `AsRef<Path>` (a non-UTF-8 path fails when awaited);
+    `PageState::screenshot` is a `PathBuf`.
+  - Wire shapes of `Action`, `Expectation`, `ActionOptions` and receipts are
+    unchanged.
+
+  | 0.26 | 0.27 |
+  |---|---|
+  | `page.wait_for(sel, t)` | `page.wait_until(Expectation::visible(sel)).timeout(t)`, then `page.find(sel)` for a handle |
+  | `page.wait_for_visible(sel, t)` | `page.wait_until(Expectation::visible(sel)).timeout(t)` |
+  | `page.wait_for_hidden(sel, t)` | `page.wait_until(Expectation::hidden(sel)).timeout(t)` |
+  | `page.wait_for_text(text, t)` | `page.wait_until(Expectation::visible(LocatorSpec::text(text))).timeout(t)` |
+  | `page.wait_for_url_contains(part, t)` | `page.wait_until(Expectation::url_contains(part)).timeout(t)` |
+  | `page.wait_for_expectation(&e, t)` | `page.wait_until(e).timeout(t)` |
+  | `page.wait(d)` | wait on page state; `tokio::time::sleep(d)` if you must |
+  | `page.with_retry(n, d, op)` | `eoka::with_retry(n, d, op)` |
+  | `page.goto_with_referrer(url, r)` | `page.goto(url).referrer(r)` |
+  | `page.goto_with_headers(url, h)` | `page.goto(url).headers(h)` |
+  | `page.navigate_for_download(url, r)` | `page.goto(url).referrer(r).expect(Expectation::DownloadStarted)` |
+  | `page.screenshot_jpeg(q)` | `page.screenshot().jpeg(q)` |
+  | `page.screenshot_with_options(&o)` | `page.screenshot().format(..).quality(..).extent(..)` |
+  | `ScreenshotOptions { full_page: true, .. }` / `clip: Some(c)` | `.full_page()` / `.extent(ScreenshotExtent::Clip(c))` |
+  | `page.debug_state()` + `page.debug_screenshot(prefix)` | `page.debug_snapshot(prefix)` (`PageState` with `screenshot: PathBuf`) |
+  | `page.click_shadow(sel)` | `page.locator(sel).click().human()` (locators reach closed shadow roots) |
+  | `page.click_shadow_in_frame(frame, sel)` | `page.locator(LocatorSpec::css(sel).in_frame(frame)).click()` |
+  | `page.click_shadow_with_timeout(f, sel, t)` | `page.locator(..).click().timeout(t)`; `ShadowClickReceipt` is gone (an `ActionReceipt` instead) |
+  | `page.find_by_text(text)` | `page.find(LocatorSpec::text(text))` or `page.find("text:..")` |
+  | `page.type_into(sel, text)` | `page.locator(sel).type_text(text)` |
+  | `page.human_drag(sel, dx)` | `page.locator(sel).drag(dx, 0.0)` |
+  | `element.human_drag_by(dx)` | `element.drag(dx, 0.0)` |
+  | `page.click_at(x, y)` | `page.mouse().click(x, y)` |
+  | `page.mouse_down/mouse_move/mouse_up(..)` | `page.mouse().down/move_to/up(..)` |
+  | `page.key_down(k)` / `page.key_up(k)` | `page.keyboard().down(k)` / `.up(k)` |
+  | `page.dispatch_key(k)` | `page.keyboard().press(k)` (runs while keys are held), or the `page.press_key(k)` action |
+  | `page.select_all()` / `copy()` / `paste()` | `page.press_key("ControlOrMeta+A")` / `+C` / `+V` |
+  | `page.accept_dialog(None)` / `accept_dialog(Some(t))` / `dismiss_dialog()` | `page.handle_dialog(DialogResponse::Accept / Prompt(t) / Dismiss)` |
+  | `page.clear_extra_headers()` | `page.set_extra_headers(HashMap::new())` |
+  | `page.get_response_body(id)` | `capture.response_body(id)` on any `RequestCapture` of the page |
+  | `page.exists(t).await` (`bool`) | `page.exists(t).await?` |
+  | `element.bounding_box().await` (`Option`) | `element.bounding_box().await?` |
+  | `options.with_timeout_ms(ms)` | `options.with_timeout(Duration::from_millis(ms))` |
+  | `options.with_missing_target_ms(ms)` | `options.with_missing_target(Duration::from_millis(ms))` |
+  | `options.with_wait_for_target(false)` | `options.fail_fast()` |
+  | `LocatorSpec::css("text:Save")` meaning text | `LocatorSpec::from("text:Save")` or `LocatorSpec::text("Save")` |
+
 - **One action builder.** Every action method on `Page`, `Locator` and
   `Element` returns `ActionCall`, awaited for an `ActionReceipt`:
   `page.locator("role:button:Log in").click().human().expect(Expectation::visible("#home")).timeout(Duration::from_secs(10)).await?`.

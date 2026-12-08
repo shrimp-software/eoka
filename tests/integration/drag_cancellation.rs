@@ -53,7 +53,7 @@ async fn cancelled_drags_release_before_next_interaction() {
         let events: Vec<Value> = page.eval("events").no_await().await.unwrap();
         assert_eq!(events.iter().filter(|e| e["t"] == "mouseup").count(), 1);
         assert_eq!(events.last().unwrap()["b"], 0);
-        page.click_at(130.0, 130.0).await.unwrap();
+        page.mouse().click(130.0, 130.0).await.unwrap();
         let count: u64 = page
             .eval("events.filter(e=>e.t==='mouseup').length")
             .no_await()

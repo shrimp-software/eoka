@@ -109,7 +109,7 @@ async fn destination_survives_the_origin_window_closing() {
                 .with_expect(Some(Expectation::Visible {
                     target: LocatorSpec::css("#ready"),
                 }))
-                .with_timeout_ms(4000),
+                .with_timeout(std::time::Duration::from_secs(4)),
         )
         .strict()
         .await;
@@ -242,7 +242,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
                 value: "x".into(),
                 input_mode: InputMode::Sequential,
             },
-            ActionOptions::default().with_timeout_ms(100),
+            ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)),
         )
         .await
         .unwrap_err();
@@ -254,7 +254,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
                 value: "x".repeat(5000),
                 input_mode: InputMode::Sequential,
             },
-            ActionOptions::default().with_timeout_ms(100),
+            ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)),
         )
         .await
         .unwrap_err();
@@ -340,7 +340,7 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
                         },
                     ],
                 }))
-                .with_timeout_ms(3000)
+                .with_timeout(std::time::Duration::from_secs(3))
                 .with_destination(Destination::CurrentOrNew),
         )
         .strict()

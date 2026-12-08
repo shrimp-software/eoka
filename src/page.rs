@@ -12,8 +12,12 @@ mod network;
 mod response_capture;
 mod wait;
 
-pub use diagnostics::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+pub(crate) use diagnostics::ScreenshotOptions;
+pub use diagnostics::{Screenshot, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 pub use evaluate::{Eval, Frame};
+pub use input::{Keyboard, Mouse};
+pub use navigation::DialogResponse;
+pub use wait::{with_retry, WaitUntil};
 
 pub use response_capture::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,
@@ -33,6 +37,7 @@ pub(crate) use input::{
 };
 
 use crate::element::Element;
+pub(crate) use elements::upload_call;
 pub(crate) use navigation::{classify_navigation, NavigationStart};
 pub(crate) use wait::poll;
 
@@ -186,24 +191,7 @@ impl std::fmt::Debug for FrameSession {
     }
 }
 
-/// Result of clicking an element found through a shadow root.
-///
-/// Coordinates are top-level viewport CSS pixels, the same space used by
-/// [`Page::click_at`]. The selector is evaluated in the frame's light DOM and
-/// in every shadow root in that document, including closed roots.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShadowClickReceipt {
-    /// Frame that owned the clicked node.
-    pub frame_id: String,
-    /// Selector that matched the node.
-    pub selector: String,
-    /// Viewport x coordinate of the click.
-    pub x: f64,
-    /// Viewport y coordinate of the click.
-    pub y: f64,
-}
-
-/// Debug information about page state
+/// What [`Page::debug_snapshot`] saw.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct PageState {
     /// Current page URL.
@@ -218,4 +206,7 @@ pub struct PageState {
     pub link_count: u32,
     /// Number of `<form>` elements.
     pub form_count: u32,
+    /// Where the viewport screenshot was saved.
+    #[serde(skip)]
+    pub screenshot: std::path::PathBuf,
 }

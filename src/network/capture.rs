@@ -168,15 +168,28 @@ impl RequestCapture {
         .map_err(|_| Error::timeout("No captured request matched before the deadline"))?
     }
 
-    /// Body of a captured request, available once it is `complete` and while
-    /// capture is active. Chrome evicts bodies under memory pressure.
+    /// Body of a request on this page, by
+    /// [`CapturedRequest::request_id`](crate::CapturedRequest::request_id),
+    /// available once its response is complete. Any capture on the page reads
+    /// any of its requests' bodies, including ones another capture saw; Chrome
+    /// evicts bodies under memory pressure.
     pub async fn response_body(&self, request_id: &str) -> Result<ResponseBody> {
-        self.page.get_response_body(request_id).await
+        let (body, base64_encoded) = self.page.session.get_response_body(request_id).await?;
+        if base64_encoded {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&body)
+                .map_err(|e| Error::decode(e.to_string()))?;
+            Ok(ResponseBody::Binary(bytes))
+        } else {
+            Ok(ResponseBody::Text(body))
+        }
     }
 
     /// Stop collecting and return retained requests, oldest first. The Network
     /// domain stays enabled, so their bodies remain readable through
-    /// [`Page::get_response_body`](crate::Page::get_response_body).
+    /// [`RequestCapture::response_body`] on any other capture of this page,
+    /// including one started later.
     pub async fn stop(mut self) -> Vec<CapturedRequest> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());

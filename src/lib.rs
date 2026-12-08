@@ -122,13 +122,14 @@ pub use network::{
     CapturedRequest, RequestCapture, RequestCaptureOptions, RequestCaptureStats, ResponseBody,
 };
 pub use page::{
+    with_retry, DialogResponse, Eval, Frame, FrameInfo, FrameSession, Keyboard, Mouse, MouseButton,
+    Page, PageState, WaitUntil,
+};
+pub use page::{
     CaptureBodyError, CapturedFrameResponse, FrameResponseCapture, FrameResponseCaptureOptions,
     FrameResponseCaptureReport,
 };
-pub use page::{
-    Eval, Frame, FrameInfo, FrameSession, MouseButton, Page, PageState, ShadowClickReceipt,
-};
-pub use page::{ScreenshotClip, ScreenshotFormat, ScreenshotOptions};
+pub use page::{Screenshot, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 pub use recording::{NativeRecording, NativeRecordingOptions, RecordingChunk};
 pub use session::{BrowserSession, BrowserState, CookiePartitionKey, SessionCookie};
 pub use stealth::{Fingerprint, HumanSpeed};

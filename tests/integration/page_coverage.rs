@@ -4,7 +4,7 @@ use std::time::Duration;
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, LocatorSpec};
 
 fn options() -> ActionOptions {
-    ActionOptions::default().with_timeout_ms(2000)
+    ActionOptions::default().with_timeout(std::time::Duration::from_secs(2))
 }
 
 #[tokio::test]
@@ -36,7 +36,7 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
                 pace: eoka::Pace::Native,
                 count: eoka::ClickCount::Single,
             },
-            options().with_timeout_ms(200),
+            options().with_timeout(std::time::Duration::from_millis(200)),
         )
         .await
         .unwrap_err();
@@ -176,12 +176,13 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
                 .unwrap(),
             "{selector}"
         );
-        page.wait_for_hidden(selector, Duration::from_millis(500))
+        page.wait_until(eoka::Expectation::hidden(selector))
+            .timeout(Duration::from_millis(500))
             .await
             .unwrap();
         assert!(
             matches!(
-                page.wait_for_visible(selector, Duration::from_millis(100)).await,
+                page.wait_until(eoka::Expectation::visible(selector)).timeout(Duration::from_millis(100)).await,
                 Err(error) if error.code() == eoka::ErrorCode::Timeout
             ),
             "{selector}"
@@ -197,7 +198,8 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
                 .unwrap(),
             "{selector}"
         );
-        page.wait_for_visible(selector, Duration::from_millis(500))
+        page.wait_until(eoka::Expectation::visible(selector))
+            .timeout(Duration::from_millis(500))
             .await
             .unwrap();
     }
@@ -205,10 +207,11 @@ async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors()
         .discard()
         .await
         .unwrap();
-    let element = page
-        .wait_for_visible("#hidden", Duration::from_secs(2))
+    page.wait_until(eoka::Expectation::visible("#hidden"))
+        .timeout(Duration::from_secs(2))
         .await
         .unwrap();
+    let element = page.find("#hidden").await.unwrap();
     assert!(element.is_visible().await.unwrap());
     browser.close().await.unwrap();
     assert!(element.is_visible().await.is_err());
@@ -244,7 +247,7 @@ async fn find_by_text_returns_innermost_static_match() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML=`<div id=app><div id=wrap><span id=target>Sign in</span></div><p>Other</p></div>`").discard().await.unwrap();
-    let found = page.find_by_text("Sign in").await.unwrap();
+    let found = page.find(eoka::LocatorSpec::text("Sign in")).await.unwrap();
     assert_eq!(
         found.get_attribute("id").await.unwrap().as_deref(),
         Some("target")
@@ -262,7 +265,10 @@ async fn find_by_text_returns_innermost_static_match() {
         .discard()
         .await
         .unwrap();
-    let quoted = page.find_by_text("it's ${x}").await.unwrap();
+    let quoted = page
+        .find(eoka::LocatorSpec::text("it's ${x}"))
+        .await
+        .unwrap();
     assert_eq!(
         quoted.get_attribute("id").await.unwrap().as_deref(),
         Some("q")
@@ -284,7 +290,7 @@ async fn fill_reports_a_masked_value_before_the_deadline() {
                 value: "12ab".into(),
                 input_mode: Default::default(),
             },
-            ActionOptions::default().with_timeout_ms(20_000),
+            ActionOptions::default().with_timeout(std::time::Duration::from_secs(20)),
         )
         .await
         .unwrap_err();
@@ -365,7 +371,7 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
                     target: LocatorSpec::css("#done"),
                 }))
                 .with_destination(eoka::Destination::Current)
-                .with_timeout_ms(10_000),
+                .with_timeout(std::time::Duration::from_secs(10)),
         )
         .await
         .unwrap();
@@ -379,26 +385,24 @@ async fn with_retry_stops_on_permanent_errors() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     let calls = std::sync::atomic::AtomicU32::new(0);
-    let error = page
-        .with_retry(5, Duration::from_millis(1), || async {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            eoka::BrowserSession::new(Vec::new(), String::new(), String::new())
-                .cookies_for_url("not a url")
-                .map(drop)
-        })
-        .await
-        .unwrap_err();
+    let error = eoka::with_retry(5, Duration::from_millis(1), || async {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        eoka::BrowserSession::new(Vec::new(), String::new(), String::new())
+            .cookies_for_url("not a url")
+            .map(drop)
+    })
+    .await
+    .unwrap_err();
     assert_eq!(error.code(), eoka::ErrorCode::InvalidUrl);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     let calls = std::sync::atomic::AtomicU32::new(0);
-    let error = page
-        .with_retry(3, Duration::from_millis(1), || async {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            page.eval::<()>("throw new Error('slow')").await
-        })
-        .await
-        .unwrap_err();
+    let error = eoka::with_retry(3, Duration::from_millis(1), || async {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        page.eval::<()>("throw new Error('slow')").await
+    })
+    .await
+    .unwrap_err();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(
         matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::JavaScript)
@@ -505,11 +509,11 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     }
     assert_eq!(ids, ["first", "second"]);
     assert!(page.find_all("p.none").await.unwrap().is_empty());
-    assert!(page.exists("#field").await);
-    assert!(!page.exists("#missing").await);
+    assert!(page.exists("#field").await.unwrap());
+    assert!(!page.exists("#missing").await.unwrap());
 
     // Interactive elements win over static ones.
-    let sign_in = page.find_by_text("Sign in").await.unwrap();
+    let sign_in = page.find(eoka::LocatorSpec::text("Sign in")).await.unwrap();
     assert_eq!(sign_in.tag_name().await.unwrap(), "button");
     assert_eq!(
         sign_in.get_attribute("id").await.unwrap().as_deref(),
@@ -521,10 +525,11 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     assert!(field.is_enabled().await.unwrap());
     assert_eq!(field.css("display").await.unwrap(), "inline-block");
 
-    let late = page
-        .wait_for_visible("#late", Duration::from_secs(5))
+    page.wait_until(eoka::Expectation::visible("#late"))
+        .timeout(Duration::from_secs(5))
         .await
         .unwrap();
+    let late = page.find("#late").await.unwrap();
     assert_eq!(late.text().await.unwrap(), "late");
     assert_eq!(main_world("window.calls").await, json!(0));
 
@@ -572,8 +577,7 @@ async fn locators_run_outside_the_page_world() {
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(page.eval::<u32>("window.calls").await.unwrap(), 0);
     // After a navigation the cached world is gone; the next locator recovers.
-    page.eval("location.reload()").discard().await.unwrap();
-    page.wait(Duration::from_millis(300)).await;
+    page.reload().await.unwrap();
     page.eval("document.body.innerHTML='<p id=again>x</p>'")
         .discard()
         .await
@@ -626,7 +630,7 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
                 pace: eoka::Pace::Native,
                 count: eoka::ClickCount::Single,
             },
-            options().with_timeout_ms(200),
+            options().with_timeout(std::time::Duration::from_millis(200)),
         )
         .await
         .unwrap_err();
@@ -660,7 +664,7 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
                 value: "secure area".into(),
                 contains: true,
             })
-            .with_timeout_ms(1500),
+            .with_timeout(std::time::Duration::from_millis(1500)),
         )
         .await
         .unwrap_err();
@@ -671,13 +675,8 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
         "{error}"
     );
     let waited = page
-        .wait_for_expectation(
-            &Expectation::Url {
-                value: "/secure".into(),
-                contains: true,
-            },
-            Duration::from_millis(200),
-        )
+        .wait_until(Expectation::url_contains("/secure"))
+        .timeout(Duration::from_millis(200))
         .await
         .unwrap_err();
     assert!(

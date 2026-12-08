@@ -1,9 +1,9 @@
 //! The one action builder behind every action method.
 
-use std::{future::Future, future::IntoFuture, pin::Pin, time::Duration};
+use std::{collections::HashMap, future::Future, future::IntoFuture, pin::Pin, time::Duration};
 
 use super::{Action, ActionOptions, ActionReceipt, Destination, Expectation};
-use crate::{Page, Result};
+use crate::{Error, Page, Result};
 
 type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 
@@ -66,6 +66,8 @@ pub struct ActionCall {
     document: Option<u64>,
     human: bool,
     strict: bool,
+    /// An argument error raised when the call is awaited, before anything is sent.
+    invalid: Option<Error>,
 }
 
 impl ActionCall {
@@ -77,7 +79,59 @@ impl ActionCall {
             document: None,
             human: false,
             strict: false,
+            invalid: None,
         }
+    }
+
+    /// A call that fails with `error` when awaited, before anything is sent.
+    pub(crate) fn invalid(page: &Page, action: Action, error: Error) -> Self {
+        let mut call = Self::new(page, action);
+        call.invalid = Some(error);
+        call
+    }
+
+    /// Edit the navigation this call performs; any other action is refused
+    /// when awaited.
+    fn navigation(
+        mut self,
+        edit: impl FnOnce(&mut Option<String>, &mut HashMap<String, String>),
+    ) -> Self {
+        match &mut self.action {
+            Action::Navigate {
+                referrer, headers, ..
+            } => edit(referrer, headers),
+            other => {
+                let kind = other.kind();
+                self.invalid.get_or_insert_with(|| {
+                    Error::invalid_argument(format!("{kind} is not a navigation"))
+                });
+            }
+        }
+        self
+    }
+
+    /// Send `referrer` as the navigation's `Referer` ([`Page::goto`] only).
+    pub fn referrer(self, referrer: impl Into<String>) -> Self {
+        let referrer = referrer.into();
+        self.navigation(|slot, _| *slot = Some(referrer))
+    }
+
+    /// Send these HTTP headers with this navigation only ([`Page::goto`]
+    /// only). They are set before navigating and cleared to an empty map
+    /// afterwards, including on error or cancellation; earlier headers are not
+    /// restored. Navigation and header changes on one target are serialized.
+    /// Cancelled cleanup continues in the background for up to five seconds;
+    /// later commands wait for it and report any failure until
+    /// [`Page::set_extra_headers`] with an empty map recovers the target.
+    pub fn headers<K: Into<String>, V: Into<String>>(
+        self,
+        headers: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        let added: Vec<(String, String)> = headers
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        self.navigation(|_, slot| slot.extend(added))
     }
 
     /// An element's action: refused once the page has left `document`.
@@ -138,6 +192,9 @@ impl IntoFuture for ActionCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            if let Some(error) = self.invalid {
+                return Err(error);
+            }
             let mut action = self.action;
             if self.human {
                 action.humanize()?;

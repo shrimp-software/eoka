@@ -66,7 +66,12 @@ async fn killing_chrome_fails_pending_and_later_calls_promptly() {
     let element = page.find("#p").await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
-        async move { page.wait_for("#never", NEVER).await.map(drop) }
+        async move {
+            page.wait_until(eoka::Expectation::visible("#never"))
+                .timeout(NEVER)
+                .await
+                .map(drop)
+        }
     });
     let evaluating = tokio::spawn({
         let page = page.clone();
@@ -108,7 +113,12 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     let identity: Value = page.eval(IDENTITY).await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
-        async move { page.wait_for("#never", NEVER).await.map(drop) }
+        async move {
+            page.wait_until(eoka::Expectation::visible("#never"))
+                .timeout(NEVER)
+                .await
+                .map(drop)
+        }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -176,8 +186,9 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     kill_renderer(&page).await;
     let headers = std::collections::HashMap::from([("x-fixture".to_owned(), "1".to_owned())]);
     let error = prompt(
-        "goto_with_headers",
-        page.goto_with_headers(&fixture.url, headers.clone())
+        "goto with headers",
+        page.goto(&fixture.url)
+            .headers(headers.clone())
             .into_future(),
     )
     .await
@@ -187,7 +198,7 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         .await
         .expect("goto after crash hung")
         .unwrap();
-    page.goto_with_headers(&fixture.url, headers).await.unwrap();
+    page.goto(&fixture.url).headers(headers).await.unwrap();
     page.wait_for_network_idle(Duration::from_millis(200), Duration::from_secs(10))
         .await
         .unwrap();
@@ -354,7 +365,12 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     let element = page.find("#p").await.unwrap();
     let waiting = tokio::spawn({
         let page = page.clone();
-        async move { page.wait_for("#never", NEVER).await.map(drop) }
+        async move {
+            page.wait_until(eoka::Expectation::visible("#never"))
+                .timeout(NEVER)
+                .await
+                .map(drop)
+        }
     });
     let evaluating = tokio::spawn({
         let page = page.clone();
@@ -433,7 +449,8 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
     .unwrap();
     tokio::time::timeout(
         Duration::from_secs(20),
-        page.wait_for_text("here", Duration::from_secs(15)),
+        page.wait_until(eoka::Expectation::visible(eoka::LocatorSpec::text("here")))
+            .timeout(Duration::from_secs(15)),
     )
     .await
     .expect("wait under an event flood hung")

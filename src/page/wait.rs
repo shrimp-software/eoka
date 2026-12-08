@@ -1,8 +1,9 @@
-use super::{Element, Page};
-use crate::action::{first_element, first_visibility, Visibility};
-use crate::error::classify::{cdp_failure, element_unavailable, is_navigation_race, CdpFailure};
+use super::Page;
+use crate::error::classify::{cdp_failure, is_navigation_race, CdpFailure};
 use crate::error::{Error, ErrorCode, Result};
-use crate::LocatorSpec;
+use crate::Expectation;
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
 use std::time::Duration;
 
 /// Pauses between checks: quick at first, so a condition that becomes true
@@ -59,82 +60,66 @@ where
     .map_err(|_| Error::timeout(timeout_message))?
 }
 
-/// Wait timeouts, `wait` and `with_retry` delays use each `Duration` as given,
-/// without rounding to whole milliseconds.
+/// A wait for page state, run when awaited: what [`Page::wait_until`] returns.
+///
+/// It polls the [`Expectation`] (10, 20, then every 50ms) until it holds or
+/// the timeout passes, without dispatching input. A navigation that races a
+/// check, or a lost execution context, counts as "not yet". The timeout
+/// defaults to the page's action deadline ([`ActionDefaults::timeout`](crate::ActionDefaults),
+/// 30s unless changed) and must be between 1ms and 24h; a sub-millisecond
+/// remainder rounds up to a whole millisecond.
+#[must_use = "a wait does nothing until awaited"]
+pub struct WaitUntil<'a> {
+    page: &'a Page,
+    expectation: Expectation,
+    timeout: Duration,
+}
+
+impl WaitUntil<'_> {
+    /// Give up with a `timeout` error after `timeout`.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+}
+
+impl<'a> IntoFuture for WaitUntil<'a> {
+    type Output = Result<()>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            self.page
+                .wait_for_expectation(&self.expectation, self.timeout)
+                .await
+        })
+    }
+}
+
 impl Page {
-    /// Wait for an element to appear in the DOM
-    pub async fn wait_for(&self, selector: &str, timeout: Duration) -> Result<Element> {
-        poll(
-            timeout,
-            format!("Element '{selector}' not found within {timeout:?}"),
-            || first_element(self, LocatorSpec::css(selector)),
-        )
-        .await
-    }
-
-    /// Wait for a rendered element with a nonzero box and visible CSS visibility.
-    /// Actions separately wait for enabled state, stability and hit testing.
-    pub async fn wait_for_visible(&self, selector: &str, timeout: Duration) -> Result<Element> {
-        poll(
-            timeout,
-            format!("Element '{selector}' not visible within {timeout:?}"),
-            || async {
-                match first_visibility(self, LocatorSpec::css(selector), true).await {
-                    Ok(Visibility::Visible(element)) => Ok(element),
-                    Ok(Visibility::Missing | Visibility::Hidden) => Ok(None),
-                    Err(error) if element_unavailable(&error) => Ok(None),
-                    Err(error) => Err(error),
-                }
-            },
-        )
-        .await
-    }
-
-    /// Wait for an element to disappear
-    pub async fn wait_for_hidden(&self, selector: &str, timeout: Duration) -> Result<()> {
-        poll(
-            timeout,
-            format!("Element '{selector}' still visible after {timeout:?}"),
-            || async {
-                match first_visibility(self, LocatorSpec::css(selector), false).await {
-                    Ok(Visibility::Visible(_)) => Ok(None),
-                    Ok(Visibility::Missing | Visibility::Hidden) => Ok(Some(())),
-                    // A navigation race is "not yet"; a node that is gone is hidden.
-                    Err(error) if is_navigation_race(&error) => Ok(None),
-                    Err(error) if element_unavailable(&error) => Ok(Some(())),
-                    Err(error) => Err(error),
-                }
-            },
-        )
-        .await
-    }
-
-    /// Wait for a fixed duration
-    pub async fn wait(&self, duration: Duration) {
-        tokio::time::sleep(duration).await;
-    }
-
-    /// Wait for an element with specific text to appear
-    pub async fn wait_for_text(&self, text: &str, timeout: Duration) -> Result<Element> {
-        poll(
-            timeout,
-            format!("Element with text '{text}' not found within {timeout:?}"),
-            || first_element(self, LocatorSpec::text(text)),
-        )
-        .await
-    }
-
-    /// Wait for the URL to contain a specific string
-    pub async fn wait_for_url_contains(&self, pattern: &str, timeout: Duration) -> Result<()> {
-        poll(
-            timeout,
-            format!("URL did not contain '{pattern}' within {timeout:?}"),
-            || async {
-                let url = self.url().await?;
-                Ok(url.contains(pattern).then_some(()))
-            },
-        )
-        .await
+    /// Wait until `expectation` holds: the one way to wait on page state.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use eoka::Expectation;
+    /// use std::time::Duration;
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// page.wait_until(Expectation::visible("#results")).await?;
+    /// page.wait_until(Expectation::all([
+    ///     Expectation::url_contains("/dashboard"),
+    ///     Expectation::visible("role:main"),
+    /// ]))
+    /// .timeout(Duration::from_secs(10))
+    /// .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn wait_until(&self, expectation: Expectation) -> WaitUntil<'_> {
+        WaitUntil {
+            page: self,
+            expectation,
+            timeout: self.action_defaults.timeout,
+        }
     }
 
     /// Wait for the loaded top document's fetch/XHR requests to finish and stay
@@ -146,35 +131,39 @@ impl Page {
     pub async fn wait_for_network_idle(&self, idle: Duration, timeout: Duration) -> Result<()> {
         self.session.wait_for_network_idle(idle, timeout).await
     }
+}
 
-    /// Retry an operation multiple times with delays between attempts.
-    ///
-    /// Only errors for which [`Error::is_retryable`] holds are retried; any
-    /// other error is returned at once. An action error is retried only when
-    /// no input was sent, so a retry never repeats input that may have landed.
-    pub async fn with_retry<F, Fut, T>(
-        &self,
-        attempts: u32,
-        delay: Duration,
-        operation: F,
-    ) -> Result<T>
-    where
-        F: Fn() -> Fut,
-        Fut: std::future::Future<Output = Result<T>>,
-    {
-        let attempts = attempts.max(1);
-        let mut attempt = 1;
-        loop {
-            match operation().await {
-                Ok(result) => return Ok(result),
-                Err(error) if !error.is_retryable() => return Err(error),
-                Err(error) if attempt >= attempts => {
-                    return Err(Error::retry_exhausted(attempts, error))
-                }
-                Err(_) => {
-                    attempt += 1;
-                    tokio::time::sleep(delay).await;
-                }
+/// Retry `operation` up to `attempts` times (at least once), sleeping `delay`
+/// between attempts.
+///
+/// Only errors for which [`Error::is_retryable`] holds are retried; any
+/// other error is returned at once. An action error is retried only when
+/// no input was sent, so a retry never repeats input that may have landed.
+/// Once the attempts run out the error is `retry_exhausted`, carrying the last.
+///
+/// ```no_run
+/// use std::time::Duration;
+/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+/// let title = eoka::with_retry(3, Duration::from_millis(200), || page.title()).await?;
+/// # Ok(()) }
+/// ```
+pub async fn with_retry<F, Fut, T>(attempts: u32, delay: Duration, operation: F) -> Result<T>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let attempts = attempts.max(1);
+    let mut attempt = 1;
+    loop {
+        match operation().await {
+            Ok(result) => return Ok(result),
+            Err(error) if !error.is_retryable() => return Err(error),
+            Err(error) if attempt >= attempts => {
+                return Err(Error::retry_exhausted(attempts, error))
+            }
+            Err(_) => {
+                attempt += 1;
+                tokio::time::sleep(delay).await;
             }
         }
     }

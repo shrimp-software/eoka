@@ -195,6 +195,7 @@ impl Page {
         cleanup: &mut Cleanup,
     ) -> Result<Option<DestinationWatch>> {
         validate_timeout_ms(options.timeout_ms, "action")?;
+        action.validate()?;
         if action.requires_expectation() && options.expect.is_none() && !exploratory {
             return Err(Error::coded(
                 ErrorCode::ExpectationRequired,
@@ -605,27 +606,9 @@ impl Page {
         }
     }
 
-    /// Wait for observable page state without dispatching input or replaying an action.
-    ///
-    /// The timeout must be between 1ms and 24h; a sub-millisecond remainder
-    /// rounds up to a whole millisecond.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use eoka::{Expectation, LocatorSpec};
-    /// use std::time::Duration;
-    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-    /// let loaded = Expectation::All {
-    ///     conditions: vec![
-    ///         Expectation::Url { value: "/dashboard".into(), contains: true },
-    ///         Expectation::Visible { target: LocatorSpec::role("main") },
-    ///     ],
-    /// };
-    /// page.wait_for_expectation(&loaded, Duration::from_secs(10)).await?;
-    /// # Ok(()) }
-    /// ```
-    pub async fn wait_for_expectation(
+    /// Wait for observable page state without dispatching input; see
+    /// [`Page::wait_until`].
+    pub(crate) async fn wait_for_expectation(
         &self,
         expectation: &Expectation,
         timeout: Duration,

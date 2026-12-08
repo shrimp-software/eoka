@@ -94,7 +94,10 @@ async fn exported_header_matches_what_the_browser_sends() {
     .await
     .unwrap();
     page.goto(&url).await.unwrap();
-    page.wait_for("body", Duration::from_secs(2)).await.unwrap();
+    page.wait_until(eoka::Expectation::visible("body"))
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap();
     let sent: String = page.eval("document.body.textContent").await.unwrap();
 
     let session = BrowserSession::new(

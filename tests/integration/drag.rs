@@ -31,7 +31,8 @@ async fn drag_by_produces_human_shaped_trajectory() {
     let browser = Browser::launch().await.unwrap();
     let page = fixture(&browser).await;
     let dx = 150.0;
-    page.human_drag("#handle", dx)
+    page.locator("#handle")
+        .drag(dx, 0.0)
         .expect(eoka::Expectation::Text {
             target: eoka::LocatorSpec::css("#result"),
             value: "done".into(),

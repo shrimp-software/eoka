@@ -35,7 +35,7 @@ let browser = Browser::launch_with(|config| {
 | `proxy` | `Option<Proxy>` | proxy server and credentials |
 | `cdp_timeout` | `Duration` | CDP command and connection timeout |
 | `ignore_cert_errors` | `bool` | ignore TLS errors from each page's creation |
-| `debug_dir` | `Option<PathBuf>` | where `debug_screenshot` writes |
+| `debug_dir` | `Option<PathBuf>` | where `Page::debug_snapshot` writes |
 
 `Mode::Stealth` gives every page a fingerprint, the evasion scripts and the
 configured viewport, and filters detectable CDP commands. Its `Stealth`
