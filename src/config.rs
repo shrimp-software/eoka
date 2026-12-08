@@ -43,7 +43,7 @@ pub struct Stealth {
     pub fingerprint_noise: bool,
     /// Custom user agent (`None`: the installed Chrome's, else a realistic one).
     pub user_agent: Option<String>,
-    /// Where the timezone comes from (default [`Timezone::Random`]).
+    /// Where the timezone comes from (default [`Timezone::Host`]).
     pub timezone: Timezone,
 }
 
@@ -51,17 +51,19 @@ pub struct Stealth {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Timezone {
-    /// Random from common US/EU timezones (a durable profile keeps the one it
-    /// drew first).
+    /// The host's own zone (`TZ` or `/etc/localtime`) when it names a
+    /// region, else a random US zone (a durable profile keeps the one it
+    /// drew first). Behind a proxy or on a UTC server, use `Fixed` or
+    /// `GeoAligned`.
     #[default]
-    Random,
+    Host,
     /// This IANA timezone, such as `America/New_York`.
     Fixed(String),
     /// Resolve timezone and interface language from the browser's apparent
     /// public IP, through a one-shot navigation to Cloudflare's trace
     /// endpoint before any real page is created. Keeps `Date`/`Intl` and the
     /// injected `navigator.languages` consistent with IP geolocation. A
-    /// failed lookup keeps a random timezone.
+    /// failed lookup keeps the `Host` choice.
     GeoAligned,
 }
 
@@ -70,7 +72,7 @@ impl Timezone {
     pub(crate) fn fixed(&self) -> Option<&str> {
         match self {
             Self::Fixed(name) => Some(name),
-            Self::Random | Self::GeoAligned => None,
+            Self::Host | Self::GeoAligned => None,
         }
     }
 }
@@ -81,7 +83,7 @@ impl Default for Stealth {
             fingerprint_spoofing: true,
             fingerprint_noise: false,
             user_agent: None,
-            timezone: Timezone::Random,
+            timezone: Timezone::Host,
         }
     }
 }

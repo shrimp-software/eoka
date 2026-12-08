@@ -556,7 +556,7 @@ pub eoka::TextMatch::Exact
 #[non_exhaustive] pub enum eoka::Timezone
 pub eoka::Timezone::Fixed(alloc::string::String)
 pub eoka::Timezone::GeoAligned
-pub eoka::Timezone::Random
+pub eoka::Timezone::Host
 pub struct eoka::ActionCall
 impl eoka::ActionCall
 pub fn eoka::ActionCall::destination(self, eoka::Destination) -> Self

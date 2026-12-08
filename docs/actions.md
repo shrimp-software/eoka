@@ -162,14 +162,14 @@ duplicate does not make the match ambiguous. The accessible name comes from
 `aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
 alternatives, the text of name-from-content roles (buttons, links, headings,
 cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
-text match case-insensitively as substrings; set `exact: true` for a whole,
-case-sensitive match.
+text match case-insensitively as substrings; set `matching: TextMatch::Exact`
+for a whole, case-sensitive match (`"exact": true` in JSON).
 
 `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 interactive matches when any element like a button or link matches, so static
 matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
-`LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
-were removed.
+`LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
+`LocatorSpec::new`); starts-with and ends-with matching were removed.
 
 ### A target that matches nothing
 

@@ -42,14 +42,18 @@ configured viewport, and filters detectable CDP commands. Its `Stealth`
 settings exist only in that mode, so a plain session cannot carry them:
 
 - `fingerprint_spoofing` (default true) reports the identity's WebGL
-  vendor/renderer.
+  vendor/renderer in place of a software rasterizer (SwiftShader, llvmpipe)
+  or a GPU the claimed platform could not have. A real GPU that fits the
+  platform is reported as is, so its name agrees with its limits and pixels.
 - `fingerprint_noise` (default false) adds per-identity canvas and audio
   noise; detectors such as CreepJS catch it, so it is opt-in.
 - `user_agent` pins the identity's user agent.
-- `timezone` is a `Timezone`: `Random` (default, from common US/EU zones),
+- `timezone` is a `Timezone`: `Host` (default: the host's own zone, from `TZ`
+  or `/etc/localtime`, when it names a region, else a random US zone),
   `Fixed("Europe/Berlin")`, or `GeoAligned`, which aligns the timezone and
   `navigator.languages` with the browser's apparent public IP through a
-  one-shot lookup before the first real navigation (launch or connect).
+  one-shot lookup before the first real navigation (launch or connect). Behind
+  a proxy or on a UTC server, use `Fixed` or `GeoAligned`.
 
 `Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,
 evasions or viewport override, and full CDP access. It is the default of
