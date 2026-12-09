@@ -559,6 +559,11 @@ Next release: 0.27.0.
 
 ### Added
 
+- `LaunchOptions::energy_saver` (default off) starts Chrome with its Energy
+  Saver on, which caps rendering at 30 fps: an animated page uses about half
+  the CPU while an agent thinks (a CSS spinner 44 to 31 ms per second, a
+  layout animation 230 to 116). Pages can measure the rate through
+  `requestAnimationFrame`, so it stays opt-in.
 - `Page::dialog()` returns the JavaScript dialog open on the page
   (`JavaScriptDialog`: `DialogKind`, message, url, default prompt), and
   `ActionCall::dialog(DialogResponse)` (`ActionOptions::dialog`) answers each

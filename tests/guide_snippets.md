@@ -443,7 +443,20 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:108
+docs/configuration.md:99
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = eoka::Browser::launch_with(|config| config.launch.energy_saver = true).await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/configuration.md:118
 
 ```rust,no_run
 #![allow(unused)]
@@ -463,7 +476,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:148
+docs/configuration.md:158
 
 ```rust,no_run
 #![allow(unused)]

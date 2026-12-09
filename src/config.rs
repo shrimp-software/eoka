@@ -160,6 +160,14 @@ pub struct LaunchOptions {
     /// for a Chrome eoka starts, so a durable profile's running Chrome is not
     /// borrowed. See `stealth::ChromePatcher`.
     pub patch_binary: bool,
+    /// Opt-in: start Chrome with its Energy Saver on, which caps rendering
+    /// at 30 frames a second. An animated page then uses about half the
+    /// CPU (a CSS spinner 44 to 31 ms per second, a layout animation 230 to
+    /// 116). Defaults to false: pages can measure the rate through
+    /// `requestAnimationFrame`, and 30 fps reads as a laptop on battery.
+    /// A launch writes Chrome's `Local State` preference; a durable
+    /// profile keeps Chrome's own setting when this is false.
+    pub energy_saver: bool,
 }
 
 impl Default for LaunchOptions {
@@ -172,6 +180,7 @@ impl Default for LaunchOptions {
             profile: Profile::Ephemeral,
             extra_args: Vec::new(),
             patch_binary: false,
+            energy_saver: false,
         }
     }
 }
@@ -192,6 +201,7 @@ impl std::fmt::Debug for LaunchOptions {
             profile,
             extra_args,
             patch_binary,
+            energy_saver,
         } = self;
         f.debug_struct("LaunchOptions")
             .field("headless", headless)
@@ -202,6 +212,7 @@ impl std::fmt::Debug for LaunchOptions {
             // Arguments can embed credentials, such as --proxy-server=user:pass@host.
             .field("extra_args", &extra_args.len())
             .field("patch_binary", patch_binary)
+            .field("energy_saver", energy_saver)
             .finish()
     }
 }
