@@ -18,9 +18,9 @@ page.goto("https://example.com")
     .referrer("https://example.org/")
     .headers([("X-Request-Id", "42")])     // this navigation only
     .await?;
-page.reload().await?;
-page.back().await?;
-page.forward().await?;
+page.act(Action::reload()).await?;
+page.act(Action::back()).await?;
+page.act(Action::forward()).await?;
 ```
 
 `back` and `forward` fail with `history_unavailable` when there is no entry to
@@ -43,8 +43,6 @@ page.content().await?;              // full HTML
 page.text().await?;                 // visible text
 page.screenshot().await?;           // PNG bytes of the viewport
 page.screenshot().jpeg(80).await?;  // JPEG at quality 80; see Typed screenshots
-let state = page.debug_snapshot("step1").await?; // element counts + a timestamped PNG
-println!("{} inputs, saved {}", state.input_count, state.screenshot.display());
 ```
 
 ## JavaScript and frames
@@ -64,29 +62,30 @@ let title: String = page
 for frame in page.frames().await? {
     let title: String = page
         .eval("document.title")
-        .frame(Frame::Id(frame.id.clone()))
+        .frame(Frame::Id(frame.info.id.clone()))
         .await?;
-    let ancestors = page.frame_ancestor_ids(&frame.id).await?;
+    let parent = &frame.info.parent_id;   // None for the main frame
 }
 ```
 
 `eval` runs an expression and `eval_fn` calls a function with JSON arguments;
 both return an `Eval` builder that runs when awaited. The `Eval` docs say how
 its options combine.
-`frames()` includes nested out-of-process iframes belonging to this page.
+`frames()` includes nested out-of-process iframes belonging to this page; each
+is a `FrameSession` whose `info` is a `FrameInfo` (id, url, name, parent).
 Framed evaluation uses CDP isolated worlds without enabling `Runtime`; it
 can access cross-origin frame DOM, but not page-owned JavaScript globals.
 `Frame::element(target)` takes any locator (CSS, `text:`, `role:`, ...) that
 must match exactly one `iframe` or `frame` element; `Frame::Id` (or a `FrameId`
-converted with `.into()`) names a frame directly. Ancestors are ordered from
-the immediate parent to the root, excluding the queried frame. These are
+converted with `.into()`) names a frame directly. Each `FrameInfo` carries its
+`parent_id`; walk it to list a frame's ancestors. These are
 snapshot APIs, not stable navigation identities; reacquire IDs after navigation.
 Frame ids are `FrameId`s; Chrome gives a page's main frame its target's id,
 but a `TargetId` is not accepted where a `FrameId` goes: convert with
 `FrameId::from(target_id.as_str())`.
 Explicit JavaScript `null` decodes as JSON null (or `None`); `undefined` still errors.
 
-`page.frame_sessions()` returns the same frames, each with `parent_id` and the
+Each frame also carries the
 CDP session that owns its document (`session()`; `is_out_of_process()` for
 cross-site iframes). Send frame-scoped commands such as
 `Accessibility.getFullAXTree {frameId}` on that session, and act on a node it
@@ -101,13 +100,14 @@ locator must match one element (`.nth(i)` picks among several); missing,
 fragmented and degenerate boxes fail. This is geometry, not a visibility/hit-test
 guarantee.
 
-`page.frame_point_to_viewport(frame_id, x, y)` maps frame-local CSS points to the
-root viewport through nested/OOPIF borders, padding, scrolling and positive scaling.
-Hidden, reflected, rotated or out-of-viewport geometry is rejected, including
-closed shadow slots. Wait for rendering after layout changes; this is not a hit test.
+`page.frame_point_to_viewport(frame_id, x, y, PointCheck::Geometry)` maps
+frame-local CSS points to the root viewport through nested/OOPIF borders,
+padding, scrolling and positive scaling. Hidden, reflected, rotated or
+out-of-viewport geometry is rejected, including closed shadow slots. Wait for
+rendering after layout changes; this is not a hit test.
 
-For input, `page.frame_point_for_input(frame_id, x, y)` also requires each parent
-document to hit the owning iframe at the mapped point. Overlays (including other
+For input, pass `PointCheck::Input`: each parent document must also hit the
+owning iframe at the mapped point. Overlays (including other
 iframes) and inaccessible shadow-root hit paths are rejected. Validate the leaf
 element separately and use the returned point unchanged; these are snapshot-time
 checks, not protection against subsequent page mutation.
@@ -120,24 +120,21 @@ checks, not protection against subsequent page mutation.
 page.set_bypass_csp(true).await?;           // disable CSP
 page.set_javascript_enabled(false).await?;  // disable JS entirely (before navigation)
 page.set_user_agent("custom UA").await?;
-page.ignore_cert_errors(true).await?;
 page.handle_dialog(DialogResponse::Accept).await?;                // alert/confirm OK
 page.handle_dialog(DialogResponse::Prompt("Ada".into())).await?;  // prompt() text, OK
 page.handle_dialog(DialogResponse::Dismiss).await?;               // Cancel
 ```
 
-`page.ignore_cert_errors` takes effect only for navigations issued after the
-call — too late for `new_page(url)`'s own initial navigate. For a bad cert on
-the very first load (e.g. an `.onion` service redirecting `http://` →
-untrusted `https://`), set `BrowserConfig::ignore_cert_errors` instead,
-or use `new_blank_page()` + `ignore_cert_errors(true)` + `goto()`.
+To accept bad certificates (self-signed, or an `.onion` service redirecting
+`http://` to untrusted `https://`), set `BrowserConfig::ignore_cert_errors`:
+it applies to every page from creation, before its first navigation.
 
 ## Viewport and device scale
 
 ```rust
-page.set_viewport(640, 360, 2.0).await?;
+page.set_viewport(Some(Viewport::new(640, 360).scaled(2.0))).await?;
 let png = page.screenshot().await?;
-page.reset_viewport().await?;
+page.set_viewport(None).await?;
 ```
 
 Dimensions are CSS pixels; 640×360 at device scale factor 2 produces a
@@ -146,7 +143,7 @@ dimension. Scale must be positive and finite.
 
 Stealth sessions apply `BrowserConfig::viewport` (`width`, `height`,
 `device_scale_factor`) at setup. Plain sessions preserves existing metrics until
-explicitly changed. Overrides persist across navigation. Reset clears emulation
+explicitly changed. Overrides persist across navigation. `set_viewport(None)` clears emulation
 and restores native window content dimensions/device scale; it does not resize
 the window or restore the configured launch override.
 

@@ -92,7 +92,7 @@ Releases follow `RELEASING.md`: changes land under `## [Unreleased]` in
 `CHANGELOG.md` and merging publishes nothing; Publish ships only a version
 with a dated heading, which the weekly Release train PR adds. Keep the
 eoka-tools port of unreleased breaking changes on eoka-tools' `eoka-next`
-branch (the downstream job builds it when present).
+branch (merge, don't rebase; the downstream job builds it when present).
 
 Pull requests run only the fast checks (fmt, clippy, Linux unit tests, semver,
 public-API snapshot, examples, no-default-features, rustdoc, MSRV, cargo-deny); the merge queue and pushes to main also run the
@@ -111,7 +111,9 @@ All browser tests are modules of one binary, `tests/integration.rs`
 Run one file with `cargo test --test integration -- --ignored page_coverage::`.
 Set `EOKA_TEST_CHROME_PATH` to the pinned Chrome (under
 `~/.cache/eoka/chrome-linux-x64-gnu-156.*`); a local beta Chrome may lack WebGL
-under Xvfb. Run one Chrome suite at a time.
+under Xvfb. Run one Chrome suite at a time. As root (cloud agent containers)
+set `EOKA_NO_SANDBOX=1`: Chrome refuses its sandbox there, and the variable
+makes `LaunchOptions::default()` unsandboxed.
 
 ## Architecture
 
@@ -183,13 +185,14 @@ sourced; click timing, overshoot and the speed factors are choices (the
 CHANGELOG lists which). Human clicks aim inside the target, typed
 capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
-Locators, finders (`find`, `Locator::all`, `exists`), waits and `Element`
+Locators, finders (`Locator::element`, `all`, `exists`), waits and `Element`
 reads all resolve in one cached isolated world per frame
 (`src/action/locator.rs`), never in the page's main world; pinned `Element`
-nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `exists` take the first match and are never
+nodes too, each in the world of its own same-process frame when no `frame_id` is given. `element` and `exists` take the first match (or the `nth`) and are never
 ambiguous; `exists` returns `Result<bool>`. Waiting has one entry,
 `Page::wait_until(Expectation)` (a `WaitUntil` builder with `.timeout`,
-default the page's action deadline), plus `wait_for_network_idle`; there is
+default the page's action deadline), network idle included
+(`Expectation::NetworkIdle`, also an action expectation); there is
 no sleep helper. Waits and action expectations share one poll loop
 (`src/page/wait.rs`: 10/20/50ms backoff, one deadline, a navigation race or
 lost context is "not yet").
@@ -205,7 +208,11 @@ JavaScript runs through `Page::eval`/`eval_fn`, which return an `Eval` builder
 whose doc (`src/page/evaluate.rs`) is the one statement of the frame, json,
 no_await and discard rules.
 
-Every action method on `Page`, `Locator` and `Element` returns one builder,
+`Page` has no element action shortcuts: element actions live on `Locator`
+(and pinned `Element`), untargeted ones (history, keys, focused typing) go
+through `Page::act`, and only `goto` stays on `Page`. A new `Page` method
+must not duplicate a locator, `act`, an `Expectation` or a config field.
+Every action method on `Locator` and `Element` (and `goto`/`act`) returns one builder,
 `ActionCall` (`src/action/call.rs`): `.expect(..)` proves one call,
 `.human()` sets `Pace::Human` (click/hover) or `InputMode::Human` (fill/type)
 and refuses other actions, `.timeout(Duration)` sets its deadline (1ms..=24h;
@@ -216,7 +223,7 @@ options. Arguments that can never work (an unknown key name, a role no
 element can have, a non-UTF-8 upload path) fail with `invalid_argument`
 before dispatch. No method name carries a pace (`.human()` does). A plain
 `.await` proves dispatch only (`OutcomeUnknown`) unless
-the action verifies itself. `Page::locator`, `find` and the action methods
+the action verifies itself. `Page::locator` and the action methods
 take `impl Into<LocatorSpec>` (a string with a one-line prefix is that
 locator unless it reads as CSS, decided once in `From<&str>`; otherwise CSS.
 `LocatorSpec::css` never guesses). `Page::act(Action)` is the serialized entry
@@ -406,7 +413,7 @@ random one. macOS identities on a Mac host report its CPU architecture;
 claimed ones elsewhere use Apple-silicon renderers and `arm`.
 
 ### Text Finding Priority
-`src/page/text_candidates.js` is shared by every text locator (`find`,
+`src/page/text_candidates.js` is shared by every text locator (`element`,
 `wait_until`, actions), in the isolated world:
 1. Interactive elements: `a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]`
 2. Otherwise the innermost static match among `div, span, p, label, h1-h6, li, td, th`

@@ -36,7 +36,6 @@ let browser = Browser::launch_with(|config| {
 | `proxy` | `Option<Proxy>` | proxy server and credentials for the whole browser (contexts can have their own; see [Browser](browser.md#proxies-per-context-rotation-and-geo-identity)) |
 | `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |
 | `ignore_cert_errors` | `bool` | ignore TLS errors from each page's creation |
-| `debug_dir` | `Option<PathBuf>` | where `Page::debug_snapshot` writes |
 
 `Mode::Stealth` gives every page a fingerprint, the evasion scripts and the
 configured viewport, and filters detectable CDP commands. Its `Stealth`
@@ -119,7 +118,9 @@ browser.close().await?;
 
 Chrome's sandbox is enabled by default (`launch.sandbox: true`). An unsupported
 environment (some containers and CI runners) returns the launch error without
-retrying unsandboxed; set `sandbox: false` explicitly there. Sandbox-control
+retrying unsandboxed; set `sandbox: false` explicitly there, or set
+`EOKA_NO_SANDBOX=1` (any value but `0` or `false`) to make `false` the default,
+as in containers that run as root. Sandbox-control
 switches in `extra_args` are rejected: use the boolean rather than conflicting
 arguments. Existing-profile reuse cannot apply new launch policy, so an active
 profile rejects explicit executable/runtime paths, and with `sandbox: true` it

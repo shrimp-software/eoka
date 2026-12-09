@@ -1,6 +1,6 @@
 //! Keyboard key parsing
 //!
-//! Combo parsing and key-to-code lookup used by `Page::press_key`.
+//! Combo parsing and key-to-code lookup used by `Action::PressKey`.
 
 /// The CDP modifier bit a modifier key name stands for (case-insensitive).
 pub(crate) fn modifier_bit(name: &str) -> Option<i32> {

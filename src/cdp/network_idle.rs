@@ -156,22 +156,37 @@ impl IdleState {
         self.wake();
     }
 
+    /// The state, unless tracking failed or cannot be trusted yet.
+    fn usable(&self) -> Result<MutexGuard<'_, State>> {
+        let state = self.state.lock_unpoisoned();
+        if let Some(reason) = &state.failure {
+            return Err(Error::transport(reason.clone()));
+        }
+        if !state.trusted {
+            return Err(Error::coded(
+                crate::ErrorCode::PreconditionFailed,
+                "Network idle tracking requires a full navigation or reload after attachment",
+            ));
+        }
+        Ok(state)
+    }
+
+    /// Whether the document has loaded and no request has been active since
+    /// `since` for at least `idle`, right now.
+    fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
+        let state = self.usable()?;
+        Ok(state.loaded
+            && state.active.is_empty()
+            && state.last_activity.max(since).elapsed() >= idle)
+    }
+
     async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
         let start = Instant::now();
         let deadline = crate::util::deadline_after(start, timeout);
         let mut changes = self.changed.subscribe();
         loop {
             let wake_at = {
-                let state = self.state.lock_unpoisoned();
-                if let Some(reason) = &state.failure {
-                    return Err(Error::transport(reason.clone()));
-                }
-                if !state.trusted {
-                    return Err(Error::coded(
-                        crate::ErrorCode::PreconditionFailed,
-                        "Network idle tracking requires a full navigation or reload after attachment",
-                    ));
-                }
+                let state = self.usable()?;
                 // A busy executor may resume after both the quiet timer and deadline.
                 // Do not turn that expired wait into a successful idle observation.
                 if !timeout.is_zero() && Instant::now() > deadline {
@@ -307,6 +322,11 @@ impl NetworkMonitor {
 
     pub(crate) async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
         self.state.wait(idle, timeout).await
+    }
+
+    /// See [`IdleState::is_quiet`].
+    pub(crate) fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
+        self.state.is_quiet(idle, since)
     }
 
     pub(crate) fn closed(&self) {

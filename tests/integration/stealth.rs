@@ -560,7 +560,7 @@ async fn click_opened_popups_open_with_shared_worker_setup() {
     .await;
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), page.click("#open"))
+    tokio::time::timeout(Duration::from_secs(5), page.locator("#open").click())
         .await
         .expect("the click completes")
         .unwrap();

@@ -95,7 +95,8 @@ async fn main() -> Result<()> {
 /// for a second, giving up after `limit` (some pages poll forever).
 async fn settle(page: &eoka::Page, limit: Duration) {
     if let Err(error) = page
-        .wait_for_network_idle(Duration::from_secs(1), limit)
+        .wait_until(eoka::Expectation::network_idle(Duration::from_secs(1)))
+        .timeout(limit)
         .await
     {
         println!("  (network still busy: {error})");

@@ -48,11 +48,11 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// use std::time::Duration;
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
 /// // Dispatch only: the receipt says what was seen, not what was proven.
-/// let receipt = page.click("#menu").await?;
+/// let receipt = page.locator("#menu").click().await?;
 /// println!("{:?} {:?}", receipt.outcome, receipt.effect);
 ///
 /// // Proven: Ok means the status text appeared within 5s.
-/// page.click("#submit")
+/// page.locator("#submit").click()
 ///     .expect(Expectation::text("#status", "Done"))
 ///     .timeout(Duration::from_secs(5))
 ///     .await?;

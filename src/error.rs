@@ -33,7 +33,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// ```no_run
 /// use eoka::{Detail, ErrorCode, Expectation};
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-/// match page.click("#pay").expect(Expectation::visible("#paid")).await {
+/// match page.locator("#pay").click().expect(Expectation::visible("#paid")).await {
 ///     Ok(receipt) => println!("paid in {:?}", receipt.elapsed),
 ///     Err(error) if error.code() == ErrorCode::TargetUnavailable => {
 ///         println!("no pay button: {}", error.message());

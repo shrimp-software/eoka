@@ -60,7 +60,7 @@ async fn printable_keys_emit_native_text_once() {
             .discard()
             .await
             .unwrap();
-        page.press_key(key)
+        page.act(eoka::Action::press_key(key))
             .expect(value("#field", expected))
             .await
             .unwrap();
@@ -88,7 +88,7 @@ async fn printable_keys_emit_native_text_once() {
         .discard()
         .await
         .unwrap();
-    page.press_key("Enter")
+    page.act(eoka::Action::press_key("Enter"))
         .expect(value("#area", "\n"))
         .await
         .unwrap();
@@ -104,7 +104,7 @@ async fn printable_keys_emit_native_text_once() {
         .discard()
         .await
         .unwrap();
-    page.press_key("o")
+    page.act(eoka::Action::press_key("o"))
         .expect(value("#editor", "o"))
         .await
         .unwrap();
@@ -126,7 +126,7 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
     page.keyboard().down("Shift").await.unwrap();
     attached.keyboard().press("o").await.unwrap();
     attached.keyboard().up("Shift").await.unwrap();
-    page.press_key("o").await.unwrap();
+    page.act(eoka::Action::press_key("o")).await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()
@@ -134,7 +134,9 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
             .unwrap(),
         "Oo"
     );
-    page.press_key("ControlOrMeta+A").await.unwrap();
+    page.act(eoka::Action::press_key("ControlOrMeta+A"))
+        .await
+        .unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()
@@ -142,7 +144,9 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
             .unwrap(),
         "Oo"
     );
-    page.press_key("Backspace").await.unwrap();
+    page.act(eoka::Action::press_key("Backspace"))
+        .await
+        .unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()
@@ -161,7 +165,7 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
         "o"
     );
     page.eval("document.querySelector('#field').value='';events=[];document.addEventListener('keydown',event=>{if(event.key==='q')event.preventDefault()})").no_await().discard().await.unwrap();
-    page.press_key("q").await.unwrap();
+    page.act(eoka::Action::press_key("q")).await.unwrap();
     assert_eq!(
         page.eval::<String>("document.querySelector('#field').value")
             .no_await()

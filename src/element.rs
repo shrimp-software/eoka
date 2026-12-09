@@ -46,7 +46,7 @@ impl BoundingBox {
 ///
 /// ```no_run
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-/// let link = page.find("a.details").await?;
+/// let link = page.locator("a.details").element().await?;
 /// let href = link.get_attribute("href").await?;
 /// if link.is_visible().await? {
 ///     link.click().await?;
@@ -105,7 +105,7 @@ impl Element {
         let frame = match &self.frame_id {
             Some(id) => self
                 .page
-                .frame_sessions()
+                .frames()
                 .await?
                 .into_iter()
                 .find(|frame| frame.info.id == *id && frame.is_out_of_process()),
@@ -128,7 +128,7 @@ impl Element {
                 let [x, y] = point else { continue };
                 let (x, y) = self
                     .page
-                    .frame_point_to_viewport(&frame.info.id, *x, *y)
+                    .frame_point_to_viewport(&frame.info.id, *x, *y, crate::PointCheck::Geometry)
                     .await?;
                 mapped.extend([x, y]);
             }

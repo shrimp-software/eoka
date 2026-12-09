@@ -44,21 +44,6 @@ impl Page {
         ActionCall::new(self, crate::Action::navigate(url))
     }
 
-    /// Reload the page
-    pub fn reload(&self) -> ActionCall {
-        ActionCall::new(self, crate::Action::reload())
-    }
-
-    /// Go back in history
-    pub fn back(&self) -> ActionCall {
-        ActionCall::new(self, crate::Action::back())
-    }
-
-    /// Go forward in history
-    pub fn forward(&self) -> ActionCall {
-        ActionCall::new(self, crate::Action::forward())
-    }
-
     /// Get current URL
     pub async fn url(&self) -> Result<String> {
         let frame_tree = self.session.get_frame_tree().await?;
@@ -80,11 +65,6 @@ impl Page {
     /// Override the User-Agent string for this page.
     pub async fn set_user_agent(&self, user_agent: &str) -> Result<()> {
         self.session.set_user_agent(user_agent).await
-    }
-
-    /// Ignore TLS certificate errors for this session.
-    pub async fn ignore_cert_errors(&self, ignore: bool) -> Result<()> {
-        self.session.set_ignore_cert_errors(ignore).await
     }
 
     /// Answer the pending JavaScript dialog (alert, confirm, prompt or

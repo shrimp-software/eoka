@@ -12,7 +12,7 @@ const PAGE: &str = r#"<a id="away" href="/next">Next page</a>
 <p id="out">pending</p>"#;
 
 async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u64) {
-    let receipt = page.click(selector).await.unwrap();
+    let receipt = page.locator(selector).click().await.unwrap();
     (
         receipt.effect.map(|e| e.to_string()).unwrap_or_default(),
         receipt.outcome,
@@ -76,7 +76,8 @@ async fn an_expected_click_keeps_its_verification() {
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
     let receipt = page
-        .click("#add")
+        .locator("#add")
+        .click()
         .expect(Expectation::Visible {
             target: LocatorSpec::text("added"),
         })

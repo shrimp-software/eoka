@@ -59,6 +59,29 @@ Next release: 0.27.0.
   only adds contradictions; `Fingerprint::random` still exists for callers
   who want one.
 
+- **Breaking:** `Page` drops 19 more methods that duplicated a locator, `act`,
+  an `Expectation` or a config field (56 to 37 public methods). Element actions
+  live on `Locator`: `page.click(x)` is `page.locator(x).click()`, and the
+  same for `fill`, `hover`, `select` and `upload`. Finding too:
+  `page.find(x)` is `page.locator(x).element()` (new; the first match, or the
+  `nth` one, which `find` ignored), `page.exists(x)` is
+  `page.locator(x).exists()` (new). Untargeted actions go through `act`:
+  `page.act(Action::back())`, `forward()`, `reload()`,
+  `Action::press_key(..)` and `Action::insert_text(..)`. `goto` stays.
+  `wait_for_network_idle(idle, timeout)` is
+  `wait_until(Expectation::network_idle(idle)).timeout(timeout)`; the new
+  `Expectation::NetworkIdle { idle_ms }` (evidence `network_idle`) also works
+  inside `all` and as an action's `.expect(..)`, counting quiet time from
+  verification. `set_viewport` takes `Option<Viewport>` (`None` replaces
+  `reset_viewport`; `Viewport::scaled` sets the device scale factor).
+  `frame_point_for_input` is `frame_point_to_viewport(.., PointCheck::Input)`
+  (`PointCheck::Geometry` keeps the old behaviour). `FrameInfo` gains
+  `parent_id` (moved from `FrameSession`, now `session.info.parent_id`),
+  which replaces `frame_ancestor_ids`. `frames()` now returns what
+  `frame_sessions()` did (each `FrameSession` with `info: FrameInfo` and its
+  session); `frame_sessions()` is gone. `ignore_cert_errors` is
+  `BrowserConfig::ignore_cert_errors`. `debug_snapshot`, `PageState` and
+  `BrowserConfig::debug_dir` are gone: read `url`, `title` and `screenshot`.
 - **Breaking:** launch-only and conflicting stealth settings can no longer be
   written. `Stealth::patch_binary` moved to `LaunchOptions::patch_binary`
   (`Connect` has no launch options; a patched launch never borrows a running
@@ -94,8 +117,7 @@ Next release: 0.27.0.
   `.stealth(Stealth, Viewport)` (a connection is plain until then, and a
   plain one keeps each page's own viewport, so the viewport comes only with
   stealth), `.proxy_credentials(user, password)` (the proxy server was chosen
-  when Chrome started), `.cdp_timeout(..)`, `.ignore_cert_errors()` and
-  `.debug_dir(..)`.
+  when Chrome started), `.cdp_timeout(..)` and `.ignore_cert_errors()`.
 - **Breaking:** `TextMatch { Contains, Exact }` replaces the `exact: bool` of
   `LocatorQuery::{Text, Role, Label}` and the `contains: bool` of
   `Expectation::{Url, Text}` (Rust field `matching`). The JSON wire form is
@@ -483,6 +505,10 @@ Next release: 0.27.0.
 
 ### Added
 
+- `EOKA_NO_SANDBOX=1` (any value but `0` or `false`) makes
+  `LaunchOptions::default()` launch without Chrome's sandbox, the same
+  variable eoka-tools' CLI and MCP server read. Root containers can run the
+  browser tests, examples and bench without editing them.
 - **Proxy rotation and per-context proxies.** `Browser::new_context()` now
   returns a `NewContext` builder (awaiting it as before still works):
   `.proxy(Proxy)` gives the context its own proxy (Chrome's
@@ -510,7 +536,6 @@ Next release: 0.27.0.
   `Emulation.setLocaleOverride`, so `Intl` formats in that language (before,
   geo alignment changed `navigator.languages` but `Intl` stayed `en-US`);
   `Timezone::GeoAligned` also sets the geolocation.
-
 - **Typed CDP escape hatch.** `eoka::cdp::Command` (a `Serialize` params type
   with `METHOD` and a `Response` type) and `Session::execute`,
   `Transport::execute` and `Browser::execute` send any command without eoka
