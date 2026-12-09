@@ -90,6 +90,8 @@ impl Transport {
         let idle_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let reader_idle = Arc::clone(&idle_routes);
         let request_base_auth = proxy_auth.is_some();
+        let session_auth = super::interception::SessionAuth::default();
+        let reader_session_auth = Arc::clone(&session_auth);
         // Construct the guard before spawning: abort-before-first-poll must
         // still shut down the socket while Transport retains the writer.
         let writer_failed = Arc::new(tokio::sync::Notify::new());
@@ -127,6 +129,7 @@ impl Transport {
                     responses: reader_responses,
                     requests: reader_requests,
                     proxy_auth,
+                    session_auth: Arc::clone(&reader_session_auth),
                 },
             )
             .await;
@@ -153,6 +156,7 @@ impl Transport {
             response_routes,
             idle_routes,
             request_base_auth,
+            session_auth,
             cmd_timeout: cdp_timeout,
             probe: super::ProbeTiming::default(),
             reader_handle,

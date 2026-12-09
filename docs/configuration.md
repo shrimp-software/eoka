@@ -33,7 +33,7 @@ let browser = Browser::launch_with(|config| {
 | `mode` | `Mode` | `Mode::Stealth(Stealth)` (default) or `Mode::Plain` |
 | `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`, `patch_binary`; ignored when connecting |
 | `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
-| `proxy` | `Option<Proxy>` | proxy server and credentials |
+| `proxy` | `Option<Proxy>` | proxy server and credentials for the whole browser (contexts can have their own; see [Browser](browser.md#proxies-per-context-rotation-and-geo-identity)) |
 | `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |
 | `ignore_cert_errors` | `bool` | ignore TLS errors from each page's creation |
 
@@ -50,10 +50,12 @@ settings exist only in that mode, so a plain session cannot carry them:
 - `user_agent` pins the identity's user agent.
 - `timezone` is a `Timezone`: `Host` (default: the host's own zone, from `TZ`
   or `/etc/localtime`, when it names a region, else a random US zone),
-  `Fixed("Europe/Berlin")`, or `GeoAligned`, which aligns the timezone and
-  `navigator.languages` with the browser's apparent public IP through a
-  one-shot lookup before the first real navigation (launch or connect). Behind
-  a proxy or on a UTC server, use `Fixed` or `GeoAligned`.
+  `Fixed("Europe/Berlin")`, or `GeoAligned`, which aligns the timezone,
+  `navigator.languages`, the `Intl` locale and geolocation with the browser's
+  apparent public IP through a one-shot lookup before the first real
+  navigation (launch or connect). Unless it is `Fixed`, a `config.proxy` with
+  a `country` (`Proxy::with_country`) sets the same from that country without
+  the lookup. Behind a proxy or on a UTC server, use one of those.
 
 `Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,
 evasions or viewport override, and full CDP access. It is the default of

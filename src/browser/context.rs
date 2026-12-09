@@ -1,13 +1,336 @@
 //! Isolated browser contexts: separate cookies, storage and cache inside
-//! one Chrome.
+//! one Chrome, each optionally with its own proxy and geo identity.
 
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use super::{discard_target, open_blank_page, SessionSetup};
+use super::geo::{self, Geolocation};
+use super::{discard_target, open_blank_page, Browser, ProxyRoute, SessionSetup};
+use crate::cdp::connection::ContextChildSetups;
 use crate::cdp::Connection;
-use crate::error::Result;
+use crate::error::{Error, ErrorCode, Result};
 use crate::page::Page;
-use crate::BrowserContextId;
+use crate::util::LockExt;
+use crate::{BrowserContextId, Proxy};
+
+/// A context's timezone, languages and geolocation, replacing the browser's.
+#[derive(Debug, Clone)]
+pub(super) struct Identity {
+    pub(super) timezone: String,
+    pub(super) languages: Vec<String>,
+    pub(super) geolocation: Option<Geolocation>,
+}
+
+/// A new [`BrowserContext`], created when awaited. Built by
+/// [`Browser::new_context`].
+///
+/// With nothing set, the context shares the browser's identity and proxy.
+/// [`proxy`](Self::proxy) sends its traffic through another proxy, and a
+/// stealth browser then matches the context's timezone, `Intl` locale,
+/// `navigator.languages`, `Accept-Language` and geolocation to where that
+/// proxy exits: from [`Proxy::country`] (or [`country`](Self::country)) when
+/// known, else by looking up the context's exit IP through the proxy (one
+/// request to ipwho.is, falling back to Cloudflare's trace). Explicit
+/// [`timezone`](Self::timezone), [`languages`](Self::languages) and
+/// [`geolocation`](Self::geolocation) override what was derived.
+///
+/// # Examples
+///
+/// ```no_run
+/// # #[tokio::main] async fn main() -> eoka::Result<()> {
+/// let browser = eoka::Browser::launch().await?;
+/// let pool = eoka::ProxyPool::parse(
+///     "http://user:pass@203.0.113.7:8080 DE\nhttp://user:pass@198.51.100.4:8080 JP",
+/// )?;
+/// let berlin = browser.new_context().proxy(pool.sticky("alice")?).await?;
+/// let page = berlin.new_page("https://example.com").await?;
+/// # drop(page);
+/// # Ok(()) }
+/// ```
+#[must_use = "a context is created only when awaited"]
+pub struct NewContext<'a> {
+    browser: &'a Browser,
+    proxy: Option<Proxy>,
+    proxy_bypass: Option<String>,
+    country: Option<String>,
+    timezone: Option<String>,
+    languages: Option<Vec<String>>,
+    geolocation: Option<Geolocation>,
+    lookup: bool,
+}
+
+impl std::fmt::Debug for NewContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewContext")
+            .field("proxy", &self.proxy)
+            .field("proxy_bypass", &self.proxy_bypass)
+            .field("country", &self.country)
+            .field("timezone", &self.timezone)
+            .field("languages", &self.languages)
+            .field("geolocation", &self.geolocation)
+            .field("lookup", &self.lookup)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> NewContext<'a> {
+    pub(super) fn new(browser: &'a Browser) -> Self {
+        Self {
+            browser,
+            proxy: None,
+            proxy_bypass: None,
+            country: None,
+            timezone: None,
+            languages: None,
+            geolocation: None,
+            lookup: true,
+        }
+    }
+
+    /// Send this context's traffic through `proxy` instead of the browser's,
+    /// answering its `Proxy` auth challenges with its own credentials.
+    pub fn proxy(mut self, proxy: Proxy) -> Self {
+        self.proxy = Some(proxy);
+        self
+    }
+
+    /// Hosts that skip the context's proxy, in Chrome's `--proxy-bypass-list`
+    /// syntax (`"*.internal;10.0.0.0/8"`). Chrome always bypasses loopback
+    /// unless the list holds `<-loopback>`.
+    pub fn proxy_bypass(mut self, list: impl Into<String>) -> Self {
+        self.proxy_bypass = Some(list.into());
+        self
+    }
+
+    /// Match the timezone, languages and geolocation to this two-letter
+    /// country without an IP lookup (overrides [`Proxy::country`]).
+    pub fn country(mut self, country: impl Into<String>) -> Self {
+        self.country = Some(country.into().to_ascii_uppercase());
+        self
+    }
+
+    /// IANA timezone such as `Europe/Berlin`.
+    pub fn timezone(mut self, timezone: impl Into<String>) -> Self {
+        self.timezone = Some(timezone.into());
+        self
+    }
+
+    /// `navigator.languages`, most preferred first; also `Accept-Language`
+    /// and the `Intl` locale (the first).
+    pub fn languages<I, S>(mut self, languages: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.languages = Some(languages.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Coordinates `navigator.geolocation` reports once a page is granted the
+    /// permission.
+    pub fn geolocation(mut self, geolocation: Geolocation) -> Self {
+        self.geolocation = Some(geolocation);
+        self
+    }
+
+    /// Whether a proxy without a known country is located by looking up its
+    /// exit IP (default true). Without the lookup such a context keeps the
+    /// browser's timezone and languages, which then disagree with its IP.
+    pub fn lookup_geo(mut self, lookup: bool) -> Self {
+        self.lookup = lookup;
+        self
+    }
+
+    fn sets_identity(&self) -> bool {
+        self.country.is_some()
+            || self.timezone.is_some()
+            || self.languages.is_some()
+            || self.geolocation.is_some()
+    }
+
+    fn validate(&self) -> Result<()> {
+        let invalid = |message: &str| Err(Error::coded(ErrorCode::InvalidArgument, message));
+        if self.sets_identity() && self.browser.setup.config.is_plain() {
+            return invalid("A plain browser has no identity to change; set only a proxy");
+        }
+        if let Some(country) = self.country.as_deref() {
+            if geo::country_defaults(country).is_none() {
+                return Err(unknown_country(country));
+            }
+        }
+        if self.languages.as_ref().is_some_and(|languages| {
+            languages.is_empty() || languages.iter().any(|language| language.trim().is_empty())
+        }) {
+            return invalid("Context languages must be a non-empty list of language tags");
+        }
+        if self
+            .timezone
+            .as_ref()
+            .is_some_and(|timezone| timezone.trim().is_empty())
+        {
+            return invalid("Context timezone must be an IANA name such as Europe/Berlin");
+        }
+        if self
+            .geolocation
+            .is_some_and(|geolocation| !geolocation.is_valid())
+        {
+            return invalid("Geolocation needs latitude -90..=90, longitude -180..=180 and a non-negative accuracy");
+        }
+        if let Some(proxy) = &self.proxy {
+            if proxy.server.trim().is_empty() {
+                return invalid("Context proxy server is empty");
+            }
+        }
+        Ok(())
+    }
+
+    async fn create(self) -> Result<BrowserContext> {
+        self.validate()?;
+        let browser = self.browser;
+        let connection = &browser.connection;
+        let id: BrowserContextId = connection
+            .create_browser_context(
+                self.proxy.as_ref().map(|proxy| proxy.server.as_str()),
+                self.proxy_bypass.as_deref(),
+            )
+            .await?
+            .into();
+        let route = match &self.proxy {
+            Some(proxy) => ProxyRoute::Own(proxy.credentials()),
+            None => ProxyRoute::Browser(browser.setup.config.proxy_credentials()),
+        };
+        let base = browser.setup.for_context(route.clone(), None);
+        let identity = match self.identity(&base, &id).await {
+            Ok(identity) => identity,
+            Err(error) => {
+                if let Err(dispose) = connection.dispose_browser_context(id.as_str()).await {
+                    tracing::debug!("Failed to dispose context {id} after setup failed: {dispose}");
+                }
+                return Err(error);
+            }
+        };
+        let setup = match identity {
+            Some(identity) => browser.setup.for_context(route, Some(identity)),
+            None => base,
+        };
+        let worker_setups = Arc::clone(&browser.context_children);
+        if let Some(children) = &setup.children {
+            worker_setups
+                .lock_unpoisoned()
+                .insert(id.as_str().to_owned(), Arc::clone(children));
+        }
+        Ok(BrowserContext {
+            id,
+            connection: connection.clone(),
+            setup,
+            proxy: self.proxy,
+            worker_setups,
+            disposed: AtomicBool::new(false),
+        })
+    }
+
+    /// The context's own identity, or `None` to keep the browser's.
+    async fn identity(
+        &self,
+        base: &SessionSetup,
+        id: &BrowserContextId,
+    ) -> Result<Option<Identity>> {
+        let Some(fp) = base.fingerprint.as_ref() else {
+            return Ok(None);
+        };
+        let country = self
+            .country
+            .clone()
+            .or_else(|| self.proxy.as_ref().and_then(|proxy| proxy.country.clone()));
+        let explicit = self.timezone.is_some() && self.languages.is_some();
+        let mut derived: Option<Identity> = match country {
+            Some(country) => Some(country_identity(&country)?),
+            None if self.proxy.is_some() && self.lookup && !explicit => {
+                Some(self.look_up(base, id).await?)
+            }
+            None => None,
+        };
+        if derived.is_none() && !self.sets_identity() {
+            return Ok(None);
+        }
+        let identity = derived.get_or_insert_with(|| Identity {
+            timezone: fp.timezone.clone(),
+            languages: fp.languages.clone(),
+            geolocation: base.geolocation,
+        });
+        if let Some(timezone) = &self.timezone {
+            identity.timezone.clone_from(timezone);
+        }
+        if let Some(languages) = &self.languages {
+            identity.languages.clone_from(languages);
+        }
+        if let Some(geolocation) = self.geolocation {
+            identity.geolocation = Some(geolocation);
+        }
+        Ok(derived)
+    }
+
+    /// Locate the context's exit IP with a page that has the context's proxy.
+    async fn look_up(&self, base: &SessionSetup, id: &BrowserContextId) -> Result<Identity> {
+        let connection = &self.browser.connection;
+        let page = open_blank_page(connection, base, Some(id.as_str())).await?;
+        let lookup = geo::lookup(&page).await;
+        discard_target(connection, page.target_id().as_str()).await;
+        let info = lookup.map_err(|error| {
+            Error::coded(
+                ErrorCode::ProxyUnavailable,
+                format!(
+                    "Could not locate the context's proxy exit: {}",
+                    error.message()
+                ),
+            )
+        })?;
+        let defaults = geo::country_defaults(&info.country);
+        let timezone = info
+            .timezone
+            .or_else(|| defaults.map(|(timezone, _)| timezone.to_owned()))
+            .ok_or_else(|| unknown_country(&info.country))?;
+        tracing::info!("Context proxy exits in {} ({timezone})", info.country);
+        Ok(Identity {
+            timezone,
+            languages: geo::languages_for_country(&info.country),
+            geolocation: info
+                .geolocation
+                .or(defaults.map(|(_, geolocation)| geolocation)),
+        })
+    }
+}
+
+impl<'a> IntoFuture for NewContext<'a> {
+    type Output = Result<BrowserContext>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<BrowserContext>> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.create())
+    }
+}
+
+/// A country's identity from the built-in table.
+pub(super) fn country_identity(country: &str) -> Result<Identity> {
+    let (timezone, geolocation) =
+        geo::country_defaults(country).ok_or_else(|| unknown_country(country))?;
+    Ok(Identity {
+        timezone: timezone.to_owned(),
+        languages: geo::languages_for_country(country),
+        geolocation: Some(geolocation),
+    })
+}
+
+fn unknown_country(country: &str) -> Error {
+    Error::coded(
+        ErrorCode::InvalidArgument,
+        format!(
+            "No timezone known for country {country:?}; set the context's timezone and languages explicitly"
+        ),
+    )
+}
 
 /// An isolated browser context, created by [`Browser::new_context`]
 /// (Chrome's `Target.createBrowserContext`).
@@ -53,22 +376,43 @@ pub struct BrowserContext {
     id: BrowserContextId,
     connection: Connection,
     setup: SessionSetup,
+    proxy: Option<Proxy>,
+    /// The browser's per-context shared-worker setups; this context's entry
+    /// is removed when it is disposed.
+    worker_setups: ContextChildSetups,
     disposed: AtomicBool,
 }
 
 impl BrowserContext {
-    pub(super) fn new(id: BrowserContextId, connection: Connection, setup: SessionSetup) -> Self {
-        Self {
-            id,
-            connection,
-            setup,
-            disposed: AtomicBool::new(false),
-        }
-    }
-
     /// Chrome's id for this context (`browserContextId`).
     pub fn id(&self) -> &BrowserContextId {
         &self.id
+    }
+
+    /// The context's own proxy, if it has one (`None`: the browser's).
+    pub fn proxy(&self) -> Option<&Proxy> {
+        self.proxy.as_ref()
+    }
+
+    /// The IANA timezone its pages report (`None` for a plain browser).
+    pub fn timezone(&self) -> Option<&str> {
+        self.setup
+            .fingerprint
+            .as_ref()
+            .map(|fp| fp.timezone.as_str())
+    }
+
+    /// The `navigator.languages` its pages report (empty for a plain browser).
+    pub fn languages(&self) -> &[String] {
+        self.setup
+            .fingerprint
+            .as_ref()
+            .map_or(&[], |fp| fp.languages.as_slice())
+    }
+
+    /// The coordinates its pages report to `navigator.geolocation`, if set.
+    pub fn geolocation(&self) -> Option<Geolocation> {
+        self.setup.geolocation
     }
 
     /// Create a page in this context and navigate to `url`, verified as
@@ -91,6 +435,9 @@ impl BrowserContext {
     /// Dispose of the context: its pages close and its storage is discarded.
     pub async fn close(self) -> Result<()> {
         self.disposed.store(true, Ordering::Release);
+        self.worker_setups
+            .lock_unpoisoned()
+            .remove(self.id.as_str());
         self.connection
             .dispose_browser_context(self.id.as_str())
             .await
@@ -101,12 +448,17 @@ impl std::fmt::Debug for BrowserContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserContext")
             .field("id", &self.id)
+            .field("proxy", &self.proxy)
+            .field("timezone", &self.timezone())
             .finish_non_exhaustive()
     }
 }
 
 impl Drop for BrowserContext {
     fn drop(&mut self) {
+        self.worker_setups
+            .lock_unpoisoned()
+            .remove(self.id.as_str());
         if self.disposed.load(Ordering::Acquire) || self.connection.transport().is_closed() {
             return;
         }

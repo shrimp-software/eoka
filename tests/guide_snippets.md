@@ -241,7 +241,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:15
+docs/browser.md:16
 
 ```rust,no_run
 #![allow(unused)]
@@ -268,7 +268,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:35
+docs/browser.md:36
 
 ```rust,no_run
 #![allow(unused)]
@@ -284,7 +284,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:56
+docs/browser.md:57
 
 ```rust,no_run
 #![allow(unused)]
@@ -305,7 +305,37 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:93
+docs/browser.md:91
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+// One proxy per line (any form Proxy::parse takes), optionally its country.
+let pool = eoka::ProxyPool::parse(
+    "http://user:pass@203.0.113.7:8080 DE
+     203.0.113.8:8080:user:pass JP
+     socks5://198.51.100.4:1080",
+)?;
+
+// Sticky per session key: alice keeps her IP until it is blocked.
+let alice = browser.new_context().proxy(pool.sticky("alice")?).await?;
+assert_eq!(alice.timezone(), Some("Europe/Berlin"));
+let page = alice.new_page("https://example.com").await?;
+
+// Rotate on block: cool the proxy down for 10 minutes, move alice to another.
+if page.text().await?.contains("Access denied") {
+    alice.close().await?;
+    let alice = browser.new_context().proxy(pool.rotate("alice")?).await?;
+    alice.new_page("https://example.com").await?;
+}
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:156
 
 ```rust,no_run
 #![allow(unused)]
@@ -327,7 +357,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:145
+docs/browser.md:208
 
 ```rust,no_run
 #![allow(unused)]
@@ -341,7 +371,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:170
+docs/browser.md:233
 
 ```rust,no_run
 #![allow(unused)]
@@ -391,7 +421,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:106
+docs/configuration.md:108
 
 ```rust,no_run
 #![allow(unused)]
@@ -411,7 +441,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:144
+docs/configuration.md:146
 
 ```rust,no_run
 #![allow(unused)]

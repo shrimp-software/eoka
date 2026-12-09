@@ -816,7 +816,8 @@ mod tests {
     }
 
     /// A fake Chrome: answers /json/version and accepts one WebSocket that
-    /// emits Target.attachedToTarget, then records what it receives.
+    /// emits Target.attachedToTarget, then records what it receives. It
+    /// answers `Page.enable` 300ms late, as Chrome does on a fresh tab.
     async fn fake_chrome() -> (u16, mpsc::UnboundedReceiver<Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -841,12 +842,19 @@ mod tests {
                 }
                 let seen = seen.clone();
                 tokio::spawn(async move {
-                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let (mut sink, mut ws) = ws.split();
+                    let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
+                    tokio::spawn(async move {
+                        while let Some(value) = outgoing.recv().await {
+                            let _ = sink.send(Message::text(value.to_string())).await;
+                        }
+                    });
                     while let Some(Ok(Message::Text(text))) = ws.next().await {
                         let value: Value = serde_json::from_str(&text).unwrap();
                         if value["method"] == "Target.setAutoAttach" {
                             let event = serde_json::json!({"method":"Target.attachedToTarget","params":{"sessionId":"S1","targetInfo":{"targetId":"T1","type":"page"},"waitingForDebugger":true}});
-                            ws.send(Message::text(event.to_string())).await.unwrap();
+                            out.send(event).unwrap();
                         }
                         if let Some(id) = value["id"].as_u64() {
                             let result = match value["method"].as_str() {
@@ -859,7 +867,15 @@ mod tests {
                                 _ => serde_json::json!({}),
                             };
                             let reply = serde_json::json!({"id": id, "result": result, "sessionId": value["sessionId"]});
-                            ws.send(Message::text(reply.to_string())).await.unwrap();
+                            if value["method"] == "Page.enable" {
+                                let out = out.clone();
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(300)).await;
+                                    let _ = out.send(reply);
+                                });
+                            } else {
+                                out.send(reply).unwrap();
+                            }
                         }
                         let _ = seen.send(value);
                     }
@@ -1024,5 +1040,52 @@ mod tests {
             chrome_saw.iter().any(|m| m == "Page.getFrameTree"),
             "{chrome_saw:?}"
         );
+    }
+
+    /// Playwright sends `Page.enable`, `Page.getFrameTree` and `Runtime.enable`
+    /// together and drops a context whose frame its frame tree has not shown
+    /// yet; on a fresh blank tab nothing re-announces it, so `evaluate` hung.
+    #[tokio::test]
+    async fn emulated_contexts_follow_the_replies_to_earlier_commands() {
+        let (port, _received) = fake_chrome().await;
+        // The default options emulate `Runtime.enable`.
+        let proxy = serve(
+            &format!("ws://127.0.0.1:{port}/devtools/browser/abc"),
+            CdpProxyOptions::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        let (mut client, _) = tokio_tungstenite::connect_async(proxy.ws_url())
+            .await
+            .unwrap();
+        for command in [
+            r#"{"id":4,"method":"Page.enable","sessionId":"S1"}"#,
+            r#"{"id":5,"method":"Page.getFrameTree","sessionId":"S1"}"#,
+            r#"{"id":6,"method":"Runtime.enable","sessionId":"S1"}"#,
+        ] {
+            client.send(Message::text(command)).await.unwrap();
+        }
+        let mut order = Vec::new();
+        while !order
+            .iter()
+            .any(|seen| seen == "Runtime.executionContextCreated")
+        {
+            let message = tokio::time::timeout(Duration::from_secs(5), client.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let value: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            order.push(match value["method"].as_str() {
+                Some(method) => method.to_owned(),
+                None => value["id"].to_string(),
+            });
+        }
+        let created = order.len() - 1;
+        for id in ["4", "5"] {
+            let replied = order.iter().position(|seen| seen == id);
+            assert!(replied.is_some_and(|at| at < created), "{order:?}");
+        }
     }
 }

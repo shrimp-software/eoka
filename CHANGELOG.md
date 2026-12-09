@@ -427,6 +427,16 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- CDP proxy (`RuntimeMode::Emulate`): Playwright's `page.evaluate()` on a new
+  blank tab no longer hangs. The emulated `Runtime.executionContextCreated`
+  could reach the client before its own `Page.getFrameTree` reply, and
+  Playwright drops a context for a frame it does not know yet; the proxy now
+  announces a session's contexts only after the client has the replies to its
+  earlier commands on that session, as Chrome orders them.
+- Human pointer moves of under half a pixel that cross into the next pixel
+  now move there; they sent nothing, so the pointer stayed one pixel short
+  (and `a_motion_moves_whole_pixels_and_never_repeats_a_position` failed now
+  and then).
 - macOS: a held modifier (`key_down("Shift")`, a typed capital with
   `InputMode::Human` or `page.human()`) no longer navigates the tab to
   `chrome://settings/help`. Key events carried Windows virtual-key codes as
@@ -481,6 +491,34 @@ Next release: 0.27.0.
   hostname) is cleared before launch instead of refusing the profile.
 
 ### Added
+
+- **Proxy rotation and per-context proxies.** `Browser::new_context()` now
+  returns a `NewContext` builder (awaiting it as before still works):
+  `.proxy(Proxy)` gives the context its own proxy (Chrome's
+  `Target.createBrowserContext` `proxyServer`), whose credentials answer only
+  that context's challenges, iframes included; `.proxy_bypass(..)` sets its
+  bypass list. `ProxyPool` hands out bring-your-own proxies round-robin or at
+  random, `sticky(key)` per session, `rotate(key)` as the rotate-on-block hook
+  and `report_blocked` with a cooldown; `ProxyPool::parse` reads a proxy list
+  and `Proxy::parse` one line (`scheme://user:pass@host:port`, `host:port`,
+  `host:port:user:pass`). `Proxy` gains `country` (`with_country`); a
+  launched stealth browser whose `config.proxy` has one (and whose timezone
+  is not `Timezone::Fixed`) takes that country's timezone, languages and
+  geolocation without a lookup.
+- **Geo identity per context.** A context on a proxy matches its timezone,
+  `Intl` locale, `navigator.languages`, `Accept-Language` and geolocation to
+  the proxy's country, or to a lookup of its exit IP through the proxy;
+  `.country(..)`, `.timezone(..)`, `.languages(..)`, `.geolocation(..)` and
+  `.lookup_geo(false)` set or skip it. Pages, out-of-process iframes and
+  dedicated, shared and service workers all report it (CreepJS: 0 lies in
+  US, DE and JP contexts of one browser). New `Geolocation` type,
+  `BrowserContext::{proxy, timezone, languages, geolocation}`, and
+  `ErrorCode::ProxyUnavailable` (transient) for an exhausted pool or an
+  unreachable context proxy.
+- Stealth pages whose first language is not `en-US` get
+  `Emulation.setLocaleOverride`, so `Intl` formats in that language (before,
+  geo alignment changed `navigator.languages` but `Intl` stayed `en-US`);
+  `Timezone::GeoAligned` also sets the geolocation.
 
 - **Typed CDP escape hatch.** `eoka::cdp::Command` (a `Serialize` params type
   with `METHOD` and a `Response` type) and `Session::execute`,

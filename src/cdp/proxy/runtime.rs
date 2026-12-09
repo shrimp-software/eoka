@@ -10,7 +10,10 @@
 //! - isolated worlds the client names (`Page.createIsolatedWorld`,
 //!   `Page.addScriptToEvaluateOnNewDocument` with `worldName`) are re-created
 //!   after each navigation;
-//! - `Page.frameNavigated` / `Page.frameDetached` retire the old contexts.
+//! - `Page.frameNavigated` / `Page.frameDetached` retire the old contexts;
+//! - the first announcement waits for the replies to the client's earlier
+//!   commands on that session, as Chrome's would: Playwright ignores a context
+//!   whose frame it has not yet read from its own `Page.getFrameTree`.
 //!
 //! Console and exception events are not delivered in this mode, and worker
 //! sessions keep the real `Runtime.enable`.
@@ -21,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -145,6 +148,10 @@ pub(super) struct Emulator {
     kinds: Mutex<HashMap<String, SessionKind>>,
     /// Client `Page.createIsolatedWorld` ids: (session, frame, world).
     worlds_pending: Mutex<HashMap<u64, (String, String, String)>>,
+    /// Client commands forwarded on a session and not yet answered.
+    in_flight: Mutex<HashMap<String, BTreeSet<u64>>>,
+    /// Woken whenever a reply to a client command reaches the client.
+    answered: Notify,
 }
 
 /// What the client pump should do with a client message.
@@ -163,6 +170,8 @@ impl Emulator {
             sessions: Mutex::default(),
             kinds: Mutex::default(),
             worlds_pending: Mutex::default(),
+            in_flight: Mutex::default(),
+            answered: Notify::new(),
         })
     }
 
@@ -209,6 +218,45 @@ impl Emulator {
 
     /// Inspect a client command before it is forwarded.
     pub(super) async fn on_client(self: &Arc<Self>, command: &Value) -> Client {
+        let verdict = self.inspect(command).await;
+        if let (Client::Forward, Some(session), Some(id)) = (
+            &verdict,
+            command["sessionId"].as_str(),
+            command["id"].as_u64(),
+        ) {
+            self.in_flight
+                .lock_unpoisoned()
+                .entry(session.to_owned())
+                .or_default()
+                .insert(id);
+        }
+        verdict
+    }
+
+    /// Wait until the client has the replies to these commands, as Chrome
+    /// answers a session's commands before the events of a later one.
+    async fn answered_before(&self, session: &str, earlier: &BTreeSet<u64>) {
+        let all_answered = || {
+            self.in_flight
+                .lock_unpoisoned()
+                .get(session)
+                .is_none_or(|pending| pending.is_disjoint(earlier))
+        };
+        let _ = tokio::time::timeout(OWN_TIMEOUT, async {
+            loop {
+                let notified = self.answered.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if all_answered() {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await;
+    }
+
+    async fn inspect(self: &Arc<Self>, command: &Value) -> Client {
         let Some(session) = command["sessionId"].as_str() else {
             return Client::Forward;
         };
@@ -224,9 +272,18 @@ impl Emulator {
                     fresh
                 };
                 if fresh {
+                    let earlier = self
+                        .in_flight
+                        .lock_unpoisoned()
+                        .get(session)
+                        .cloned()
+                        .unwrap_or_default();
                     let this = Arc::clone(self);
                     let session = session.to_owned();
-                    self.spawn(async move { this.announce_session(&session).await });
+                    self.spawn(async move {
+                        this.answered_before(&session, &earlier).await;
+                        this.announce_session(&session).await;
+                    });
                 }
                 Client::Answered
             }
@@ -274,6 +331,14 @@ impl Emulator {
     #[expect(clippy::too_many_lines, reason = "one match over upstream methods")]
     pub(super) async fn on_upstream(self: &Arc<Self>, value: &Value) {
         if let Some(id) = value["id"].as_u64() {
+            if let Some(session) = value["sessionId"].as_str() {
+                let mut in_flight = self.in_flight.lock_unpoisoned();
+                if let Some(pending) = in_flight.get_mut(session) {
+                    if pending.remove(&id) {
+                        self.answered.notify_waiters();
+                    }
+                }
+            }
             let pending = self.worlds_pending.lock_unpoisoned().remove(&id);
             if let (Some((session, frame, world)), Some(context)) =
                 (pending, value["result"]["executionContextId"].as_i64())
@@ -379,6 +444,8 @@ impl Emulator {
                 if let Some(session) = params["sessionId"].as_str() {
                     self.sessions.lock_unpoisoned().remove(session);
                     self.kinds.lock_unpoisoned().remove(session);
+                    self.in_flight.lock_unpoisoned().remove(session);
+                    self.answered.notify_waiters();
                 }
             }
             _ => {}

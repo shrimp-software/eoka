@@ -344,7 +344,10 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
                         },
                     ],
                 }))
-                .with_timeout(std::time::Duration::from_secs(3))
+                // A new window's first navigation takes over 3s on the
+                // Windows CI runners; the test is about which target is
+                // verified, not how fast.
+                .with_timeout(std::time::Duration::from_secs(10))
                 .with_destination(Destination::CurrentOrNew),
         )
         .strict()
