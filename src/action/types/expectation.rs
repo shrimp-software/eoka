@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Evidence, LocatorSpec};
+use super::{Evidence, LocatorSpec, TextMatch};
 
 /// An observable completion condition. Values are not copied into receipts, and
 /// `Debug` prints only the kind.
@@ -36,9 +36,11 @@ pub enum Expectation {
     Url {
         /// Expected or requested value.
         value: String,
-        #[serde(default)]
         /// Accept a substring instead of an exact match.
-        contains: bool,
+        #[serde(rename = "contains", with = "super::text_match::contains_flag")]
+        #[serde(default = "super::text_match::contains_flag::default")]
+        #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+        matching: TextMatch,
     },
     /// Wait for a rendered target.
     Visible {
@@ -56,9 +58,11 @@ pub enum Expectation {
         target: LocatorSpec,
         /// Expected or requested value.
         value: String,
-        #[serde(default)]
         /// Accept a substring instead of an exact match.
-        contains: bool,
+        #[serde(rename = "contains", with = "super::text_match::contains_flag")]
+        #[serde(default = "super::text_match::contains_flag::default")]
+        #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+        matching: TextMatch,
     },
     /// Wait for a form value.
     Value {
@@ -172,7 +176,7 @@ impl Expectation {
     pub fn url(url: impl Into<String>) -> Self {
         Self::Url {
             value: url.into(),
-            contains: false,
+            matching: TextMatch::Exact,
         }
     }
 
@@ -180,7 +184,7 @@ impl Expectation {
     pub fn url_contains(part: impl Into<String>) -> Self {
         Self::Url {
             value: part.into(),
-            contains: true,
+            matching: TextMatch::Contains,
         }
     }
 
@@ -189,7 +193,7 @@ impl Expectation {
         Self::Text {
             target: target.into(),
             value: text.into(),
-            contains: false,
+            matching: TextMatch::Exact,
         }
     }
 
@@ -198,7 +202,7 @@ impl Expectation {
         Self::Text {
             target: target.into(),
             value: text.into(),
-            contains: true,
+            matching: TextMatch::Contains,
         }
     }
 

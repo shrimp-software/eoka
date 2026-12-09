@@ -45,9 +45,13 @@ async fn shared_fixtures(count: usize) -> Vec<Fixture> {
             tokio_tungstenite::accept_async(socket).await.unwrap()
         });
         let connection = Arc::new(crate::cdp::Connection::new(
-            crate::cdp::Transport::connect_with_options(&url, Duration::from_secs(1), false)
-                .await
-                .unwrap(),
+            crate::cdp::Transport::connect(
+                &url,
+                Duration::from_secs(1),
+                crate::cdp::CommandFilter::AllowAll,
+            )
+            .await
+            .unwrap(),
         ));
         let mut peer = accepted.await.unwrap();
         let connecting = Arc::clone(&connection);

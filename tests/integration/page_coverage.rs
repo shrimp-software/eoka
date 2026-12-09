@@ -19,7 +19,7 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
         .options(options().with_expect(Some(Expectation::Text {
             target: LocatorSpec::css("#status"),
             value: "done".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })))
         .strict()
         .await
@@ -30,14 +30,12 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
 
     page.eval("document.body.insertAdjacentHTML('beforeend',`<div style='position:fixed;inset:0;background:white;z-index:9999'></div>`)").discard().await.unwrap();
     let error = page
-        .explore(
-            Action::Click {
-                target: LocatorSpec::css("#go"),
-                pace: eoka::Pace::Native,
-                count: eoka::ClickCount::Single,
-            },
-            options().with_timeout(std::time::Duration::from_millis(200)),
-        )
+        .act(Action::Click {
+            target: LocatorSpec::css("#go"),
+            pace: eoka::Pace::Native,
+            count: eoka::ClickCount::Single,
+        })
+        .options(options().with_timeout(std::time::Duration::from_millis(200)))
         .await
         .unwrap_err();
     assert!(
@@ -151,7 +149,7 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
             input_mode: Default::default(),
         },
     ] {
-        let error = page.explore(action, options()).await.unwrap_err();
+        let error = page.act(action).options(options()).await.unwrap_err();
         assert!(
             matches!(error.receipt(), Some(receipt) if error.code() == "unsupported_input" && receipt.dispatch==DispatchState::NotSent)
         );
@@ -223,7 +221,12 @@ async fn history_without_an_entry_fails_before_dispatch() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     for action in [Action::forward(), Action::History { delta: -5 }] {
-        let error = page.act(action, options()).await.unwrap_err();
+        let error = page
+            .act(action)
+            .options(options())
+            .strict()
+            .await
+            .unwrap_err();
         assert!(
             matches!(error.receipt(), Some(receipt) if error.code() == "history_unavailable"
                 && receipt.dispatch == DispatchState::NotSent
@@ -235,7 +238,12 @@ async fn history_without_an_entry_fails_before_dispatch() {
 
     // A real entry still navigates and verifies.
     page.goto("data:text/html,<p>second</p>").await.unwrap();
-    let receipt = page.act(Action::back(), options()).await.unwrap();
+    let receipt = page
+        .act(Action::back())
+        .options(options())
+        .strict()
+        .await
+        .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(receipt.verification, Some(eoka::Evidence::DocumentReady));
     browser.close().await.unwrap();
@@ -284,14 +292,13 @@ async fn fill_reports_a_masked_value_before_the_deadline() {
     page.eval("document.body.innerHTML=`<input id=phone>`;document.querySelector('#phone').addEventListener('input',e=>{e.target.value=e.target.value.replace(/\\D/g,'')})").discard().await.unwrap();
     let started = std::time::Instant::now();
     let error = page
-        .act(
-            Action::Fill {
-                target: LocatorSpec::css("#phone"),
-                value: "12ab".into(),
-                input_mode: Default::default(),
-            },
-            ActionOptions::default().with_timeout(std::time::Duration::from_secs(20)),
-        )
+        .act(Action::Fill {
+            target: LocatorSpec::css("#phone"),
+            value: "12ab".into(),
+            input_mode: Default::default(),
+        })
+        .options(ActionOptions::default().with_timeout(std::time::Duration::from_secs(20)))
+        .strict()
         .await
         .unwrap_err();
     assert!(
@@ -360,12 +367,12 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let receipt = page
-        .act(
-            Action::Click {
-                target: LocatorSpec::css("#go"),
-                pace: eoka::Pace::Native,
-                count: eoka::ClickCount::Single,
-            },
+        .act(Action::Click {
+            target: LocatorSpec::css("#go"),
+            pace: eoka::Pace::Native,
+            count: eoka::ClickCount::Single,
+        })
+        .options(
             ActionOptions::default()
                 .with_expect(Some(Expectation::Visible {
                     target: LocatorSpec::css("#done"),
@@ -373,6 +380,7 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
                 .with_destination(eoka::Destination::Current)
                 .with_timeout(std::time::Duration::from_secs(10)),
         )
+        .strict()
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -446,7 +454,7 @@ async fn locator_covers_hover_focus_type_and_submit() {
         .options(options().with_expect(Some(Expectation::Text {
             target: LocatorSpec::css("#h"),
             value: "sent".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })))
         .strict()
         .await
@@ -496,7 +504,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     let ambiguous = page.locator("p.item").state().await.unwrap_err();
     assert_eq!(ambiguous.code(), eoka::ErrorCode::AmbiguousTarget);
 
-    let all = page.find_all("p.item").await.unwrap();
+    let all = page.locator("p.item").all().await.unwrap();
     let mut ids = Vec::new();
     for element in &all {
         ids.push(
@@ -508,7 +516,7 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
         );
     }
     assert_eq!(ids, ["first", "second"]);
-    assert!(page.find_all("p.none").await.unwrap().is_empty());
+    assert!(page.locator("p.none").all().await.unwrap().is_empty());
     assert!(page.exists("#field").await.unwrap());
     assert!(!page.exists("#missing").await.unwrap());
 
@@ -569,7 +577,7 @@ async fn locators_run_outside_the_page_world() {
         .options(options().with_expect(Some(Expectation::Text {
             target: LocatorSpec::css("#go"),
             value: "done".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })))
         .strict()
         .await
@@ -606,32 +614,28 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
         .unwrap();
     let pinned = LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: id.into() });
     for human in [false, true] {
-        page.explore(
-            Action::Click {
-                target: pinned.clone(),
-                pace: if human {
-                    eoka::Pace::Human
-                } else {
-                    eoka::Pace::Native
-                },
-                count: eoka::ClickCount::Single,
+        page.act(Action::Click {
+            target: pinned.clone(),
+            pace: if human {
+                eoka::Pace::Human
+            } else {
+                eoka::Pace::Native
             },
-            options(),
-        )
+            count: eoka::ClickCount::Single,
+        })
+        .options(options())
         .await
         .unwrap();
     }
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 2);
     page.eval("document.body.insertAdjacentHTML('beforeend',`<div style='position:fixed;inset:0;background:white;z-index:9999'></div>`)").discard().await.unwrap();
     let error = page
-        .explore(
-            Action::Click {
-                target: pinned,
-                pace: eoka::Pace::Native,
-                count: eoka::ClickCount::Single,
-            },
-            options().with_timeout(std::time::Duration::from_millis(200)),
-        )
+        .act(Action::Click {
+            target: pinned,
+            pace: eoka::Pace::Native,
+            count: eoka::ClickCount::Single,
+        })
+        .options(options().with_timeout(std::time::Duration::from_millis(200)))
         .await
         .unwrap_err();
     assert!(
@@ -653,19 +657,20 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
     .await
     .unwrap();
     let error = page
-        .act(
-            Action::Click {
-                target: LocatorSpec::css("#login"),
-                pace: eoka::Pace::Native,
-                count: eoka::ClickCount::Single,
-            },
+        .act(Action::Click {
+            target: LocatorSpec::css("#login"),
+            pace: eoka::Pace::Native,
+            count: eoka::ClickCount::Single,
+        })
+        .options(
             ActionOptions::expecting(Expectation::Text {
                 target: LocatorSpec::css("#flash"),
                 value: "secure area".into(),
-                contains: true,
+                matching: eoka::TextMatch::Contains,
             })
             .with_timeout(std::time::Duration::from_millis(1500)),
         )
+        .strict()
         .await
         .unwrap_err();
     assert!(
@@ -691,7 +696,7 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
         .expect(Expectation::Text {
             target: LocatorSpec::css("#flash"),
             value: "Invalid".into(),
-            contains: true,
+            matching: eoka::TextMatch::Contains,
         })
         .await
         .unwrap();

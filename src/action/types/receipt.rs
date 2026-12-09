@@ -194,7 +194,7 @@ pub struct ActionReceipt {
     #[cfg_attr(feature = "schema", schemars(with = "u64"))]
     pub finished_at: SystemTime,
     /// Native GUID observed for a download expectation.
-    pub download_guid: Option<String>,
+    pub download_guid: Option<crate::DownloadId>,
     /// Action kind, without submitted values.
     pub action: ActionKind,
     /// Chrome target identifier.

@@ -19,7 +19,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:54
+docs/actions.md:55
 
 ```rust,no_run
 #![allow(unused)]
@@ -35,7 +35,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:116
+docs/actions.md:117
 
 ```rust,no_run
 #![allow(unused)]
@@ -44,7 +44,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
-page.find_all(".item").await?;                  // all matches
+page.locator(".item").all().await?;             // all matches, as pinned Element handles
 page.find("text:Sign In").await?;               // by visible text, interactive first
 page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
 page.exists("#popup").await?;                   // Ok(false) on a miss; errors propagate
@@ -56,7 +56,6 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
-page.locator("button").all().await?;            // every match as Element handles
 Ok(())
 }
 fn main() {}
@@ -208,7 +207,7 @@ docs/actions.md:368
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let human = page.human();
+let human = eoka::stealth::Human::new(&page);
 let result = tokio::time::timeout(
     std::time::Duration::from_secs(5),
     human.drag_horizontal_by(120.0, 120.0, 150.0),
@@ -220,7 +219,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:389
+docs/actions.md:390
 
 ```rust,no_run
 #![allow(unused)]
@@ -237,7 +236,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:15
+docs/browser.md:16
 
 ```rust,no_run
 #![allow(unused)]
@@ -264,15 +263,15 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:35
+docs/browser.md:36
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let page1 = browser.new_page("https://a.com").await?;
-let page2 = browser.new_page("https://b.com").await?;
+let page1 = browser.new_page("data:text/html,<title>one</title>").await?;
+let page2 = browser.new_page("data:text/html,<title>two</title>").await?;
 browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 Ok(())
@@ -280,7 +279,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:56
+docs/browser.md:57
 
 ```rust,no_run
 #![allow(unused)]
@@ -307,6 +306,36 @@ docs/browser.md:91
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+// One proxy per line (any form Proxy::parse takes), optionally its country.
+let pool = eoka::ProxyPool::parse(
+    "http://user:pass@203.0.113.7:8080 DE
+     203.0.113.8:8080:user:pass JP
+     socks5://198.51.100.4:1080",
+)?;
+
+// Sticky per session key: alice keeps her IP until it is blocked.
+let alice = browser.new_context().proxy(pool.sticky("alice")?).await?;
+assert_eq!(alice.timezone(), Some("Europe/Berlin"));
+let page = alice.new_page("https://example.com").await?;
+
+// Rotate on block: cool the proxy down for 10 minutes, move alice to another.
+if page.text().await?.contains("Access denied") {
+    alice.close().await?;
+    let alice = browser.new_context().proxy(pool.rotate("alice")?).await?;
+    alice.new_page("https://example.com").await?;
+}
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:156
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
 async fn snippet(browser: eoka::Browser, page: eoka::Page, target_id: eoka::TargetId) -> std::result::Result<(), Box<dyn std::error::Error>> {
 // Start Chrome yourself: chrome --remote-debugging-port=9222
 let browser = Browser::connect(9222).await?;                // HTTP discovery
@@ -323,7 +352,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:141
+docs/browser.md:208
 
 ```rust,no_run
 #![allow(unused)]
@@ -337,7 +366,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:165
+docs/browser.md:233
 
 ```rust,no_run
 #![allow(unused)]
@@ -379,7 +408,7 @@ let browser = Browser::launch_with(|config| {
         eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
     );
     if let Some(stealth) = config.stealth_mut() {
-        stealth.timezone = Some("Europe/Berlin".into());
+        stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
     }
 }).await?;
 Ok(())
@@ -387,7 +416,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:106
+docs/configuration.md:109
 
 ```rust,no_run
 #![allow(unused)]
@@ -407,7 +436,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:144
+docs/configuration.md:147
 
 ```rust,no_run
 #![allow(unused)]
@@ -418,7 +447,7 @@ let mut config = BrowserConfig::visible(); // headless: false
 config.viewport = Viewport::new(1366, 768);
 config.launch.profile = Profile::durable("/var/lib/my-app/profile");
 if let Some(stealth) = config.stealth_mut() {
-    stealth.timezone = Some("Europe/Berlin".into());
+    stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
 }
 
 let browser = Browser::launch().config(config).await?;
@@ -433,21 +462,22 @@ docs/network.md:11
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, page: eoka::Page, headers: std::collections::HashMap<String, String>, saved_cookies: Vec<eoka::SessionCookie>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, page: eoka::Page, headers: std::collections::HashMap<String, String>) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let cookies = page.cookies().await?;        // for the current URL
 let every_site = page.all_cookies().await?; // whole browser context
 
 // Like Playwright's storageState: cookies for every site in this page's browser
 // context, so protect it like a password. This includes a browser you attached to.
 // Storage covers the current origin only. Restoring replaces all cookies, except
-// on a live session, where saved cookies are merged in and nothing is deleted.
+// in `Mode::Plain`, where saved cookies are merged in and nothing is deleted.
 let state = page.capture_state().await?;
 page.restore_state(&state).await?;
 
-page.set_cookie("name", "value", Some("example.com"), None).await?;
+// One setter for one cookie or many; an empty domain means this page's host.
+page.set_cookies([eoka::SessionCookie::new("name", "value", "example.com")]).await?;
 page.delete_cookie("name", None).await?;
 page.clear_all_cookies().await?;
-page.set_cookies_bulk(saved_cookies).await?;
+page.set_cookies(every_site).await?;
 
 // Persistent extra headers for every request from this tab.
 page.set_extra_headers(headers).await?;
@@ -467,7 +497,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:51
+docs/network.md:52
 
 ```rust,no_run
 #![allow(unused)]
@@ -482,15 +512,16 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:59
+docs/network.md:60
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let request = eoka::BoundedFetchRequest::get("/api/me");
-let response = page.fetch_bounded(&request).await?;
+let mut request = eoka::FetchRequest::get("/api/me");
+request.max_bytes = 8192;
+let response = page.fetch(&request).await?;
 assert!(response.bytes_read <= 8192);
 Ok(())
 }
@@ -506,7 +537,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 page.goto("https://example.com").await?;
 page.goto("https://example.com")
-    .referrer("https://google.com")
+    .referrer("https://example.org/")
     .headers([("X-Request-Id", "42")])     // this navigation only
     .await?;
 page.reload().await?;
@@ -552,7 +583,7 @@ let title: String = page.eval("document.title").no_await().await?;
 let sum: i64 = page.eval_fn("(a, b) => a + b", &[1.into(), 2.into()]).await?;
 let title: String = page
     .eval("document.title")
-    .frame(Frame::Selector("iframe#widget".into()))
+    .frame(Frame::element("iframe#widget"))
     .await?;
 
 for frame in page.frames().await? {
@@ -567,7 +598,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:120
+docs/pages.md:119
 
 ```rust,no_run
 #![allow(unused)]
@@ -586,7 +617,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:138
+docs/pages.md:137
 
 ```rust,no_run
 #![allow(unused)]
@@ -601,7 +632,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:169
+docs/pages.md:168
 
 ```rust,no_run
 #![allow(unused)]
@@ -623,7 +654,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:201
+docs/pages.md:200
 
 ```rust,no_run
 #![allow(unused)]

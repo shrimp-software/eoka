@@ -36,7 +36,7 @@ async fn drag_by_produces_human_shaped_trajectory() {
         .expect(eoka::Expectation::Text {
             target: eoka::LocatorSpec::css("#result"),
             value: "done".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })
         .await
         .expect("drag");
@@ -110,7 +110,7 @@ async fn native_pointer_event_semantics() {
     .await
     .unwrap();
     let page = fixture(&browser).await;
-    page.human()
+    eoka::stealth::Human::new(&page)
         .drag_horizontal_by(120.0, 120.0, 150.0)
         .await
         .unwrap();
@@ -145,7 +145,7 @@ async fn horizontal_drag_stays_on_track_without_reversal() {
             .discard()
             .await
             .unwrap();
-        page.human()
+        eoka::stealth::Human::new(&page)
             .drag_horizontal_by(start, 120.0, dx)
             .await
             .unwrap();

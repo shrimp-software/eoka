@@ -302,3 +302,11 @@ fn observer_refusals_keep_their_source() {
     );
     assert!(StdError::source(&error).is_some());
 }
+
+#[test]
+fn raw_input_errors_are_never_retryable() {
+    let sent = Error::transport("socket closed").input_may_have_landed();
+    assert_eq!(sent.code(), ErrorCode::Transport);
+    assert!(!sent.is_retryable());
+    assert!(Error::transport("socket closed").is_retryable());
+}

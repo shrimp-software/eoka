@@ -107,7 +107,7 @@ async fn layout_metrics(
     session_id: &str,
 ) -> Result<PageGetLayoutMetricsResult> {
     transport
-        .send_to_session(session_id, "Page.getLayoutMetrics", &Empty {})
+        .send_to_session_str(session_id, "Page.getLayoutMetrics", &Empty {})
         .await
 }
 
@@ -317,6 +317,21 @@ impl Session {
         .await
     }
 
+    /// Set the browser-native ICU locale (`Intl` defaults) for this session.
+    pub(crate) async fn set_locale_override(&self, locale: &str) -> Result<()> {
+        self.send_void(
+            "Emulation.setLocaleOverride",
+            &serde_json::json!({ "locale": locale }),
+        )
+        .await
+    }
+
+    /// Report `params`' coordinates to `navigator.geolocation`.
+    pub(crate) async fn set_geolocation_override(&self, params: &serde_json::Value) -> Result<()> {
+        self.send_void("Emulation.setGeolocationOverride", params)
+            .await
+    }
+
     /// Ignore TLS certificate errors for this session.
     pub(crate) async fn set_ignore_cert_errors(&self, ignore: bool) -> Result<()> {
         self.send_void(
@@ -433,11 +448,20 @@ impl Session {
     }
 }
 
+/// Child setups of browser contexts with their own identity, by
+/// `browserContextId`, for the shared workers their pages start.
+pub(crate) type ContextChildSetups = Arc<Mutex<HashMap<String, Arc<ChildSetup>>>>;
+
 /// What eoka sends to a page's out-of-process iframes, dedicated workers and
 /// service workers.
 pub(crate) struct ChildSetup {
     /// Commands for an iframe session, in order.
     pub(crate) frame: Vec<(&'static str, serde_json::Value)>,
+    /// Whether the page's context has its own proxy, whose credentials
+    /// (`proxy_auth`) its iframe sessions answer challenges with.
+    pub(crate) own_proxy: bool,
+    /// Credentials of that proxy (`None`: it needs none).
+    pub(crate) proxy_auth: Option<(String, String)>,
     /// Commands for a dedicated or service worker session, in order.
     pub(crate) worker: Vec<(&'static str, serde_json::Value)>,
 }
@@ -548,6 +572,7 @@ pub(super) async fn child_listener(
 pub(crate) async fn set_up_shared_workers(
     transport: &Arc<Transport>,
     setup: Arc<ChildSetup>,
+    contexts: ContextChildSetups,
 ) -> Result<()> {
     // Subscribe first: attach events can arrive before the reply.
     let events = transport.subscribe_attachments();
@@ -558,6 +583,7 @@ pub(crate) async fn set_up_shared_workers(
         events,
         Arc::downgrade(transport),
         setup,
+        contexts,
     ));
     Ok(())
 }
@@ -579,6 +605,7 @@ async fn shared_worker_listener(
     mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
     setup: Arc<ChildSetup>,
+    contexts: ContextChildSetups,
 ) {
     use crate::cdp::CdpEvent;
     let parents: Parents = Arc::default();
@@ -597,11 +624,16 @@ async fn shared_worker_listener(
                 let Some(transport) = transport.upgrade() else {
                     break;
                 };
+                // A worker of a context with its own identity gets that one.
+                let identity = params["targetInfo"]["browserContextId"]
+                    .as_str()
+                    .and_then(|context| contexts.lock_unpoisoned().get(context).cloned())
+                    .unwrap_or_else(|| Arc::clone(&setup));
                 tokio::spawn(set_up_child(
                     transport,
                     child,
                     ChildKind::Worker,
-                    Arc::clone(&setup),
+                    identity,
                     Arc::clone(&parents),
                 ));
             }
@@ -618,7 +650,7 @@ async fn shared_worker_listener(
                 };
                 tokio::spawn(async move {
                     let _ = transport
-                        .send_to_session::<_, serde_json::Value>(
+                        .send_to_session_str::<_, serde_json::Value>(
                             &page,
                             "Runtime.runIfWaitingForDebugger",
                             &serde_json::json!({}),
@@ -643,6 +675,9 @@ async fn set_up_child(
         ChildKind::Worker => &setup.worker,
         ChildKind::Iframe => {
             parents.lock_unpoisoned().insert(child.clone());
+            if setup.own_proxy {
+                transport.set_session_proxy_auth(&child, setup.proxy_auth.clone());
+            }
             &setup.frame
         }
         ChildKind::Other => &[],
@@ -662,7 +697,7 @@ async fn set_up_child(
     // service worker answers nothing until it is resumed, then runs the queued
     // commands before its own script, so awaiting each reply would deadlock.
     let replies = futures_util::future::join_all(queue.iter().map(|(method, params)| {
-        transport.send_to_session::<_, serde_json::Value>(&child, method, *params)
+        transport.send_to_session_str::<_, serde_json::Value>(&child, method, *params)
     }))
     .await;
     for ((method, _), reply) in queue.iter().zip(replies) {

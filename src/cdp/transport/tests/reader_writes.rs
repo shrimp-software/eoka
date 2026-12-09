@@ -60,8 +60,14 @@ async fn silent_websocket_upgrade_obeys_connection_deadline() {
     use tokio::io::AsyncReadExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
-    let mut connection =
-        tokio::spawn(async move { Transport::connect(&url, Duration::from_secs(1)).await });
+    let mut connection = tokio::spawn(async move {
+        Transport::connect(
+            &url,
+            Duration::from_secs(1),
+            crate::cdp::CommandFilter::BlockDetectable,
+        )
+        .await
+    });
     let (mut socket, _) = listener.accept().await.unwrap();
     // TCP connects and the HTTP upgrade reaches the peer, which never replies.
     let mut first_byte = [0];

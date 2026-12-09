@@ -70,7 +70,11 @@ impl Dispatch {
         if let Some(observer) = &self.observer {
             if !preparation || !self.preparation_announced.load(Ordering::Acquire) {
                 observer
-                    .before_dispatch(preparation)
+                    .before_dispatch(if preparation {
+                        crate::DispatchPhase::Preparation
+                    } else {
+                        crate::DispatchPhase::Input
+                    })
                     .await
                     .map_err(Error::observer)?;
                 if preparation {

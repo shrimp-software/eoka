@@ -19,10 +19,16 @@ pub(super) enum EventAction {
     Reply { method: &'static str, params: Value },
 }
 
+/// Proxy credentials per session, for sessions whose proxy is not the
+/// browser's (a context's own proxy). `None` answers nothing: that session's
+/// proxy needs no credentials, so the browser's must not leak to it.
+pub(super) type SessionAuth = Arc<std::sync::Mutex<HashMap<String, Option<(String, String)>>>>;
+
 pub(super) struct FetchInterceptor {
     pub responses: ResponseRoutes,
     pub requests: RequestRoutes,
     pub proxy_auth: Option<(String, String)>,
+    pub session_auth: SessionAuth,
 }
 
 impl FetchInterceptor {
@@ -37,14 +43,22 @@ impl FetchInterceptor {
         params: &mut Value,
     ) -> EventAction {
         match method {
-            "Fetch.authRequired" => self.auth_challenge(params),
+            "Fetch.authRequired" => self.auth_challenge(session, params),
+            "Target.detachedFromTarget" => {
+                if let Some(detached) = params["sessionId"].as_str() {
+                    self.session_auth.lock_unpoisoned().remove(detached);
+                }
+                EventAction::Forward
+            }
             "Fetch.requestPaused" => self.paused_request(session, params),
             _ => EventAction::Forward,
         }
     }
 
-    fn auth_challenge(&self, params: &Value) -> EventAction {
-        let Some((username, password)) = &self.proxy_auth else {
+    fn auth_challenge(&self, session: Option<&str>, params: &Value) -> EventAction {
+        let own =
+            session.and_then(|session| self.session_auth.lock_unpoisoned().get(session).cloned());
+        let Some((username, password)) = own.unwrap_or_else(|| self.proxy_auth.clone()) else {
             return EventAction::Forward;
         };
         let Some(request_id) = params["requestId"].as_str() else {
@@ -127,7 +141,7 @@ impl RequestPause {
         dispatch: &CommandDispatch,
     ) -> Result<()> {
         transport
-            .send_to_session_with_dispatch::<_, Value>(
+            .send_to_session_with_dispatch_str::<_, Value>(
                 self.session_id.as_str(),
                 "Fetch.continueRequest",
                 &self.continue_params,
@@ -140,7 +154,7 @@ impl RequestPause {
     /// Continue on the originating transport.
     pub async fn continue_request(&self, transport: &Transport) -> Result<()> {
         transport
-            .send_to_session::<_, Value>(
+            .send_to_session_str::<_, Value>(
                 self.session_id.as_str(),
                 "Fetch.continueRequest",
                 &self.continue_params,

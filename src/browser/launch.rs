@@ -19,6 +19,10 @@ use std::{
     },
 };
 
+/// The interface language every launch passes as `--lang`; a fingerprint
+/// whose first language differs gets `Emulation.setLocaleOverride`.
+pub(super) const CHROME_LANG: &str = "en-US";
+
 /// Cancels a blocking launch when dropped (the launching future was dropped).
 pub(super) struct LaunchCancellation(Arc<AtomicBool>);
 
@@ -212,9 +216,10 @@ pub(super) fn prepare_browser_launch(
     // Only a durable, user-owned profile can already have a live Chrome on
     // it — ephemeral profiles are freshly created above and can't collide.
     if !profile.owned {
-        // An explicit executable or runtime directory asks for a process
-        // eoka starts, so a running instance can't stand in for it.
-        let allow_reuse = launch.chrome_path.is_none() && launch.runtime_dir.is_none();
+        // An explicit or patched executable, or a runtime directory, asks for
+        // a process eoka starts, so a running instance can't stand in for it.
+        let allow_reuse =
+            launch.chrome_path.is_none() && launch.runtime_dir.is_none() && !launch.patch_binary;
         if let Some(ws_url) =
             try_attach_existing(&profile.path, launch.headless, launch.sandbox, allow_reuse)?
         {
@@ -238,10 +243,7 @@ pub(super) fn prepare_browser_launch(
         None => validate_executable(&find_chrome()?)?,
     };
 
-    // Patching a browser binary is not appropriate for a durable user-owned
-    // profile. Let that profile provide continuity instead of fresh spoofing.
-    let patch_binary = config.stealth().is_some_and(|stealth| stealth.patch_binary);
-    let chrome_path = if patch_binary && profile.owned {
+    let chrome_path = if launch.patch_binary {
         patched_chrome(&chrome_path, runtime.path())?
     } else {
         chrome_path
@@ -412,17 +414,17 @@ fn is_full_version(version: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests;
 
-/// The cached patched copy of `chrome_path` (`Stealth::patch_binary`).
+/// The cached patched copy of `chrome_path` (`LaunchOptions::patch_binary`).
 #[cfg(feature = "patcher")]
 fn patched_chrome(chrome_path: &Path, runtime: &Path) -> Result<PathBuf> {
     crate::stealth::ChromePatcher::for_launch(chrome_path, runtime)?.get_patched_path()
 }
 
-/// Without the `patcher` feature, `Stealth::patch_binary` refuses the launch
+/// Without the `patcher` feature, `LaunchOptions::patch_binary` refuses the launch
 /// rather than silently running an unpatched Chrome.
 #[cfg(not(feature = "patcher"))]
 fn patched_chrome(_chrome_path: &Path, _runtime: &Path) -> Result<PathBuf> {
     Err(Error::launch(
-        "Stealth::patch_binary needs eoka's `patcher` cargo feature, which this build disabled",
+        "LaunchOptions::patch_binary needs eoka's `patcher` cargo feature, which this build disabled",
     ))
 }

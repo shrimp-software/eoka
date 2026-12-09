@@ -5,6 +5,7 @@ Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an as
 - [Launching and closing](#launching-and-closing)
 - [Tabs](#tabs)
 - [Many sessions: browser contexts and a warm pool](#many-sessions-browser-contexts-and-a-warm-pool)
+- [Proxies per context, rotation and geo identity](#proxies-per-context-rotation-and-geo-identity)
 - [Connect to an existing Chrome](#connect-to-an-existing-chrome)
 - [Browser ownership and debugging ports](#browser-ownership-and-debugging-ports)
 - [Driving eoka from Playwright, Puppeteer or Browser Use (experimental)](#driving-eoka-from-playwright-puppeteer-or-browser-use-experimental)
@@ -33,15 +34,15 @@ browser.close().await?;
 ## Tabs
 
 ```rust
-let page1 = browser.new_page("https://a.com").await?;
-let page2 = browser.new_page("https://b.com").await?;
+let page1 = browser.new_page("data:text/html,<title>one</title>").await?;
+let page2 = browser.new_page("data:text/html,<title>two</title>").await?;
 browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 ```
 
 Tab ids are `TargetId`s (`TabInfo::id`, `Page::target_id`), a type of their
 own like `FrameId`, `SessionId`, `RequestId`, `BrowserContextId` and
-`BackendNodeId`, so one kind of id cannot be passed where another goes. Each
+`BackendNodeId` (plus `DownloadId` and `NodeId`), so one kind of id cannot be passed where another goes. Each
 serializes as the bare string (or number) and converts from one:
 `browser.attach_page(&TargetId::from(id))` for an id read from `/json` or a
 file.
@@ -65,9 +66,10 @@ let browser = pool.acquire().await?; // a replacement launches in the background
 pool.close().await?;
 ```
 
-A `BrowserContext` shares its browser's identity (fingerprint, user agent,
-timezone, proxy and proxy credentials) and Chrome process; only stored state is
-separate. Contexts live in memory like an incognito window, but in probes on
+By default a `BrowserContext` shares its browser's identity (fingerprint,
+user agent, timezone, proxy and proxy credentials) and Chrome process; only
+stored state is separate. It can have its own proxy and geo identity instead
+(next section). Contexts live in memory like an incognito window, but in probes on
 Chrome 158 pages could not tell: the storage quota, IndexedDB, service workers
 and third-party cookies behave as in the default context. Five contexts used
 about two thirds of the memory of five browsers. `watch_downloads` covers only the
@@ -79,14 +81,77 @@ The pool needs fresh profiles (`Profile::Ephemeral`). It saves Chrome's
 startup and geo alignment's lookup on every acquire. If the pool is empty,
 `acquire` launches a browser itself.
 
+## Proxies per context, rotation and geo identity
+
+Each context can send its traffic through its own proxy, with its own
+credentials, and then reports a timezone, `Intl` locale, `navigator.languages`,
+`Accept-Language` and geolocation that match where that proxy exits. Bring
+your own proxies; `ProxyPool` hands them out.
+
+```rust
+// One proxy per line (any form Proxy::parse takes), optionally its country.
+let pool = eoka::ProxyPool::parse(
+    "http://user:pass@203.0.113.7:8080 DE
+     203.0.113.8:8080:user:pass JP
+     socks5://198.51.100.4:1080",
+)?;
+
+// Sticky per session key: alice keeps her IP until it is blocked.
+let alice = browser.new_context().proxy(pool.sticky("alice")?).await?;
+assert_eq!(alice.timezone(), Some("Europe/Berlin"));
+let page = alice.new_page("https://example.com").await?;
+
+// Rotate on block: cool the proxy down for 10 minutes, move alice to another.
+if page.text().await?.contains("Access denied") {
+    alice.close().await?;
+    let alice = browser.new_context().proxy(pool.rotate("alice")?).await?;
+    alice.new_page("https://example.com").await?;
+}
+```
+
+Where the identity comes from, in order:
+
+1. `.country("DE")` on the context, else the proxy's `country`
+   (`Proxy::with_country`, or the country after a pool line): languages,
+   the country's most populous timezone and a point in its largest city, from
+   a built-in table of about 50 countries. No lookup.
+2. Otherwise, with a proxy, one lookup of the context's exit IP through the
+   proxy (ipwho.is, falling back to Cloudflare's trace for the country). A
+   proxy that cannot be reached fails with `proxy_unavailable`.
+   `.lookup_geo(false)` skips it and keeps the browser's identity, which then
+   disagrees with the IP.
+3. `.timezone(..)`, `.languages(..)` and `.geolocation(..)` override what was
+   derived, and work without a proxy too.
+
+The identity reaches everything the context runs: pages, cross-site
+(out-of-process) iframes, and dedicated, shared and service workers
+(`Emulation.setTimezoneOverride` and `setLocaleOverride` per target, the
+evasion script's languages, the user-agent override's `Accept-Language`).
+CreepJS on Chrome 158 reports 0 lies in US, DE and JP contexts of one
+browser, with its worker scope agreeing. The geolocation needs the page to be
+granted the permission, as on a real device. The rest of the fingerprint
+(user agent, GPU, screen, hardware) stays the browser's; use a `BrowserPool`
+for separate fingerprints.
+
+`ProxyPool` rotates round-robin (`with_rotation(Rotation::Random)` picks at
+random), skips proxies reported blocked (`report_blocked`, `rotate`) for its
+cooldown (`with_cooldown`, 10 minutes), and fails with `proxy_unavailable`
+when none is ready. Chrome fixes a context's proxy when it is created, so
+rotating means a new context; export cookies first (`BrowserSession`) to keep
+a login. Chrome cannot authenticate to SOCKS proxies, so `Proxy::parse`
+refuses SOCKS URLs with credentials. Loopback hosts always skip a context's
+proxy unless `.proxy_bypass("<-loopback>")` says otherwise.
+
 ## Connect to an existing Chrome
 
 Attach to a browser you already launched with `--remote-debugging-port` instead of
 spawning one. `Browser::connect` takes a port (HTTP discovery on `127.0.0.1`)
 or a browser WebSocket URL, and defaults to `BrowserConfig::plain()`
 (`Mode::Plain`), so the user's tabs are left untouched (no evasion injection,
-full CDP access). `.config(..)` sets another config, such as one with proxy
-credentials or `Mode::Stealth`.
+full CDP access). Its setters cover only what applies to a running Chrome:
+`.stealth(Stealth, Viewport)` switches to `Mode::Stealth` with that viewport,
+`.proxy_credentials(user, password)` answers proxy challenges, plus
+`.cdp_timeout(..)`, `.ignore_cert_errors()` and `.debug_dir(..)`.
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
@@ -103,9 +168,11 @@ browser.disconnect().await?;                                // leaves Chrome run
 
 ## Browser ownership and debugging ports
 
-Explicit debugging ports are preserved; live launches default to a nonzero port.
+Explicit debugging ports are preserved; `Mode::Plain` launches default to a
+fixed nonzero port, so other tools can attach.
 `close()` gives owned browsers up to five seconds to flush state before termination.
-Attached browsers are only disconnected, regardless of live-mode configuration.
+Browsers eoka attached to (`Browser::connect`) are only disconnected, whatever
+their mode.
 
 ## Crashes and lost connections
 
@@ -147,8 +214,9 @@ Pages the client opens get eoka's fingerprint and evasions, and keep them after
 the client disconnects. The default `RuntimeMode::Emulate` keeps
 `Runtime.enable` off Chrome and synthesizes the execution-context events those
 clients need; console and page-error events are not delivered. Set
-`options.runtime = RuntimeMode::Forward` to get them, at the cost of a
-`Runtime.enable` detectors can see. Run
+`options.mode = ProxyMode::Stealth { runtime: RuntimeMode::Forward }` to get
+them, at the cost of a `Runtime.enable` detectors can see, or
+`ProxyMode::PassThrough` to forward all traffic unchanged. Run
 `cargo run --example cdp_proxy` for a ready endpoint.
 
 `serve_cdp` needs the `cdp-proxy` cargo feature (on by default).

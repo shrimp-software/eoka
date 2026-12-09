@@ -43,21 +43,38 @@ pub struct Stealth {
     pub fingerprint_noise: bool,
     /// Custom user agent (`None`: the installed Chrome's, else a realistic one).
     pub user_agent: Option<String>,
-    /// IANA timezone such as `America/New_York` (`None`: the host's own
-    /// zone when it names a region, else a random US zone; set `geo_align`
-    /// when a proxy or a UTC server makes the host's zone wrong).
-    pub timezone: Option<String>,
+    /// Where the timezone comes from (default [`Timezone::Host`]).
+    pub timezone: Timezone,
+}
+
+/// Where a stealth identity's timezone comes from.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Timezone {
+    /// The host's own zone (`TZ` or `/etc/localtime`) when it names a
+    /// region, else a random US zone (a durable profile keeps the one it
+    /// drew first). Behind a proxy or on a UTC server, use `Fixed` or
+    /// `GeoAligned`.
+    #[default]
+    Host,
+    /// This IANA timezone, such as `America/New_York`.
+    Fixed(String),
     /// Resolve timezone and interface language from the browser's apparent
-    /// public IP via a one-shot navigation to Cloudflare's trace endpoint
-    /// before any real page is created. Keeps `Date`/`Intl` and the injected
-    /// `navigator.languages` consistent with IP geolocation instead of a
-    /// default timezone. Ignored when `timezone` is set explicitly and when
-    /// attaching to an existing browser. Defaults to false.
-    pub geo_align: bool,
-    /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
-    /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
-    /// launches the original binary unchanged. See `stealth::patcher`.
-    pub patch_binary: bool,
+    /// public IP, through a one-shot navigation to Cloudflare's trace
+    /// endpoint before any real page is created. Keeps `Date`/`Intl` and the
+    /// injected `navigator.languages` consistent with IP geolocation. A
+    /// failed lookup keeps the `Host` choice.
+    GeoAligned,
+}
+
+impl Timezone {
+    /// The fixed IANA name, if any.
+    pub(crate) fn fixed(&self) -> Option<&str> {
+        match self {
+            Self::Fixed(name) => Some(name),
+            Self::Host | Self::GeoAligned => None,
+        }
+    }
 }
 
 impl Default for Stealth {
@@ -66,9 +83,7 @@ impl Default for Stealth {
             fingerprint_spoofing: true,
             fingerprint_noise: false,
             user_agent: None,
-            timezone: None,
-            geo_align: false,
-            patch_binary: false,
+            timezone: Timezone::Host,
         }
     }
 }
@@ -138,6 +153,12 @@ pub struct LaunchOptions {
     /// Extra Chrome command-line arguments appended after eoka's, such as
     /// `--use-fake-ui-for-media-stream` to auto-grant the camera.
     pub extra_args: Vec<String>,
+    /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
+    /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
+    /// launches the original binary unchanged. Like `chrome_path`, it asks
+    /// for a Chrome eoka starts, so a durable profile's running Chrome is not
+    /// borrowed. See `stealth::ChromePatcher`.
+    pub patch_binary: bool,
 }
 
 impl Default for LaunchOptions {
@@ -149,6 +170,7 @@ impl Default for LaunchOptions {
             sandbox: true,
             profile: Profile::Ephemeral,
             extra_args: Vec::new(),
+            patch_binary: false,
         }
     }
 }
@@ -163,6 +185,7 @@ impl std::fmt::Debug for LaunchOptions {
             sandbox,
             profile,
             extra_args,
+            patch_binary,
         } = self;
         f.debug_struct("LaunchOptions")
             .field("headless", headless)
@@ -172,6 +195,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("profile", profile)
             // Arguments can embed credentials, such as --proxy-server=user:pass@host.
             .field("extra_args", &extra_args.len())
+            .field("patch_binary", patch_binary)
             .finish()
     }
 }
@@ -222,7 +246,7 @@ impl Default for Viewport {
 /// config.launch.headless = false;
 /// config.cdp_timeout = Duration::from_secs(60);
 /// if let Some(stealth) = config.stealth_mut() {
-///     stealth.timezone = Some("Europe/Berlin".into());
+///     stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
 /// }
 /// let browser = eoka::Browser::launch().config(config).await?;
 /// browser.close().await?;
@@ -233,7 +257,7 @@ impl Default for Viewport {
 pub struct BrowserConfig {
     /// Stealth (default, with its identity settings) or a plain session.
     pub mode: Mode,
-    /// How a launch starts Chrome; ignored when connecting.
+    /// How a launch starts Chrome.
     pub launch: LaunchOptions,
     /// Page viewport.
     pub viewport: Viewport,
@@ -303,12 +327,11 @@ impl BrowserConfig {
 
     /// Proxy credentials the transport answers `Proxy` challenges with.
     pub(crate) fn proxy_credentials(&self) -> Option<(String, String)> {
-        let proxy = self.proxy.as_ref()?;
-        proxy.username.clone().zip(proxy.password.clone())
+        self.proxy.as_ref()?.credentials()
     }
 
     /// [`Mode::Plain`]: no fingerprint, evasions or viewport override, and
-    /// live-attach semantics.
+    /// shared-browser semantics (cookies merge on restore, a fixed debugging port).
     pub(crate) fn is_plain(&self) -> bool {
         self.mode == Mode::Plain
     }
@@ -316,7 +339,7 @@ impl BrowserConfig {
     /// The configured user agent and timezone (none in plain mode).
     pub(crate) fn identity(&self) -> (Option<&str>, Option<&str>) {
         self.stealth().map_or((None, None), |stealth| {
-            (stealth.user_agent.as_deref(), stealth.timezone.as_deref())
+            (stealth.user_agent.as_deref(), stealth.timezone.fixed())
         })
     }
 }
@@ -356,8 +379,13 @@ impl From<String> for Endpoint {
     }
 }
 
-/// A proxy server, optionally with credentials. `Debug` redacts the
-/// credentials, including any embedded in `server`.
+/// A proxy server, optionally with credentials and the country it exits in.
+/// `Debug` redacts the credentials, including any embedded in `server`.
+///
+/// Set it on [`BrowserConfig::proxy`] for a whole browser, or give each
+/// [`BrowserContext`](crate::BrowserContext) its own through
+/// [`NewContext::proxy`](crate::NewContext::proxy); a
+/// [`ProxyPool`](crate::ProxyPool) hands them out in rotation.
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub struct Proxy {
@@ -367,6 +395,11 @@ pub struct Proxy {
     pub username: Option<String>,
     /// Password answered to explicit `Proxy` auth challenges.
     pub password: Option<String>,
+    /// Two-letter country the proxy exits in, uppercase (`"DE"`). A launched
+    /// stealth browser (without an explicit `timezone`) or a context on this
+    /// proxy takes its timezone, languages and geolocation from it without
+    /// looking up its IP; an unknown country fails with `invalid_argument`.
+    pub country: Option<String>,
 }
 
 impl Proxy {
@@ -376,6 +409,95 @@ impl Proxy {
             server: server.into(),
             username: None,
             password: None,
+            country: None,
+        }
+    }
+
+    /// Parse one line of a proxy list: a URL such as
+    /// `http://user:pass@host:8080` or `socks5://host:1080` (credentials
+    /// percent-decoded), a bare `host:port` (HTTP), or a provider's
+    /// `host:port:user:pass`.
+    ///
+    /// Fails with `invalid_argument` on anything else, and on a SOCKS proxy
+    /// with credentials: Chrome cannot authenticate to SOCKS proxies.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let proxy = eoka::Proxy::parse("http://me:p%40ss@203.0.113.7:8080")?;
+    /// assert_eq!(proxy.server, "http://203.0.113.7:8080");
+    /// assert_eq!(proxy.password.as_deref(), Some("p@ss"));
+    ///
+    /// let proxy = eoka::Proxy::parse("203.0.113.7:8080:me:secret")?;
+    /// assert_eq!(proxy.username.as_deref(), Some("me"));
+    /// # Ok::<(), eoka::Error>(())
+    /// ```
+    pub fn parse(line: &str) -> crate::Result<Self> {
+        let line = line.trim();
+        let invalid = |why: &str| {
+            crate::Error::coded(
+                crate::ErrorCode::InvalidArgument,
+                format!("Invalid proxy ({why}); expected scheme://[user:pass@]host:port, host:port or host:port:user:pass"),
+            )
+        };
+        let (scheme, rest) = match line.split_once("://") {
+            Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+            None => ("http".to_owned(), line),
+        };
+        if !matches!(scheme.as_str(), "http" | "https" | "socks4" | "socks5") {
+            return Err(invalid("unsupported scheme"));
+        }
+        let rest = rest.trim_end_matches('/');
+        let (credentials, address) = match rest.rsplit_once('@') {
+            Some((userinfo, address)) => {
+                let (user, pass) = userinfo
+                    .split_once(':')
+                    .ok_or_else(|| invalid("credentials need user:pass"))?;
+                (Some((percent_decode(user), percent_decode(pass))), address)
+            }
+            None if !line.contains("://")
+                && !rest.starts_with('[')
+                && rest.matches(':').count() >= 3 =>
+            {
+                let mut parts = rest.splitn(4, ':');
+                let host = parts.next().unwrap_or_default();
+                let port = parts.next().unwrap_or_default();
+                let user = parts.next().unwrap_or_default();
+                let pass = parts.next().unwrap_or_default();
+                return Self::from_parts(
+                    &scheme,
+                    &format!("{host}:{port}"),
+                    Some((user.to_owned(), pass.to_owned())),
+                )
+                .map_err(invalid);
+            }
+            None => (None, rest),
+        };
+        Self::from_parts(&scheme, address, credentials).map_err(invalid)
+    }
+
+    fn from_parts(
+        scheme: &str,
+        address: &str,
+        credentials: Option<(String, String)>,
+    ) -> std::result::Result<Self, &'static str> {
+        let (host, port) = address.rsplit_once(':').ok_or("missing port")?;
+        if host.is_empty() || host.contains(['/', '@', ' ']) {
+            return Err("bad host");
+        }
+        port.parse::<u16>().map_err(|_| "bad port")?;
+        let proxy = Self::new(format!("{scheme}://{address}"));
+        match credentials {
+            None => Ok(proxy),
+            Some(_) if scheme.starts_with("socks") => {
+                Err("Chrome cannot authenticate to SOCKS proxies")
+            }
+            Some((user, pass)) if user.is_empty() => Err(if pass.is_empty() {
+                "empty credentials"
+            } else {
+                "empty username"
+            }),
+            Some((user, pass)) => Ok(proxy.with_credentials(user, pass)),
         }
     }
 
@@ -390,6 +512,41 @@ impl Proxy {
         self.password = Some(password.into());
         self
     }
+
+    /// Record the two-letter country this proxy exits in (stored uppercase),
+    /// so a context on it matches that country without an IP lookup.
+    #[must_use]
+    pub fn with_country(mut self, country: impl Into<String>) -> Self {
+        self.country = Some(country.into().to_ascii_uppercase());
+        self
+    }
+
+    /// The credentials, when both halves are set.
+    pub(crate) fn credentials(&self) -> Option<(String, String)> {
+        self.username.clone().zip(self.password.clone())
+    }
+}
+
+/// Decode `%XX` escapes in a URL's userinfo; anything malformed stays as is.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        let escaped = (byte == b'%')
+            .then(|| bytes.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(value) = escaped {
+            decoded.push(value);
+            index += 3;
+        } else {
+            decoded.push(byte);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 impl std::fmt::Debug for Proxy {
@@ -398,6 +555,7 @@ impl std::fmt::Debug for Proxy {
             server,
             username,
             password,
+            country,
         } = self;
         let mut output = f.debug_struct("Proxy");
         // A proxy URL can embed credentials.
@@ -409,6 +567,7 @@ impl std::fmt::Debug for Proxy {
         output
             .field("username", &username.as_ref().map(|_| Redacted))
             .field("password", &password.as_ref().map(|_| Redacted))
+            .field("country", country)
             .finish()
     }
 }
@@ -416,6 +575,47 @@ impl std::fmt::Debug for Proxy {
 #[cfg(test)]
 mod tests {
     use super::{BrowserConfig, Mode, Profile, Proxy};
+
+    #[test]
+    fn proxy_parse_accepts_list_formats() {
+        let proxy = Proxy::parse(" HTTP://us%3Aer:p%40ss@proxy.test:8080/ ").unwrap();
+        assert_eq!(proxy.server, "http://proxy.test:8080");
+        assert_eq!(proxy.username.as_deref(), Some("us:er"));
+        assert_eq!(proxy.password.as_deref(), Some("p@ss"));
+        let bare = Proxy::parse("10.0.0.1:3128").unwrap();
+        assert_eq!(bare, Proxy::new("http://10.0.0.1:3128"));
+        let listed = Proxy::parse("10.0.0.1:3128:user:pa:ss").unwrap();
+        assert_eq!(listed.server, "http://10.0.0.1:3128");
+        assert_eq!(listed.password.as_deref(), Some("pa:ss"));
+        assert_eq!(
+            Proxy::parse("socks5://[::1]:1080").unwrap().server,
+            "socks5://[::1]:1080"
+        );
+        assert_eq!(
+            Proxy::new("http://a:1")
+                .with_country("de")
+                .country
+                .as_deref(),
+            Some("DE")
+        );
+    }
+
+    #[test]
+    fn proxy_parse_rejects_what_chrome_cannot_use() {
+        for line in [
+            "",
+            "proxy.test",
+            "ftp://proxy.test:21",
+            "http://proxy.test:http",
+            "http://user@proxy.test:8080",
+            "socks5://user:secret@proxy.test:1080",
+            "http://:pass@proxy.test:8080",
+        ] {
+            let error = Proxy::parse(line).unwrap_err();
+            assert_eq!(error.code(), crate::ErrorCode::InvalidArgument, "{line}");
+            assert!(!error.message().contains("secret"), "{}", error.message());
+        }
+    }
 
     #[test]
     fn debug_output_omits_proxy_credentials() {
@@ -457,7 +657,7 @@ mod tests {
 
     #[test]
     fn debug_output_omits_values_from_actions_and_network_types() {
-        use crate::{Action, BrowserFetchRequest, CapturedRequest, Expectation, LocatorSpec};
+        use crate::{Action, CapturedRequest, Expectation, FetchRequest, LocatorSpec};
         let headers = std::collections::HashMap::from([("Cookie".into(), "header-secret".into())]);
         let printed = format!(
             "{:?} {:?} {:?} {:?} {:?} {:?}",
@@ -489,10 +689,10 @@ mod tests {
                 timestamp: 0.0,
                 complete: false,
             },
-            BrowserFetchRequest {
+            FetchRequest {
                 headers,
                 body: Some("body-secret".into()),
-                ..BrowserFetchRequest::get("https://x.test/?t=url-secret")
+                ..FetchRequest::get("https://x.test/?t=url-secret")
             },
             crate::ResponseBody::Text("body-secret".into()),
         );
@@ -513,12 +713,8 @@ mod tests {
 
     #[test]
     fn binary_patching_is_opt_in() {
-        assert!(!BrowserConfig::default()
-            .stealth()
-            .is_some_and(|s| s.patch_binary));
-        assert!(!BrowserConfig::visible()
-            .stealth()
-            .is_some_and(|s| s.patch_binary));
+        assert!(!BrowserConfig::default().launch.patch_binary);
+        assert!(!BrowserConfig::visible().launch.patch_binary);
     }
 
     #[test]

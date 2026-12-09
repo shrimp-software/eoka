@@ -370,7 +370,8 @@ impl Sink<'_> {
             Sink::Direct => session
                 .send::<_, serde_json::Value>(method, &event)
                 .await
-                .map(drop),
+                .map(drop)
+                .map_err(crate::Error::input_may_have_landed),
             Sink::Tracked(dispatch) => dispatch
                 .send(session, method, serde_json::to_value(event)?, preparation)
                 .await

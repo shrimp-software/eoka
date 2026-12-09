@@ -16,7 +16,7 @@ use tokio::time::sleep;
 /// // Actions use the profile at Normal speed through `.human()`.
 /// page.click("#next").human().await?;
 /// // The low-level facade takes a speed.
-/// page.human().with_speed(HumanSpeed::Slow).move_to(200.0, 300.0).await?;
+/// eoka::stealth::Human::new(&page).with_speed(HumanSpeed::Slow).move_to(200.0, 300.0).await?;
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
@@ -170,7 +170,9 @@ impl HumanSpeed {
     fn segment(self, start: Point, end: Point, target: f64, spread: f64) -> Vec<Point> {
         let distance = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
         if distance < 0.5 {
-            return Vec::new();
+            // Too short to curve, but it may still cross into the next
+            // pixel; `quantize` drops it when it does not.
+            return vec![end];
         }
         let ticks = (self.movement_ms(distance, target) / MOVE_TICK.mean)
             .ceil()
@@ -639,6 +641,10 @@ mod tests {
             }
             assert_ne!((end.0.floor(), end.1.floor()), previous);
         }
+        // Under half a pixel away but across a pixel edge: one move there.
+        let end = (133.94, 145.40);
+        let nudge = HumanSpeed::Normal.motion((134.24, 145.59), end, None, Some((1280.0, 720.0)));
+        assert_eq!(nudge, [(end, 1)]);
         // Already there: nothing to send.
         assert!(HumanSpeed::Normal
             .motion((5.0, 5.0), (5.2, 5.1), None, Some((1280.0, 720.0)))
