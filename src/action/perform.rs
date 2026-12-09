@@ -17,8 +17,9 @@ const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
 /// Assign `value` and dispatch bubbling `input` and `change` events.
 const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
-/// Whether the target's box is unchanged one animation frame later.
-const STABLE_BOX: &str = "function(){const a=this.getBoundingClientRect();return new Promise(resolve=>requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))}))}";
+/// Whether the target's box is unchanged one animation frame later, or
+/// `"hidden"` at once in a hidden tab, which renders no frames.
+const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>requestAnimationFrame(()=>{const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))}))}";
 /// The values of enabled options matching `t` by value (with `byValue`),
 /// else by exact trimmed label.
 const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}";
@@ -157,6 +158,14 @@ pub(super) async fn prepare(
             // One frame apart: animations advance before rAF callbacks, so a moving
             // target reports a different box in the next frame's callback.
             let stable = node.call(STABLE_BOX, vec![]).await?;
+            if stable == "hidden" {
+                // A tab another tab hid (a popup opened in front of it) draws
+                // nothing until shown; switch to it, as a user would.
+                dispatch.note("preparation: showing the hidden tab");
+                page.session().bring_to_front().await?;
+                pause().await;
+                continue;
+            }
             let current = node.properties().await?;
             if stable != true || (pointer && current["receives"] != true) {
                 dispatch.note(if stable == true {

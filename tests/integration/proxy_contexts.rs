@@ -5,6 +5,7 @@
 use crate::support::{self, HttpFixture, Request, Response};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::future::IntoFuture;
 use std::sync::{Arc, Mutex};
 
 /// What a document or worker reports: timezone, `Intl` locale,
@@ -364,5 +365,135 @@ async fn a_browser_proxy_with_a_country_sets_the_browser_identity() {
     let page = browser.new_page("http://paris.invalid/").await.unwrap();
     let reported: String = page.eval("probe()").await.unwrap();
     assert_eq!(reported, expected("Europe/Paris", "fr-FR", "fr-FR,fr", -60));
+    browser.close().await.unwrap();
+}
+
+/// Popups get no setup from eoka's own page path: Chrome opens them. Each
+/// must still report its opener's context identity, whether it keeps the
+/// opener (`window.open`) or not (`target=_blank`, a new renderer), and
+/// attaching to one keeps that identity.
+#[tokio::test]
+#[ignore = "requires Chrome; local fixture only"]
+async fn popups_report_their_contexts_identity() {
+    let opener = format!(
+        "<script>{PROBE} const report = () => JSON.stringify([probe(), navigator.hardwareConcurrency]);</script>\
+         <a id=blank target=_blank href=popup>new tab</a>\
+         <button id=open onclick=\"window.open('popup')\">window</button>"
+    );
+    let popup = format!(
+        "<title>popup</title><script>{PROBE} const report = JSON.stringify([probe(), navigator.hardwareConcurrency]);\
+         if (opener) opener.popupReport = report; else localStorage.setItem('blankReport', report);</script>"
+    );
+    let origin = HttpFixture::start(move |request: Request| {
+        let body = if request.target.ends_with("/popup") {
+            popup.clone()
+        } else {
+            opener.clone()
+        };
+        async move { Response::html(&body) }
+    })
+    .await;
+    let browser = support::browser_with(|c| {
+        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
+    })
+    .await;
+    let berlin = browser.new_context().country("DE").await.unwrap();
+    let wait_for = |expression: &'static str| {
+        format!(
+            "new Promise((resolve) => {{ const check = () => {{ const value = {expression}; \
+             value ? resolve(value) : setTimeout(check, 20); }}; check(); }})"
+        )
+    };
+
+    for (page, timezone) in [
+        (berlin.new_page(&origin.url).await.unwrap(), "Europe/Berlin"),
+        (
+            browser.new_page(&origin.url).await.unwrap(),
+            "America/New_York",
+        ),
+    ] {
+        let own: String = page.eval("report()").await.unwrap();
+        assert!(own.contains(timezone), "{own}");
+        // A second handle on the page keeps its context identity too.
+        let again = browser.attach_page(page.target_id()).await.unwrap();
+        assert_eq!(again.eval::<String>("report()").await.unwrap(), own);
+        drop(again);
+
+        page.locator("#blank").click().await.unwrap();
+        let blank: String = page
+            .eval(&wait_for("localStorage.getItem('blankReport')"))
+            .await
+            .unwrap();
+        assert_eq!(blank, own, "target=_blank popup");
+        // The new tab hides its opener; the next click shows it again.
+
+        page.locator("#open").click().await.unwrap();
+        let opened: String = page.eval(&wait_for("window.popupReport")).await.unwrap();
+        assert_eq!(opened, own, "window.open popup");
+
+        // Attaching keeps the popup's context identity.
+        let popups: Vec<eoka::TabInfo> = browser
+            .tabs()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|tab| tab.url.ends_with("/popup"))
+            .collect();
+        assert_eq!(popups.len(), 2, "{popups:?}");
+        for tab in popups {
+            let attached = browser.attach_page(&tab.id).await.unwrap();
+            let reported: String = attached.eval("report").await.unwrap();
+            assert_eq!(reported, own, "attached popup");
+            drop(attached);
+            browser.close_tab(&tab.id).await.unwrap();
+        }
+    }
+    berlin.close().await.unwrap();
+    browser.close().await.unwrap();
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserContexts {
+    browser_context_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct GetBrowserContexts {}
+
+impl eoka::cdp::Command for GetBrowserContexts {
+    const METHOD: &'static str = "Target.getBrowserContexts";
+    type Response = BrowserContexts;
+}
+
+/// A caller that gives up on a context still locating its proxy leaves no
+/// context behind in Chrome.
+#[tokio::test]
+#[ignore = "requires Chrome; local proxy only"]
+async fn an_abandoned_context_is_disposed() {
+    let silent = HttpFixture::start(|_| std::future::pending()).await;
+    let browser = support::browser().await;
+    let creating = browser
+        .new_context()
+        .proxy(eoka::Proxy::new(proxy_server(&silent)));
+    let gave_up = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        creating.into_future(),
+    );
+    assert!(gave_up.await.is_err(), "the lookup should still be waiting");
+    let mut left = usize::MAX;
+    for _ in 0..100 {
+        left = browser
+            .execute(&GetBrowserContexts {})
+            .await
+            .unwrap()
+            .browser_context_ids
+            .len();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(left, 0, "the abandoned context is still open");
     browser.close().await.unwrap();
 }

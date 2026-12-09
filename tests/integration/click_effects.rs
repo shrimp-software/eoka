@@ -114,3 +114,28 @@ async fn an_expected_click_keeps_its_verification() {
     assert_eq!(receipt.effect, None, "an expectation is the proof");
     browser.close().await.unwrap();
 }
+
+/// A tab a popup hid renders no frames; a pointer action on it switches back
+/// to it, as a user would, instead of waiting out the deadline.
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn a_click_on_a_tab_a_popup_hid_shows_it_and_lands() {
+    let server = support::HttpFixture::html(PAGE).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    assert_eq!(effect(&page, "#open").await.0, "new_tab");
+    let hidden: String = page.eval("document.visibilityState").await.unwrap();
+    assert_eq!(hidden, "hidden");
+    let started = std::time::Instant::now();
+    page.locator("#add")
+        .click()
+        .expect(Expectation::Visible {
+            target: LocatorSpec::text("added"),
+        })
+        .await
+        .unwrap();
+    assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+    let shown: String = page.eval("document.visibilityState").await.unwrap();
+    assert_eq!(shown, "visible");
+    browser.close().await.unwrap();
+}

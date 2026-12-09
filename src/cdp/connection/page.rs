@@ -151,6 +151,12 @@ impl Session {
         self.send_void("Page.enable", &PageEnable {}).await
     }
 
+    /// Show this tab in its window, as a user switching to it would.
+    pub(crate) async fn bring_to_front(&self) -> Result<()> {
+        self.send_void("Page.bringToFront", &serde_json::json!({}))
+            .await
+    }
+
     /// Bypass CSP enforcement for the current page.
     /// Must be called before navigation to take effect.
     pub(crate) async fn set_bypass_csp(&self, enabled: bool) -> Result<()> {
@@ -448,9 +454,13 @@ impl Session {
     }
 }
 
-/// Child setups of browser contexts with their own identity, by
-/// `browserContextId`, for the shared workers their pages start.
-pub(crate) type ContextChildSetups = Arc<Mutex<HashMap<String, Arc<ChildSetup>>>>;
+/// The child setup of a browser context by `browserContextId` (`None`: the
+/// browser's own), for the shared workers and popups its pages start.
+pub(crate) type ContextChildSetups = Arc<dyn Fn(&str) -> Option<Arc<ChildSetup>> + Send + Sync>;
+
+/// Popups the browser-level listener gave an identity when they opened, by
+/// target id, so attaching to one later adds no second evasion script.
+pub(crate) type PopupTargets = Arc<Mutex<HashSet<String>>>;
 
 /// What eoka sends to a page's out-of-process iframes, dedicated workers and
 /// service workers.
@@ -567,12 +577,17 @@ pub(super) async fn child_listener(
 /// click-opened popup included, whatever `waitForDebuggerOnStart` says)
 /// until an attached client resumes it, and a filter that excludes pages
 /// leaves nobody to do so: the opener's click never completes. Pages are
-/// therefore attached too and resumed at once; the extra session stays idle
-/// and ends with the page.
+/// therefore attached too. A popup (a page with an opener: `window.open`, a
+/// `target=_blank` link) gets its context's identity on that session before
+/// it resumes, as an out-of-process iframe would: nothing else sets it up, and
+/// it would otherwise report the host's languages, timezone and CPU count.
+/// Other pages are resumed at once (eoka sets up the pages it opens); the
+/// extra session stays idle and ends with the page.
 pub(crate) async fn set_up_shared_workers(
     transport: &Arc<Transport>,
     setup: Arc<ChildSetup>,
     contexts: ContextChildSetups,
+    popups: PopupTargets,
 ) -> Result<()> {
     // Subscribe first: attach events can arrive before the reply.
     let events = transport.subscribe_attachments();
@@ -584,6 +599,7 @@ pub(crate) async fn set_up_shared_workers(
         Arc::downgrade(transport),
         setup,
         contexts,
+        popups,
     ));
     Ok(())
 }
@@ -606,9 +622,17 @@ async fn shared_worker_listener(
     transport: Weak<Transport>,
     setup: Arc<ChildSetup>,
     contexts: ContextChildSetups,
+    popups: PopupTargets,
 ) {
     use crate::cdp::CdpEvent;
     let parents: Parents = Arc::default();
+    // A target's context's child setup, else the browser's.
+    let identity = |info: &serde_json::Value| {
+        info["browserContextId"]
+            .as_str()
+            .and_then(|context| contexts(context))
+            .unwrap_or_else(|| Arc::clone(&setup))
+    };
     loop {
         match events.recv().await.as_deref() {
             Some(CdpEvent {
@@ -625,15 +649,11 @@ async fn shared_worker_listener(
                     break;
                 };
                 // A worker of a context with its own identity gets that one.
-                let identity = params["targetInfo"]["browserContextId"]
-                    .as_str()
-                    .and_then(|context| contexts.lock_unpoisoned().get(context).cloned())
-                    .unwrap_or_else(|| Arc::clone(&setup));
                 tokio::spawn(set_up_child(
                     transport,
                     child,
                     ChildKind::Worker,
-                    identity,
+                    identity(&params["targetInfo"]),
                     Arc::clone(&parents),
                 ));
             }
@@ -648,6 +668,17 @@ async fn shared_worker_listener(
                 let Some(transport) = transport.upgrade() else {
                     break;
                 };
+                let info = &params["targetInfo"];
+                if info["openerId"]
+                    .as_str()
+                    .is_some_and(|opener| !opener.is_empty())
+                {
+                    if let Some(target) = info["targetId"].as_str() {
+                        popups.lock_unpoisoned().insert(target.to_owned());
+                    }
+                    tokio::spawn(set_up_popup(transport, page, identity(info)));
+                    continue;
+                }
                 tokio::spawn(async move {
                     let _ = transport
                         .send_to_session_str::<_, serde_json::Value>(
@@ -658,10 +689,40 @@ async fn shared_worker_listener(
                         .await;
                 });
             }
+            Some(CdpEvent {
+                method,
+                params,
+                session_id: None,
+            }) if method == "Target.detachedFromTarget" => {
+                if let Some(target) = params["targetId"].as_str() {
+                    popups.lock_unpoisoned().remove(target);
+                }
+            }
             Some(_) => {}
             None => break,
         }
     }
+}
+
+/// Give a paused popup its context's identity the way an iframe gets it, and
+/// set up its own iframes and workers, then resume it.
+async fn set_up_popup(transport: Arc<Transport>, session: String, setup: Arc<ChildSetup>) {
+    // Subscribe before the popup's auto-attach is sent, as set_up_children does.
+    let events = transport.subscribe_attachments();
+    tokio::spawn(child_listener(
+        events,
+        Arc::downgrade(&transport),
+        session.clone(),
+        Arc::clone(&setup),
+    ));
+    set_up_child(
+        transport,
+        session,
+        ChildKind::Iframe,
+        setup,
+        Parents::default(),
+    )
+    .await;
 }
 
 async fn set_up_child(

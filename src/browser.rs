@@ -27,6 +27,7 @@ use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::stealth::build_evasion_script_for;
 use crate::stealth::fingerprint::Fingerprint;
+use crate::util::LockExt;
 use crate::{BrowserConfig, Endpoint, TargetId};
 
 /// Info about an open tab
@@ -241,6 +242,18 @@ impl SessionSetup {
     /// auth: new pages, attached pages and pages a CDP-proxy client opens.
     /// Live sessions retain existing viewport metrics and skip evasion injection.
     pub(crate) async fn apply(&self, session: &crate::cdp::Session, fresh: bool) -> Result<()> {
+        self.apply_to(session, fresh, false).await
+    }
+
+    /// [`apply`](Self::apply); `preset` marks a popup the browser-level
+    /// listener already set up, whose evasion script and child setup must not
+    /// be added a second time.
+    async fn apply_to(
+        &self,
+        session: &crate::cdp::Session,
+        fresh: bool,
+        preset: bool,
+    ) -> Result<()> {
         session.monitor_network(fresh).await?;
         session.page_enable().await?;
 
@@ -281,7 +294,14 @@ impl SessionSetup {
                 // timezone would contradict the identity, so failing is safer.
                 session.set_timezone_override(&fp.timezone).await?;
                 if let Some(locale) = locale_override(fp) {
-                    session.set_locale_override(locale).await?;
+                    match session.set_locale_override(locale).await {
+                        // Attaching to a page eoka already set up (with this
+                        // context's locale) from another session.
+                        Err(error)
+                            if !fresh
+                                && crate::error::classify::locale_override_in_effect(&error) => {}
+                        result => result?,
+                    }
                 }
                 if let Some(geolocation) = self.geolocation {
                     session
@@ -291,14 +311,42 @@ impl SessionSetup {
                 session
                     .set_hardware_concurrency_override(fp.hardware_concurrency)
                     .await?;
-                session.set_up_children(Arc::clone(children)).await?;
+                if !preset {
+                    session.set_up_children(Arc::clone(children)).await?;
+                }
             }
-            session
-                .add_script_to_evaluate_on_new_document(&self.evasion_script)
-                .await?;
+            if !preset {
+                session
+                    .add_script_to_evaluate_on_new_document(&self.evasion_script)
+                    .await?;
+            }
         }
 
         Ok(())
+    }
+}
+
+/// Which setup a page gets: its context's, else the browser's.
+#[derive(Clone)]
+struct PageSetups {
+    browser: SessionSetup,
+    contexts: ContextSetups,
+    popups: crate::cdp::connection::PopupTargets,
+}
+
+impl PageSetups {
+    /// The setup for the target `info` describes (`Target.getTargetInfo`'s
+    /// `targetInfo`), and whether it is a popup already given that identity
+    /// when it opened.
+    fn for_target(&self, info: &serde_json::Value) -> (SessionSetup, bool) {
+        let setup = info["browserContextId"]
+            .as_str()
+            .and_then(|context| self.contexts.lock_unpoisoned().get(context).cloned())
+            .unwrap_or_else(|| self.browser.clone());
+        let preset = info["targetId"]
+            .as_str()
+            .is_some_and(|target| self.popups.lock_unpoisoned().contains(target));
+        (setup, preset)
     }
 
     /// Give a page a CDP-proxy client opened eoka's identity; see
@@ -314,8 +362,9 @@ impl SessionSetup {
         if info["targetInfo"]["type"] != "page" {
             return Ok(());
         }
+        let (setup, preset) = self.for_target(&info["targetInfo"]);
         let session = connection.attach_to_target(&target_id).await?;
-        if let Err(error) = self.apply(&session, fresh).await {
+        if let Err(error) = setup.apply_to(&session, fresh, preset).await {
             // Leave no half-set-up page behind: detaching drops the session's
             // overrides and scripts, and forgetting the target lets a later
             // attach retry.
@@ -422,10 +471,16 @@ pub struct Browser {
     /// Config, fingerprint (None in `Mode::Plain`) and evasion script
     /// every page of this browser is set up with.
     setup: SessionSetup,
-    /// Child setups of contexts with their own identity, for their shared
-    /// workers.
-    context_children: crate::cdp::connection::ContextChildSetups,
+    /// Setups of open contexts by `browserContextId`, for their popups,
+    /// shared workers and [`attach_page`](Self::attach_page).
+    contexts: ContextSetups,
+    /// Popups set up when they opened (see `set_up_shared_workers`).
+    popups: crate::cdp::connection::PopupTargets,
 }
+
+/// Each open [`BrowserContext`]'s setup, by `browserContextId`.
+pub(crate) type ContextSetups =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, SessionSetup>>>;
 
 impl Browser {
     /// Serve a loopback CDP endpoint for other clients (Playwright,
@@ -444,10 +499,10 @@ impl Browser {
             .ok_or_else(|| Error::invalid_argument("this browser has no DevTools endpoint"))?;
         let adopter = (!self.setup.config.is_plain()).then(|| {
             let connection = self.connection.clone();
-            let setup = self.setup.clone();
+            let setups = self.page_setups();
             let adopt: crate::cdp::proxy::Adopter =
                 Arc::new(move |target_id: String, fresh: bool| {
-                    Box::pin(setup.clone().adopt(connection.clone(), target_id, fresh))
+                    Box::pin(setups.clone().adopt(connection.clone(), target_id, fresh))
                 });
             adopt
         });
@@ -595,10 +650,17 @@ impl Browser {
         }
         if spawned && !browser.setup.config.is_plain() {
             if let Some(children) = &browser.setup.children {
+                let contexts = Arc::clone(&browser.contexts);
                 crate::cdp::connection::set_up_shared_workers(
                     browser.connection.transport(),
                     Arc::clone(children),
-                    Arc::clone(&browser.context_children),
+                    Arc::new(move |context: &str| {
+                        contexts
+                            .lock_unpoisoned()
+                            .get(context)
+                            .and_then(|setup| setup.children.clone())
+                    }),
+                    Arc::clone(&browser.popups),
                 )
                 .await?;
             }
@@ -622,7 +684,8 @@ impl Browser {
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reused,
             setup: SessionSetup::new(config, fingerprint),
-            context_children: Arc::default(),
+            contexts: Arc::default(),
+            popups: Arc::default(),
         })
     }
 
@@ -791,6 +854,14 @@ impl Browser {
         NewContext::new(self)
     }
 
+    fn page_setups(&self) -> PageSetups {
+        PageSetups {
+            browser: self.setup.clone(),
+            contexts: Arc::clone(&self.contexts),
+            popups: Arc::clone(&self.popups),
+        }
+    }
+
     /// Best-effort close of a tab this browser just created for its own use
     /// (a failed open, or geo alignment); the caller's result is unaffected.
     async fn discard_target(&self, target_id: &str) {
@@ -828,10 +899,15 @@ impl Browser {
 
     /// Attach to an existing browser target (e.g., a popup opened by `window.open()`).
     /// Use `tabs()` to discover popup target IDs, then call this to get a Page handle.
+    ///
+    /// The page gets the identity of the [`BrowserContext`] it belongs to.
     pub async fn attach_page(&self, target_id: &TargetId) -> Result<Page> {
-        let session = self.connection.attach_to_target(target_id.as_str()).await?;
-        self.setup.apply(&session, false).await?;
-        Ok(Page::new(session, Arc::clone(&self.setup.config)))
+        let id = target_id.as_str();
+        let info = self.connection.transport().target_info(id).await?;
+        let (setup, preset) = self.page_setups().for_target(&info["targetInfo"]);
+        let session = self.connection.attach_to_target(id).await?;
+        setup.apply_to(&session, false, preset).await?;
+        Ok(Page::new(session, Arc::clone(&setup.config)))
     }
 
     /// Activate (focus) a tab by target ID

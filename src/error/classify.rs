@@ -67,6 +67,12 @@ fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
             .any(|needle| error.message().contains(needle))
 }
 
+/// Whether Chrome refused a locale override because another session of the
+/// page already set one (it keeps one per page, unlike the other overrides).
+pub(crate) fn locale_override_in_effect(error: &Error) -> bool {
+    cdp_message_contains(error, &["Another locale override is already in effect"])
+}
+
 /// Whether a frame snapshot raced a frame target or session going away
 /// (frame discovery retries these). Narrower than
 /// [`CdpFailure::SessionGone`]: a closed or navigated inspected target is not

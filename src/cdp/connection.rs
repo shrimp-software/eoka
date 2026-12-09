@@ -7,7 +7,7 @@ pub(crate) use document::ObjectGroup;
 mod input;
 mod network;
 mod page;
-pub(crate) use page::{set_up_shared_workers, ChildSetup, ContextChildSetups};
+pub(crate) use page::{set_up_shared_workers, ChildSetup, PopupTargets};
 
 use std::collections::HashMap;
 use std::future::Future;
