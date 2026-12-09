@@ -476,3 +476,65 @@ async fn the_attach_route_sees_only_attachments_through_a_flood() {
     );
     assert!(route.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn the_reader_tracks_each_sessions_open_dialog() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let opened = transport.dialog_opened("page");
+    tokio::pin!(opened);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut opened)
+            .await
+            .is_err(),
+        "no dialog yet"
+    );
+    send_json(
+        &mut peer,
+        json!({"method":"Page.javascriptDialogOpening","sessionId":"page","params":{
+            "url":"http://a.test/","message":"name?","type":"prompt",
+            "hasBrowserHandler":false,"defaultPrompt":"anon"}}),
+    )
+    .await;
+    let dialog = tokio::time::timeout(Duration::from_secs(1), &mut opened)
+        .await
+        .expect("the opening wakes a waiter");
+    assert_eq!(dialog.kind, crate::DialogKind::Prompt);
+    assert_eq!(dialog.message, "name?");
+    assert_eq!(dialog.url, "http://a.test/");
+    assert_eq!(dialog.default_prompt.as_deref(), Some("anon"));
+    assert_eq!(transport.dialog("other"), None);
+
+    let gone = transport.dialog_gone("page");
+    tokio::pin!(gone);
+    send_json(
+        &mut peer,
+        json!({"method":"Page.javascriptDialogClosed","sessionId":"page","params":{
+            "result":true,"userInput":"x"}}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), &mut gone)
+        .await
+        .expect("the close wakes a waiter");
+    assert_eq!(transport.dialog("page"), None);
+
+    // A crash takes the dialog with the renderer.
+    send_json(
+        &mut peer,
+        json!({"method":"Page.javascriptDialogOpening","sessionId":"page","params":{
+            "url":"","message":"","type":"beforeunload","hasBrowserHandler":false}}),
+    )
+    .await;
+    let dialog = tokio::time::timeout(Duration::from_secs(1), transport.dialog_opened("page"))
+        .await
+        .unwrap();
+    assert_eq!(dialog.kind, crate::DialogKind::BeforeUnload);
+    assert_eq!(dialog.default_prompt, None);
+    send_json(
+        &mut peer,
+        json!({"method":"Inspector.targetCrashed","sessionId":"page","params":{}}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), transport.dialog_gone("page"))
+        .await
+        .unwrap();
+}

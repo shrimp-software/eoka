@@ -16,7 +16,7 @@ pub(crate) use diagnostics::ScreenshotOptions;
 pub use diagnostics::{Screenshot, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 pub use evaluate::{Eval, Frame};
 pub use input::{Keyboard, Mouse};
-pub use navigation::DialogResponse;
+pub use navigation::{DialogKind, DialogResponse, JavaScriptDialog};
 pub use wait::{with_retry, WaitUntil};
 
 pub use response_capture::{

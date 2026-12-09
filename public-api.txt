@@ -298,6 +298,11 @@ pub eoka::Detail::ValueMismatch::expected_chars: usize
 pub eoka::Detail::ValueMismatch::selector: alloc::string::String
 impl eoka::Detail
 pub fn eoka::Detail::code(&self) -> eoka::ErrorCode
+#[non_exhaustive] pub enum eoka::DialogKind
+pub eoka::DialogKind::Alert
+pub eoka::DialogKind::BeforeUnload
+pub eoka::DialogKind::Confirm
+pub eoka::DialogKind::Prompt
 pub enum eoka::DialogResponse
 pub eoka::DialogResponse::Accept
 pub eoka::DialogResponse::Dismiss
@@ -334,6 +339,7 @@ pub eoka::ErrorCode::CdpError
 pub eoka::ErrorCode::ChromeNotFound
 pub eoka::ErrorCode::CleanupUncertain
 pub eoka::ErrorCode::DecodeFailed
+pub eoka::ErrorCode::DialogOpen
 pub eoka::ErrorCode::DownloadBusy
 pub eoka::ErrorCode::DownloadUnsupported
 pub eoka::ErrorCode::ElementNotFound
@@ -568,6 +574,7 @@ pub eoka::Timezone::Host
 pub struct eoka::ActionCall
 impl eoka::ActionCall
 pub fn eoka::ActionCall::destination(self, eoka::Destination) -> Self
+pub fn eoka::ActionCall::dialog(self, eoka::DialogResponse) -> Self
 pub fn eoka::ActionCall::expect(self, eoka::Expectation) -> Self
 pub fn eoka::ActionCall::headers<K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>>(self, impl core::iter::traits::collect::IntoIterator<Item = (K, V)>) -> Self
 pub fn eoka::ActionCall::human(self) -> Self
@@ -593,6 +600,7 @@ impl core::fmt::Debug for eoka::ActionDefaults
 pub fn eoka::ActionDefaults::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct eoka::ActionOptions
 pub eoka::ActionOptions::destination: eoka::Destination
+pub eoka::ActionOptions::dialog: core::option::Option<eoka::DialogResponse>
 pub eoka::ActionOptions::expect: core::option::Option<eoka::Expectation>
 pub eoka::ActionOptions::missing_target_ms: u64
 pub eoka::ActionOptions::observer: core::option::Option<alloc::rcs::arc::Arc<dyn eoka::DispatchObserver>>
@@ -615,6 +623,7 @@ pub eoka::ActionReceipt::action: eoka::ActionKind
 pub eoka::ActionReceipt::already_satisfied: bool
 pub eoka::ActionReceipt::cleanup_pending: bool
 pub eoka::ActionReceipt::destination_target_id: core::option::Option<eoka::TargetId>
+pub eoka::ActionReceipt::dialog: core::option::Option<eoka::DialogKind>
 pub eoka::ActionReceipt::dispatch: eoka::DispatchState
 pub eoka::ActionReceipt::download_guid: core::option::Option<eoka::DownloadId>
 pub eoka::ActionReceipt::effect: core::option::Option<eoka::ClickEffect>
@@ -1065,6 +1074,11 @@ pub eoka::Geolocation::longitude: f64
 impl eoka::Geolocation
 pub fn eoka::Geolocation::new(f64, f64) -> Self
 pub fn eoka::Geolocation::with_accuracy(self, f64) -> Self
+#[non_exhaustive] pub struct eoka::JavaScriptDialog
+pub eoka::JavaScriptDialog::default_prompt: core::option::Option<alloc::string::String>
+pub eoka::JavaScriptDialog::kind: eoka::DialogKind
+pub eoka::JavaScriptDialog::message: alloc::string::String
+pub eoka::JavaScriptDialog::url: alloc::string::String
 pub struct eoka::Keyboard<'a>
 impl eoka::Keyboard<'_>
 pub async fn eoka::Keyboard<'_>::down(self, &str) -> eoka::Result<()>
@@ -1215,6 +1229,14 @@ pub fn eoka::Page::screenshot(&self) -> eoka::Screenshot<'_>
 pub async fn eoka::Page::text(&self) -> eoka::Result<alloc::string::String>
 pub async fn eoka::Page::title(&self) -> eoka::Result<alloc::string::String>
 impl eoka::Page
+pub fn eoka::Page::dialog(&self) -> core::option::Option<eoka::JavaScriptDialog>
+pub fn eoka::Page::goto(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
+pub async fn eoka::Page::handle_dialog(&self, eoka::DialogResponse) -> eoka::Result<()>
+pub async fn eoka::Page::set_bypass_csp(&self, bool) -> eoka::Result<()>
+pub async fn eoka::Page::set_javascript_enabled(&self, bool) -> eoka::Result<()>
+pub async fn eoka::Page::set_user_agent(&self, &str) -> eoka::Result<()>
+pub async fn eoka::Page::url(&self) -> eoka::Result<alloc::string::String>
+impl eoka::Page
 pub fn eoka::Page::eval<T>(&self, &str) -> eoka::Eval<'_, T>
 pub fn eoka::Page::eval_fn<T>(&self, &str, &[serde_json::value::Value]) -> eoka::Eval<'_, T>
 impl eoka::Page
@@ -1222,13 +1244,6 @@ pub async fn eoka::Page::fetch(&self, &eoka::FetchRequest) -> eoka::Result<eoka:
 impl eoka::Page
 pub async fn eoka::Page::frame_point_to_viewport(&self, &eoka::FrameId, f64, f64, eoka::PointCheck) -> eoka::Result<(f64, f64)>
 pub async fn eoka::Page::frames(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameSession>>
-impl eoka::Page
-pub fn eoka::Page::goto(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
-pub async fn eoka::Page::handle_dialog(&self, eoka::DialogResponse) -> eoka::Result<()>
-pub async fn eoka::Page::set_bypass_csp(&self, bool) -> eoka::Result<()>
-pub async fn eoka::Page::set_javascript_enabled(&self, bool) -> eoka::Result<()>
-pub async fn eoka::Page::set_user_agent(&self, &str) -> eoka::Result<()>
-pub async fn eoka::Page::url(&self) -> eoka::Result<alloc::string::String>
 impl eoka::Page
 pub fn eoka::Page::keyboard(&self) -> eoka::Keyboard<'_>
 pub fn eoka::Page::mouse(&self) -> eoka::Mouse<'_>
