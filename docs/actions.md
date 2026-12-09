@@ -241,6 +241,30 @@ mouse.move_to(300.0, 100.0).await?;
 mouse.up(300.0, 100.0, eoka::MouseButton::Left).await?;
 ```
 
+### Dialogs
+
+A JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) stops the
+page until it is answered. An action whose input opens one ends as soon as it
+opens and leaves it open: a click, typing, key press, submit or drag without
+an expectation returns `OutcomeUnknown` with `receipt.dialog` set; anything
+else (an expectation, a fill, a `goto`) fails with `dialog_open`. While a
+dialog is open, actions fail at once with `dialog_open` and send nothing.
+Read it with `page.dialog()` and answer it with `page.handle_dialog(..)`, or
+let `.dialog(..)` answer each dialog the action opens and carry on verifying.
+
+```rust
+page.locator("#alert").click().await?;
+if let Some(dialog) = page.dialog() {
+    println!("{:?}: {}", dialog.kind, dialog.message);
+    page.handle_dialog(DialogResponse::Accept).await?;
+}
+
+page.locator("#delete").click()
+    .dialog(DialogResponse::Accept)              // the "Are you sure?" confirm()
+    .expect(Expectation::text("#status", "Deleted"))
+    .await?;
+```
+
 High-level clicks scroll a clipped target into view through its scroll
 containers before checking stability and interception. `is_visible` and
 `wait_until(Expectation::visible(..))` use the action engine's rendered-box and CSS visibility

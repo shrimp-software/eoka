@@ -24,6 +24,10 @@ impl ActionInput {
         !self.state.keys.is_empty() || !self.state.mouse_buttons.is_empty()
     }
 
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+
     pub(crate) fn discard_unsent_reservations(&mut self) {
         self.state.keys.clear();
         self.state.mouse_buttons.clear();
@@ -162,6 +166,10 @@ impl ActionInput {
             .state
             .mouse_up_mask(MouseButton::Left)
             .map_err(crate::Error::input_state)?;
+        // Released once sent, not once answered: a click that opens a dialog
+        // gets no answer until the dialog closes, and the action may end
+        // first. Cleanup must not send the release twice.
+        self.state.finish_mouse_up(MouseButton::Left);
         let released = self
             .send_mouse(
                 dispatch,
@@ -176,7 +184,6 @@ impl ActionInput {
                 false,
             )
             .await;
-        self.state.finish_mouse_up(MouseButton::Left);
         match released {
             // The press landed and the page's session ended before Chrome
             // answered the release: the click closed its own window (a
@@ -301,6 +308,8 @@ impl ActionInput {
             .state
             .mouse_up_mask(MouseButton::Left)
             .map_err(crate::Error::input_state)?;
+        // Released once sent, as for a click (a drop handler may open a dialog).
+        self.state.finish_mouse_up(MouseButton::Left);
         self.send_mouse(
             dispatch,
             mouse_event(
@@ -314,7 +323,6 @@ impl ActionInput {
             false,
         )
         .await?;
-        self.state.finish_mouse_up(MouseButton::Left);
         self.state.pointer = Some((end_x, end_y));
         Ok(())
     }

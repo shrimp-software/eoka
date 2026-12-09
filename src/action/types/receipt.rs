@@ -221,6 +221,11 @@ pub struct ActionReceipt {
     /// What a click without an expectation visibly did; absent otherwise.
     #[serde(default)]
     pub effect: Option<ClickEffect>,
+    /// The kind of JavaScript dialog the action opened, if any: still open
+    /// unless [`ActionCall::dialog`](crate::ActionCall::dialog) answered it
+    /// (read it with [`Page::dialog`](crate::Page::dialog)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<crate::DialogKind>,
 }
 
 /// # Examples
@@ -260,6 +265,7 @@ impl ActionReceipt {
             already_satisfied: false,
             cleanup_pending: false,
             effect: None,
+            dialog: None,
         }
     }
 }

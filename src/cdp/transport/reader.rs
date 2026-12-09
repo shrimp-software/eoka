@@ -329,6 +329,20 @@ fn session_lifecycle(
                 sessions.lock_unpoisoned().recovered(session);
             }
         }
+        // Commands the renderer answers wait while a dialog is open; actions
+        // watch for one rather than wait out their deadline.
+        "Page.javascriptDialogOpening" => {
+            if let Some(session) = session {
+                sessions
+                    .lock_unpoisoned()
+                    .dialog_opened(session, crate::JavaScriptDialog::from_event(params));
+            }
+        }
+        "Page.javascriptDialogClosed" => {
+            if let Some(session) = session {
+                sessions.lock_unpoisoned().dialog_closed(session);
+            }
+        }
         // A new main-frame document, perhaps in a new renderer that reuses
         // the old one's node ids. Read before any reply that follows it.
         "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {

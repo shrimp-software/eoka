@@ -100,7 +100,29 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:251
+docs/actions.md:255
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.locator("#alert").click().await?;
+if let Some(dialog) = page.dialog() {
+    println!("{:?}: {}", dialog.kind, dialog.message);
+    page.handle_dialog(DialogResponse::Accept).await?;
+}
+
+page.locator("#delete").click()
+    .dialog(DialogResponse::Accept)              // the "Are you sure?" confirm()
+    .expect(Expectation::text("#status", "Deleted"))
+    .await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:275
 
 ```rust,no_run
 #![allow(unused)]
@@ -118,7 +140,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:283
+docs/actions.md:307
 
 ```rust,no_run
 #![allow(unused)]
@@ -149,7 +171,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:320
+docs/actions.md:344
 
 ```rust,no_run
 #![allow(unused)]
@@ -176,7 +198,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:353
+docs/actions.md:377
 
 ```rust,no_run
 #![allow(unused)]
@@ -205,7 +227,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:381
+docs/actions.md:405
 
 ```rust,no_run
 #![allow(unused)]
@@ -224,7 +246,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:403
+docs/actions.md:427
 
 ```rust,no_run
 #![allow(unused)]
@@ -614,12 +636,13 @@ page.set_user_agent("custom UA").await?;
 page.handle_dialog(DialogResponse::Accept).await?;                // alert/confirm OK
 page.handle_dialog(DialogResponse::Prompt("Ada".into())).await?;  // prompt() text, OK
 page.handle_dialog(DialogResponse::Dismiss).await?;               // Cancel
+let open = page.dialog();  // the dialog open now: kind, message, url, default_prompt
 Ok(())
 }
 fn main() {}
 ```
 
-docs/pages.md:134
+docs/pages.md:138
 
 ```rust,no_run
 #![allow(unused)]
@@ -634,7 +657,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:165
+docs/pages.md:169
 
 ```rust,no_run
 #![allow(unused)]
@@ -656,7 +679,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:197
+docs/pages.md:201
 
 ```rust,no_run
 #![allow(unused)]
