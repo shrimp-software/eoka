@@ -36,6 +36,9 @@ fn screen_for_window(width: u32, height: u32) -> (u32, u32) {
         .unwrap_or((width, height))
 }
 
+/// Back/forward cache bound: one page per tab (Chrome's default is six).
+const BACK_FORWARD_CACHE: &str = "BackForwardCacheSize:cache_size/1/foreground_cache_size/1";
+
 /// Chrome flags for a stealth launch with this config and fingerprint.
 pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) -> Vec<String> {
     let launch = &config.launch;
@@ -51,7 +54,12 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         "--disable-features=AutomationControlled,RenderDocument".into(),
         // CDPScreenshotNewSurface captures on a separate surface: faster, and the
         // page sees no viewport resize while it happens.
-        "--enable-features=NetworkService,NetworkServiceInProcess,CDPScreenshotNewSurface".into(),
+        // NetworkServiceInProcess2 runs the network service in the browser
+        // process: one process and ~13 MiB fewer per browser.
+        // BackForwardCacheSize keeps one page per tab for Back instead of
+        // six: every cached page holds its renderer process, so a tab that
+        // browsed 8 sites held ~1 GiB.
+        format!("--enable-features=NetworkServiceInProcess2,CDPScreenshotNewSurface,{BACK_FORWARD_CACHE}"),
         // Additional flags to hide automation
         "--disable-infobars".into(),
         // Background tabs keep full-speed timers and rendering. Stock Chrome
@@ -186,8 +194,8 @@ const LIST_SWITCHES: &[&str] = &[
 ];
 
 /// Append `extra` to `args`, folding list switches into an existing occurrence.
-/// Features are deduplicated by name; `--blink-settings` keys take the user's
-/// value.
+/// Entries are deduplicated by name and the user's entry wins, so a user can
+/// change the parameters of a feature eoka enables.
 fn merge_extra_args(args: &mut Vec<String>, extra: &[String]) {
     // Feature entries may carry `:params` or `<trial`; blink settings are
     // `key=value`. Either way the identity is the leading name.
@@ -221,8 +229,7 @@ fn merge_extra_args(args: &mut Vec<String>, extra: &[String]) {
             .collect();
         for item in value.split(',').filter(|item| !item.is_empty()) {
             match items.iter_mut().find(|current| key(current) == key(item)) {
-                Some(current) if switch == "--blink-settings" => *current = item.to_string(),
-                Some(_) => {}
+                Some(current) => *current = item.to_string(),
                 None => items.push(item.to_string()),
             }
         }
@@ -324,7 +331,7 @@ mod tests {
         );
         assert_eq!(
             only("--enable-features"),
-            "--enable-features=NetworkService,NetworkServiceInProcess,CDPScreenshotNewSurface,Foo:param/1"
+            "--enable-features=NetworkServiceInProcess2,CDPScreenshotNewSurface,BackForwardCacheSize:cache_size/1/foreground_cache_size/1,Foo:param/1"
         );
         assert_eq!(
             only("--disable-blink-features"),
@@ -358,7 +365,7 @@ mod tests {
         );
         assert_eq!(
             matching("--disable-features="),
-            ["--disable-features=AutomationControlled,RenderDocument,Translate,Other"]
+            ["--disable-features=AutomationControlled,RenderDocument,Translate<Trial,Other"]
         );
     }
 

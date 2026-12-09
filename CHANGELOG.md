@@ -50,6 +50,19 @@ Next release: 0.27.0.
   of 15 tasks/s, four tabs 39 instead of 32). Pages cannot observe it; CreepJS
   still reports 0% headless, 0% stealth and no lies. `examples/bench.rs`
   prints Chrome CPU per task.
+- Chrome keeps one page per tab in its back/forward cache instead of six
+  (`BackForwardCacheSize`). Each cached page held its renderer process, so a
+  tab that browsed 8 script-heavy sites held 1,011 MiB; it now holds 521 MiB.
+  Back one step is still restored from the cache.
+- The network service runs in the browser process (`NetworkServiceInProcess2`;
+  the `NetworkServiceInProcess` and `NetworkService` features eoka passed no
+  longer exist): one process and about 15 MiB fewer per browser (10 browsers:
+  1,370 to 1,205 MiB).
+- A feature in `extra_args`' `--enable-features`/`--disable-features` replaces
+  eoka's entry of the same name, so its parameters can be changed (for
+  example `BackForwardCacheSize:cache_size/6/foreground_cache_size/6` restores
+  Chrome's default cache).
+- The bench's memory section adds one tab visiting 10 sites.
 
 ### Changed
 

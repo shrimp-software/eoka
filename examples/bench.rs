@@ -29,10 +29,10 @@ const FORM_PAGE: &str = "<!doctype html><title>bench</title>\
 <input id=name><button id=go onclick=\"document.getElementById('out').textContent='Hello '+document.getElementById('name').value\">Go</button>\
 <p id=out></p>";
 
-/// Start a minimal HTTP server: `/` is a small form, `/big` a page with
-/// 5,000 list items and a button at the end.
-async fn serve_fixture() -> BenchResult<String> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+/// Start a minimal HTTP server on `host`: `/` is a small form, `/big` a page
+/// with 5,000 list items and a button at the end.
+async fn serve_fixture(host: &str) -> BenchResult<String> {
+    let listener = tokio::net::TcpListener::bind((host, 0)).await?;
     let address = listener.local_addr()?;
     let big: Arc<str> = {
         let mut html = String::from("<!doctype html><title>big</title><ul>");
@@ -62,13 +62,20 @@ async fn serve_fixture() -> BenchResult<String> {
                 let line = String::from_utf8_lossy(&request);
                 let (status, body): (&str, &str) = if line.starts_with("GET /big ") {
                     ("200 OK", &big)
-                } else if line.starts_with("GET / ") {
+                } else if line.starts_with("GET / ") || line.starts_with("GET /visit") {
                     ("200 OK", FORM_PAGE)
                 } else {
                     ("404 Not Found", "")
                 };
+                // `/visit` pages may enter the back/forward cache; `no-store`
+                // keeps the others out of it.
+                let cache = if line.starts_with("GET /visit") {
+                    "max-age=0"
+                } else {
+                    "no-store"
+                };
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
@@ -525,6 +532,19 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
     drop(first);
     browser.close().await?;
 
+    // One tab visiting n sites: what the back/forward cache keeps alive.
+    // Each site has its own renderer; Linux routes all of 127/8 to loopback.
+    let browser = Browser::launch_with(configure).await?;
+    let page = browser.new_page(&url).await?;
+    for index in 0..n {
+        let site = serve_fixture(&format!("127.0.0.{}", index + 2)).await?;
+        page.goto(format!("{site}/visit")).await?;
+    }
+    let browsed = settled_pss().await;
+    let processes_browsed = process_count();
+    drop(page);
+    browser.close().await?;
+
     let browser = Browser::launch_with(configure).await?;
     let mut contexts: Vec<(BrowserContext, Page)> = Vec::new();
     for _ in 0..n {
@@ -558,6 +578,11 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
     line("1 browser, 1 page", one_page, processes_one);
     line(&format!("1 browser, {n} pages"), n_pages, processes_pages);
     line(
+        &format!("1 tab after visiting {n} sites"),
+        browsed,
+        processes_browsed,
+    );
+    line(
         &format!("1 browser, {n} contexts x 1 page"),
         n_contexts,
         processes_contexts,
@@ -571,6 +596,7 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
     results.insert("n", json!(n));
     results.insert("one_browser_one_page_mib", json!(one_page));
     results.insert("one_browser_n_pages_mib", json!(n_pages));
+    results.insert("one_tab_n_visits_mib", json!(browsed));
     results.insert("one_browser_n_contexts_mib", json!(n_contexts));
     results.insert("n_browsers_mib", json!(n_browsers));
     results.insert(
@@ -578,6 +604,7 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
         json!({
             "one_page": processes_one,
             "n_pages": processes_pages,
+            "n_visits": processes_browsed,
             "n_contexts": processes_contexts,
             "n_browsers": processes_browsers,
         }),
@@ -777,7 +804,7 @@ async fn main() -> BenchResult<()> {
             .is_none_or(|list| list.iter().any(|s| s == section))
     };
 
-    let base = serve_fixture().await?;
+    let base = serve_fixture("127.0.0.1").await?;
     let probe = Browser::launch_with(configure).await?;
     let chrome = probe.version().await?;
     probe.close().await?;
