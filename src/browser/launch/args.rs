@@ -68,7 +68,7 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         "--disable-translate".into(),
         "--metrics-recording-only".into(),
         "--password-store=basic".into(),
-        "--lang=en-US".into(),
+        format!("--lang={}", super::CHROME_LANG),
         // Don't apply Chromium's test-only field-trial config: real Chrome
         // never uses it, and it feeds the `X-Client-Data` header.
         "--disable-field-trial-config".into(),

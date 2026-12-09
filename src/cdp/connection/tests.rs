@@ -264,6 +264,8 @@ async fn the_child_listener_sets_up_attached_children_and_ends_with_its_route() 
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
     let setup = Arc::new(page::ChildSetup {
         frame: Vec::new(),
+        own_proxy: false,
+        proxy_auth: None,
         worker: Vec::new(),
     });
     let listener = tokio::spawn(page::child_listener(

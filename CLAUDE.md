@@ -122,8 +122,10 @@ src/
 ├── browser.rs          # Browser API, tabs and session setup; browser/start.rs: Launch/Connect builders
 ├── browser/launch.rs   # Chrome launch preparation and profile ownership; launch/args.rs builds flags
 ├── browser/discovery.rs # Chrome discovery, wrapper-to-ELF resolution, executable identity and the cache directory
-├── browser/context.rs  # BrowserContext: isolated storage inside one Chrome (Target.createBrowserContext)
+├── browser/context.rs  # BrowserContext + NewContext builder: isolated storage, optional own proxy and geo identity
+├── browser/geo.rs      # IP geo lookup (ipwho.is, Cloudflare trace), country table, Geolocation
 ├── browser/pool.rs     # BrowserPool: browsers launched ahead of time, refilled in the background
+├── proxy_pool.rs       # ProxyPool: BYO proxies, round-robin/random, sticky keys, rotate-on-block cooldown
 ├── page.rs             # Page abstraction
 ├── page/evaluate.rs    # Eval builder behind Page::eval/eval_fn (frames, no_await, json, discard)
 ├── page/frames.rs      # Frame snapshots, geometry and frame evaluation
@@ -320,6 +322,19 @@ launched and connected browsers.
 Without configured proxy credentials, auth events remain available to the caller.
 With `config.proxy` set, Chrome runs with
 `--webrtc-ip-handling-policy=disable_non_proxied_udp`.
+
+### Per-context Proxies and Geo Identity
+`NewContext::proxy` passes `proxyServer` to `Target.createBrowserContext`.
+Its credentials are registered per session (`Transport::set_session_proxy_auth`,
+page sessions in `SessionSetup::apply`, iframe sessions in `set_up_child`;
+forgotten on detach), so a context's challenges never get the browser's
+credentials. A context with its own identity has its own `SessionSetup`
+(fingerprint copy with timezone/languages, geolocation); timezone and locale
+overrides are per target and Chrome never shares a renderer between
+contexts, so identities cannot bleed. Shared workers take their context's
+setup from `ContextChildSetups` (keyed by `browserContextId`).
+`tests/integration/proxy_contexts.rs` proves page, OOPIF, dedicated, shared
+and service workers, `Accept-Language`, auth and geolocation per context.
 
 ### Binary Patching
 Opt-in (`LaunchOptions::patch_binary`, default false; a patched launch never

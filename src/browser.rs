@@ -11,7 +11,8 @@ mod launch;
 mod pool;
 mod start;
 
-pub use context::BrowserContext;
+pub use context::{BrowserContext, NewContext};
+pub use geo::Geolocation;
 pub use pool::BrowserPool;
 pub use start::{Connect, Launch};
 
@@ -69,12 +70,42 @@ pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride
     }
 }
 
+/// Proxy credentials a session answers challenges with (`None`: none).
+type ProxyAuth = Option<(String, String)>;
+
+/// Whose proxy a session's traffic goes through, with its credentials.
+#[derive(Debug, Clone)]
+pub(crate) enum ProxyRoute {
+    /// The browser's (`BrowserConfig::proxy`, or none).
+    Browser(ProxyAuth),
+    /// A context's own, replacing the browser's.
+    Own(ProxyAuth),
+}
+
+/// `Emulation.setLocaleOverride` for a fingerprint whose first language is
+/// not the `--lang` Chrome runs with, so `Intl` formats like the claimed
+/// languages; `None` when they already agree.
+fn locale_override(fp: &Fingerprint) -> Option<&str> {
+    fp.languages
+        .first()
+        .map(String::as_str)
+        .filter(|locale| *locale != launch::CHROME_LANG)
+}
+
+/// The `Emulation.setGeolocationOverride` payload.
+fn geolocation_params(geolocation: geo::Geolocation) -> serde_json::Value {
+    serde_json::json!({
+        "latitude": geolocation.latitude,
+        "longitude": geolocation.longitude,
+        "accuracy": geolocation.accuracy,
+    })
+}
+
 /// The page's identity for its out-of-process iframes and workers.
 fn child_setup(
-    config: &BrowserConfig,
+    setup: &SessionSetup,
     stealth: &crate::Stealth,
     fp: &Fingerprint,
-    evasion_script: &str,
 ) -> crate::cdp::connection::ChildSetup {
     let concurrency = (
         "Emulation.setHardwareConcurrencyOverride",
@@ -88,16 +119,30 @@ fn child_setup(
             serde_json::json!({ "timezoneId": fp.timezone }),
         ),
         concurrency.clone(),
+    ];
+    if let Some(locale) = locale_override(fp) {
+        frame.push((
+            "Emulation.setLocaleOverride",
+            serde_json::json!({ "locale": locale }),
+        ));
+    }
+    if let Some(geolocation) = setup.geolocation {
+        frame.push((
+            "Emulation.setGeolocationOverride",
+            geolocation_params(geolocation),
+        ));
+    }
+    frame.extend([
         // Init scripts are only injected on a session with Page enabled.
         ("Page.enable", serde_json::json!({})),
         (
             "Page.addScriptToEvaluateOnNewDocument",
             // The iframe's first document may already exist when it is
             // attached; runImmediately covers it, later ones run at start.
-            serde_json::json!({ "source": evasion_script, "runImmediately": true }),
+            serde_json::json!({ "source": &*setup.evasion_script, "runImmediately": true }),
         ),
-    ];
-    if config.proxy_credentials().is_some() {
+    ]);
+    if setup.proxy_auth.is_some() {
         frame.push((
             "Fetch.enable",
             serde_json::json!({ "handleAuthRequests": true }),
@@ -106,6 +151,8 @@ fn child_setup(
     let worker_script = crate::stealth::evasions::build_worker_evasion_script(stealth, fp);
     crate::cdp::connection::ChildSetup {
         frame,
+        own_proxy: setup.own_proxy,
+        proxy_auth: setup.proxy_auth.clone(),
         worker: vec![
             concurrency,
             ("Network.setUserAgentOverride", user_agent),
@@ -118,12 +165,20 @@ fn child_setup(
 }
 
 /// Everything needed to give a page session eoka's identity: shared by the
-/// browser's own pages and by pages a CDP-proxy client opens. Built once by
-/// [`SessionSetup::new`]; nothing in it changes afterwards.
+/// browser's own pages and by pages a CDP-proxy client opens. A context with
+/// its own proxy or geo identity has its own. Built once by
+/// [`SessionSetup::build`]; nothing in it changes afterwards.
 #[derive(Clone)]
 pub(crate) struct SessionSetup {
     config: Arc<BrowserConfig>,
     fingerprint: Option<Fingerprint>,
+    /// Whether the session's context has its own proxy rather than the
+    /// browser's.
+    own_proxy: bool,
+    /// Credentials the session answers proxy challenges with.
+    proxy_auth: ProxyAuth,
+    /// Coordinates `navigator.geolocation` reports; `None` leaves Chrome's.
+    geolocation: Option<geo::Geolocation>,
     evasion_script: Arc<str>,
     /// The page's identity for its out-of-process iframes and workers; `None`
     /// without a fingerprint.
@@ -131,22 +186,55 @@ pub(crate) struct SessionSetup {
 }
 
 impl SessionSetup {
+    /// The browser's own setup for `fingerprint` (none without one).
+    fn new(config: Arc<BrowserConfig>, fingerprint: Option<Fingerprint>) -> Self {
+        let proxy_auth = config.proxy_credentials();
+        Self::build(config, fingerprint, ProxyRoute::Browser(proxy_auth), None)
+    }
+
     /// Build the evasion script and child setup for `fingerprint` (none
     /// without one).
-    fn new(config: Arc<BrowserConfig>, fingerprint: Option<Fingerprint>) -> Self {
-        let stealth = config.stealth().zip(fingerprint.as_ref());
-        let evasion_script: Arc<str> = stealth.map_or_else(
+    fn build(
+        config: Arc<BrowserConfig>,
+        fingerprint: Option<Fingerprint>,
+        route: ProxyRoute,
+        geolocation: Option<geo::Geolocation>,
+    ) -> Self {
+        let (own_proxy, proxy_auth) = match route {
+            ProxyRoute::Browser(auth) => (false, auth),
+            ProxyRoute::Own(auth) => (true, auth),
+        };
+        let evasion_script: Arc<str> = config.stealth().zip(fingerprint.as_ref()).map_or_else(
             || Arc::from(""),
             |(stealth, fp)| build_evasion_script_for(stealth, fp).into(),
         );
-        let children = stealth
-            .map(|(stealth, fp)| Arc::new(child_setup(&config, stealth, fp, &evasion_script)));
-        Self {
+        let mut setup = Self {
             config,
             fingerprint,
+            own_proxy,
+            proxy_auth,
+            geolocation,
             evasion_script,
-            children,
+            children: None,
+        };
+        setup.children = setup
+            .config
+            .stealth()
+            .zip(setup.fingerprint.as_ref())
+            .map(|(stealth, fp)| Arc::new(child_setup(&setup, stealth, fp)));
+        setup
+    }
+
+    /// This setup with a context's own proxy route and identity.
+    fn for_context(&self, route: ProxyRoute, identity: Option<context::Identity>) -> Self {
+        let mut fingerprint = self.fingerprint.clone();
+        let mut geolocation = self.geolocation;
+        if let (Some(fp), Some(identity)) = (fingerprint.as_mut(), identity) {
+            fp.timezone = identity.timezone;
+            fp.languages = identity.languages;
+            geolocation = identity.geolocation;
         }
+        Self::build(Arc::clone(&self.config), fingerprint, route, geolocation)
     }
 
     /// Set up a session with evasion scripts, viewport emulation and proxy
@@ -157,8 +245,12 @@ impl SessionSetup {
         session.page_enable().await?;
 
         // Intercept only to answer configured proxy auth challenges.
-        let proxy_auth = self.config.proxy_credentials().is_some();
-        if proxy_auth {
+        if self.own_proxy {
+            session
+                .transport()
+                .set_session_proxy_auth(session.session_id().as_str(), self.proxy_auth.clone());
+        }
+        if self.proxy_auth.is_some() {
             session.fetch_enable_auth().await?;
         }
 
@@ -188,6 +280,14 @@ impl SessionSetup {
                 // There is no script fallback: a page that kept the host
                 // timezone would contradict the identity, so failing is safer.
                 session.set_timezone_override(&fp.timezone).await?;
+                if let Some(locale) = locale_override(fp) {
+                    session.set_locale_override(locale).await?;
+                }
+                if let Some(geolocation) = self.geolocation {
+                    session
+                        .set_geolocation_override(&geolocation_params(geolocation))
+                        .await?;
+                }
                 session
                     .set_hardware_concurrency_override(fp.hardware_concurrency)
                     .await?;
@@ -322,6 +422,9 @@ pub struct Browser {
     /// Config, fingerprint (None in `Mode::Plain`) and evasion script
     /// every page of this browser is set up with.
     setup: SessionSetup,
+    /// Child setups of contexts with their own identity, for their shared
+    /// workers.
+    context_children: crate::cdp::connection::ContextChildSetups,
 }
 
 impl Browser {
@@ -439,6 +542,16 @@ impl Browser {
     }
 
     async fn launch_configured(config: BrowserConfig) -> Result<Self> {
+        // A proxy with a known country gives the identity its timezone and
+        // languages without the geo lookup.
+        let proxy_country = config
+            .stealth()
+            .filter(|stealth| stealth.timezone.fixed().is_none())
+            .and(config.proxy.as_ref())
+            .and_then(|proxy| proxy.country.clone());
+        if let Some(country) = &proxy_country {
+            context::country_identity(country)?;
+        }
         let mut config = Arc::new(config);
         let launch_config = Arc::clone(&config);
         let cancellation = LaunchCancellation::new();
@@ -475,7 +588,9 @@ impl Browser {
         let fingerprint = prepared.fingerprint.clone();
         let mut browser =
             Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
-        if geo_align {
+        if let (true, Some(country)) = (spawned, proxy_country) {
+            browser.adopt_country(&country)?;
+        } else if geo_align {
             browser.align_geo().await;
         }
         if spawned && !browser.setup.config.is_plain() {
@@ -483,6 +598,7 @@ impl Browser {
                 crate::cdp::connection::set_up_shared_workers(
                     browser.connection.transport(),
                     Arc::clone(children),
+                    Arc::clone(&browser.context_children),
                 )
                 .await?;
             }
@@ -506,7 +622,26 @@ impl Browser {
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reused,
             setup: SessionSetup::new(config, fingerprint),
+            context_children: Arc::default(),
         })
+    }
+
+    /// Take timezone, languages and geolocation from `country` (the
+    /// configured proxy's).
+    fn adopt_country(&mut self, country: &str) -> Result<()> {
+        let identity = context::country_identity(country)?;
+        if let Some(mut fp) = self.setup.fingerprint.take() {
+            fp.timezone = identity.timezone;
+            fp.languages = identity.languages;
+            let route = ProxyRoute::Browser(self.setup.config.proxy_credentials());
+            self.setup = SessionSetup::build(
+                Arc::clone(&self.setup.config),
+                Some(fp),
+                route,
+                identity.geolocation,
+            );
+        }
+        Ok(())
     }
 
     /// Align timezone and languages with the browser's apparent public IP.
@@ -523,11 +658,21 @@ impl Browser {
         match outcome {
             Ok(geo) => {
                 if let Some(mut fp) = self.setup.fingerprint.take() {
+                    let defaults = geo::country_defaults(&geo.country);
                     if let Some(timezone) = geo.timezone {
                         fp.timezone = timezone;
                     }
                     fp.languages = geo::languages_for_country(&geo.country);
-                    self.setup = SessionSetup::new(Arc::clone(&self.setup.config), Some(fp));
+                    let geolocation = geo
+                        .geolocation
+                        .or(defaults.map(|(_, geolocation)| geolocation));
+                    let route = ProxyRoute::Browser(self.setup.config.proxy_credentials());
+                    self.setup = SessionSetup::build(
+                        Arc::clone(&self.setup.config),
+                        Some(fp),
+                        route,
+                        geolocation,
+                    );
                 }
                 tracing::info!(
                     "Geo-aligned languages/timezone (IP country {})",
@@ -593,8 +738,9 @@ impl Browser {
 
     /// Create an isolated [`BrowserContext`] in this browser: its own
     /// cookies, storage and cache, like a separate profile, but opened in
-    /// about 0.1s and without another Chrome process. Its pages get the same
-    /// identity (fingerprint, user agent, timezone, proxy) as the browser's.
+    /// about 0.1s and without another Chrome process. Await the returned
+    /// [`NewContext`] as is to share the browser's identity and proxy, or
+    /// give the context its own proxy and geo identity first.
     ///
     /// # Examples
     ///
@@ -610,13 +756,19 @@ impl Browser {
     /// # drop((alice_page, bob_page));
     /// # Ok(()) }
     /// ```
-    pub async fn new_context(&self) -> Result<BrowserContext> {
-        let id = self.connection.create_browser_context().await?.into();
-        Ok(BrowserContext::new(
-            id,
-            self.connection.clone(),
-            self.setup.clone(),
-        ))
+    ///
+    /// A context in Tokyo through its own proxy:
+    ///
+    /// ```no_run
+    /// # #[tokio::main] async fn main() -> eoka::Result<()> {
+    /// let browser = eoka::Browser::launch().await?;
+    /// let proxy = eoka::Proxy::parse("http://user:pass@198.51.100.4:8080")?.with_country("JP");
+    /// let tokyo = browser.new_context().proxy(proxy).await?;
+    /// assert_eq!(tokyo.timezone(), Some("Asia/Tokyo"));
+    /// # Ok(()) }
+    /// ```
+    pub fn new_context(&self) -> NewContext<'_> {
+        NewContext::new(self)
     }
 
     /// Best-effort close of a tab this browser just created for its own use
