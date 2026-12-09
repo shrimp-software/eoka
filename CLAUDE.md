@@ -379,6 +379,8 @@ the broadcast channel, so they never wake for other events and never lag.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
+`RenderDocument` is disabled: a navigation reuses its frame host and costs
+~30% less Chrome CPU (a page cannot tell).
 eoka-owned profiles add `--no-startup-window` (no initial tab; Chrome answers
 DevTools ~30ms sooner); durable profiles and `Mode::Plain` launches keep the window. Chrome's
 sandbox costs ~20ms of startup and stays on by default.

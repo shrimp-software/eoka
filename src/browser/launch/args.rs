@@ -45,7 +45,10 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
     let mut args = vec![
         // Core automation hiding
         "--disable-blink-features=AutomationControlled".into(),
-        "--disable-features=AutomationControlled".into(),
+        // RenderDocument gives every same-site navigation a new frame host
+        // and document agents; without it a navigation costs ~30% less
+        // Chrome CPU (`examples/bench.rs`). Nothing a page can observe.
+        "--disable-features=AutomationControlled,RenderDocument".into(),
         // CDPScreenshotNewSurface captures on a separate surface: faster, and the
         // page sees no viewport resize while it happens.
         "--enable-features=NetworkService,NetworkServiceInProcess,CDPScreenshotNewSurface".into(),
@@ -317,7 +320,7 @@ mod tests {
         };
         assert_eq!(
             only("--disable-features"),
-            "--disable-features=AutomationControlled,Translate"
+            "--disable-features=AutomationControlled,RenderDocument,Translate"
         );
         assert_eq!(
             only("--enable-features"),
@@ -355,7 +358,7 @@ mod tests {
         );
         assert_eq!(
             matching("--disable-features="),
-            ["--disable-features=AutomationControlled,Translate,Other"]
+            ["--disable-features=AutomationControlled,RenderDocument,Translate,Other"]
         );
     }
 
