@@ -144,9 +144,10 @@ pub struct LaunchOptions {
     /// Absolute parent directory for a unique private browser runtime.
     /// The parent is preserved; only eoka's owned child is removed.
     pub runtime_dir: Option<PathBuf>,
-    /// Enable Chrome's sandbox. Defaults to true. Unsupported sandbox
-    /// environments (some containers/CI) fail without an unsandboxed retry;
-    /// set this to false there explicitly.
+    /// Enable Chrome's sandbox. Defaults to true, or to false when the
+    /// environment sets `EOKA_NO_SANDBOX` to anything but `0` or `false`
+    /// (containers that run as root, where Chrome refuses its sandbox).
+    /// Unsupported sandbox environments fail without an unsandboxed retry.
     pub sandbox: bool,
     /// Ephemeral (default) or durable profile.
     pub profile: Profile,
@@ -167,12 +168,17 @@ impl Default for LaunchOptions {
             headless: true,
             chrome_path: None,
             runtime_dir: None,
-            sandbox: true,
+            sandbox: !no_sandbox_requested(),
             profile: Profile::Ephemeral,
             extra_args: Vec::new(),
             patch_binary: false,
         }
     }
+}
+
+/// `EOKA_NO_SANDBOX`, read the way eoka-tools' CLI and MCP server read it.
+fn no_sandbox_requested() -> bool {
+    std::env::var_os("EOKA_NO_SANDBOX").is_some_and(|value| value != "0" && value != "false")
 }
 
 impl std::fmt::Debug for LaunchOptions {

@@ -441,7 +441,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:146
+docs/configuration.md:148
 
 ```rust,no_run
 #![allow(unused)]
