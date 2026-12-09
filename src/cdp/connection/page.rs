@@ -151,6 +151,12 @@ impl Session {
         self.send_void("Page.enable", &PageEnable {}).await
     }
 
+    /// Show this tab in its window, as a user switching to it would.
+    pub(crate) async fn bring_to_front(&self) -> Result<()> {
+        self.send_void("Page.bringToFront", &serde_json::json!({}))
+            .await
+    }
+
     /// Bypass CSP enforcement for the current page.
     /// Must be called before navigation to take effect.
     pub(crate) async fn set_bypass_csp(&self, enabled: bool) -> Result<()> {

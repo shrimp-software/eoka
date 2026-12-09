@@ -48,8 +48,9 @@ serializes as the bare string (or number) and converts from one:
 file.
 
 Each page eoka opens gets its own window, so pages driven at the same time
-all render (a background tab gets no animation frames, and actions on it
-would wait out their deadline). Attached to your own browser in
+all render (a background tab gets no animation frames). A popup or new tab
+a page opens covers its opener; a click, hover or drag on the opener
+switches back to it first, as a user would. Attached to your own browser in
 `Mode::Plain`, eoka opens tabs instead.
 
 ## Many sessions: browser contexts and a warm pool

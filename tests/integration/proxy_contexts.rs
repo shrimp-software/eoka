@@ -425,8 +425,7 @@ async fn popups_report_their_contexts_identity() {
             .await
             .unwrap();
         assert_eq!(blank, own, "target=_blank popup");
-        // The new tab hides its opener, which renders no frames until shown.
-        browser.activate_tab(page.target_id()).await.unwrap();
+        // The new tab hides its opener; the next click shows it again.
 
         page.click("#open").await.unwrap();
         let opened: String = page.eval(&wait_for("window.popupReport")).await.unwrap();

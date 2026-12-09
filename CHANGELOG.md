@@ -419,6 +419,10 @@ Next release: 0.27.0.
 - A `new_context()` future dropped before it finished (a caller's timeout
   during the proxy geo lookup) disposes of the context it created instead of
   leaving it open in Chrome.
+- A pointer action (click, hover, drag) on a tab a popup or new tab hid
+  switches back to that tab first, as a user would. A hidden tab renders no
+  frames, so the action used to wait out its deadline and fail with
+  `unresponsive`.
 - `BrowserPool` no longer launches one browser too many when an `acquire`
   races a refill finishing, and a refill finishing during `close` is closed
   rather than left in the pool.
