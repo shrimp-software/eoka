@@ -953,3 +953,56 @@ async fn human_paths_start_at_the_pointer() {
         "{wheel:?}"
     );
 }
+
+// Regression: a stealth connection with no configured user agent used to
+// claim a random Windows or macOS identity whatever Chrome it drove; it now
+// follows that Chrome's own user agent, so the platform matches the host.
+#[tokio::test]
+#[ignore = "requires Chrome; a stealth connection claims the platform Chrome runs on"]
+async fn a_stealth_connection_claims_the_running_chrome_platform() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let owner = eoka::Browser::launch_with(|config| {
+        config.mode = eoka::Mode::Plain;
+        config
+            .launch
+            .extra_args
+            .push(format!("--remote-debugging-port={port}"));
+    })
+    .await
+    .unwrap();
+    let native: Value = owner
+        .new_page("data:text/html,<title>n</title>")
+        .await
+        .unwrap()
+        .eval("[navigator.platform, navigator.userAgent]")
+        .await
+        .unwrap();
+    let browser = eoka::Browser::connect(port)
+        .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+        .await
+        .unwrap();
+    let page = browser
+        .new_page("data:text/html,<title>s</title>")
+        .await
+        .unwrap();
+    let claimed: Value = page
+        .eval("[navigator.platform, navigator.userAgent]")
+        .await
+        .unwrap();
+    assert_eq!(claimed[0], native[0], "platform: {claimed} vs {native}");
+    let agent = claimed[1].as_str().unwrap();
+    assert!(!agent.contains("HeadlessChrome"), "{agent}");
+    assert_eq!(
+        agent,
+        native[1]
+            .as_str()
+            .unwrap()
+            .replace("HeadlessChrome/", "Chrome/")
+    );
+    drop(browser);
+    owner.close().await.unwrap();
+}

@@ -543,3 +543,17 @@ fn default_timezone_is_the_host_zone_or_a_us_zone() {
         }
     }
 }
+
+#[test]
+fn an_identity_without_a_user_agent_claims_the_host_platform() {
+    // A Windows or macOS claim from a Linux host is the classic cloud
+    // stealth tell: fonts, GPU and CPU float behavior all name the host.
+    for _ in 0..20 {
+        let fp = Fingerprint::resolve(None, None);
+        assert_eq!(fp.platform, native_platform());
+        assert_eq!(
+            fp.user_agent,
+            ua_for(native_platform(), &fp.chrome_full_version)
+        );
+    }
+}

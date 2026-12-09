@@ -407,7 +407,10 @@ into eoka's (Chrome keeps only the last copy of a switch).
 ### Fingerprint Persistence
 A durable profile stores its identity in `.eoka-fingerprint.json` (0600). Only
 an explicitly configured user agent must match it; the detected Chrome version
-updates it. macOS identities claim Apple-silicon renderers and `arm`.
+updates it. With no user agent configured an identity claims the host's
+platform (or, when connecting, the running Chrome's own user agent), never a
+random one. macOS identities on a Mac host report its CPU architecture;
+claimed ones elsewhere use Apple-silicon renderers and `arm`.
 
 ### Text Finding Priority
 `src/page/text_candidates.js` is shared by every text locator (`element`,

@@ -215,26 +215,29 @@ impl Fingerprint {
         Self::build(platform, major.to_string(), full.to_string())
     }
 
-    /// Resolve a fingerprint, honoring an explicit UA override or a random identity.
+    /// Resolve a fingerprint for `user_agent`, or, without one, for this
+    /// host's own platform. A random Windows/macOS identity on a Linux host
+    /// contradicts what a page can measure (fonts, GPU, float behavior of the
+    /// CPU); use [`Fingerprint::random`] to ask for one explicitly.
     pub fn resolve(user_agent: Option<&str>, timezone: Option<&str>) -> Self {
-        let mut fp = match user_agent {
-            Some(ua) => {
-                let platform = if ua.contains("Macintosh") || ua.contains("Mac OS X") {
-                    Platform::MacOS
-                } else if ua.contains("Linux") {
-                    Platform::Linux
-                } else {
-                    Platform::Windows
-                };
-                let (major, full) = chrome_full_version_of(ua).map_or_else(
-                    || *choose(CHROME_VERSIONS),
-                    |full| (chrome_major_of(full), full),
-                );
-                let mut fp = Self::build(platform, major.to_string(), full.to_string());
-                fp.user_agent = ua.to_string();
-                fp
-            }
-            None => Self::random(),
+        let mut fp = if let Some(ua) = user_agent {
+            let platform = if ua.contains("Macintosh") || ua.contains("Mac OS X") {
+                Platform::MacOS
+            } else if ua.contains("Linux") {
+                Platform::Linux
+            } else {
+                Platform::Windows
+            };
+            let (major, full) = chrome_full_version_of(ua).map_or_else(
+                || *choose(CHROME_VERSIONS),
+                |full| (chrome_major_of(full), full),
+            );
+            let mut fp = Self::build(platform, major.to_string(), full.to_string());
+            fp.user_agent = ua.to_string();
+            fp
+        } else {
+            let (major, full) = *choose(CHROME_VERSIONS);
+            Self::build(native_platform(), major.to_string(), full.to_string())
         };
         if let Some(tz) = timezone {
             fp.timezone = tz.to_string();
@@ -369,6 +372,9 @@ impl Fingerprint {
     /// ARM; Linux follows the CPU named in the user agent.
     pub fn ch_architecture(&self) -> &'static str {
         match self.platform {
+            // On a Mac host the CPU is measurable (NaN payloads, float
+            // rounding), so report it; elsewhere macOS means Apple silicon.
+            Platform::MacOS if native_platform() == Platform::MacOS => native_ch_architecture(),
             Platform::MacOS => "arm",
             Platform::Linux if self.is_linux_arm() => "arm",
             Platform::Windows | Platform::Linux => "x86",
@@ -510,6 +516,17 @@ pub(crate) fn native_platform() -> Platform {
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         Platform::Linux
+    }
+}
+
+fn native_ch_architecture() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "arm"
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "x86"
     }
 }
 
