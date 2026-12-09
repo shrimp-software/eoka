@@ -153,10 +153,7 @@ async fn a_navigation_stopped_by_beforeunload_fails_with_the_dialog_open() {
         .unwrap();
 
     let started = Instant::now();
-    let error = page
-        .goto(&format!("{}?next", server.url))
-        .await
-        .unwrap_err();
+    let error = page.goto(format!("{}?next", server.url)).await.unwrap_err();
     assert!(started.elapsed() < QUICK, "took {:?}", started.elapsed());
     assert_eq!(error.code(), ErrorCode::DialogOpen, "{error}");
     assert_eq!(
@@ -171,7 +168,7 @@ async fn a_navigation_stopped_by_beforeunload_fails_with_the_dialog_open() {
     assert_eq!(page.dialog(), None);
 
     // Answered during the action, the navigation goes through.
-    page.goto(&format!("{}?next", server.url))
+    page.goto(format!("{}?next", server.url))
         .dialog(DialogResponse::Accept)
         .await
         .unwrap();
