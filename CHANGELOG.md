@@ -405,6 +405,22 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `Page::url`, `Page::frames` and `Expectation::url`/`url_contains` include
+  the URL fragment: Chrome's frame URL leaves it out, so a hash-routed app's
+  `url_contains("#/dashboard")` never held and `url()` dropped the route.
+- `fill` and `type_text` reach controls inside closed shadow roots: the
+  per-character focus check read `host.shadowRoot`, which is `null` for a
+  closed root, and stalled until the deadline. `Expectation::focused` sees
+  them too.
+- `fill`/`type_text` insert one line break for `"\r\n"` (and a lone `"\r"`):
+  a textarea received two, and `fill` then failed with `value_mismatch`.
+- A click on a fragment link (`href="#section"`) reports
+  `same_document_navigation` and settles early, instead of `navigation`
+  after the full 250ms window.
+- Text locators and `Expectation::text`/`text_contains` read each run of
+  whitespace as one space, so `text:Sign In` finds `Sign&nbsp;In` and
+  `<p>Saved<br>just now</p>` has the text `Saved just now`.
+
 - CDP proxy (`RuntimeMode::Emulate`): Playwright's `page.evaluate()` on a new
   blank tab no longer hangs. The emulated `Runtime.executionContextCreated`
   could reach the client before its own `Page.getFrameTree` reply, and

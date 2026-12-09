@@ -555,7 +555,8 @@ async fn fill(
         }
         normalized
     } else {
-        json!(value)
+        // Text controls store line breaks as "\n"; typing "\r\n" would insert two.
+        json!(crate::util::line_feeds(value))
     };
     if props["value"] == expected {
         return Ok(Verification::Noop);

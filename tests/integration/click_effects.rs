@@ -7,6 +7,7 @@ const PAGE: &str = r#"<a id="away" href="/next">Next page</a>
 <button id="noop">Nothing</button>
 <input id="box" type="checkbox">
 <button id="push" onclick="history.pushState({}, '', '#pushed')">Push</button>
+<a id="anchor" href='#out'>To the output</a>
 <button id="open" onclick="window.open('/next')">Open</button>
 <form action="/next"><input name="q" value="x"><button id="send">Send</button></form>
 <p id="out">pending</p>"#;
@@ -39,6 +40,13 @@ async fn plain_clicks_report_what_they_visibly_did() {
     assert_eq!(effect(&page, "#add").await.0, "dom_change");
     assert_eq!(effect(&page, "#box").await.0, "value_change");
     assert_eq!(effect(&page, "#push").await.0, "same_document_navigation");
+    // A fragment link requests a navigation that never leaves the document.
+    let (kind, _, elapsed) = effect(&page, "#anchor").await;
+    assert_eq!(kind, "same_document_navigation");
+    assert!(
+        elapsed < 1500,
+        "a fragment link settles early, took {elapsed}ms"
+    );
     let (kind, outcome, _) = effect(&page, "#away").await;
     assert_eq!(
         (kind.as_str(), outcome),

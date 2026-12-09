@@ -123,6 +123,7 @@ impl Snapshot {
                             id: target.target_id.clone(),
                             name: None,
                             url: target.url.clone(),
+                            url_fragment: None,
                             loader_id: None,
                         },
                         child_frames: Vec::new(),
@@ -138,7 +139,7 @@ impl Snapshot {
                 Entry {
                     info: FrameInfo {
                         id: id.into(),
-                        url: tree.frame.url,
+                        url: tree.frame.full_url(),
                         name: tree.frame.name,
                     },
                     parent,

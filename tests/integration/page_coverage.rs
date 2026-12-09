@@ -709,3 +709,130 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
     );
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; closed shadow root form"]
+async fn fill_and_focus_reach_controls_inside_closed_shadow_roots() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("const outer=document.body.appendChild(document.createElement('div')).attachShadow({mode:'closed'});outer.innerHTML='<div id=inner></div>';outer.querySelector('#inner').attachShadow({mode:'closed'}).innerHTML='<input id=deep>'").discard().await.unwrap();
+    // Focus is retargeted at each closed host; the per-character focus check
+    // used to see only the host and stopped typing until the deadline.
+    let receipt = page
+        .fill("#deep", "inside")
+        .options(options())
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert_eq!(
+        page.find("#deep").await.unwrap().value().await.unwrap(),
+        "inside"
+    );
+    page.wait_until(Expectation::focused("#deep"))
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; textarea fixture"]
+async fn fill_and_type_insert_one_line_break_for_crlf() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<textarea id=t></textarea>'")
+        .discard()
+        .await
+        .unwrap();
+    let receipt = page
+        .fill("#t", "one\r\ntwo\rthree")
+        .options(options())
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    page.locator("#t").type_text("\r\nfour").await.unwrap();
+    assert_eq!(
+        page.find("#t").await.unwrap().value().await.unwrap(),
+        "one\ntwo\nthree\nfour"
+    );
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; hash routing fixture"]
+async fn the_url_and_url_expectations_include_the_fragment() {
+    let server = support::HttpFixture::html(
+        "<button id=route onclick=\"history.pushState({}, '', '#/dashboard')\">Dashboard</button>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let receipt = page
+        .click("#route")
+        .expect(Expectation::url_contains("#/dashboard"))
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert_eq!(
+        page.url().await.unwrap(),
+        format!("{}#/dashboard", server.url)
+    );
+    page.wait_until(Expectation::url(format!("{}#/dashboard", server.url)))
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap();
+    let frames = page.frames().await.unwrap();
+    assert_eq!(frames[0].url, format!("{}#/dashboard", server.url));
+    page.goto(format!("{}#top", server.url)).await.unwrap();
+    assert_eq!(page.url().await.unwrap(), format!("{}#top", server.url));
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; whitespace fixture"]
+async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval(
+        "document.body.innerHTML='<button id=a>Sign&nbsp;In</button><p id=b>Saved<br>just now</p>'",
+    )
+    .discard()
+    .await
+    .unwrap();
+    assert_eq!(
+        page.find("text:Sign In")
+            .await
+            .unwrap()
+            .tag_name()
+            .await
+            .unwrap(),
+        "button"
+    );
+    assert_eq!(
+        page.find("text:saved just")
+            .await
+            .unwrap()
+            .tag_name()
+            .await
+            .unwrap(),
+        "p"
+    );
+    for expectation in [
+        Expectation::text("#a", "Sign In"),
+        Expectation::text("#b", "Saved just now"),
+        Expectation::text_contains("#b", "Saved just"),
+    ] {
+        page.wait_until(expectation)
+            .timeout(Duration::from_secs(2))
+            .await
+            .unwrap();
+    }
+    let error = page
+        .wait_until(Expectation::text("#b", "Saved"))
+        .timeout(Duration::from_millis(200))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::Timeout);
+    browser.close().await.unwrap();
+}

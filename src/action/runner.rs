@@ -372,7 +372,7 @@ impl Page {
             loop {
                 match events.try_recv() {
                     Ok(message) => {
-                        best = best.max(effects::from_event(&message, &session, main_frame));
+                        best = best.then(effects::from_event(&message, &session, main_frame));
                     }
                     Err(broadcast::error::TryRecvError::Lagged(_)) => {}
                     Err(_) => break,
@@ -565,12 +565,19 @@ impl Page {
             return Ok(Observed::new(false, format!("{target} was not visible")));
         }
         let actual = Node::property(&properties, field);
-        let holds = if contains {
-            actual
-                .as_str()
-                .is_some_and(|text| text.contains(expected.as_str().unwrap_or_default()))
-        } else {
-            actual == expected
+        let holds = match (field, actual.as_str(), expected.as_str()) {
+            // Rendered text: runs of whitespace (no-break spaces, line
+            // breaks) compare as one space, as text locators match.
+            ("text", Some(text), Some(wanted)) => {
+                let (text, wanted) = (squash_whitespace(text), squash_whitespace(wanted));
+                if contains {
+                    text.contains(&wanted)
+                } else {
+                    text == wanted
+                }
+            }
+            (_, Some(text), Some(wanted)) if contains => text.contains(wanted),
+            _ => !contains && actual == expected,
         };
         Ok(Observed::new(holds, describe(target, field, &actual)))
     }
@@ -944,6 +951,11 @@ fn describe(target: &LocatorSpec, field: &str, actual: &Value) -> String {
         }
         (field, actual) => format!("{target} {field} was {actual}"),
     }
+}
+
+/// `text` trimmed, with each run of whitespace as one space.
+fn squash_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

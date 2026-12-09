@@ -167,7 +167,9 @@ for a whole, case-sensitive match (`"exact": true` in JSON).
 interactive matches when any element like a button or link matches, so static
 matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
-`LocatorSpec::new`); starts-with and ends-with matching were removed.
+`LocatorSpec::new`); starts-with and ends-with matching were removed. Text
+locators and `Expectation::text` read each run of whitespace (line breaks,
+`&nbsp;`) as one space, so `text:Sign In` matches `Sign&nbsp;In`.
 
 ### A target that matches nothing
 
