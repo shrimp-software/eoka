@@ -366,7 +366,9 @@ script. Shared workers belong to no page: a browser-level auto-attach
 (`set_up_shared_workers`) gives them the same worker setup. While it is on,
 Chrome holds every new page, popups included, until an attached client
 resumes it (whatever `waitForDebuggerOnStart` says), so its filter includes
-pages and resumes each at once. These listeners read
+pages: a popup (a page with an `openerId`) gets its context's iframe setup on
+that session before it resumes (`PopupTargets` keeps `attach_page` from adding
+the script twice), other pages resume at once. These listeners read
 `Transport::subscribe_attachments` (only attach/detach events, unbounded), not
 the broadcast channel, so they never wake for other events and never lag.
 

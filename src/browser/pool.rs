@@ -128,8 +128,11 @@ impl BrowserPool {
     /// Close the idle browsers and stop refilling. Browsers still launching
     /// close when they finish.
     pub async fn close(self) -> Result<()> {
-        self.inner.closed.store(true, Ordering::Release);
-        let idle: Vec<Browser> = self.inner.idle.lock_unpoisoned().drain(..).collect();
+        let idle: Vec<Browser> = {
+            let mut idle = self.inner.idle.lock_unpoisoned();
+            self.inner.closed.store(true, Ordering::Release);
+            idle.drain(..).collect()
+        };
         let mut first_error = None;
         for browser in idle {
             if let Err(error) = browser.close().await {
@@ -168,13 +171,28 @@ fn refill(inner: &Arc<Inner>) {
         let task = Arc::clone(inner);
         let spawned = crate::util::spawn_detached(async move {
             let launched = Browser::launch_configured(task.config.clone()).await;
-            task.launching.fetch_sub(1, Ordering::AcqRel);
-            match launched {
-                Ok(browser) if task.closed.load(Ordering::Acquire) => {
-                    let _ = browser.close().await;
+            // Count the browser as idle before it stops counting as launching,
+            // so a concurrent refill never sees the pool short and launches
+            // one too many. `closed` is read under the idle lock, which
+            // `close` and Drop hold while setting it.
+            let unwanted = match launched {
+                Ok(browser) => {
+                    let mut idle = task.idle.lock_unpoisoned();
+                    if task.closed.load(Ordering::Acquire) {
+                        Some(browser)
+                    } else {
+                        idle.push_back(browser);
+                        None
+                    }
                 }
-                Ok(browser) => task.idle.lock_unpoisoned().push_back(browser),
-                Err(error) => tracing::warn!("BrowserPool refill launch failed: {error}"),
+                Err(error) => {
+                    tracing::warn!("BrowserPool refill launch failed: {error}");
+                    None
+                }
+            };
+            task.launching.fetch_sub(1, Ordering::AcqRel);
+            if let Some(browser) = unwanted {
+                let _ = browser.close().await;
             }
         });
         if spawned.is_none() {
@@ -196,8 +214,12 @@ impl std::fmt::Debug for BrowserPool {
 
 impl Drop for BrowserPool {
     fn drop(&mut self) {
-        self.inner.closed.store(true, Ordering::Release);
         // Dropping an owned Browser ends its Chrome.
-        drop(std::mem::take(&mut *self.inner.idle.lock_unpoisoned()));
+        let idle = {
+            let mut idle = self.inner.idle.lock_unpoisoned();
+            self.inner.closed.store(true, Ordering::Release);
+            std::mem::take(&mut *idle)
+        };
+        drop(idle);
     }
 }

@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::geo::{self, Geolocation};
-use super::{discard_target, open_blank_page, Browser, ProxyRoute, SessionSetup};
-use crate::cdp::connection::ContextChildSetups;
+use super::{discard_target, open_blank_page, Browser, ContextSetups, ProxyRoute, SessionSetup};
 use crate::cdp::Connection;
 use crate::error::{Error, ErrorCode, Result};
 use crate::page::Page;
@@ -197,6 +196,12 @@ impl<'a> NewContext<'a> {
             )
             .await?
             .into();
+        // Disposed if this future is dropped before the context is handed
+        // over (a caller's timeout during the geo lookup).
+        let mut pending = PendingContext {
+            connection,
+            id: Some(id.as_str().to_owned()),
+        };
         let route = match &self.proxy {
             Some(proxy) => ProxyRoute::Own(proxy.credentials()),
             None => ProxyRoute::Browser(browser.setup.config.proxy_credentials()),
@@ -205,22 +210,22 @@ impl<'a> NewContext<'a> {
         let identity = match self.identity(&base, &id).await {
             Ok(identity) => identity,
             Err(error) => {
+                pending.id = None;
                 if let Err(dispose) = connection.dispose_browser_context(id.as_str()).await {
                     tracing::debug!("Failed to dispose context {id} after setup failed: {dispose}");
                 }
                 return Err(error);
             }
         };
+        pending.id = None;
         let setup = match identity {
             Some(identity) => browser.setup.for_context(route, Some(identity)),
             None => base,
         };
-        let worker_setups = Arc::clone(&browser.context_children);
-        if let Some(children) = &setup.children {
-            worker_setups
-                .lock_unpoisoned()
-                .insert(id.as_str().to_owned(), Arc::clone(children));
-        }
+        let worker_setups = Arc::clone(&browser.contexts);
+        worker_setups
+            .lock_unpoisoned()
+            .insert(id.as_str().to_owned(), setup.clone());
         Ok(BrowserContext {
             id,
             connection: connection.clone(),
@@ -303,6 +308,30 @@ impl<'a> NewContext<'a> {
     }
 }
 
+/// A created context not yet handed over; dropping it while it holds the id
+/// disposes of the context in the background.
+struct PendingContext<'c> {
+    connection: &'c Connection,
+    id: Option<String>,
+}
+
+impl Drop for PendingContext<'_> {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        if self.connection.transport().is_closed() {
+            return;
+        }
+        let connection = self.connection.clone();
+        crate::util::spawn_detached(async move {
+            if let Err(error) = connection.dispose_browser_context(&id).await {
+                tracing::debug!("Failed to dispose abandoned browser context {id}: {error}");
+            }
+        });
+    }
+}
+
 impl<'a> IntoFuture for NewContext<'a> {
     type Output = Result<BrowserContext>;
     type IntoFuture = Pin<Box<dyn Future<Output = Result<BrowserContext>> + Send + 'a>>;
@@ -377,9 +406,9 @@ pub struct BrowserContext {
     connection: Connection,
     setup: SessionSetup,
     proxy: Option<Proxy>,
-    /// The browser's per-context shared-worker setups; this context's entry
-    /// is removed when it is disposed.
-    worker_setups: ContextChildSetups,
+    /// The browser's per-context setups; this context's entry is removed
+    /// when it is disposed.
+    worker_setups: ContextSetups,
     disposed: AtomicBool,
 }
 

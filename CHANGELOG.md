@@ -405,6 +405,24 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- Popups (`window.open`, `target=_blank` links) now get their opener's
+  identity: they were never set up, so they ran without the evasion script
+  and reported the host's `navigator.languages` and CPU count (a
+  `target=_blank` tab also the host timezone) beside a page claiming another.
+  Each is set up before it starts, with its context's timezone, languages,
+  geolocation and proxy credentials, and its iframes and workers too.
+- `Browser::attach_page` gives a page its `BrowserContext`'s identity and
+  proxy credentials instead of the browser's; on a context page with another
+  timezone or locale it failed ("Timezone override is already in effect"),
+  and a context's proxy could be answered with the browser's credentials.
+  Pages a `serve_cdp` client attaches get their context's identity as well.
+- A `new_context()` future dropped before it finished (a caller's timeout
+  during the proxy geo lookup) disposes of the context it created instead of
+  leaving it open in Chrome.
+- `BrowserPool` no longer launches one browser too many when an `acquire`
+  races a refill finishing, and a refill finishing during `close` is closed
+  rather than left in the pool.
+
 - CDP proxy (`RuntimeMode::Emulate`): Playwright's `page.evaluate()` on a new
   blank tab no longer hangs. The emulated `Runtime.executionContextCreated`
   could reach the client before its own `Page.getFrameTree` reply, and
