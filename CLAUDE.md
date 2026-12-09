@@ -92,7 +92,7 @@ Releases follow `RELEASING.md`: changes land under `## [Unreleased]` in
 `CHANGELOG.md` and merging publishes nothing; Publish ships only a version
 with a dated heading, which the weekly Release train PR adds. Keep the
 eoka-tools port of unreleased breaking changes on eoka-tools' `eoka-next`
-branch (the downstream job builds it when present).
+branch (merge, don't rebase; the downstream job builds it when present).
 
 Pull requests run only the fast checks (fmt, clippy, Linux unit tests, semver,
 public-API snapshot, examples, no-default-features, rustdoc, MSRV, cargo-deny); the merge queue and pushes to main also run the
