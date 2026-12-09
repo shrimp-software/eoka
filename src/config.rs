@@ -228,6 +228,13 @@ impl Viewport {
             device_scale_factor: 1.0,
         }
     }
+
+    /// This viewport at `device_scale_factor` physical pixels per CSS pixel.
+    #[must_use]
+    pub fn scaled(mut self, device_scale_factor: f64) -> Self {
+        self.device_scale_factor = device_scale_factor;
+        self
+    }
 }
 
 impl Default for Viewport {
@@ -275,12 +282,9 @@ pub struct BrowserConfig {
     /// (default: 30s, increase for slow proxies). Used as given, without rounding.
     pub cdp_timeout: Duration,
     /// Ignore TLS certificate errors on every page from creation, before the
-    /// first navigation (`Page::ignore_cert_errors` comes too late for
-    /// `new_page`'s own navigation), such as self-signed certificates on the
-    /// very first load. Defaults to false.
+    /// first navigation, such as self-signed certificates on the very first
+    /// load. Defaults to false.
     pub ignore_cert_errors: bool,
-    /// Directory for debug screenshots (defaults to current directory).
-    pub debug_dir: Option<PathBuf>,
 }
 
 impl Default for BrowserConfig {
@@ -292,7 +296,6 @@ impl Default for BrowserConfig {
             proxy: None,
             cdp_timeout: crate::cdp::transport::DEFAULT_CDP_TIMEOUT,
             ignore_cert_errors: false,
-            debug_dir: None,
         }
     }
 }

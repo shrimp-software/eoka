@@ -75,7 +75,7 @@ pub enum DownloadEvent {
 /// let staging = std::env::temp_dir().join("eoka-downloads");
 /// std::fs::create_dir_all(&staging)?;
 /// let mut watch = browser.watch_downloads(&staging).await?;
-/// page.click("a[download]").await?;
+/// page.locator("a[download]").click().await?;
 /// while let Some(event) = watch.next_event_timeout(Duration::from_secs(30)).await? {
 ///     match event {
 ///         DownloadEvent::Beginning(begin) => println!("started {}", begin.guid),

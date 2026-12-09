@@ -84,7 +84,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Opened {}", page.title().await?);
 
     // The banner may cover the page: dismiss it and prove it is gone.
-    page.click("#accept")
+    page.locator("#accept")
+        .click()
         .expect(Expectation::hidden("#consent"))
         .await?;
 
@@ -102,7 +103,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Following the link must land on the cart with the item listed.
-    page.click("text:Go to Cart")
+    page.locator("text:Go to Cart")
+        .click()
         .expect(Expectation::all([
             Expectation::url_contains("/cart"),
             Expectation::text_contains("#items", "Mechanical keyboard"),

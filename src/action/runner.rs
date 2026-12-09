@@ -5,6 +5,7 @@ use std::{
 
 use serde_json::Value;
 use tokio::sync::{broadcast, OwnedMutexGuard};
+use tokio::time::Instant;
 
 use super::{
     destination::DestinationWatch,
@@ -71,7 +72,7 @@ impl Page {
     /// Run any [`Action`] (built from data, such as an agent's JSON) through
     /// the same [`ActionCall`](crate::ActionCall) builder every action method
     /// returns: `.expect(..)`, `.strict()`, `.human()`, `.timeout(..)` and
-    /// `.options(..)` apply as they do to `page.click(..)`.
+    /// `.options(..)` apply as they do to `locator.click()`.
     ///
     /// ```no_run
     /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
@@ -102,7 +103,7 @@ impl Page {
         exploratory: bool,
         document: Option<u64>,
     ) -> Result<ActionReceipt> {
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
         let target = action.target().map(describe_target);
         let mut receipt = ActionReceipt::new(action.kind(), self.target_id());
@@ -124,7 +125,7 @@ impl Page {
                 self.frames()
                     .await?
                     .into_iter()
-                    .map(|f| f.id.into_string())
+                    .map(|f| f.info.id.into_string())
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()
@@ -360,9 +361,9 @@ impl Page {
         node: &Node,
         events: &mut Events,
         main_frame: &str,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Effect {
-        let start = tokio::time::Instant::now();
+        let start = Instant::now();
         let window = effects::WINDOW.min(deadline.saturating_duration_since(start) / 2);
         let session = self.session().session_id().as_str().to_owned();
         let mut best = Effect::None;
@@ -387,7 +388,7 @@ impl Page {
                     Ok(Ok(None) | Err(_)) | Err(_) => probe_alive = false,
                 }
             }
-            let now = tokio::time::Instant::now();
+            let now = Instant::now();
             if best.strong() || now.duration_since(start) >= window {
                 return best;
             }
@@ -469,10 +470,11 @@ impl Page {
         mut watch: Option<&mut DestinationWatch>,
         seen: &Seen,
     ) -> Result<String> {
+        let since = Instant::now();
         loop {
             let target = if let Some(watch) = watch.as_deref_mut() {
-                watch.check(expect, seen).await?
-            } else if self.settled(expect, seen).await? {
+                watch.check(expect, seen, since).await?
+            } else if self.settled(expect, seen, since).await? {
                 Some(self.target_id().as_str().to_owned())
             } else {
                 None
@@ -484,14 +486,23 @@ impl Page {
         }
     }
 
+    /// Checks `expect` now; a `network_idle` expectation cannot hold yet.
     pub(super) async fn check_expectation(&self, expect: &Expectation) -> Result<bool> {
-        Ok(self.observe_expectation(expect).await?.holds)
+        Ok(self
+            .observe_expectation(expect, Instant::now())
+            .await?
+            .holds)
     }
 
     /// Checks an expectation and describes what the page showed, so a
     /// verification timeout can say what was there instead. A form value is
     /// described only by its length.
-    pub(super) async fn observe_expectation(&self, expect: &Expectation) -> Result<Observed> {
+    /// A `network_idle` expectation counts quiet time from `since`.
+    pub(super) async fn observe_expectation(
+        &self,
+        expect: &Expectation,
+        since: Instant,
+    ) -> Result<Observed> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => {
                 let holds = self
@@ -503,7 +514,7 @@ impl Page {
             // Callers validate first, so `conditions` is never empty.
             Expectation::All { conditions } => {
                 for condition in conditions {
-                    let observed = Box::pin(self.observe_expectation(condition)).await?;
+                    let observed = Box::pin(self.observe_expectation(condition, since)).await?;
                     if !observed.holds {
                         return Ok(observed);
                     }
@@ -518,6 +529,13 @@ impl Page {
             }
             Expectation::DownloadStarted => {
                 return Ok(Observed::new(false, "no download started"));
+            }
+            Expectation::NetworkIdle { idle_ms } => {
+                let holds = self
+                    .session()
+                    .network_quiet(Duration::from_millis(*idle_ms), since)
+                    .await?;
+                return Ok(Observed::new(holds, "network requests were still active"));
             }
             Expectation::Focused { target } => (target, "focused", Value::Bool(true), false),
             Expectation::Url { value, matching } => {
@@ -601,16 +619,19 @@ impl Page {
     /// which destroys the context the check runs in; that means "not yet",
     /// not failure, because the next document may satisfy it.
     async fn check_settling(&self, expect: &Expectation) -> Result<bool> {
-        self.settled(expect, &Seen::default()).await
+        self.settled(expect, &Seen::default(), Instant::now()).await
     }
 
     /// [`Self::check_settling`], keeping what the check saw in `seen`.
-    async fn settled(&self, expect: &Expectation, seen: &Seen) -> Result<bool> {
-        match self.observe_expectation(expect).await.map(|observed| {
-            let holds = observed.holds;
-            *seen.lock_unpoisoned() = observed.seen;
-            holds
-        }) {
+    async fn settled(&self, expect: &Expectation, seen: &Seen, since: Instant) -> Result<bool> {
+        match self
+            .observe_expectation(expect, since)
+            .await
+            .map(|observed| {
+                let holds = observed.holds;
+                *seen.lock_unpoisoned() = observed.seen;
+                holds
+            }) {
             Err(error)
                 if matches!(
                     cdp_failure(&error),
@@ -640,12 +661,23 @@ impl Page {
                 "download_started cannot be observed without an action",
             ));
         }
+        if let Expectation::NetworkIdle { idle_ms } = expectation {
+            // Alone, it waits on the monitor's events instead of polling.
+            return self
+                .session()
+                .wait_for_network_idle(
+                    Duration::from_millis(*idle_ms),
+                    Duration::from_millis(timeout_ms),
+                )
+                .await;
+        }
+        let since = Instant::now();
         let seen = Seen::default();
         crate::page::poll(
             Duration::from_millis(timeout_ms),
             "Page expectation was not satisfied".into(),
             || async {
-                let observed = self.observe_expectation(expectation).await?;
+                let observed = self.observe_expectation(expectation, since).await?;
                 let holds = observed.holds;
                 *seen.lock_unpoisoned() = observed.seen;
                 Ok(holds.then_some(()))
@@ -728,7 +760,7 @@ async fn verify_properties(
                             return Err(value_mismatch(action, &expected, &actual));
                         }
                     }
-                    _ => settled = Some((actual, tokio::time::Instant::now())),
+                    _ => settled = Some((actual, Instant::now())),
                 }
             }
         }

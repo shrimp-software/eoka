@@ -5,7 +5,6 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
 use super::Browser;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::{BrowserConfig, Endpoint, Mode, Proxy, Result, Stealth, Viewport};
@@ -91,12 +90,6 @@ impl Connect {
     /// Ignore TLS certificate errors on every page eoka opens or attaches.
     pub fn ignore_cert_errors(mut self) -> Self {
         self.config.ignore_cert_errors = true;
-        self
-    }
-
-    /// Directory for debug screenshots (defaults to the current directory).
-    pub fn debug_dir(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.config.debug_dir = Some(dir.into());
         self
     }
 }

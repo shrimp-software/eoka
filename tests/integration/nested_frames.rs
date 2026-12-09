@@ -71,11 +71,11 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
                     .await
                     .unwrap()
                     .into_iter()
-                    .find(|f| f.url.ends_with("/inner"))
+                    .find(|f| f.info.url.ends_with("/inner"))
                 {
                     let ready: bool = page
                         .eval("!!document.querySelector('#target')")
-                        .frame(Frame::Id(inner.id.clone()))
+                        .frame(Frame::Id(inner.info.id.clone()))
                         .await
                         .unwrap();
                     if ready {
@@ -87,21 +87,13 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         })
         .await
         .expect("nested frame ready");
-        let ancestry = page.frame_ancestor_ids(&inner.id).await.unwrap();
+        let ancestry = ancestors(&page, &inner.info.id).await;
         assert_eq!(ancestry.len(), 2);
-        assert!(page
-            .frame_ancestor_ids(&ancestry[1])
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(ancestors(&page, &ancestry[1]).await.is_empty());
         assert_eq!(
-            page.frame_ancestor_ids(&ancestry[0]).await.unwrap(),
+            ancestors(&page, &ancestry[0]).await,
             vec![ancestry[1].clone()]
         );
-        assert!(page
-            .frame_ancestor_ids(&"unrelated-id".into())
-            .await
-            .is_err());
         let form: Value = page.eval(r"(() => {
             document.querySelector('#email').value='fixture@example.invalid';
             document.body.dataset.calls=String(Number(document.body.dataset.calls || 0)+1);
@@ -222,7 +214,8 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             // Assert the routing of the two fixture frames we actually exercise.
             .filter(|t| {
                 t["type"] == "iframe"
-                    && (t["targetId"] == inner.id.as_str() || t["targetId"] == ancestry[0].as_str())
+                    && (t["targetId"] == inner.info.id.as_str()
+                        || t["targetId"] == ancestry[0].as_str())
             })
             .count();
         if isolated {
@@ -232,33 +225,33 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         }
         let host: String = page
             .eval("location.hostname")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
         assert_eq!(host, if isolated { "c.test" } else { "a.test" });
         let quad = page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .unwrap();
         assert!(quad[2] > quad[0] && quad[5] > quad[3]);
         assert!(page
             .locator("#missing")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         assert!(page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .nth(64)
             .content_quad()
             .await
             .is_err());
         assert!(page
             .locator("x".repeat(4097))
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
@@ -274,12 +267,12 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             }})()"#
             );
             page.eval::<bool>(&script)
-                .frame(Frame::Id(inner.id.clone()))
+                .frame(Frame::Id(inner.info.id.clone()))
                 .await
                 .unwrap();
             let reflected = page
                 .locator("#target")
-                .in_frame(inner.id.clone())
+                .in_frame(inner.info.id.clone())
                 .content_quad()
                 .await
                 .unwrap();
@@ -290,41 +283,41 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             page.eval::<bool>(
                 "(document.body.appendChild(document.querySelector('#target')),true)",
             )
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
             let supported = page
                 .locator("#target")
-                .in_frame(inner.id.clone())
+                .in_frame(inner.info.id.clone())
                 .content_quad()
                 .await
                 .unwrap();
             assert!(supported[2] > supported[0]);
         }
         page.eval::<bool>("(document.querySelector('#target').style.display='none',true)")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
         assert!(page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         page.eval::<bool>("(document.querySelector('#target').style.display='',true)")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
-        page.eval::<bool>("(() => { for(let i=0;i<65;i++)document.body.appendChild(document.createElement('span'));return true; })()").frame(Frame::Id(inner.id.clone())).await.unwrap();
+        page.eval::<bool>("(() => { for(let i=0;i<65;i++)document.body.appendChild(document.createElement('span'));return true; })()").frame(Frame::Id(inner.info.id.clone())).await.unwrap();
         assert!(page
             .locator("span")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         let null: Option<String> = page
             .eval("null")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .unwrap();
         assert_eq!(null, None);
@@ -332,29 +325,34 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
         assert_eq!(null, None);
         assert!(page
             .eval::<Value>("undefined")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .is_err());
-        assert_coordinates(&page, &inner.id).await;
+        assert_coordinates(&page, &inner.info.id).await;
         let other = browser.new_page("about:blank").await.unwrap();
         assert!(other
-            .frame_point_to_viewport(&inner.id, 60.0, 60.0)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Geometry)
             .await
             .is_err());
         assert!(other
-            .frame_point_for_input(&inner.id, 60.0, 60.0)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .is_err());
-        assert!(other.frame_ancestor_ids(&inner.id).await.is_err());
+        assert!(!other
+            .frames()
+            .await
+            .unwrap()
+            .iter()
+            .any(|f| f.info.id == inner.info.id));
         assert!(other
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         assert!(other
             .eval::<Value>("1")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .is_err());
         page.eval::<bool>("(document.querySelector('iframe').remove(), true)")
@@ -363,22 +361,27 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
             .unwrap();
         assert!(page
             .eval::<Value>("1")
-            .frame(Frame::Id(inner.id.clone()))
+            .frame(Frame::Id(inner.info.id.clone()))
             .await
             .is_err());
-        assert!(page.frame_ancestor_ids(&inner.id).await.is_err());
+        assert!(!page
+            .frames()
+            .await
+            .unwrap()
+            .iter()
+            .any(|f| f.info.id == inner.info.id));
         assert!(page
             .locator("#target")
-            .in_frame(inner.id.clone())
+            .in_frame(inner.info.id.clone())
             .content_quad()
             .await
             .is_err());
         assert!(page
-            .frame_point_to_viewport(&inner.id, 60.0, 60.0)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Geometry)
             .await
             .is_err());
         assert!(page
-            .frame_point_for_input(&inner.id, 60.0, 60.0)
+            .frame_point_to_viewport(&inner.info.id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .is_err());
         browser.close().await.unwrap();
@@ -394,28 +397,28 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .await
         .unwrap();
     let (x, y) = page
-        .frame_point_to_viewport(frame_id, 60.0, 60.0)
+        .frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
         .await
         .unwrap();
     assert!((x - 164.0).abs() < 1.0, "x={x}");
     assert!((y - 184.0).abs() < 1.0, "y={y}");
     assert_eq!(
-        page.frame_point_for_input(frame_id, 60.0, 60.0)
+        page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .unwrap(),
         (x, y)
     );
-    for ancestor in page.frame_ancestor_ids(frame_id).await.unwrap() {
+    for ancestor in ancestors(page, frame_id).await {
         for tag in ["div", "iframe"] {
             page.eval::<bool>(&format!("(() => {{const cover=document.createElement('{tag}');cover.id='input-cover';cover.style='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';document.body.appendChild(cover);return true}})()")).frame(Frame::Id(ancestor.clone())).await.unwrap();
             assert!(
-                page.frame_point_for_input(frame_id, 60.0, 60.0)
+                page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Input)
                     .await
                     .is_err(),
                 "{tag} overlay in {ancestor} accepted"
             );
             assert_eq!(
-                page.frame_point_to_viewport(frame_id, 60.0, 60.0)
+                page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
                     .await
                     .unwrap(),
                 (x, y)
@@ -427,7 +430,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         }
     }
     assert_eq!(
-        page.frame_point_for_input(frame_id, 60.0, 60.0)
+        page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .unwrap(),
         (x, y)
@@ -442,13 +445,13 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
     assert!((clicked[1] - 60.0).abs() < 1.0);
     let _: bool = page.eval("(() => { const e=document.querySelector('iframe'); e.style.transformOrigin='0 0'; e.style.transform='translate(15px,20px) scale(0.8)'; return true; })()").no_await().await.unwrap();
     let scaled = page
-        .frame_point_to_viewport(frame_id, 60.0, 60.0)
+        .frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
         .await
         .unwrap();
     assert!((scaled.0 - 158.2).abs() < 1.0, "scaled={scaled:?}");
     assert!((scaled.1 - 181.2).abs() < 1.0, "scaled={scaled:?}");
     assert_eq!(
-        page.frame_point_for_input(frame_id, 60.0, 60.0)
+        page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .unwrap(),
         scaled
@@ -474,7 +477,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .await
         .unwrap();
     assert!(page
-        .frame_point_to_viewport(frame_id, -1.0, 0.0)
+        .frame_point_to_viewport(frame_id, -1.0, 0.0, eoka::PointCheck::Geometry)
         .await
         .is_err());
     let middle = page
@@ -482,20 +485,20 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .await
         .unwrap()
         .into_iter()
-        .find(|f| f.url.ends_with("/middle"))
+        .find(|f| f.info.url.ends_with("/middle"))
         .unwrap();
     let _: bool = page
         .eval("(document.body.style.height='1000px', scrollTo(0, 15), true)")
-        .frame(Frame::Id(middle.id.clone()))
+        .frame(Frame::Id(middle.info.id.clone()))
         .await
         .unwrap();
     let (_, scrolled_y) = page
-        .frame_point_to_viewport(frame_id, 60.0, 60.0)
+        .frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
         .await
         .unwrap();
     assert!((scrolled_y - 169.0).abs() < 1.0, "scrolled_y={scrolled_y}");
     assert_eq!(
-        page.frame_point_for_input(frame_id, 60.0, 60.0)
+        page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Input)
             .await
             .unwrap()
             .1,
@@ -507,7 +510,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .await
         .unwrap();
     assert!(page
-        .frame_point_to_viewport(frame_id, 60.0, 60.0)
+        .frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
         .await
         .is_err());
     let _: bool = page
@@ -521,7 +524,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .await
         .unwrap();
     assert!(page
-        .frame_point_to_viewport(frame_id, 60.0, 60.0)
+        .frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
         .await
         .is_err());
     page.eval::<bool>("(document.querySelector('iframe').style.transform='none',true)")
@@ -538,7 +541,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
             1
         );
         assert!(
-            page.frame_point_to_viewport(frame_id, 60.0, 60.0)
+            page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
                 .await
                 .is_err(),
             "{mode} shadow reflection accepted"
@@ -548,7 +551,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
             .await
             .unwrap();
         page.eval::<bool>(PAINT).await.unwrap();
-        page.frame_point_to_viewport(frame_id, 60.0, 60.0)
+        page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
             .await
             .unwrap_or_else(|e| panic!("{mode} positive shadow control: {e}"));
         page.eval::<bool>("(fixtureRoot.firstElementChild.style.opacity='0',true)")
@@ -556,7 +559,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
             .await
             .unwrap();
         assert!(
-            page.frame_point_to_viewport(frame_id, 60.0, 60.0)
+            page.frame_point_to_viewport(frame_id, 60.0, 60.0, eoka::PointCheck::Geometry)
                 .await
                 .is_err(),
             "{mode} hidden slot accepted"
@@ -587,7 +590,7 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         let page = browser.new_page(&fixture.url).await.unwrap();
         let (inner, button) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                let frames = page.frame_sessions().await.unwrap();
+                let frames = page.frames().await.unwrap();
                 if let Some(inner) = frames.iter().find(|f| f.info.url.ends_with("/inner")) {
                     let tree: Value = inner
                         .session()
@@ -611,9 +614,9 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         })
         .await
         .expect("inner frame accessibility tree");
-        let frames = page.frame_sessions().await.unwrap();
+        let frames = page.frames().await.unwrap();
         assert_eq!(frames.len(), 3);
-        assert_eq!(frames[0].parent_id, None);
+        assert_eq!(frames[0].info.parent_id, None);
         assert_eq!(frames[0].session().target_id(), page.target_id());
         assert_eq!(
             frames.iter().filter(|f| f.is_out_of_process()).count(),
@@ -621,8 +624,8 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         );
         assert_eq!(inner.is_out_of_process(), isolated);
         assert_eq!(
-            page.frame_ancestor_ids(&inner.info.id).await.unwrap()[0],
-            inner.parent_id.clone().unwrap()
+            ancestors(&page, &inner.info.id).await[0],
+            inner.info.parent_id.clone().unwrap()
         );
         drop(frames);
         page.act(eoka::Action::Click {
@@ -642,4 +645,25 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         assert!(!clicked.is_empty(), "isolated={isolated}");
         drop(inner);
     }
+}
+
+/// `frame_id`'s ancestors, nearest first, walked through `FrameInfo::parent_id`.
+async fn ancestors(page: &eoka::Page, frame_id: &eoka::FrameId) -> Vec<eoka::FrameId> {
+    let frames = page.frames().await.unwrap();
+    let parent = |id: &eoka::FrameId| {
+        frames
+            .iter()
+            .find(|f| f.info.id == *id)
+            .expect("frame in snapshot")
+            .info
+            .parent_id
+            .clone()
+    };
+    let mut chain = Vec::new();
+    let mut id = frame_id.clone();
+    while let Some(next) = parent(&id) {
+        chain.push(next.clone());
+        id = next;
+    }
+    chain
 }
