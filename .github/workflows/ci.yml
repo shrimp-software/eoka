@@ -332,6 +332,16 @@ jobs:
             MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$dir")" /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q
           fi
           echo "EOKA_TEST_CHROME_PATH=$dir/$CHROME" >> "$GITHUB_ENV"
+      # Fresh profiles live in the temp directory. On Windows runners that is
+      # on C:, where a new profile's first navigation (Chrome creating its
+      # databases) took a median 740ms and sometimes past the fixtures' 5s
+      # CDP timeout; on D: (RUNNER_TEMP) it took 32ms.
+      - name: Keep browser profiles on the runner's fast disk
+        if: runner.os == 'Windows'
+        run: |
+          dir="$(cygpath -w "$RUNNER_TEMP/tmp")"
+          mkdir -p "$RUNNER_TEMP/tmp"
+          { echo "TMP=$dir"; echo "TEMP=$dir"; } >> "$GITHUB_ENV"
       - name: Run every test
         env:
           FILTER: ${{ matrix.filter || 'all()' }}

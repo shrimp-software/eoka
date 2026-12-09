@@ -100,7 +100,14 @@ async fn open(fixture: &Fixture) -> (Browser, Page, FrameId) {
                 .into_iter()
                 .find(|f| f.info.url.ends_with("/inner"))
             {
-                break frame.info.id;
+                // The frame is listed at commit, before its button is parsed.
+                let ready = page
+                    .eval::<bool>("!!document.querySelector('button')")
+                    .frame(Frame::Id(frame.info.id.clone()))
+                    .await;
+                if matches!(ready, Ok(true)) {
+                    break frame.info.id;
+                }
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

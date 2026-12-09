@@ -20,12 +20,26 @@ async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u6
     )
 }
 
+async fn landed(page: &eoka::Page, path: &str) {
+    page.wait_until(Expectation::Url {
+        value: path.into(),
+        matching: eoka::TextMatch::Contains,
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; local click fixture"]
 async fn plain_clicks_report_what_they_visibly_did() {
     let server = support::HttpFixture::html(PAGE).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
+    // Resolve once first, so the timed click measures the click and its
+    // short watch, not the first lookup's setup on a slow host.
+    page.wait_until(Expectation::visible("#noop"))
+        .await
+        .unwrap();
 
     let (kind, outcome, elapsed) = effect(&page, "#noop").await;
     assert_eq!(
@@ -44,10 +58,14 @@ async fn plain_clicks_report_what_they_visibly_did() {
         (kind.as_str(), outcome),
         ("navigation", ActionOutcome::OutcomeUnknown)
     );
+    // The click reports a navigation once it starts; a goto sent before it
+    // commits would race it (and lose as `navigation_aborted`).
+    landed(&page, "/next").await;
 
     page.goto(&server.url).await.unwrap();
     let kind = effect(&page, "#send").await.0;
     assert!(kind == "form_submit" || kind == "navigation", "{kind}");
+    landed(&page, "/next?q=x").await;
 
     // Last: the popup takes the foreground, and a background tab renders no frames.
     page.goto(&server.url).await.unwrap();
