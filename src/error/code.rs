@@ -12,7 +12,7 @@ use std::str::FromStr;
 /// |---|---|---|
 /// | Deadline | `action_timeout`, `timeout`, `retry_exhausted` | Retry, or allow more time (`retry_exhausted` already retried: not transient) |
 /// | Usage | `invalid_argument`, `invalid_url`, `invalid_timeout`, `invalid_expectation`, `expectation_required`, `expectation_already_satisfied`, `ambiguous_target`, `ambiguous_destination`, `unsupported_input`, `invalid_input_value`, `result_too_large` | Change the call; retrying it unchanged fails again |
-/// | Target | `element_not_found`, `element_not_visible`, `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `target_crashed`, `target_closed`, `unresponsive`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again; a crashed page needs `goto` or `reload`; a closed page needs a new one; an unresponsive page (busy script, open dialog) needs time, a dialog answered or a new page |
+/// | Target | `element_not_found`, `element_not_visible`, `target_unavailable`, `actionability_changed`, `precondition_failed`, `target_stale`, `target_crashed`, `target_closed`, `unresponsive`, `dialog_open`, `history_unavailable`, `invalid_state` | Wait for the page; a stale handle must be found again; a crashed page needs `goto` or `reload`; a closed page needs a new one; an unresponsive page (busy script, open dialog) needs time, a dialog answered or a new page; `dialog_open` needs `Page::handle_dialog` |
 /// | Navigation | `navigation_failed`, `navigation_aborted` | Retry the navigation |
 /// | Outcome | `action_failed`, `value_mismatch`, `input_state`, `cleanup_uncertain` | Inspect the receipt: input may have landed |
 /// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed`, `patching` | Check the environment or wait for the owner; `chrome_not_found`, `unsupported` and `download_unsupported` are permanent, the rest transient |
@@ -76,6 +76,11 @@ pub enum ErrorCode {
     /// fails a command this way once a liveness probe of the page also goes
     /// unanswered, rather than waiting out the whole command deadline.
     Unresponsive,
+    /// A JavaScript dialog (alert, confirm, prompt, beforeunload) is open on
+    /// the page, so it runs no script until the dialog is answered: read it
+    /// with `Page::dialog` and answer it with `Page::handle_dialog`, or let
+    /// `ActionCall::dialog` answer the dialogs an action opens.
+    DialogOpen,
     /// More than one element matched a strict locator.
     AmbiguousTarget,
     /// The target stopped being actionable between preparation and input.
@@ -158,6 +163,7 @@ impl ErrorCode {
         Self::TargetCrashed,
         Self::TargetClosed,
         Self::Unresponsive,
+        Self::DialogOpen,
         Self::AmbiguousTarget,
         Self::ActionabilityChanged,
         Self::HistoryUnavailable,
@@ -208,6 +214,7 @@ impl ErrorCode {
             Self::TargetCrashed => "target_crashed",
             Self::TargetClosed => "target_closed",
             Self::Unresponsive => "unresponsive",
+            Self::DialogOpen => "dialog_open",
             Self::AmbiguousTarget => "ambiguous_target",
             Self::ActionabilityChanged => "actionability_changed",
             Self::HistoryUnavailable => "history_unavailable",

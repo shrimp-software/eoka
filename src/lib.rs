@@ -145,8 +145,8 @@ pub use ids::{
 // Pages, frames and JavaScript.
 pub use element::{BoundingBox, Element};
 pub use page::{
-    with_retry, DialogResponse, Eval, Frame, FrameInfo, FrameSession, Keyboard, Mouse, MouseButton,
-    Page, PointCheck, WaitUntil,
+    with_retry, DialogKind, DialogResponse, Eval, Frame, FrameInfo, FrameSession, JavaScriptDialog,
+    Keyboard, Mouse, MouseButton, Page, PointCheck, WaitUntil,
 };
 
 // Locate and act.

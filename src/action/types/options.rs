@@ -106,6 +106,11 @@ pub struct ActionOptions {
     #[serde(skip)]
     /// Optional durable intent hook, invoked before mutation.
     pub observer: Option<Arc<dyn DispatchObserver>>,
+    #[serde(skip)]
+    /// How to answer each JavaScript dialog the action opens. `None` (the
+    /// default) leaves it open and ends the action as soon as it opens; see
+    /// [`ActionCall::dialog`](crate::ActionCall::dialog).
+    pub dialog: Option<crate::DialogResponse>,
 }
 
 /// Settings shared by every action started from one page handle.
@@ -188,6 +193,7 @@ impl ActionDefaults {
             missing_target_ms: default_missing_target(),
             expect: None,
             observer: self.observer.clone(),
+            dialog: None,
         }
     }
 }
@@ -232,6 +238,7 @@ impl Default for ActionOptions {
             missing_target_ms: default_missing_target(),
             expect: None,
             observer: None,
+            dialog: None,
         }
     }
 }
@@ -299,6 +306,7 @@ impl std::fmt::Debug for ActionOptions {
             .field("timeout_ms", &self.timeout_ms)
             .field("missing_target_ms", &self.missing_target_ms)
             .field("expect", &self.expect.as_ref().map(Expectation::kind))
+            .field("dialog", &self.dialog)
             .finish_non_exhaustive()
     }
 }

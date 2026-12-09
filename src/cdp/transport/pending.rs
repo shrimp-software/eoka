@@ -165,11 +165,22 @@ pub(super) struct SessionHealth {
     /// Main-frame documents committed per session: a node id from an earlier
     /// count may name a different node, in a new renderer.
     documents: HashMap<Arc<str>, u64>,
+    /// The JavaScript dialog open on each session, from
+    /// `Page.javascriptDialogOpening` until `Page.javascriptDialogClosed`.
+    dialogs: HashMap<Arc<str>, crate::JavaScriptDialog>,
+    /// Bumped whenever a dialog opens or goes away.
+    dialog_changes: tokio::sync::watch::Sender<u64>,
 }
 
 pub(super) type Sessions = std::sync::Mutex<SessionHealth>;
 
 impl SessionHealth {
+    /// The renderer is gone, and any dialog it showed with it.
+    fn crash(&mut self, session: &str) {
+        self.crashed.insert(Arc::from(session));
+        self.dialog_closed(session);
+    }
+
     pub(super) fn is_crashed(&self, session: &str) -> bool {
         self.crashed.contains(session)
     }
@@ -192,6 +203,28 @@ impl SessionHealth {
     pub(super) fn forget(&mut self, session: &str) {
         self.crashed.remove(session);
         self.documents.remove(session);
+        self.dialog_closed(session);
+    }
+
+    pub(super) fn dialog(&self, session: &str) -> Option<crate::JavaScriptDialog> {
+        self.dialogs.get(session).cloned()
+    }
+
+    /// A receiver that sees every later dialog change, for a waiter that
+    /// checks [`dialog`](Self::dialog) after taking it.
+    pub(super) fn dialog_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.dialog_changes.subscribe()
+    }
+
+    pub(super) fn dialog_opened(&mut self, session: &str, dialog: crate::JavaScriptDialog) {
+        self.dialogs.insert(Arc::from(session), dialog);
+        self.dialog_changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    pub(super) fn dialog_closed(&mut self, session: &str) {
+        if self.dialogs.remove(session).is_some() {
+            self.dialog_changes.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 }
 
@@ -246,10 +279,7 @@ pub(super) fn target_crashed() -> Error {
 pub(super) fn crash_session(pending: &PendingMap, sessions: &Sessions, session: &str) {
     let requests = {
         let mut pending = pending.lock_unpoisoned();
-        sessions
-            .lock_unpoisoned()
-            .crashed
-            .insert(Arc::from(session));
+        sessions.lock_unpoisoned().crash(session);
         take_session_requests(&mut pending, session, |request| !request.survives_crash)
     };
     for request in requests {

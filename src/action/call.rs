@@ -37,8 +37,8 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 ///
 /// `press_key` has no target, so it succeeds even if nothing handles the key.
 /// Typing without a target fails unless an editable element has focus. Input
-/// that opens a JavaScript dialog blocks until the deadline, and is then
-/// reported as an error.
+/// that opens a JavaScript dialog ends the action when the dialog opens,
+/// unless [`dialog`](Self::dialog) says how to answer it.
 #[must_use = "actions do nothing until awaited"]
 ///
 /// # Examples
@@ -201,6 +201,35 @@ impl ActionCall {
     /// `OutcomeUnknown` receipt.
     pub fn strict(mut self) -> Self {
         self.strict = true;
+        self
+    }
+
+    /// Answer each JavaScript dialog (alert, confirm, prompt, beforeunload)
+    /// this action opens with `response`, and carry on verifying it. The
+    /// receipt's [`dialog`](crate::ActionReceipt::dialog) names the last kind
+    /// answered.
+    ///
+    /// Without it a dialog is left open and the action ends as soon as it
+    /// opens: a click, typing, key press, submit or drag without an
+    /// expectation returns `OutcomeUnknown` with
+    /// [`ActionReceipt::dialog`](crate::ActionReceipt::dialog) set; any other
+    /// action fails with [`ErrorCode::DialogOpen`](crate::ErrorCode::DialogOpen),
+    /// since the page cannot show its result until the dialog is answered.
+    /// Read it with [`Page::dialog`] and answer it with [`Page::handle_dialog`].
+    ///
+    /// ```no_run
+    /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
+    /// use eoka::{DialogResponse, Expectation};
+    ///
+    /// page.locator("#delete")
+    ///     .click()
+    ///     .dialog(DialogResponse::Accept) // the "Are you sure?" confirm()
+    ///     .expect(Expectation::text("#status", "Deleted"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn dialog(mut self, response: crate::DialogResponse) -> Self {
+        self.options.dialog = Some(response);
         self
     }
 

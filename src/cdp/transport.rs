@@ -295,6 +295,34 @@ impl Transport {
         self.sessions.lock_unpoisoned().document(session)
     }
 
+    /// The JavaScript dialog open on `session`, if any.
+    pub(crate) fn dialog(&self, session: &str) -> Option<crate::JavaScriptDialog> {
+        self.sessions.lock_unpoisoned().dialog(session)
+    }
+
+    /// Resolves once a dialog is open on `session` (at once if one is).
+    pub(crate) async fn dialog_opened(&self, session: &str) -> crate::JavaScriptDialog {
+        let mut changes = self.sessions.lock_unpoisoned().dialog_changes();
+        loop {
+            if let Some(dialog) = self.dialog(session) {
+                return dialog;
+            }
+            if changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// Resolves once no dialog is open on `session` (at once if none is).
+    pub(crate) async fn dialog_gone(&self, session: &str) {
+        let mut changes = self.sessions.lock_unpoisoned().dialog_changes();
+        while self.dialog(session).is_some() {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Whether `session`'s renderer crashed and no navigation has replaced it.
     pub(crate) fn is_crashed(&self, session: &str) -> bool {
         self.sessions.lock_unpoisoned().is_crashed(session)
