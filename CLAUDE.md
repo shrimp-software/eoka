@@ -379,6 +379,12 @@ the broadcast channel, so they never wake for other events and never lag.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
+`NetworkServiceInProcess2` runs the network service in the browser process
+(~15 MiB and one process less per browser). `BackForwardCacheSize` keeps one
+page per tab (Chrome keeps six, each with its renderer: a tab that browsed 8
+heavy sites held ~1 GiB); `lifecycle::back_forward_cache_keeps_one_page`
+pins it. Measured and not worth it (<10%): `--in-process-gpu`/`--no-zygote`,
+`--process-per-site`, V8 heap flags, tile limits, memory-pressure purges.
 eoka-owned profiles add `--no-startup-window` (no initial tab; Chrome answers
 DevTools ~30ms sooner); durable profiles and `Mode::Plain` launches keep the window. Chrome's
 sandbox costs ~20ms of startup and stays on by default.
@@ -404,7 +410,8 @@ switch exists in Chrome or a check shows its effect where it acts.
 No `--disable-ipc-flooding-protection` or `--disable-popup-blocking`: detectors flag
 both, so script-opened popups need a user gesture (tests click). User `--disable-features`, `--enable-features`, `--disable-blink-features`,
 `--enable-blink-features` and `--blink-settings` in `extra_args` are merged
-into eoka's (Chrome keeps only the last copy of a switch).
+into eoka's (Chrome keeps only the last copy of a switch); a user entry
+replaces eoka's entry of the same name.
 
 ### Fingerprint Persistence
 A durable profile stores its identity in `.eoka-fingerprint.json` (0600). Only
