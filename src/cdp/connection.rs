@@ -7,7 +7,7 @@ pub(crate) use document::ObjectGroup;
 mod input;
 mod network;
 mod page;
-pub(crate) use page::{set_up_shared_workers, ChildSetup};
+pub(crate) use page::{set_up_shared_workers, ChildSetup, ContextChildSetups};
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -200,10 +200,21 @@ impl Connection {
 
     /// Create an isolated browser context (its own cookies, storage and
     /// cache) and return its id.
-    pub(crate) async fn create_browser_context(&self) -> Result<String> {
+    pub(crate) async fn create_browser_context(
+        &self,
+        proxy_server: Option<&str>,
+        proxy_bypass: Option<&str>,
+    ) -> Result<String> {
+        let mut params = serde_json::json!({});
+        if let Some(server) = proxy_server {
+            params["proxyServer"] = server.into();
+        }
+        if let Some(bypass) = proxy_bypass {
+            params["proxyBypassList"] = bypass.into();
+        }
         let result: serde_json::Value = self
             .transport
-            .send("Target.createBrowserContext", &serde_json::json!({}))
+            .send("Target.createBrowserContext", &params)
             .await?;
         result["browserContextId"]
             .as_str()

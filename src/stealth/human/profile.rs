@@ -170,7 +170,9 @@ impl HumanSpeed {
     fn segment(self, start: Point, end: Point, target: f64, spread: f64) -> Vec<Point> {
         let distance = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
         if distance < 0.5 {
-            return Vec::new();
+            // Too short to curve, but it may still cross into the next
+            // pixel; `quantize` drops it when it does not.
+            return vec![end];
         }
         let ticks = (self.movement_ms(distance, target) / MOVE_TICK.mean)
             .ceil()
@@ -406,10 +408,6 @@ fn quantize(start: Point, end: Point, raw: &[Point]) -> Vec<(Point, u32)> {
     // Chrome reports mouse coordinates truncated to whole pixels, so two
     // positions are the same move when they floor to the same pixel.
     let key = |p: Point| (p.0.floor(), p.1.floor());
-    // A move shorter than half a pixel has no intermediate points, but it can
-    // still cross into the next pixel: it is then one step to `end`.
-    let end_only = [end];
-    let raw = if raw.is_empty() { &end_only[..] } else { raw };
     let mut out: Vec<(Point, u32)> = Vec::new();
     let mut last = key(start);
     let mut wait = 0;
@@ -621,16 +619,6 @@ mod tests {
         assert!(total(&across) < total(&down));
     }
 
-    // A sub-pixel move that crosses a pixel edge still reaches its end.
-    #[test]
-    fn a_tiny_move_across_a_pixel_edge_still_moves() {
-        let motion = HumanSpeed::Normal.motion((10.9, 5.0), (11.1, 5.0), None, None);
-        assert_eq!(motion, vec![((11.1, 5.0), 1)]);
-        assert!(HumanSpeed::Normal
-            .motion((10.2, 5.0), (10.6, 5.0), None, None)
-            .is_empty());
-    }
-
     // A real mouse reports whole pixels and nothing when it has not moved.
     #[test]
     fn a_motion_moves_whole_pixels_and_never_repeats_a_position() {
@@ -653,6 +641,10 @@ mod tests {
             }
             assert_ne!((end.0.floor(), end.1.floor()), previous);
         }
+        // Under half a pixel away but across a pixel edge: one move there.
+        let end = (133.94, 145.40);
+        let nudge = HumanSpeed::Normal.motion((134.24, 145.59), end, None, Some((1280.0, 720.0)));
+        assert_eq!(nudge, [(end, 1)]);
         // Already there: nothing to send.
         assert!(HumanSpeed::Normal
             .motion((5.0, 5.0), (5.2, 5.1), None, Some((1280.0, 720.0)))

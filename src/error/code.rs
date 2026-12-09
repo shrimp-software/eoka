@@ -16,6 +16,7 @@ use std::str::FromStr;
 /// | Navigation | `navigation_failed`, `navigation_aborted` | Retry the navigation |
 /// | Outcome | `action_failed`, `value_mismatch`, `input_state`, `cleanup_uncertain` | Inspect the receipt: input may have landed |
 /// | Browser | `launch_failed`, `chrome_not_found`, `unsupported`, `download_unsupported`, `busy`, `download_busy`, `decode_failed`, `patching` | Check the environment or wait for the owner; `chrome_not_found`, `unsupported` and `download_unsupported` are permanent, the rest transient |
+/// | Proxy | `proxy_unavailable` | Rotate to another proxy, or wait for the pool's cooldown (transient) |
 /// | Protocol | `cdp_error`, `javascript_error`, `transport`, `io`, `serialization` | Chrome, page JavaScript, an eoka invariant or the connection failed; `serialization` is permanent |
 ///
 /// [`ErrorCode::is_transient`] is the authority on which codes are worth
@@ -133,6 +134,9 @@ pub enum ErrorCode {
     Patching,
     /// Every attempt of a retried operation failed.
     RetryExhausted,
+    /// No usable proxy: every proxy of a [`crate::ProxyPool`] is cooling
+    /// down, or a context's proxy could not be reached to locate its exit.
+    ProxyUnavailable,
 }
 
 impl ErrorCode {
@@ -182,6 +186,7 @@ impl ErrorCode {
         Self::Io,
         Self::Patching,
         Self::RetryExhausted,
+        Self::ProxyUnavailable,
     ];
 
     /// The stable `snake_case` form, e.g. `"history_unavailable"`.
@@ -231,6 +236,7 @@ impl ErrorCode {
             Self::Io => "io",
             Self::Patching => "patching",
             Self::RetryExhausted => "retry_exhausted",
+            Self::ProxyUnavailable => "proxy_unavailable",
         }
     }
 
@@ -275,6 +281,7 @@ impl ErrorCode {
                 | Self::Transport
                 | Self::Io
                 | Self::Patching
+                | Self::ProxyUnavailable
         )
     }
 }

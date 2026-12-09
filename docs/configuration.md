@@ -33,7 +33,7 @@ let browser = Browser::launch_with(|config| {
 | `mode` | `Mode` | `Mode::Stealth(Stealth)` (default) or `Mode::Plain` |
 | `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`; ignored when connecting |
 | `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
-| `proxy` | `Option<Proxy>` | proxy server and credentials |
+| `proxy` | `Option<Proxy>` | proxy server and credentials for the whole browser (contexts can have their own; see [Browser](browser.md#proxies-per-context-rotation-and-geo-identity)) |
 | `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |
 | `ignore_cert_errors` | `bool` | ignore TLS errors from each page's creation |
 | `debug_dir` | `Option<PathBuf>` | where `Page::debug_snapshot` writes |
@@ -51,10 +51,13 @@ settings exist only in that mode, so a plain session cannot carry them:
 - `user_agent` and `timezone` pin the identity's values. Without a
   `timezone`, the identity takes the host's own zone (`TZ` or
   `/etc/localtime`) when it names a region, else a random US zone; behind a
-  proxy or on a UTC server, set `timezone` or `geo_align`.
-- `geo_align` (default false) aligns timezone and `navigator.languages` with
-  the browser's apparent public IP via a one-shot lookup before the first real
-  navigation. Ignored when `timezone` is set.
+  proxy or on a UTC server, set `timezone`, `geo_align` or the proxy's
+  `country`.
+- `geo_align` (default false) aligns timezone, `navigator.languages`, the
+  `Intl` locale and geolocation with the browser's apparent public IP via a
+  one-shot lookup before the first real navigation. Ignored when `timezone`
+  is set. A `config.proxy` with a `country` (`Proxy::with_country`) sets the
+  same from that country without the lookup.
 - `patch_binary` (default false), see below.
 
 `Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,

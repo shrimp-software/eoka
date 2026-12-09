@@ -97,6 +97,7 @@ mod ids;
 mod keyboard;
 mod network;
 mod page;
+mod proxy_pool;
 #[cfg(feature = "recording")]
 mod recording;
 // Without the feature, the per-target recording slot and its cleanup hooks
@@ -117,6 +118,7 @@ const _: fn() = || {
     assert_send_sync::<browser::Browser>();
     assert_send_sync::<browser::BrowserContext>();
     assert_send_sync::<browser::BrowserPool>();
+    assert_send_sync::<proxy_pool::ProxyPool>();
     assert_send_sync::<page::Page>();
     assert_send_sync::<ActionCall>();
 };
@@ -125,8 +127,11 @@ const _: fn() = || {
 // typed `Command` escape hatch) and `eoka::stealth`.
 
 // Launch, connect and configure.
-pub use browser::{Browser, BrowserContext, BrowserPool, Connect, Launch, TabInfo};
+pub use browser::{
+    Browser, BrowserContext, BrowserPool, Connect, Geolocation, Launch, NewContext, TabInfo,
+};
 pub use config::{BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Viewport};
+pub use proxy_pool::{ProxyPool, Rotation};
 pub use stealth::{Fingerprint, HumanSpeed};
 
 // Chrome identifiers: one type per kind, so they cannot be mixed up.
