@@ -345,6 +345,7 @@ pub eoka::ErrorCode::NavigationAborted
 pub eoka::ErrorCode::NavigationFailed
 pub eoka::ErrorCode::Patching
 pub eoka::ErrorCode::PreconditionFailed
+pub eoka::ErrorCode::ProxyUnavailable
 pub eoka::ErrorCode::ResultTooLarge
 pub eoka::ErrorCode::RetryExhausted
 pub eoka::ErrorCode::Serialization
@@ -514,6 +515,9 @@ pub fn eoka::ResponseBody::as_bytes(&self) -> &[u8]
 pub fn eoka::ResponseBody::as_text(&self) -> core::option::Option<&str>
 impl core::fmt::Debug for eoka::ResponseBody
 pub fn eoka::ResponseBody::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum eoka::Rotation
+pub eoka::Rotation::Random
+pub eoka::Rotation::RoundRobin
 #[non_exhaustive] pub enum eoka::ScreenshotExtent
 pub eoka::ScreenshotExtent::Clip(eoka::ScreenshotClip)
 pub eoka::ScreenshotExtent::FullPage
@@ -641,7 +645,7 @@ pub fn eoka::Browser::is_connected(&self) -> bool
 pub fn eoka::Browser::launch() -> eoka::Launch
 pub fn eoka::Browser::launch_with(impl core::ops::function::FnOnce(&mut eoka::BrowserConfig)) -> eoka::Launch
 pub async fn eoka::Browser::new_blank_page(&self) -> eoka::Result<eoka::Page>
-pub async fn eoka::Browser::new_context(&self) -> eoka::Result<eoka::BrowserContext>
+pub fn eoka::Browser::new_context(&self) -> eoka::NewContext<'_>
 pub async fn eoka::Browser::new_page(&self, &str) -> eoka::Result<eoka::Page>
 pub fn eoka::Browser::owns_process(&self) -> bool
 pub async fn eoka::Browser::serve_cdp(&self, eoka::cdp::CdpProxyOptions) -> eoka::Result<eoka::cdp::CdpProxy>
@@ -668,9 +672,13 @@ pub fn eoka::BrowserConfig::default() -> Self
 pub struct eoka::BrowserContext
 impl eoka::BrowserContext
 pub async fn eoka::BrowserContext::close(self) -> eoka::Result<()>
+pub fn eoka::BrowserContext::geolocation(&self) -> core::option::Option<eoka::Geolocation>
 pub fn eoka::BrowserContext::id(&self) -> &eoka::BrowserContextId
+pub fn eoka::BrowserContext::languages(&self) -> &[alloc::string::String]
 pub async fn eoka::BrowserContext::new_blank_page(&self) -> eoka::Result<eoka::Page>
 pub async fn eoka::BrowserContext::new_page(&self, &str) -> eoka::Result<eoka::Page>
+pub fn eoka::BrowserContext::proxy(&self) -> core::option::Option<&eoka::Proxy>
+pub fn eoka::BrowserContext::timezone(&self) -> core::option::Option<&str>
 impl core::fmt::Debug for eoka::BrowserContext
 pub fn eoka::BrowserContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::ops::drop::Drop for eoka::BrowserContext
@@ -990,6 +998,13 @@ pub fn eoka::FrameSession::is_out_of_process(&self) -> bool
 pub fn eoka::FrameSession::session(&self) -> &eoka::cdp::Session
 impl core::fmt::Debug for eoka::FrameSession
 pub fn eoka::FrameSession::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct eoka::Geolocation
+pub eoka::Geolocation::accuracy: f64
+pub eoka::Geolocation::latitude: f64
+pub eoka::Geolocation::longitude: f64
+impl eoka::Geolocation
+pub fn eoka::Geolocation::new(f64, f64) -> Self
+pub fn eoka::Geolocation::with_accuracy(self, f64) -> Self
 pub struct eoka::Keyboard<'a>
 impl eoka::Keyboard<'_>
 pub async fn eoka::Keyboard<'_>::down(self, &str) -> eoka::Result<()>
@@ -1079,6 +1094,21 @@ pub fn eoka::NativeRecording::drop(&mut self)
 pub eoka::NativeRecordingOptions::fps: core::option::Option<f64>
 pub eoka::NativeRecordingOptions::max_height: core::option::Option<u32>
 pub eoka::NativeRecordingOptions::max_width: core::option::Option<u32>
+pub struct eoka::NewContext<'a>
+impl<'a> eoka::NewContext<'a>
+pub fn eoka::NewContext<'a>::country(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn eoka::NewContext<'a>::geolocation(self, eoka::Geolocation) -> Self
+pub fn eoka::NewContext<'a>::languages<I, S>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = S>, S: core::convert::Into<alloc::string::String>
+pub fn eoka::NewContext<'a>::lookup_geo(self, bool) -> Self
+pub fn eoka::NewContext<'a>::proxy(self, eoka::Proxy) -> Self
+pub fn eoka::NewContext<'a>::proxy_bypass(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn eoka::NewContext<'a>::timezone(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::fmt::Debug for eoka::NewContext<'_>
+pub fn eoka::NewContext<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::future::into_future::IntoFuture for eoka::NewContext<'a>
+pub type eoka::NewContext<'a>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<eoka::BrowserContext, eoka::Error>> + core::marker::Send + 'a)>>
+pub type eoka::NewContext<'a>::Output = core::result::Result<eoka::BrowserContext, eoka::Error>
+pub fn eoka::NewContext<'a>::into_future(self) -> Self::IntoFuture
 pub struct eoka::Page
 impl eoka::Page
 pub async fn eoka::Page::act(&self, eoka::Action, eoka::ActionOptions) -> eoka::Result<eoka::ActionReceipt>
@@ -1166,14 +1196,30 @@ pub eoka::PageState::screenshot: std::path::PathBuf
 pub eoka::PageState::title: alloc::string::String
 pub eoka::PageState::url: alloc::string::String
 #[non_exhaustive] pub struct eoka::Proxy
+pub eoka::Proxy::country: core::option::Option<alloc::string::String>
 pub eoka::Proxy::password: core::option::Option<alloc::string::String>
 pub eoka::Proxy::server: alloc::string::String
 pub eoka::Proxy::username: core::option::Option<alloc::string::String>
 impl eoka::Proxy
 pub fn eoka::Proxy::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn eoka::Proxy::parse(&str) -> eoka::Result<Self>
+pub fn eoka::Proxy::with_country(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::Proxy::with_credentials(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::fmt::Debug for eoka::Proxy
 pub fn eoka::Proxy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct eoka::ProxyPool
+impl eoka::ProxyPool
+pub fn eoka::ProxyPool::available(&self) -> usize
+pub fn eoka::ProxyPool::is_empty(&self) -> bool
+pub fn eoka::ProxyPool::len(&self) -> usize
+pub fn eoka::ProxyPool::new(impl core::iter::traits::collect::IntoIterator<Item = eoka::Proxy>) -> Self
+pub fn eoka::ProxyPool::parse(&str) -> eoka::Result<Self>
+pub fn eoka::ProxyPool::pick(&self) -> eoka::Result<eoka::Proxy>
+pub fn eoka::ProxyPool::report_blocked(&self, &eoka::Proxy)
+pub fn eoka::ProxyPool::rotate(&self, &str) -> eoka::Result<eoka::Proxy>
+pub fn eoka::ProxyPool::sticky(&self, &str) -> eoka::Result<eoka::Proxy>
+pub fn eoka::ProxyPool::with_cooldown(self, core::time::Duration) -> Self
+pub fn eoka::ProxyPool::with_rotation(self, eoka::Rotation) -> Self
 #[non_exhaustive] pub struct eoka::RecordingChunk
 pub eoka::RecordingChunk::data: alloc::vec::Vec<u8>
 pub eoka::RecordingChunk::eof: bool

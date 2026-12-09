@@ -53,6 +53,78 @@ async fn proxy_credentials_only_answer_explicit_proxy_challenges() {
     transport.close().await.unwrap();
 }
 
+/// Send a `Proxy` challenge for `session` and return the credentials the
+/// transport answered with (`None` when it forwarded the event).
+async fn answer_to_proxy_challenge(
+    transport: &Transport,
+    peer: &mut WebSocketStream<TcpStream>,
+    session: &str,
+) -> Option<Value> {
+    let mut events = transport.subscribe();
+    send_json(
+        peer,
+        json!({
+            "method":"Fetch.authRequired", "sessionId":session,
+            "params":{"requestId":"request", "authChallenge":{"source":"Proxy"}}
+        }),
+    )
+    .await;
+    tokio::select! {
+        reply = peer.next() => {
+            let reply: Value = serde_json::from_str(reply.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(reply["sessionId"], session);
+            Some(reply["params"]["authChallengeResponse"].clone())
+        }
+        event = events.recv() => {
+            assert_eq!(event.unwrap().method, "Fetch.authRequired");
+            None
+        }
+        () = tokio::time::sleep(Duration::from_secs(2)) => panic!("no answer for {session}"),
+    }
+}
+
+#[tokio::test]
+async fn sessions_with_their_own_proxy_answer_with_its_credentials() {
+    let (transport, mut peer) = test_peer_with_proxy_credentials().await;
+    transport.set_session_proxy_auth("own", Some(("context-user".into(), "context-pass".into())));
+    transport.set_session_proxy_auth("open", None);
+    assert_eq!(
+        answer_to_proxy_challenge(&transport, &mut peer, "own").await,
+        Some(
+            json!({"response":"ProvideCredentials", "username":"context-user", "password":"context-pass"})
+        )
+    );
+    assert_eq!(
+        answer_to_proxy_challenge(&transport, &mut peer, "browser").await,
+        Some(
+            json!({"response":"ProvideCredentials", "username":"fixture-user", "password":"fixture-password"})
+        )
+    );
+    // A context proxy without credentials never gets the browser's.
+    assert_eq!(
+        answer_to_proxy_challenge(&transport, &mut peer, "open").await,
+        None
+    );
+    assert!(transport.answers_auth("own"));
+    assert!(!transport.answers_auth("open"));
+    assert!(transport.answers_auth("browser"));
+
+    // Detaching forgets the session's own credentials.
+    send_json(
+        &mut peer,
+        json!({"method":"Target.detachedFromTarget", "params":{"sessionId":"own"}}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while transport.session_auth.lock_unpoisoned().contains_key("own") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    transport.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn auth_without_proxy_credentials_is_left_to_the_caller() {
     let (transport, mut peer) = pending_test_peer().await;
