@@ -32,6 +32,8 @@ mod contexts;
 mod convenience_actions;
 #[path = "integration/cookie_state.rs"]
 mod cookie_state;
+#[path = "integration/dialogs.rs"]
+mod dialogs;
 #[path = "integration/document.rs"]
 mod document;
 #[path = "integration/drag.rs"]

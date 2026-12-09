@@ -3,6 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use futures_util::future::Either;
 use serde_json::Value;
 use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::time::Instant;
@@ -49,6 +50,13 @@ impl Drop for Cleanup {
         let state = self.state.clone();
         state.cleanup_failed.store(true, Ordering::Release);
         crate::util::spawn_detached(async move {
+            // Behind an open dialog the release would wait unanswered; it
+            // is bounded from when the page can take it.
+            let session = input.session().clone();
+            session
+                .transport()
+                .dialog_gone(session.session_id().as_str())
+                .await;
             let succeeded = matches!(
                 tokio::time::timeout(Duration::from_secs(5), input.cleanup()).await,
                 Ok(Ok(()))
@@ -185,17 +193,66 @@ impl Page {
             }
             Ok(())
         };
+        let answered = std::sync::Mutex::new(None);
         let result = tokio::time::timeout(
             Duration::from_millis(options.timeout_ms.min(MAX_ACTION_TIMEOUT_MS)),
-            execution,
+            self.watch_dialogs(execution, options.dialog.as_ref(), &dispatch, &answered),
         )
         .await
-        .unwrap_or_else(|_| Err(deadline_error(&dispatch, &seen, target.as_deref())));
+        .unwrap_or_else(|_| Ok(Err(deadline_error(&dispatch, &seen, target.as_deref()))));
+        receipt.dialog = *answered.lock_unpoisoned();
+        let result = result.unwrap_or_else(|dialog| {
+            left_open(&mut receipt, &action, &options, &dispatch, &dialog)
+        });
         let held = cleanup
             .input
             .as_ref()
             .is_some_and(ActionInput::has_held_input);
         settle(receipt, started, &dispatch, held, result)
+    }
+
+    /// Runs `execution` until it ends or a JavaScript dialog opens on this
+    /// page once the action has started sending input. With a `response`,
+    /// each such dialog is answered (its kind recorded in `answered`) and the
+    /// action carries on; without one, `execution` is dropped and the open
+    /// dialog returned as `Err`. A dialog that opens before any input was sent
+    /// is not this action's (one already open when the action starts
+    /// included): it is left open and the action fails at once.
+    async fn watch_dialogs(
+        &self,
+        execution: impl std::future::Future<Output = Result<()>>,
+        response: Option<&crate::DialogResponse>,
+        dispatch: &Dispatch,
+        answered: &std::sync::Mutex<Option<crate::DialogKind>>,
+    ) -> std::result::Result<Result<()>, crate::JavaScriptDialog> {
+        let transport = self.session().transport();
+        let session = self.session().session_id().as_str();
+        let mut execution = std::pin::pin!(execution);
+        loop {
+            let opened = std::pin::pin!(transport.dialog_opened(session));
+            let dialog = match futures_util::future::select(execution.as_mut(), opened).await {
+                Either::Left((result, _)) => return Ok(result),
+                Either::Right((dialog, _)) => dialog,
+            };
+            let ours = dispatch.prepared() || dispatch.state() != DispatchState::NotSent;
+            let Some(response) = response.filter(|_| ours) else {
+                return if ours {
+                    Err(dialog)
+                } else {
+                    Ok(Err(dialog_open(&dialog, false)))
+                };
+            };
+            if let Err(error) = self.handle_dialog(response.clone()).await {
+                return Ok(Err(error));
+            }
+            *answered.lock_unpoisoned() = Some(dialog.kind);
+            let gone = std::pin::pin!(transport.dialog_gone(session));
+            if let Either::Left((result, _)) =
+                futures_util::future::select(execution.as_mut(), gone).await
+            {
+                return Ok(result);
+            }
+        }
     }
 
     /// Checks the request, waits for this page's action gate, refuses an
@@ -817,6 +874,51 @@ fn value_mismatch(action: &Action, expected: &Value, actual: &Value) -> Error {
         ),
         chars(expected),
         chars(actual),
+    )
+}
+
+/// The result of an action whose input opened a dialog that was left open:
+/// the page shows nothing more until it is answered, so only an action with
+/// nothing to verify succeeds (`OutcomeUnknown`).
+fn left_open(
+    receipt: &mut ActionReceipt,
+    action: &Action,
+    options: &ActionOptions,
+    dispatch: &Dispatch,
+    dialog: &crate::JavaScriptDialog,
+) -> Result<()> {
+    receipt.dialog = Some(dialog.kind);
+    if options.expect.is_none()
+        && action.requires_expectation()
+        && dispatch.state() != DispatchState::NotSent
+    {
+        receipt.outcome = ActionOutcome::OutcomeUnknown;
+        Ok(())
+    } else {
+        Err(dialog_open(dialog, true))
+    }
+}
+
+/// The error for a dialog that is open on the page; `opened` says whether
+/// this action's input opened it.
+fn dialog_open(dialog: &crate::JavaScriptDialog, opened: bool) -> Error {
+    let kind = match dialog.kind {
+        crate::DialogKind::Confirm => "confirm()",
+        crate::DialogKind::Prompt => "prompt()",
+        crate::DialogKind::BeforeUnload => "beforeunload",
+        _ => "alert()",
+    };
+    let when = if opened {
+        "The action opened"
+    } else {
+        "The page has"
+    };
+    Error::coded(
+        ErrorCode::DialogOpen,
+        format!(
+            "{when} a JavaScript {kind} dialog, which blocks the page until it is answered: \
+             call Page::handle_dialog, or set ActionCall::dialog to answer it during the action"
+        ),
     )
 }
 

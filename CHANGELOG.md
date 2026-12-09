@@ -440,6 +440,16 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- An action whose input opens a JavaScript dialog (`alert`, `confirm`,
+  `prompt`, `beforeunload`) no longer hangs until its deadline and fails
+  `unresponsive`. It ends as soon as the dialog opens and leaves it open: a
+  click, typing, key press, submit or drag without an expectation returns
+  `OutcomeUnknown` with the new `ActionReceipt::dialog` set; other actions
+  (an expectation, fill, `goto`) fail with the new `ErrorCode::DialogOpen`.
+  An action started while a dialog is open fails at once with `dialog_open`,
+  sending nothing. A click's mouse release counts as done once sent, so
+  cleanup never sends it twice; a key held behind a dialog is released once
+  the dialog is answered.
 - Popups (`window.open`, `target=_blank` links) now get their opener's
   identity: they were never set up, so they ran without the evasion script
   and reported the host's `navigator.languages` and CPU count (a
@@ -542,6 +552,10 @@ Next release: 0.27.0.
 
 ### Added
 
+- `Page::dialog()` returns the JavaScript dialog open on the page
+  (`JavaScriptDialog`: `DialogKind`, message, url, default prompt), and
+  `ActionCall::dialog(DialogResponse)` (`ActionOptions::dialog`) answers each
+  dialog the action opens and carries on verifying it.
 - `EOKA_NO_SANDBOX=1` (any value but `0` or `false`) makes
   `LaunchOptions::default()` launch without Chrome's sandbox, the same
   variable eoka-tools' CLI and MCP server read. Root containers can run the

@@ -67,8 +67,33 @@ impl Page {
         self.session.set_user_agent(user_agent).await
     }
 
+    /// The JavaScript dialog (alert, confirm, prompt or beforeunload) open on
+    /// this page now, if any. While one is open the page runs no script:
+    /// actions fail at once with
+    /// [`ErrorCode::DialogOpen`](crate::ErrorCode::DialogOpen), and reads wait
+    /// until [`handle_dialog`](Self::handle_dialog) answers it.
+    ///
+    /// ```no_run
+    /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
+    /// use eoka::DialogResponse;
+    ///
+    /// page.locator("#delete").click().await?;
+    /// if let Some(dialog) = page.dialog() {
+    ///     println!("{:?}: {}", dialog.kind, dialog.message);
+    ///     page.handle_dialog(DialogResponse::Accept).await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    #[must_use]
+    pub fn dialog(&self) -> Option<JavaScriptDialog> {
+        self.session
+            .transport()
+            .dialog(self.session.session_id().as_str())
+    }
+
     /// Answer the pending JavaScript dialog (alert, confirm, prompt or
-    /// beforeunload).
+    /// beforeunload). To answer the dialogs one action opens, use
+    /// [`ActionCall::dialog`] instead.
     pub async fn handle_dialog(&self, response: DialogResponse) -> Result<()> {
         match response {
             DialogResponse::Accept => self.session.handle_dialog(true, None).await,
@@ -78,7 +103,8 @@ impl Page {
     }
 }
 
-/// How [`Page::handle_dialog`] answers a JavaScript dialog.
+/// How [`Page::handle_dialog`] or [`ActionCall::dialog`] answers a
+/// JavaScript dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogResponse {
     /// Press OK.
@@ -87,4 +113,54 @@ pub enum DialogResponse {
     Prompt(String),
     /// Press Cancel, or close an alert.
     Dismiss,
+}
+
+/// A JavaScript dialog open on a page, from [`Page::dialog`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct JavaScriptDialog {
+    /// Which function opened it.
+    pub kind: DialogKind,
+    /// The text it shows (empty for `beforeunload`).
+    pub message: String,
+    /// The URL of the frame that opened it.
+    pub url: String,
+    /// The default text of a `prompt()`; `None` for other kinds.
+    pub default_prompt: Option<String>,
+}
+
+impl JavaScriptDialog {
+    /// Read `Page.javascriptDialogOpening` parameters.
+    pub(crate) fn from_event(params: &serde_json::Value) -> Self {
+        let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+        let kind = match params["type"].as_str() {
+            Some("confirm") => DialogKind::Confirm,
+            Some("prompt") => DialogKind::Prompt,
+            Some("beforeunload") => DialogKind::BeforeUnload,
+            _ => DialogKind::Alert,
+        };
+        Self {
+            default_prompt: (kind == DialogKind::Prompt).then(|| text("defaultPrompt")),
+            kind,
+            message: text("message"),
+            url: text("url"),
+        }
+    }
+}
+
+/// Which kind of JavaScript dialog is open.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DialogKind {
+    /// `alert()`: only OK.
+    Alert,
+    /// `confirm()`: OK or Cancel.
+    Confirm,
+    /// `prompt()`: text, then OK or Cancel.
+    Prompt,
+    /// The page's `beforeunload` handler asks to leave or stay.
+    #[serde(rename = "beforeunload")]
+    BeforeUnload,
 }
