@@ -57,13 +57,18 @@ impl Page {
             .ok_or_else(|| Error::element_not_found(spec.to_string()))
     }
 
-    /// Find all elements matching `target`, in document order.
-    pub async fn find_all(&self, target: impl Into<LocatorSpec>) -> Result<Vec<Element>> {
-        crate::action::all_elements(self, &target.into()).await
-    }
-
     /// Whether anything matches `target` now. A miss is `Ok(false)`; a
     /// failure to look (a closed connection, an invalid selector) is an error.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// if page.exists("#cookie-banner").await? {
+    ///     page.click("#cookie-banner button").await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
     pub async fn exists(&self, target: impl Into<LocatorSpec>) -> Result<bool> {
         Ok(crate::action::first_element(self, target.into())
             .await?
@@ -73,6 +78,17 @@ impl Page {
     /// Click `target` once: a [`LocatorSpec`] or a selector string (see
     /// [`Page::locator`]). Awaiting proves dispatch only; add
     /// [`ActionCall::expect`] to prove the page reacted.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use eoka::Expectation;
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// page.click("text:Sign in")
+    ///     .expect(Expectation::url_contains("/login"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     pub fn click(&self, target: impl Into<LocatorSpec>) -> ActionCall {
         ActionCall::new(self, Action::click(target))
     }
@@ -83,6 +99,14 @@ impl Page {
     /// insertion. The requested value must be finite and satisfy the range's
     /// min/max/step constraints; accepted range values dispatch bubbling
     /// `input` and `change` events.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// page.fill("label:Email", "ada@example.com").await?;
+    /// # Ok(()) }
+    /// ```
     pub fn fill(&self, target: impl Into<LocatorSpec>, value: impl Into<String>) -> ActionCall {
         ActionCall::new(self, Action::fill(target, value))
     }

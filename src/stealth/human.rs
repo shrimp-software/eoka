@@ -27,7 +27,20 @@ fn scroll_origin(pointer: Option<Point>, viewport: Point) -> Point {
     pointer.unwrap_or((viewport.0 / 2.0, viewport.1 / 2.0))
 }
 
-/// Human-like interaction helpers
+/// Low-level human-like pointer and key input at a chosen [`HumanSpeed`]:
+/// raw moves, coordinate drags, wheel scrolls. Actions take the same profile
+/// through [`ActionCall::human`](crate::ActionCall::human); reach for `Human`
+/// only for input that has no target element.
+///
+/// ```no_run
+/// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
+/// use eoka::stealth::{Human, HumanSpeed};
+///
+/// let human = Human::new(page).with_speed(HumanSpeed::Slow);
+/// human.move_to(200.0, 300.0).await?;
+/// human.drag_horizontal_by(120.0, 120.0, 150.0).await?;
+/// # Ok(()) }
+/// ```
 ///
 /// # Drop
 ///
@@ -42,10 +55,11 @@ pub struct Human<'a> {
 }
 
 impl<'a> Human<'a> {
-    /// Create a Human helper whose input shares the session's Page coordinator.
-    pub fn new(session: &'a Session) -> Self {
+    /// Create a Human helper for `page`. Its input shares the page's
+    /// held-input coordinator, so it never interleaves with an action.
+    pub fn new(page: &'a crate::Page) -> Self {
         Self {
-            session,
+            session: page.session(),
             speed: HumanSpeed::Normal,
             pending_releases: Mutex::new(Vec::new()),
             cleanup_wait: tokio::sync::Mutex::new(()),

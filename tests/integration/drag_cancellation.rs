@@ -34,7 +34,7 @@ async fn cancelled_drags_release_before_next_interaction() {
     let page = page(&browser).await;
     for horizontal in [true, false] {
         page.eval("events=[]").no_await().discard().await.unwrap();
-        let human = page.human().with_speed(HumanSpeed::Slow);
+        let human = eoka::stealth::Human::new(&page).with_speed(HumanSpeed::Slow);
         {
             let drag = async {
                 if horizontal {
@@ -70,7 +70,7 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
     let browser = Browser::launch().await.unwrap();
     let page = page(&browser).await;
     for horizontal in [true, false] {
-        let human = page.human();
+        let human = eoka::stealth::Human::new(&page);
         assert!(tokio::time::timeout(Duration::from_millis(1), async {
             if horizontal {
                 human.drag_horizontal_by(120.0, 120.0, 150.0).await
@@ -88,7 +88,7 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
             .unwrap();
         assert!(!pressed);
     }
-    let human = page.human().with_speed(HumanSpeed::Slow);
+    let human = eoka::stealth::Human::new(&page).with_speed(HumanSpeed::Slow);
     {
         let drag = human.drag_horizontal_by(120.0, 120.0, 150.0);
         tokio::pin!(drag);
@@ -130,7 +130,7 @@ async fn task_abort_schedules_release_even_when_human_is_dropped() {
         page.eval("events=[]").no_await().discard().await.unwrap();
         let owned_page = page.clone();
         let task = tokio::spawn(async move {
-            let human = owned_page.human().with_speed(HumanSpeed::Slow);
+            let human = eoka::stealth::Human::new(&owned_page).with_speed(HumanSpeed::Slow);
             if horizontal {
                 human.drag_horizontal_by(120.0, 120.0, 150.0).await
             } else {

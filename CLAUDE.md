@@ -67,7 +67,7 @@ xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignor
 `NativeRecording`, `Page::start_recording`) are default features. Gate new
 code of those subsystems with `#[cfg(feature = "...")]`; without `recording`,
 `src/recording/disabled.rs` stands in for the per-target slot so
-`cdp/connection.rs` needs no cfg. `Stealth::patch_binary` stays without
+`cdp/connection.rs` needs no cfg. `LaunchOptions::patch_binary` stays without
 `patcher` and fails the launch. CI builds and lints `--no-default-features`.
 
 `public-api.txt` is the whole public surface (CI job "Public API snapshot").
@@ -162,16 +162,16 @@ src/
 
 ## Action contract
 
-`Page::explore(Action, ActionOptions)` is the opt-in agent exploration entry point.
-It preserves actionability, one deadline, durable dispatch hooks and
-cleanup. Without intrinsic or explicit completion evidence, `Ok(receipt)` has
-`OutcomeUnknown`; inspect the receipt. `Page::act` remains strict.
+`Page::act(Action)` runs a serialized action through `ActionCall`, the one
+action builder. It preserves actionability, one deadline, durable dispatch
+hooks and cleanup. Without intrinsic or explicit completion evidence,
+`Ok(receipt)` has `OutcomeUnknown`; inspect the receipt, or add `.strict()`.
 
 Text fill/type use `InputMode::Sequential` by default and check (`input_target.js`, no layout reads) the original
 input before each character; `InputMode::Bulk` opts into one native insertion
 and `InputMode::Human` sends trusted
 keydown/keyup pairs at irregular intervals. Human input has one profile
-(`src/stealth/human/profile.rs`, `HumanSpeed`): `page.human()`,
+(`src/stealth/human/profile.rs`, `HumanSpeed`): `stealth::Human::new(&page)`,
 `Pace::Human` (at `Normal`) and `InputMode::Human`
 take their paths, click timing and key rhythm from it, and every input event
 is built by `page/input/coordinated.rs`. Human typing averages ~240ms a
@@ -183,7 +183,7 @@ sourced; click timing, overshoot and the speed factors are choices (the
 CHANGELOG lists which). Human clicks aim inside the target, typed
 capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
-Locators, finders (`find`, `find_all`, `exists`), waits and `Element`
+Locators, finders (`find`, `Locator::all`, `exists`), waits and `Element`
 reads all resolve in one cached isolated world per frame
 (`src/action/locator.rs`), never in the page's main world; pinned `Element`
 nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `exists` take the first match and are never
@@ -196,7 +196,7 @@ lost context is "not yet").
 `Expectation::DocumentReady`, `Enabled` and `All` express readiness within one
 deadline. `Destination` controls current/new-tab verification, with correlated
 child targets recorded in `ActionReceipt::destination_target_id`.
-`Locator::state` returns a `ControlState` without input values.
+`Locator::state` returns `Result<Option<ControlState>>` (no input values).
 A target that matches nothing fails after `ActionOptions::missing_target_ms`
 (5s; restarts on navigation, extends while the document loads) with the
 locator and similar ones (`resolve.js` `similar` pick); present but
@@ -215,12 +215,12 @@ click/type/key/submit/drag, `.referrer(..)`/`.headers(..)` edit a `goto`
 options. Arguments that can never work (an unknown key name, a role no
 element can have, a non-UTF-8 upload path) fail with `invalid_argument`
 before dispatch. No method name carries a pace (`.human()` does). A plain
-`.await` runs like `explore`: it proves dispatch only (`OutcomeUnknown`) unless
+`.await` proves dispatch only (`OutcomeUnknown`) unless
 the action verifies itself. `Page::locator`, `find` and the action methods
 take `impl Into<LocatorSpec>` (a string with a one-line prefix is that
 locator unless it reads as CSS, decided once in `From<&str>`; otherwise CSS.
-`LocatorSpec::css` never guesses). `Page::act(Action, ActionOptions)` is the
-strict serialized entry, `Page::explore` the lenient one; both give receipts,
+`LocatorSpec::css` never guesses). `Page::act(Action)` is the serialized entry
+(the same `ActionCall`, `.strict()` to require an expectation); it gives receipts,
 strict execution-time resolution, actionability checks, one deadline,
 per-target serialization and bounded held-input cleanup. `Action` has 13 kinds
 (click, hover, fill, type, select, upload, press_key, submit, focus,
@@ -239,7 +239,9 @@ stay pinned and never retarget replacements. Fill/select/upload/focus/hover/scro
 and navigation verify intrinsic results; an aborted navigation fails at once with
 `navigation_aborted`, and post-dispatch checks treat a destroyed context as
 "not yet". `eoka::with_retry` (a free function) retries only `Error::is_retryable` errors, so it never
-replays input that may have landed. An action error (`Detail::Action`, with
+replays input that may have landed (an action only when `NotSent`; raw
+`Mouse`/`Keyboard`/`Human` input errors carry `input_may_have_landed` and are
+never retryable; `eval` and reads are, on transient codes). An action error (`Detail::Action`, with
 `Error::receipt()` and `Error::cause()`) distinguishes not dispatched, uncertain, and verified outcomes. Low-level input, JavaScript and CDP remain primitives.
 `src/action/` owns this engine; persistence and file policy remain in eoka-tools.
 
@@ -335,7 +337,8 @@ setup from `ContextChildSetups` (keyed by `browserContextId`).
 and service workers, `Accept-Language`, auth and geolocation per context.
 
 ### Binary Patching
-Opt-in (`Stealth::patch_binary`, default false). Stock Chrome has no automation
+Opt-in (`LaunchOptions::patch_binary`, default false; a patched launch never
+borrows a running durable-profile Chrome). Stock Chrome has no automation
 markers. When enabled, only ChromeDriver's `$cdc_`/`$wdc_`/`$chromeDriver`
 inside non-executable sections are rewritten (ELF, Mach-O, PE headers are
 parsed; unparseable binaries are refused). Linux cache:
@@ -368,7 +371,7 @@ the broadcast channel, so they never wake for other events and never lag.
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
 eoka-owned profiles add `--no-startup-window` (no initial tab; Chrome answers
-DevTools ~30ms sooner); durable and live profiles keep the window. Chrome's
+DevTools ~30ms sooner); durable profiles and `Mode::Plain` launches keep the window. Chrome's
 sandbox costs ~20ms of startup and stays on by default.
 On Unix every spawned Chrome also gets `--remote-debugging-pipe` with fd 3 on a
 pipe only the owning `Child` holds (`tether_to_owner` in
@@ -463,7 +466,7 @@ not-found/not-visible carry their codes outside actions too; inside an action
 they map to `target_unavailable`, and
 `cdp_error`/`javascript_error`/`transport`/`io`/`serialization`/`patching`/`retry_exhausted`
 to `action_failed`. `Error::is_retryable` follows `ErrorCode::is_transient`
-(an action only when `NotSent`) and drives `with_retry`.
+(an action only when `NotSent`, never raw input) and drives `with_retry`.
 
 Receipts (`src/action/types/receipt.rs`) are typed: `ActionKind`, `Evidence`,
 `ClickEffect`, `SystemTime`/`Duration`; serde keeps the wire shape
@@ -544,9 +547,9 @@ API, plus the flat `eoka::cdp` escape hatch (with the typed `Command`) and
 `ActionOptions`, `ActionReceipt`, `Expectation`, `Destination`,
 `InputMode`, `ActionKind`, `Evidence`, `ClickEffect`, `ObserverFuture`, `Error`, `Detail`, `ErrorCode`, `Result`, `RequestCapture`,
 `RequestCaptureOptions`, `BrowserSession`, `SessionCookie`,
-`DownloadWatch`, `BoundedFetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
+`DownloadWatch`, `FetchRequest`, `FrameResponseCapture`, `Mode`, `Proxy`,
 `NativeRecording`, `Screenshot` (with `ScreenshotExtent`), `WaitUntil`,
 `Mouse`, `Keyboard`, `DialogResponse`, `with_retry`, `Fingerprint`, `HumanSpeed` and
 `BrowserConfig` (with `Mode`, `Stealth`, `LaunchOptions`, `Profile`,
-`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `Command`, `CdpProxy`, `CdpProxyOptions` and
-`RuntimeMode`.
+`Viewport`, `Endpoint`, and the `Launch`/`Connect` builders); `eoka::cdp` also exports `Command`, `CdpProxy`, `CdpProxyOptions`,
+`ProxyMode` and `RuntimeMode`.

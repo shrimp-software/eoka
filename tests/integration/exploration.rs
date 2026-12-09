@@ -14,7 +14,8 @@ async fn exploratory_dispatch_does_not_claim_completion_and_keeps_verification()
         count: eoka::ClickCount::Single,
     };
     let receipt = page
-        .explore(click.clone(), ActionOptions::default())
+        .act(click.clone())
+        .options(ActionOptions::default())
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
@@ -22,7 +23,9 @@ async fn exploratory_dispatch_does_not_claim_completion_and_keeps_verification()
     assert!(receipt.verification.is_none());
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
     assert!(page
-        .act(click.clone(), ActionOptions::default())
+        .act(click.clone())
+        .options(ActionOptions::default())
+        .strict()
         .await
         .is_err());
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 1);
@@ -31,26 +34,22 @@ async fn exploratory_dispatch_does_not_claim_completion_and_keeps_verification()
         .await
         .unwrap();
     let receipt = page
-        .explore(
-            click,
-            ActionOptions::expecting(Expectation::Text {
-                target: LocatorSpec::css("#status"),
-                value: "done".into(),
-                contains: false,
-            }),
-        )
+        .act(click)
+        .options(ActionOptions::expecting(Expectation::Text {
+            target: LocatorSpec::css("#status"),
+            value: "done".into(),
+            matching: eoka::TextMatch::Exact,
+        }))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     let receipt = page
-        .explore(
-            Action::Fill {
-                target: LocatorSpec::css("#name"),
-                value: "Ada".into(),
-                input_mode: Default::default(),
-            },
-            ActionOptions::default(),
-        )
+        .act(Action::Fill {
+            target: LocatorSpec::css("#name"),
+            value: "Ada".into(),
+            input_mode: Default::default(),
+        })
+        .options(ActionOptions::default())
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -65,14 +64,12 @@ async fn exploratory_click_still_respects_obstructions_and_deadline() {
     page.eval("document.body.innerHTML='<button id=go onclick=window.hits++>Go</button><div style=\"position:fixed;inset:0;background:white\"></div>';window.hits=0").discard().await.unwrap();
     let start = std::time::Instant::now();
     let error = page
-        .explore(
-            Action::Click {
-                target: LocatorSpec::css("#go"),
-                pace: eoka::Pace::Native,
-                count: eoka::ClickCount::Single,
-            },
-            ActionOptions::default().with_timeout(std::time::Duration::from_millis(200)),
-        )
+        .act(Action::Click {
+            target: LocatorSpec::css("#go"),
+            pace: eoka::Pace::Native,
+            count: eoka::ClickCount::Single,
+        })
+        .options(ActionOptions::default().with_timeout(std::time::Duration::from_millis(200)))
         .await
         .unwrap_err();
     assert!(start.elapsed() < std::time::Duration::from_secs(1));

@@ -69,8 +69,8 @@
 //!
 //! | Feature | Default | Enables |
 //! |---------|---------|---------|
-//! | `patcher` | on | `Stealth::patch_binary` and `stealth::ChromePatcher`; pulls in `aho-corasick` and `memmap2`. Without it, a launch with `patch_binary = true` fails with a `launch` error. |
-//! | `cdp-proxy` | on | `Browser::serve_cdp` and `cdp::{CdpProxy, CdpProxyOptions, RuntimeMode}` |
+//! | `patcher` | on | `LaunchOptions::patch_binary` and `stealth::ChromePatcher`; pulls in `aho-corasick` and `memmap2`. Without it, a launch with `patch_binary = true` fails with a `launch` error. |
+//! | `cdp-proxy` | on | `Browser::serve_cdp` and `cdp::{CdpProxy, CdpProxyOptions, ProxyMode, RuntimeMode}` |
 //! | `recording` | on | `Page::start_recording`, `NativeRecording`, `NativeRecordingOptions`, `RecordingChunk` |
 //! | `schema` | off | `schemars::JsonSchema` for the action types |
 //! | `test-util` | off | `eoka::testing` error and receipt fixtures (unsupported) |
@@ -130,12 +130,16 @@ const _: fn() = || {
 pub use browser::{
     Browser, BrowserContext, BrowserPool, Connect, Geolocation, Launch, NewContext, TabInfo,
 };
-pub use config::{BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Viewport};
+pub use config::{
+    BrowserConfig, Endpoint, LaunchOptions, Mode, Profile, Proxy, Stealth, Timezone, Viewport,
+};
 pub use proxy_pool::{ProxyPool, Rotation};
 pub use stealth::{Fingerprint, HumanSpeed};
 
 // Chrome identifiers: one type per kind, so they cannot be mixed up.
-pub use ids::{BackendNodeId, BrowserContextId, FrameId, RequestId, SessionId, TargetId};
+pub use ids::{
+    BackendNodeId, BrowserContextId, DownloadId, FrameId, NodeId, RequestId, SessionId, TargetId,
+};
 
 // Pages, frames and JavaScript.
 pub use element::{BoundingBox, Element};
@@ -147,9 +151,9 @@ pub use page::{
 // Locate and act.
 pub use action::{
     Action, ActionCall, ActionDefaults, ActionKind, ActionOptions, ActionOutcome, ActionReceipt,
-    ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchState, Evidence,
-    Expectation, InputMode, Locator, LocatorQuery, LocatorSpec, ObserverFuture, OptionMatch, Pace,
-    MAX_ACTION_TIMEOUT_MS,
+    ClickCount, ClickEffect, ControlState, Destination, DispatchObserver, DispatchPhase,
+    DispatchState, Evidence, Expectation, InputMode, Locator, LocatorQuery, LocatorSpec,
+    ObserverFuture, OptionMatch, Pace, TargetWait, TextMatch, MAX_ACTION_TIMEOUT_MS,
 };
 
 // Network, cookies, fetch and downloads.
@@ -157,8 +161,7 @@ pub use download::{
     DownloadBeginning, DownloadEvent, DownloadProgress, DownloadWatch, NativeDownloadState,
 };
 pub use fetch::{
-    BoundedFetchRequest, BoundedFetchResponse, BrowserFetchOutcome, BrowserFetchRequest,
-    BrowserFetchResponse, MAX_TEXT_FETCH_BYTES,
+    FetchCredentials, FetchRedirect, FetchRequest, FetchResponse, MAX_TEXT_FETCH_BYTES,
 };
 pub use network::{
     CapturedRequest, RequestCapture, RequestCaptureOptions, RequestCaptureStats, ResponseBody,

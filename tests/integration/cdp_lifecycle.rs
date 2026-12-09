@@ -18,7 +18,7 @@ async fn commands_on_a_closed_tab_fail_at_detachment_not_at_the_deadline() {
         async move {
             transport
                 .send_to_session::<_, Value>(
-                    session.as_str(),
+                    &session,
                     "Runtime.evaluate",
                     &json!({"expression":"new Promise(() => {})","awaitPromise":true}),
                 )

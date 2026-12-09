@@ -39,7 +39,6 @@ async fn main() -> Result<()> {
         .filter_map(|(i, _)| args.get(i + 1).cloned())
         .collect();
     let browser = Browser::launch().config(config).await?;
-    let pass_through = args.iter().any(|a| a == "--pass-through");
     let runtime = if args.iter().any(|a| a == "--forward-runtime") {
         eoka::cdp::RuntimeMode::Forward
     } else {
@@ -47,8 +46,11 @@ async fn main() -> Result<()> {
     };
     let mut options = CdpProxyOptions::default();
     options.log_path = log_path;
-    options.pass_through = pass_through;
-    options.runtime = runtime;
+    options.mode = if args.iter().any(|a| a == "--pass-through") {
+        eoka::cdp::ProxyMode::PassThrough
+    } else {
+        eoka::cdp::ProxyMode::Stealth { runtime }
+    };
     let proxy = browser.serve_cdp(options).await?;
     println!("{}", proxy.ws_url());
     println!("{}", proxy.http_url());

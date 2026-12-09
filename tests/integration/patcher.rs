@@ -80,7 +80,7 @@ async fn opt_in_patching_launches_a_working_browser() {
     let config = {
         let mut c = eoka::BrowserConfig::default();
         c.launch.chrome_path = Some(chrome());
-        c.stealth_mut().unwrap().patch_binary = true;
+        c.launch.patch_binary = true;
         c
     };
     let browser = eoka::Browser::launch().config(config).await.unwrap();

@@ -151,7 +151,7 @@ fn json(value: &impl serde::Serialize, fallback: &str) -> String {
 
 /// Build the complete evasion script based on config.
 pub fn build_evasion_script(stealth: &Stealth) -> String {
-    let fp = Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.as_deref());
+    let fp = Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.fixed());
     build_evasion_script_for(stealth, &fp)
 }
 
