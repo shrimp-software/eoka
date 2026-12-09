@@ -110,10 +110,12 @@ async fn expecting_proves_completion_for_page_and_element_calls() {
 #[ignore = "requires Chrome; local action fixture"]
 async fn an_unmet_expectation_fails_without_replaying_the_click() {
     let (_server, browser, page) = open().await;
+    // Long enough to dispatch on a slow host (400ms expired before dispatch
+    // on macOS CI), short enough to keep the test quick.
     let error = page
         .click("#noop")
         .expect(done())
-        .timeout(Duration::from_millis(400))
+        .timeout(Duration::from_secs(2))
         .await
         .unwrap_err();
     let Some(receipt) = error.receipt() else {

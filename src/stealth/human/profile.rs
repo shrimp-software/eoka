@@ -406,6 +406,10 @@ fn quantize(start: Point, end: Point, raw: &[Point]) -> Vec<(Point, u32)> {
     // Chrome reports mouse coordinates truncated to whole pixels, so two
     // positions are the same move when they floor to the same pixel.
     let key = |p: Point| (p.0.floor(), p.1.floor());
+    // A move shorter than half a pixel has no intermediate points, but it can
+    // still cross into the next pixel: it is then one step to `end`.
+    let end_only = [end];
+    let raw = if raw.is_empty() { &end_only[..] } else { raw };
     let mut out: Vec<(Point, u32)> = Vec::new();
     let mut last = key(start);
     let mut wait = 0;
@@ -615,6 +619,16 @@ mod tests {
         let across = HumanSpeed::Normal.motion((0.0, 0.0), (400.0, 0.0), Some((120.0, 20.0)), None);
         let down = HumanSpeed::Normal.motion((0.0, 0.0), (0.0, 400.0), Some((120.0, 20.0)), None);
         assert!(total(&across) < total(&down));
+    }
+
+    // A sub-pixel move that crosses a pixel edge still reaches its end.
+    #[test]
+    fn a_tiny_move_across_a_pixel_edge_still_moves() {
+        let motion = HumanSpeed::Normal.motion((10.9, 5.0), (11.1, 5.0), None, None);
+        assert_eq!(motion, vec![((11.1, 5.0), 1)]);
+        assert!(HumanSpeed::Normal
+            .motion((10.2, 5.0), (10.6, 5.0), None, None)
+            .is_empty());
     }
 
     // A real mouse reports whole pixels and nothing when it has not moved.

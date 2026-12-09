@@ -339,6 +339,8 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A human pointer move shorter than half a pixel that crosses a pixel edge
+  now moves the pointer to its end; it sent no move at all.
 - macOS: a held modifier (`key_down("Shift")`, a typed capital with
   `InputMode::Human` or `page.human()`) no longer navigates the tab to
   `chrome://settings/help`. Key events carried Windows virtual-key codes as
