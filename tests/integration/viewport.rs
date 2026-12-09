@@ -1,7 +1,5 @@
 use base64::Engine;
-use eoka::{
-    Browser, BrowserConfig, ErrorCode, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat,
-};
+use eoka::{Browser, ErrorCode, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -108,12 +106,14 @@ async fn configured_viewport_change_and_reset_follow_native_metrics() {
     let page = browser.new_page(FIXTURE).await.unwrap();
     assert_viewport(&page, 640, 360, 2.0).await;
 
-    page.set_viewport(800, 450, 1.5).await.unwrap();
+    page.set_viewport(Some(eoka::Viewport::new(800, 450).scaled(1.5)))
+        .await
+        .unwrap();
     assert_viewport(&page, 800, 450, 1.5).await;
     page.goto(FIXTURE).await.unwrap();
     assert_viewport(&page, 800, 450, 1.5).await;
 
-    page.reset_viewport().await.unwrap();
+    page.set_viewport(None).await.unwrap();
     let native = metrics(&page).await;
     assert_eq!(native["scale"], 1.0);
     assert_native_metrics(&page, &native).await;
@@ -122,9 +122,11 @@ async fn configured_viewport_change_and_reset_follow_native_metrics() {
     assert!(native_width > 0 && native_height > 0);
     assert_capture(&page, (native_width, native_height)).await;
 
-    page.set_viewport(320, 200, 2.0).await.unwrap();
+    page.set_viewport(Some(eoka::Viewport::new(320, 200).scaled(2.0)))
+        .await
+        .unwrap();
     assert_viewport(&page, 320, 200, 2.0).await;
-    page.clone().reset_viewport().await.unwrap();
+    page.clone().set_viewport(None).await.unwrap();
     assert_eq!(metrics(&page).await, native);
     page.goto(FIXTURE).await.unwrap();
     assert_eq!(metrics(&page).await, native);
@@ -151,25 +153,21 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
     .unwrap();
     let original = owner.new_page(FIXTURE).await.unwrap();
     let native = metrics(&original).await;
-    original.set_viewport(640, 360, 2.0).await.unwrap();
-    assert_viewport(&original, 640, 360, 2.0).await;
-
-    let borrowed = Browser::connect(port)
-        .config({
-            let mut c = BrowserConfig::default();
-            c.mode = eoka::Mode::Plain;
-            c.viewport.width = 900;
-            c.viewport.height = 700;
-            c.viewport.device_scale_factor = 3.0;
-            c
-        })
+    original
+        .set_viewport(Some(eoka::Viewport::new(640, 360).scaled(2.0)))
         .await
         .unwrap();
+    assert_viewport(&original, 640, 360, 2.0).await;
+
+    let borrowed = Browser::connect(port).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     assert_viewport(&attached, 640, 360, 2.0).await;
-    attached.set_viewport(800, 450, 1.0).await.unwrap();
+    attached
+        .set_viewport(Some(eoka::Viewport::new(800, 450)))
+        .await
+        .unwrap();
     assert_viewport(&original, 800, 450, 1.0).await;
-    attached.reset_viewport().await.unwrap();
+    attached.set_viewport(None).await.unwrap();
     assert_eq!(metrics(&attached).await, native);
     assert_native_metrics(&attached, &native).await;
     let scale = native["scale"].as_f64().unwrap();
@@ -210,14 +208,20 @@ async fn invalid_viewports_leave_layout_unchanged_and_validate_after_disconnect(
         (640, 360, f64::NEG_INFINITY),
     ];
     for (width, height, scale) in invalid {
-        let error = page.set_viewport(width, height, scale).await.unwrap_err();
+        let error = page
+            .set_viewport(Some(eoka::Viewport::new(width, height).scaled(scale)))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), ErrorCode::InvalidArgument);
         assert_eq!(metrics(&page).await, before);
     }
     assert_capture(&page, (1280, 720)).await;
     browser.close().await.unwrap();
     for (width, height, scale) in invalid {
-        let error = page.set_viewport(width, height, scale).await.unwrap_err();
+        let error = page
+            .set_viewport(Some(eoka::Viewport::new(width, height).scaled(scale)))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), ErrorCode::InvalidArgument);
     }
 }
@@ -255,7 +259,7 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
     assert_eq!(preserved["width"], 640);
     assert_eq!(preserved["height"], 360);
     assert_eq!(preserved["scale"], 2.0);
-    attached.reset_viewport().await.unwrap();
+    attached.set_viewport(None).await.unwrap();
     assert_eq!(metrics(&attached).await, native);
     assert_eq!(metrics(&original).await, native);
     assert_native_metrics(&attached, &native).await;
@@ -359,7 +363,7 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
             "native DPR {native_scale}"
         );
         assert_eq!(metrics(&page).await, before);
-        page.reset_viewport().await.unwrap();
+        page.set_viewport(None).await.unwrap();
         assert_eq!(metrics(&page).await["scale"], native_scale);
         browser.close().await.unwrap();
     }
@@ -386,12 +390,18 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
     let native = metrics(&original).await;
     let borrowed = Browser::connect(port).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
-    attached.set_viewport(640, 360, 2.0).await.unwrap();
+    attached
+        .set_viewport(Some(eoka::Viewport::new(640, 360).scaled(2.0)))
+        .await
+        .unwrap();
     assert_viewport(&original, 640, 360, 2.0).await;
     borrowed.close().await.unwrap();
-    original.set_viewport(320, 200, 1.5).await.unwrap();
+    original
+        .set_viewport(Some(eoka::Viewport::new(320, 200).scaled(1.5)))
+        .await
+        .unwrap();
     assert_viewport(&original, 320, 200, 1.5).await;
-    original.reset_viewport().await.unwrap();
+    original.set_viewport(None).await.unwrap();
     assert_eq!(metrics(&original).await, native);
     owner.close().await.unwrap();
 }
@@ -451,7 +461,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
         page.eval::<Value>("[scrollX,scrollY]").await.unwrap(),
         position
     );
-    page.reset_viewport().await.unwrap();
+    page.set_viewport(None).await.unwrap();
     assert_eq!(
         page.eval::<Value>("[scrollX,scrollY]").await.unwrap(),
         position
@@ -495,18 +505,16 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         .await
         .unwrap();
     let borrowed = Browser::connect(port)
-        .config({
-            let mut c = BrowserConfig::default();
-            c.mode = eoka::Mode::Plain;
-            c.cdp_timeout = Duration::from_secs(5);
-            c
-        })
+        .cdp_timeout(Duration::from_secs(5))
         .await
         .unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     assert_eq!(metrics(&attached).await, native);
-    attached.set_viewport(640, 360, 2.0).await.unwrap();
-    attached.reset_viewport().await.unwrap();
+    attached
+        .set_viewport(Some(eoka::Viewport::new(640, 360).scaled(2.0)))
+        .await
+        .unwrap();
+    attached.set_viewport(None).await.unwrap();
     let restored = metrics(&attached).await;
     for key in ["width", "height", "scale", "layoutWidth", "layoutHeight"] {
         assert_eq!(
@@ -652,7 +660,9 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         assert_capture_color(&pixels["bottom"], [20, 240, 20]);
         assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
     }
-    page.set_viewport(240, 160, 1.5).await.unwrap();
+    page.set_viewport(Some(eoka::Viewport::new(240, 160).scaled(1.5)))
+        .await
+        .unwrap();
     let before: Value = page.eval(state).await.unwrap();
     let crop = shoot(
         &page,

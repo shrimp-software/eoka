@@ -34,8 +34,9 @@ async fn main() -> Result<()> {
     let page = browser.new_page(PAGE).await?;
 
     // Act, and prove the page reacted.
-    page.fill("#who", "eoka").await?;
-    page.click("button")
+    page.locator("#who").fill("eoka").await?;
+    page.locator("button")
+        .click()
         .expect(Expectation::text("#greeting", "Hello, eoka!"))
         .await?;
 

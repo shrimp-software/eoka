@@ -55,6 +55,86 @@ pub struct Locator {
 }
 
 impl Locator {
+    /// The content box of the one match, as four corners `[x1, y1, ..., x4,
+    /// y4]` in content corner order (transforms keep it; it is not a
+    /// normalized bounding box). Coordinates belong to the viewport of the
+    /// match's own CDP session, so an out-of-process frame's are relative to
+    /// that frame. Snapshot geometry, with no visibility or hit-testing
+    /// guarantee. A missing match fails with `element_not_found`; a fragmented
+    /// (more than one client rect) or degenerate box with `target_unavailable`.
+    ///
+    /// ```no_run
+    /// # async fn demo(page: &eoka::Page, frame_id: eoka::FrameId) -> eoka::Result<()> {
+    /// let quad = page.locator("img").in_frame(frame_id).nth(1).content_quad().await?;
+    /// println!("top-left: ({}, {})", quad[0], quad[1]);
+    /// # Ok(()) }
+    /// ```
+    pub async fn content_quad(&self) -> Result<[f64; 8]> {
+        let node = resolve(&self.page, &self.spec)
+            .await?
+            .ok_or_else(|| Error::element_not_found(self.spec.to_string()))?;
+        let rects = node
+            .call("function(){return this.getClientRects().length}", vec![])
+            .await?;
+        if rects != 1 {
+            return Err(Error::coded(
+                ErrorCode::TargetUnavailable,
+                format!("{} has no single content box", self.spec),
+            ));
+        }
+        let model: Value = node
+            .session
+            .send("DOM.getBoxModel", &json!({"objectId": node.object}))
+            .await?;
+        let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
+        let checked = crate::cdp::types::Quad(quad);
+        if !checked.is_finite() || checked.is_degenerate() {
+            return Err(Error::coded(
+                ErrorCode::TargetUnavailable,
+                format!("{} has a degenerate content box", self.spec),
+            ));
+        }
+        Ok(quad)
+    }
+
+    /// The first current match (or the [`nth`](Self::nth) one), as a pinned
+    /// handle. Several matches are not an error; no match fails with
+    /// `element_not_found`. Unlike actions, this does not wait for a target.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let heading = page.locator("h1").element().await?;
+    /// println!("{}", heading.text().await?);
+    /// # Ok(()) }
+    /// ```
+    pub async fn element(&self) -> Result<Element> {
+        first_element(&self.page, self.spec.clone())
+            .await?
+            .ok_or_else(|| Error::element_not_found(self.spec.to_string()))
+    }
+
+    /// Whether anything matches now (the [`nth`](Self::nth) match, if set).
+    /// A miss is `Ok(false)`; a failure to look (a closed connection, an
+    /// invalid selector) is an error. Cheaper than [`count`](Self::count),
+    /// which pins every match.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// if page.locator("#cookie-banner").exists().await? {
+    ///     page.locator("#cookie-banner button").click().await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn exists(&self) -> Result<bool> {
+        Ok(first_element(&self.page, self.spec.clone())
+            .await?
+            .is_some())
+    }
+
     /// Every current match, in composed document order, as pinned handles.
     /// Ignores the index; never ambiguous.
     pub async fn all(&self) -> Result<Vec<Element>> {
@@ -127,6 +207,15 @@ impl Locator {
         self.call(Action::hover(&self.spec))
     }
     /// Replace the target's value and verify it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let receipt = page.locator("#search").fill("rust").await?;
+    /// assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    /// # Ok(()) }
+    /// ```
     pub fn fill(&self, value: impl Into<String>) -> ActionCall {
         self.call(Action::fill(&self.spec, value))
     }
@@ -383,9 +472,10 @@ pub(crate) async fn call_on(
         .await
 }
 
-/// `spec` with an explicit first index, so several matches are not ambiguous.
+/// `spec` with the first index unless it names one, so several matches are
+/// not ambiguous.
 fn with_first_index(mut spec: LocatorSpec) -> LocatorSpec {
-    spec.index = Some(0);
+    spec.index.get_or_insert(0);
     spec
 }
 
@@ -593,6 +683,37 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
         return resolve_pinned(page, spec, params, true).await.map(Some);
     }
     query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
+}
+
+/// The frame whose owner element (`iframe` or `frame`) `spec` matches.
+pub(crate) async fn owned_frame_id(page: &Page, spec: &LocatorSpec) -> Result<String> {
+    let node = resolve(page, spec)
+        .await?
+        .ok_or_else(|| Error::element_not_found(spec.to_string()))?;
+    let is_frame = node
+        .call(
+            "function(){return this.localName==='iframe'||this.localName==='frame'}",
+            vec![],
+        )
+        .await?;
+    if is_frame != Value::Bool(true) {
+        return Err(Error::invalid_argument(format!(
+            "{spec} is not an iframe or frame element"
+        )));
+    }
+    let described: Value = node
+        .session
+        .send("DOM.describeNode", &json!({"objectId": node.object}))
+        .await?;
+    described["node"]["frameId"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            Error::coded(
+                ErrorCode::PreconditionFailed,
+                "Selected frame has no attached document",
+            )
+        })
 }
 
 pub(crate) fn stale() -> Error {
@@ -825,7 +946,7 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
 
 /// The first of the page's child frames, in tree order, where `spec` matches.
 async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
-    for frame in page.frame_sessions().await?.into_iter().skip(1) {
+    for frame in page.frames().await?.into_iter().skip(1) {
         let frame_id = frame.info.id.as_str().to_owned();
         let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
         match query_frame(node, &frame_id, spec, pick).await {

@@ -43,21 +43,38 @@ pub struct Stealth {
     pub fingerprint_noise: bool,
     /// Custom user agent (`None`: the installed Chrome's, else a realistic one).
     pub user_agent: Option<String>,
-    /// IANA timezone such as `America/New_York` (`None`: the host's own
-    /// zone when it names a region, else a random US zone; set `geo_align`
-    /// when a proxy or a UTC server makes the host's zone wrong).
-    pub timezone: Option<String>,
+    /// Where the timezone comes from (default [`Timezone::Host`]).
+    pub timezone: Timezone,
+}
+
+/// Where a stealth identity's timezone comes from.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Timezone {
+    /// The host's own zone (`TZ` or `/etc/localtime`) when it names a
+    /// region, else a random US zone (a durable profile keeps the one it
+    /// drew first). Behind a proxy or on a UTC server, use `Fixed` or
+    /// `GeoAligned`.
+    #[default]
+    Host,
+    /// This IANA timezone, such as `America/New_York`.
+    Fixed(String),
     /// Resolve timezone and interface language from the browser's apparent
-    /// public IP via a one-shot navigation to Cloudflare's trace endpoint
-    /// before any real page is created. Keeps `Date`/`Intl` and the injected
-    /// `navigator.languages` consistent with IP geolocation instead of a
-    /// default timezone. Ignored when `timezone` is set explicitly and when
-    /// attaching to an existing browser. Defaults to false.
-    pub geo_align: bool,
-    /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
-    /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
-    /// launches the original binary unchanged. See `stealth::patcher`.
-    pub patch_binary: bool,
+    /// public IP, through a one-shot navigation to Cloudflare's trace
+    /// endpoint before any real page is created. Keeps `Date`/`Intl` and the
+    /// injected `navigator.languages` consistent with IP geolocation. A
+    /// failed lookup keeps the `Host` choice.
+    GeoAligned,
+}
+
+impl Timezone {
+    /// The fixed IANA name, if any.
+    pub(crate) fn fixed(&self) -> Option<&str> {
+        match self {
+            Self::Fixed(name) => Some(name),
+            Self::Host | Self::GeoAligned => None,
+        }
+    }
 }
 
 impl Default for Stealth {
@@ -66,9 +83,7 @@ impl Default for Stealth {
             fingerprint_spoofing: true,
             fingerprint_noise: false,
             user_agent: None,
-            timezone: None,
-            geo_align: false,
-            patch_binary: false,
+            timezone: Timezone::Host,
         }
     }
 }
@@ -129,15 +144,22 @@ pub struct LaunchOptions {
     /// Absolute parent directory for a unique private browser runtime.
     /// The parent is preserved; only eoka's owned child is removed.
     pub runtime_dir: Option<PathBuf>,
-    /// Enable Chrome's sandbox. Defaults to true. Unsupported sandbox
-    /// environments (some containers/CI) fail without an unsandboxed retry;
-    /// set this to false there explicitly.
+    /// Enable Chrome's sandbox. Defaults to true, or to false when the
+    /// environment sets `EOKA_NO_SANDBOX` to anything but `0` or `false`
+    /// (containers that run as root, where Chrome refuses its sandbox).
+    /// Unsupported sandbox environments fail without an unsandboxed retry.
     pub sandbox: bool,
     /// Ephemeral (default) or durable profile.
     pub profile: Profile,
     /// Extra Chrome command-line arguments appended after eoka's, such as
     /// `--use-fake-ui-for-media-stream` to auto-grant the camera.
     pub extra_args: Vec<String>,
+    /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
+    /// copy of Chrome. Defaults to false; stock Chrome has none, so it then
+    /// launches the original binary unchanged. Like `chrome_path`, it asks
+    /// for a Chrome eoka starts, so a durable profile's running Chrome is not
+    /// borrowed. See `stealth::ChromePatcher`.
+    pub patch_binary: bool,
 }
 
 impl Default for LaunchOptions {
@@ -146,11 +168,17 @@ impl Default for LaunchOptions {
             headless: true,
             chrome_path: None,
             runtime_dir: None,
-            sandbox: true,
+            sandbox: !no_sandbox_requested(),
             profile: Profile::Ephemeral,
             extra_args: Vec::new(),
+            patch_binary: false,
         }
     }
+}
+
+/// `EOKA_NO_SANDBOX`, read the way eoka-tools' CLI and MCP server read it.
+fn no_sandbox_requested() -> bool {
+    std::env::var_os("EOKA_NO_SANDBOX").is_some_and(|value| value != "0" && value != "false")
 }
 
 impl std::fmt::Debug for LaunchOptions {
@@ -163,6 +191,7 @@ impl std::fmt::Debug for LaunchOptions {
             sandbox,
             profile,
             extra_args,
+            patch_binary,
         } = self;
         f.debug_struct("LaunchOptions")
             .field("headless", headless)
@@ -172,6 +201,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("profile", profile)
             // Arguments can embed credentials, such as --proxy-server=user:pass@host.
             .field("extra_args", &extra_args.len())
+            .field("patch_binary", patch_binary)
             .finish()
     }
 }
@@ -198,6 +228,13 @@ impl Viewport {
             device_scale_factor: 1.0,
         }
     }
+
+    /// This viewport at `device_scale_factor` physical pixels per CSS pixel.
+    #[must_use]
+    pub fn scaled(mut self, device_scale_factor: f64) -> Self {
+        self.device_scale_factor = device_scale_factor;
+        self
+    }
 }
 
 impl Default for Viewport {
@@ -222,7 +259,7 @@ impl Default for Viewport {
 /// config.launch.headless = false;
 /// config.cdp_timeout = Duration::from_secs(60);
 /// if let Some(stealth) = config.stealth_mut() {
-///     stealth.timezone = Some("Europe/Berlin".into());
+///     stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
 /// }
 /// let browser = eoka::Browser::launch().config(config).await?;
 /// browser.close().await?;
@@ -233,7 +270,7 @@ impl Default for Viewport {
 pub struct BrowserConfig {
     /// Stealth (default, with its identity settings) or a plain session.
     pub mode: Mode,
-    /// How a launch starts Chrome; ignored when connecting.
+    /// How a launch starts Chrome.
     pub launch: LaunchOptions,
     /// Page viewport.
     pub viewport: Viewport,
@@ -245,12 +282,9 @@ pub struct BrowserConfig {
     /// (default: 30s, increase for slow proxies). Used as given, without rounding.
     pub cdp_timeout: Duration,
     /// Ignore TLS certificate errors on every page from creation, before the
-    /// first navigation (`Page::ignore_cert_errors` comes too late for
-    /// `new_page`'s own navigation), such as self-signed certificates on the
-    /// very first load. Defaults to false.
+    /// first navigation, such as self-signed certificates on the very first
+    /// load. Defaults to false.
     pub ignore_cert_errors: bool,
-    /// Directory for debug screenshots (defaults to current directory).
-    pub debug_dir: Option<PathBuf>,
 }
 
 impl Default for BrowserConfig {
@@ -262,7 +296,6 @@ impl Default for BrowserConfig {
             proxy: None,
             cdp_timeout: crate::cdp::transport::DEFAULT_CDP_TIMEOUT,
             ignore_cert_errors: false,
-            debug_dir: None,
         }
     }
 }
@@ -307,7 +340,7 @@ impl BrowserConfig {
     }
 
     /// [`Mode::Plain`]: no fingerprint, evasions or viewport override, and
-    /// live-attach semantics.
+    /// shared-browser semantics (cookies merge on restore, a fixed debugging port).
     pub(crate) fn is_plain(&self) -> bool {
         self.mode == Mode::Plain
     }
@@ -315,7 +348,7 @@ impl BrowserConfig {
     /// The configured user agent and timezone (none in plain mode).
     pub(crate) fn identity(&self) -> (Option<&str>, Option<&str>) {
         self.stealth().map_or((None, None), |stealth| {
-            (stealth.user_agent.as_deref(), stealth.timezone.as_deref())
+            (stealth.user_agent.as_deref(), stealth.timezone.fixed())
         })
     }
 }
@@ -633,7 +666,7 @@ mod tests {
 
     #[test]
     fn debug_output_omits_values_from_actions_and_network_types() {
-        use crate::{Action, BrowserFetchRequest, CapturedRequest, Expectation, LocatorSpec};
+        use crate::{Action, CapturedRequest, Expectation, FetchRequest, LocatorSpec};
         let headers = std::collections::HashMap::from([("Cookie".into(), "header-secret".into())]);
         let printed = format!(
             "{:?} {:?} {:?} {:?} {:?} {:?}",
@@ -665,10 +698,10 @@ mod tests {
                 timestamp: 0.0,
                 complete: false,
             },
-            BrowserFetchRequest {
+            FetchRequest {
                 headers,
                 body: Some("body-secret".into()),
-                ..BrowserFetchRequest::get("https://x.test/?t=url-secret")
+                ..FetchRequest::get("https://x.test/?t=url-secret")
             },
             crate::ResponseBody::Text("body-secret".into()),
         );
@@ -689,12 +722,8 @@ mod tests {
 
     #[test]
     fn binary_patching_is_opt_in() {
-        assert!(!BrowserConfig::default()
-            .stealth()
-            .is_some_and(|s| s.patch_binary));
-        assert!(!BrowserConfig::visible()
-            .stealth()
-            .is_some_and(|s| s.patch_binary));
+        assert!(!BrowserConfig::default().launch.patch_binary);
+        assert!(!BrowserConfig::visible().launch.patch_binary);
     }
 
     #[test]

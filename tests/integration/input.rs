@@ -19,11 +19,12 @@ async fn test_click_element() {
     .expect("Failed to navigate");
 
     // Click the button
-    page.click("#btn")
+    page.locator("#btn")
+        .click()
         .expect(Expectation::Text {
             target: LocatorSpec::css("#btn"),
             value: "Clicked!".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })
         .await
         .expect("Failed to click");
@@ -50,7 +51,10 @@ async fn test_hover() {
         .expect("Failed to navigate");
 
     // Hover over the element
-    page.hover("#target").await.expect("Failed to hover");
+    page.locator("#target")
+        .hover()
+        .await
+        .expect("Failed to hover");
 
     // Check that hover was triggered
     let hovered: bool = page
@@ -92,11 +96,11 @@ async fn test_press_key() {
         .expect("autofocus");
 
     // Press Enter
-    page.press_key("Enter")
+    page.act(eoka::Action::press_key("Enter"))
         .expect(Expectation::Text {
             target: LocatorSpec::css("#result"),
             value: "Enter".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })
         .await
         .expect("Failed to press key");
@@ -108,11 +112,11 @@ async fn test_press_key() {
     assert_eq!(key, "Enter");
 
     // Press Tab
-    page.press_key("Tab")
+    page.act(eoka::Action::press_key("Tab"))
         .expect(Expectation::Text {
             target: LocatorSpec::css("#result"),
             value: "Tab".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })
         .await
         .expect("Failed to press tab");

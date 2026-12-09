@@ -159,7 +159,7 @@ impl HeaderState {
 /// loads one without a request that could carry them.
 async fn clear_after_crash(transport: &Transport, session: &str) -> Result<()> {
     transport
-        .send_to_session::<_, Value>(session, "Page.navigate", &json!({"url":"about:blank"}))
+        .send_to_session_str::<_, Value>(session, "Page.navigate", &json!({"url":"about:blank"}))
         .await?;
     // The caller's deadline bounds this; Chrome reports the new renderer first.
     super::poll::poll_async(None, Duration::from_millis(10), || {
@@ -179,11 +179,11 @@ pub(crate) async fn set_headers(
 ) -> Result<()> {
     if !headers.is_empty() {
         transport
-            .send_to_session::<_, Value>(session, "Network.enable", &super::NETWORK_ENABLE)
+            .send_to_session_str::<_, Value>(session, "Network.enable", &super::NETWORK_ENABLE)
             .await?;
     }
     transport
-        .send_to_session::<_, Value>(
+        .send_to_session_str::<_, Value>(
             session,
             "Network.setExtraHTTPHeaders",
             &json!({"headers":headers}),

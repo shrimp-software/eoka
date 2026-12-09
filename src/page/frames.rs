@@ -4,8 +4,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::evaluate::{check_js_result, decode_lenient};
-use super::{FrameInfo, FrameSession, Page};
+use super::evaluate::decode_lenient;
+use super::{FrameInfo, FrameSession, Page, PointCheck};
 use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
@@ -138,6 +138,7 @@ impl Snapshot {
                 Entry {
                     info: FrameInfo {
                         id: id.into(),
+                        parent_id: parent.clone().map(FrameId::from),
                         url: tree.frame.url,
                         name: tree.frame.name,
                     },
@@ -222,29 +223,24 @@ impl Page {
     /// Accounts for borders, padding, scrolling, positive axis-aligned scale
     /// and translation. Unsupported owner transforms and hidden owners fail,
     /// including reflection through closed shadow slots. Points outside any
-    /// ancestor viewport are rejected. This is not an overlay hit-test guarantee.
+    /// ancestor viewport are rejected.
+    ///
+    /// [`PointCheck::Geometry`] stops there: it is not an overlay hit-test
+    /// guarantee. [`PointCheck::Input`] also requires each parent document to
+    /// hit its owning iframe at the mapped point, so a covered iframe owner
+    /// fails with `actionability_changed`. Neither hit-tests a leaf element
+    /// or prevents mutations after this snapshot; callers must validate their
+    /// target and dispatch input without changing the point. Inaccessible
+    /// shadow-root hit paths fail closed.
     pub async fn frame_point_to_viewport(
         &self,
         frame_id: &FrameId,
         x: f64,
         y: f64,
+        check: PointCheck,
     ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id.as_str(), x, y, false).await
-    }
-
-    /// Map a frame-local input point to the root viewport, rejecting covered iframe owners.
-    /// Each parent document must hit its owning iframe at the mapped point.
-    /// Includes the geometry checks of [`Page::frame_point_to_viewport`].
-    /// Does not hit-test a leaf element or prevent mutations after this snapshot;
-    /// callers must validate their target and dispatch input without changing the point.
-    /// Inaccessible shadow-root hit paths fail closed.
-    pub async fn frame_point_for_input(
-        &self,
-        frame_id: &FrameId,
-        x: f64,
-        y: f64,
-    ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id.as_str(), x, y, true).await
+        self.map_frame_point(frame_id.as_str(), x, y, matches!(check, PointCheck::Input))
+            .await
     }
 
     #[expect(
@@ -374,18 +370,9 @@ impl Page {
         }
     }
 
-    /// Get this page's frame tree, including nested out-of-process iframe targets.
-    pub async fn frames(&self) -> Result<Vec<FrameInfo>> {
-        let snapshot = Snapshot::capture(self).await?;
-        Ok(snapshot
-            .order
-            .iter()
-            .map(|id| snapshot.entries[id].info.clone())
-            .collect())
-    }
-
-    /// Get this page's frames, in tree order, each with the CDP session that
-    /// owns its document.
+    /// Get this page's frames, including nested out-of-process iframes, in tree
+    /// order, each with its [`FrameInfo`] and the CDP session that owns its
+    /// document.
     ///
     /// Same-process frames share the page's session; an out-of-process iframe
     /// gets its own, attached for as long as any returned [`FrameSession`] of
@@ -395,7 +382,7 @@ impl Page {
     /// session's process; pair them with the frame id in a
     /// [`LocatorSpec`](crate::LocatorSpec). This is a snapshot: reacquire it
     /// after navigation.
-    pub async fn frame_sessions(&self) -> Result<Vec<FrameSession>> {
+    pub async fn frames(&self) -> Result<Vec<FrameSession>> {
         let mut snapshot = Snapshot::capture(self).await?;
         Ok(snapshot
             .order
@@ -403,113 +390,10 @@ impl Page {
             .filter_map(|id| snapshot.entries.remove(id))
             .map(|entry| FrameSession {
                 info: entry.info,
-                parent_id: entry.parent.map(FrameId::from),
                 session: entry.session,
                 attachment: entry.attachment,
             })
             .collect())
-    }
-
-    /// Resolve a top-document CSS selector to the frame ID of the one `iframe`
-    /// or `frame` element it must match, in the root's isolated world.
-    pub(super) async fn frame_id_for_selector(&self, frame_selector: &str) -> Result<String> {
-        let root = self.session.get_frame_tree().await?.frame.id;
-        let context = self.session.create_isolated_world(&root).await?;
-        let objects = ObjectGroup::new(&self.session);
-        let selector = serde_json::to_string(frame_selector)?;
-        let selection = format!("(() => {{ const matches=document.querySelectorAll({selector}); if(matches.length!==1 || !['iframe','frame'].includes(matches[0].localName)) throw new Error('Frame selector must match exactly one iframe or frame element'); return matches[0]; }})()");
-        let remote = self
-            .session
-            .evaluate_object_in_context(&selection, context, &objects.name)
-            .await?;
-        let object_id = check_js_result(remote)?
-            .object_id
-            .ok_or_else(|| Error::cdp_msg("Frame element unavailable"))?;
-        let described: Value = self
-            .session
-            .send("DOM.describeNode", &json!({"objectId":object_id}))
-            .await?;
-        let frame_id = described["node"]["frameId"].as_str().ok_or_else(|| {
-            Error::coded(
-                ErrorCode::PreconditionFailed,
-                "Selected frame has no attached document",
-            )
-        })?;
-        let frame_id = frame_id.to_string();
-        objects.release().await?;
-        Ok(frame_id)
-    }
-
-    /// Return snapshot-time ancestor IDs, from the immediate parent to this page's root.
-    ///
-    /// The queried frame is excluded; the root has no ancestors. Stale or unrelated
-    /// IDs are rejected. IDs describe this snapshot, not durable navigation identity.
-    pub async fn frame_ancestor_ids(&self, frame_id: &FrameId) -> Result<Vec<FrameId>> {
-        let frame_id = frame_id.as_str();
-        let snapshot = Snapshot::capture(self).await?;
-        let mut entry = snapshot.get(frame_id)?;
-        let mut seen = HashSet::from([frame_id.to_string()]);
-        let mut ancestors = Vec::new();
-        while let Some(parent) = &entry.parent {
-            if !seen.insert(parent.clone()) {
-                return Err(Error::cdp_msg("Cycle in frame ancestry"));
-            }
-            ancestors.push(parent.clone());
-            entry = snapshot.get(parent)?;
-        }
-        Ok(ancestors.into_iter().map(FrameId::from).collect())
-    }
-
-    /// Return the ordered rendered content quad of one frame-local element.
-    ///
-    /// Selects the zero-based `index` among at most 64 CSS selector matches in
-    /// this page's frame, including OOPIFs. Index must be below 64 and selectors
-    /// at most 4096 bytes. Missing, detached, fragmented or degenerate boxes fail.
-    /// The vertices retain content corner order under transforms, including
-    /// open/closed shadow-slot ancestry; they are not a normalized bounding box.
-    /// Coordinates belong to the owning CDP session's viewport, not necessarily
-    /// the selected frame or root page. This is snapshot geometry, not durable
-    /// element identity or a visibility/hit-testing guarantee.
-    /// Temporary objects are group-released on completion; errors/cancellation
-    /// schedule bounded best-effort release, including a lost evaluation reply.
-    pub async fn frame_element_content_quad(
-        &self,
-        frame_id: &FrameId,
-        selector: &str,
-        index: usize,
-    ) -> Result<[f64; 8]> {
-        let frame_id = frame_id.as_str();
-        if index >= 64 || selector.len() > 4096 {
-            return Err(Error::invalid_argument(
-                "Frame quad selection limit exceeded",
-            ));
-        }
-        let snapshot = Snapshot::capture(self).await?;
-        let entry = snapshot.get(frame_id)?;
-        let context = entry.session.create_isolated_world(frame_id).await?;
-        let objects = ObjectGroup::new(&entry.session);
-        let selector = serde_json::to_string(selector)?;
-        let expression = format!("(() => {{ const matches=document.querySelectorAll({selector}); if(matches.length>64 || !matches[{index}] || matches[{index}].getClientRects().length!==1) throw new Error('Unsupported frame quad selection'); return matches[{index}]; }})()");
-        let remote = entry
-            .session
-            .evaluate_object_in_context(&expression, context, &objects.name)
-            .await?;
-        let object_id = check_js_result(remote)?
-            .object_id
-            .ok_or_else(|| Error::cdp_msg("Frame quad element unavailable"))?;
-        let model: Value = entry
-            .session
-            .send("DOM.getBoxModel", &json!({"objectId":object_id}))
-            .await?;
-        let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
-        if !Quad(quad).is_finite() || Quad(quad).is_degenerate() {
-            return Err(Error::coded(
-                ErrorCode::TargetUnavailable,
-                "Degenerate frame content quad",
-            ));
-        }
-        objects.release().await?;
-        Ok(quad)
     }
 
     /// Evaluate in an isolated world of a frame belonging to this page,
@@ -527,101 +411,5 @@ impl Page {
             .session
             .evaluate_in_context(expression, context, await_promise)
             .await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn frame_objects_release_on_success_error_and_cancelled_replies() {
-        use crate::cdp::test_peer::{self, send_json};
-        use futures_util::StreamExt;
-        use std::sync::{Arc, Mutex};
-        use tokio_tungstenite::tungstenite::Message;
-        for mode in ["normal", "error", "cancel-evaluate", "cancel-box"] {
-            let (transport, mut ws) =
-                test_peer::connect(None, std::time::Duration::from_secs(30), true).await;
-            let observed = Arc::new(Mutex::new((String::new(), Vec::new())));
-            let released = Arc::new(tokio::sync::Notify::new());
-            let stalled = Arc::new(tokio::sync::Notify::new());
-            let (seen, done, paused) = (observed.clone(), released.clone(), stalled.clone());
-            let peer = tokio::spawn(async move {
-                while let Some(Ok(Message::Text(text))) = ws.next().await {
-                    let command: Value = serde_json::from_str(&text).unwrap();
-                    let method = command["method"].as_str().unwrap();
-                    let result = match method {
-                        "Target.attachToTarget" => json!({"sessionId":"session"}),
-                        "Target.getTargets" => json!({"targetInfos":[]}),
-                        "Page.getFrameTree" => {
-                            json!({"frameTree":{"frame":{"id":"root","url":"http://fixture.test"}}})
-                        }
-                        "Page.createIsolatedWorld" => json!({"executionContextId":1}),
-                        "Runtime.evaluate" => {
-                            seen.lock().unwrap().0 = command["params"]["objectGroup"]
-                                .as_str()
-                                .unwrap()
-                                .to_string();
-                            if mode == "cancel-evaluate" {
-                                paused.notify_one();
-                                continue;
-                            }
-                            json!({"result":{"type":"object","objectId":"fixture-element"}})
-                        }
-                        "DOM.getBoxModel" => {
-                            if mode == "cancel-box" {
-                                paused.notify_one();
-                                continue;
-                            }
-                            if mode == "error" {
-                                send_json(&mut ws, json!({"id":command["id"],"error":{"code":-32000,"message":"detached"}})).await;
-                                continue;
-                            }
-                            json!({"model":{"content":[0,0,20,0,20,10,0,10]}})
-                        }
-                        "Runtime.releaseObjectGroup" => {
-                            seen.lock().unwrap().1.push(
-                                command["params"]["objectGroup"]
-                                    .as_str()
-                                    .unwrap()
-                                    .to_string(),
-                            );
-                            done.notify_one();
-                            json!({})
-                        }
-                        _ => panic!("unexpected command: {method}"),
-                    };
-                    send_json(&mut ws, json!({"id":command["id"],"result":result})).await;
-                }
-            });
-            let connection = crate::cdp::Connection::new(transport);
-            let session = connection.attach_to_target("root").await.unwrap();
-            let page = Page::new(session, Arc::new(crate::BrowserConfig::default()));
-            let root = FrameId::from("root");
-            if mode.starts_with("cancel") {
-                let operation = async {
-                    let quad = page.frame_element_content_quad(&root, "img", 0);
-                    tokio::pin!(quad);
-                    tokio::select! {
-                        _ = &mut quad => panic!("fixture should stall"),
-                        () = stalled.notified() => {},
-                    }
-                };
-                tokio::time::timeout(std::time::Duration::from_secs(2), operation)
-                    .await
-                    .unwrap();
-            } else {
-                let result = page.frame_element_content_quad(&root, "img", 0).await;
-                assert_eq!(result.is_ok(), mode == "normal");
-            }
-            tokio::time::timeout(std::time::Duration::from_secs(2), released.notified())
-                .await
-                .unwrap();
-            let observed = observed.lock().unwrap();
-            assert!(!observed.0.is_empty());
-            assert_eq!(observed.1, vec![observed.0.clone()]);
-            peer.abort();
-        }
     }
 }

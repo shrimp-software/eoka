@@ -33,7 +33,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// ```no_run
 /// use eoka::{Detail, ErrorCode, Expectation};
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-/// match page.click("#pay").expect(Expectation::visible("#paid")).await {
+/// match page.locator("#pay").click().expect(Expectation::visible("#paid")).await {
 ///     Ok(receipt) => println!("paid in {:?}", receipt.elapsed),
 ///     Err(error) if error.code() == ErrorCode::TargetUnavailable => {
 ///         println!("no pay button: {}", error.message());
@@ -53,6 +53,8 @@ pub struct Error {
     message: String,
     detail: Detail,
     source: Option<Arc<dyn StdError + Send + Sync>>,
+    /// A raw input command (mouse, key, text) was sent and may have landed.
+    input_sent: bool,
 }
 
 /// Structured context of an [`Error`]. Each variant owns its codes:
@@ -253,7 +255,15 @@ impl Error {
             message: message.into(),
             detail,
             source: None,
+            input_sent: false,
         }
+    }
+
+    /// Marks an error from sending a raw input command: the input may have
+    /// reached the page, so [`Error::is_retryable`] refuses it.
+    pub(crate) fn input_may_have_landed(mut self) -> Self {
+        self.input_sent = true;
+        self
     }
 
     fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
@@ -550,15 +560,19 @@ impl Error {
     ///
     /// Follows [`ErrorCode::is_transient`]: usage errors (invalid URLs,
     /// arguments or options, serialization, oversized results, a missing
-    /// Chrome, invalid held-input state) are permanent. An action error is
-    /// transient only when no input was sent and its code is transient, so a
-    /// retry never repeats input that may have landed.
+    /// Chrome, invalid held-input state) are permanent. Input is never
+    /// repeated once it may have landed: an action error is transient only
+    /// when its receipt says no input was sent, and an error from a raw
+    /// input command ([`Mouse`](crate::Mouse), [`Keyboard`](crate::Keyboard),
+    /// [`Human`](crate::stealth::Human)) is never retryable. Other calls,
+    /// such as [`Page::eval`](crate::Page::eval), are retryable on transient
+    /// codes, so retry only script that is safe to run twice.
     pub fn is_retryable(&self) -> bool {
         match &self.detail {
             Detail::Action { code, receipt, .. } => {
                 receipt.dispatch == crate::DispatchState::NotSent && code.is_transient()
             }
-            detail => detail.code().is_transient(),
+            detail => !self.input_sent && detail.code().is_transient(),
         }
     }
 }

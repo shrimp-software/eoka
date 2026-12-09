@@ -141,7 +141,7 @@ async fn contexts_use_their_own_proxy_credentials_and_identity() {
     .await;
     let tokyo_proxy = site("tokyo", None, Arc::clone(&log)).await;
     let browser = support::browser_with(|c| {
-        c.stealth_mut().unwrap().timezone = Some("America/New_York".into());
+        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
     })
     .await;
 

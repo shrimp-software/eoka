@@ -820,7 +820,7 @@ mod tests {
         // Pinned targets are never retargeted, and targetless actions have
         // nothing to prepare.
         for pinned in [
-            LocatorQuery::Node { id: 1 },
+            LocatorQuery::Node { id: 1.into() },
             LocatorQuery::BackendNode { id: 1.into() },
         ] {
             assert!(!retryable_preparation(&focus(pinned), &changed()));

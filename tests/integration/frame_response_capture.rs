@@ -98,15 +98,15 @@ async fn open(fixture: &Fixture) -> (Browser, Page, FrameId) {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|f| f.url.ends_with("/inner"))
+                .find(|f| f.info.url.ends_with("/inner"))
             {
                 // The frame is listed at commit, before its button is parsed.
                 let ready = page
                     .eval::<bool>("!!document.querySelector('button')")
-                    .frame(Frame::Id(frame.id.clone()))
+                    .frame(Frame::Id(frame.info.id.clone()))
                     .await;
                 if matches!(ready, Ok(true)) {
-                    break frame.id;
+                    break frame.info.id;
                 }
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -181,7 +181,7 @@ async fn response_survives_immediate_nested_frame_removal() {
         for secret in ["private-fixture-cookie", "header-secret", "query-secret"] {
             assert!(!debug.contains(secret));
         }
-        assert!(!page.frames().await.unwrap().iter().any(|f| f.id == id));
+        assert!(!page.frames().await.unwrap().iter().any(|f| f.info.id == id));
         assert!(page.capture_frame_responses(&id, options()).await.is_err());
         browser.close().await.unwrap();
     }
@@ -193,7 +193,7 @@ async fn limits_scope_and_metadata_only_are_explicit() {
     let fixture = Fixture::start(false).await;
     let (browser, page, id) = open(&fixture).await;
     let other = browser.new_page("about:blank").await.unwrap();
-    let other_id = other.frames().await.unwrap()[0].id.clone();
+    let other_id = other.frames().await.unwrap()[0].info.id.clone();
     assert!(page
         .capture_frame_responses(&other_id, options())
         .await
@@ -210,12 +210,12 @@ async fn limits_scope_and_metadata_only_are_explicit() {
             .await
             .unwrap()
             .into_iter()
-            .find(|f| f.url.ends_with("/sibling"))
+            .find(|f| f.info.url.ends_with("/sibling"))
             .unwrap();
         page.eval::<bool>(
             "(document.body.setAttribute('keep',''),document.querySelector('button').click(),true)",
         )
-        .frame(Frame::Id(sibling.id.clone()))
+        .frame(Frame::Id(sibling.info.id.clone()))
         .await
         .unwrap();
         received(&page).await;

@@ -180,8 +180,10 @@ async fn webgl_renderer_is_not_software() {
 #[ignore = "requires Chrome"]
 async fn timezone_is_native_and_exact() {
     let fixture = blank_fixture().await;
-    let browser =
-        launch(|c| c.stealth_mut().unwrap().timezone = Some("America/New_York".into())).await;
+    let browser = launch(|c| {
+        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
+    })
+    .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page
         .eval(
@@ -558,7 +560,7 @@ async fn click_opened_popups_open_with_shared_worker_setup() {
     .await;
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), page.click("#open"))
+    tokio::time::timeout(Duration::from_secs(5), page.locator("#open").click())
         .await
         .expect("the click completes")
         .unwrap();
@@ -829,7 +831,7 @@ const WEBRTC_PROBE: &str = r"(async () => {
 #[ignore = "requires Chrome"]
 async fn webrtc_bypasses_no_configured_proxy() {
     let fixture = blank_fixture().await;
-    let direct = launch(|c| c.stealth_mut().unwrap().geo_align = false).await;
+    let direct = launch(|_| {}).await;
     let page = direct.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval(WEBRTC_PROBE).await.unwrap();
     direct.close().await.unwrap();
@@ -847,7 +849,6 @@ async fn webrtc_bypasses_no_configured_proxy() {
 
     // Loopback fixtures bypass the (unreachable) proxy, so the page loads.
     let proxied = launch(|c| {
-        c.stealth_mut().unwrap().geo_align = false;
         c.proxy = Some(eoka::Proxy::new("http://127.0.0.1:9"));
     })
     .await;
@@ -898,7 +899,7 @@ async fn human_paths_start_at_the_pointer() {
     let fixture = HttpFixture::html("<!doctype html><body style='height:5000px;margin:0'><script>window.events = []; addEventListener('mousemove', e => events.push(['move', e.clientX, e.clientY, e.movementX, e.movementY])); addEventListener('wheel', e => events.push(['wheel', e.clientX, e.clientY, e.deltaY]));</script>").await;
     let browser = launch(|_| {}).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let human = page.human().with_speed(eoka::HumanSpeed::Fast);
+    let human = eoka::stealth::Human::new(&page).with_speed(eoka::HumanSpeed::Fast);
     human.move_to(100.0, 120.0).await.unwrap();
     page.eval::<Value>("window.events = []").await.unwrap();
     human.move_to(500.0, 400.0).await.unwrap();

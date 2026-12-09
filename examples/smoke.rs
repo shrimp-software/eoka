@@ -18,8 +18,8 @@ async fn main() -> Result<()> {
     page.wait_until(Expectation::visible("#btn"))
         .timeout(Duration::from_secs(5))
         .await?;
-    assert!(page.exists("#btn").await?);
-    assert!(!page.exists("#nope").await?);
+    assert!(page.locator("#btn").exists().await?);
+    assert!(!page.locator("#nope").exists().await?);
     let text: String = page
         .eval("document.getElementById('btn').textContent")
         .await?;
@@ -40,17 +40,17 @@ async fn main() -> Result<()> {
 
     // === Text finding + tag_name on focusable element ===
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button>Submit</button><div>Hello World</div>"#).await?;
-    let link = page.find("text:Sign In").await?;
+    let link = page.locator("text:Sign In").element().await?;
     let tag = link.tag_name().await?;
     assert_eq!(tag, "a");
-    assert!(page.exists("text:Hello World").await?);
-    assert!(!page.exists("text:Goodbye").await?);
+    assert!(page.locator("text:Hello World").exists().await?);
+    assert!(!page.locator("text:Goodbye").exists().await?);
     println!("3. Text finding: ok");
 
     // === Element inspection on UNFOCUSABLE elements (the bug fix) ===
     page.goto("data:text/html,<div id='info' class='test'>Some Text</div><span>Plain</span>")
         .await?;
-    let div = page.find("#info").await?;
+    let div = page.locator("#info").element().await?;
     let tag = div.tag_name().await?;
     assert_eq!(tag, "div");
     let cls = div.get_attribute("class").await?;
@@ -58,7 +58,7 @@ async fn main() -> Result<()> {
     let enabled = div.is_enabled().await?;
     assert!(enabled);
     // Also test on a bare <span> (no id, no href, not focusable)
-    let span = page.find("span").await?;
+    let span = page.locator("span").element().await?;
     let tag = span.tag_name().await?;
     assert_eq!(tag, "span");
     println!("4. Element inspection on unfocusable elements: ok");
@@ -67,10 +67,8 @@ async fn main() -> Result<()> {
     page.goto(r#"data:text/html,<a href="https://example.com">Sign In</a><button onclick="this.textContent='Submitted'">Submit</button>"#)
         .await?;
     let skip = |target, expect| {
-        page.explore(
-            Action::click(target),
-            page.action_options().fail_fast().with_expect(expect),
-        )
+        page.act(Action::click(target))
+            .options(page.action_options().fail_fast().with_expect(expect))
     };
     let missing = skip(LocatorSpec::css("#nonexistent"), None).await;
     assert!(missing
@@ -82,7 +80,7 @@ async fn main() -> Result<()> {
         Some(Expectation::Text {
             target: LocatorSpec::css("button"),
             value: "Submitted".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         }),
     )
     .await?;
@@ -92,7 +90,7 @@ async fn main() -> Result<()> {
     // === Fill ===
     page.goto(r#"data:text/html,<input id="email" type="text" value="old">"#)
         .await?;
-    page.fill("#email", "new@test.com").await?;
+    page.locator("#email").fill("new@test.com").await?;
     let val: String = page.eval("document.getElementById('email').value").await?;
     assert_eq!(val, "new@test.com");
     println!("6. Fill: ok");
@@ -128,21 +126,21 @@ async fn main() -> Result<()> {
     // === Selector fallback: a selector list returns the first match ===
     page.goto(r#"data:text/html,<input name="email" type="text">"#)
         .await?;
-    let _el = page.find("#email, input[name='email']").await?;
+    let _el = page
+        .locator("#email, input[name='email']")
+        .element()
+        .await?;
     println!("10. Selector fallback: ok");
 
     // === Debug state ===
     page.goto("data:text/html,<form><input><input><button>Go</button></form><a>Link</a>")
         .await?;
-    let state = page.debug_snapshot("smoke").await?;
-    std::fs::remove_file(&state.screenshot)?;
-    assert_eq!(state.input_count, 2);
-    assert_eq!(state.button_count, 1);
-    assert_eq!(state.link_count, 1);
-    assert_eq!(state.form_count, 1);
+    let [inputs, buttons, links, forms]: [u32; 4] = page
+        .eval("['input','button','a','form'].map(t => document.querySelectorAll(t).length)")
+        .await?;
+    assert_eq!([inputs, buttons, links, forms], [2, 1, 1, 1]);
     println!(
-        "11. Debug state: ok (inputs={}, buttons={}, links={}, forms={})",
-        state.input_count, state.button_count, state.link_count, state.form_count
+        "11. Debug state: ok (inputs={inputs}, buttons={buttons}, links={links}, forms={forms})"
     );
 
     // === Screenshot ===
@@ -160,11 +158,11 @@ async fn main() -> Result<()> {
 
     // === is_visible + bounding_box ===
     page.goto(r#"data:text/html,<div id="vis">Visible</div><div id="hid" style="display:none">Hidden</div>"#).await?;
-    let vis = page.find("#vis").await?;
+    let vis = page.locator("#vis").element().await?;
     assert!(vis.is_visible().await?);
     let bbox = vis.bounding_box().await?;
     assert!(bbox.is_some());
-    let hid = page.find("#hid").await?;
+    let hid = page.locator("#hid").element().await?;
     assert!(!hid.is_visible().await?);
     let bbox = hid.bounding_box().await?;
     assert!(bbox.is_none());
@@ -172,20 +170,20 @@ async fn main() -> Result<()> {
 
     // === is_checked + value ===
     page.goto(r#"data:text/html,<input id="cb" type="checkbox"><input id="txt" type="text" value="hello">"#).await?;
-    let cb = page.find("#cb").await?;
+    let cb = page.locator("#cb").element().await?;
     assert!(!cb.is_checked().await?);
     page.eval("document.getElementById('cb').checked = true")
         .discard()
         .await?;
-    let cb = page.find("#cb").await?;
+    let cb = page.locator("#cb").element().await?;
     assert!(cb.is_checked().await?);
-    let txt = page.find("#txt").await?;
+    let txt = page.locator("#txt").element().await?;
     assert_eq!(txt.value().await?, "hello");
     println!("15. is_checked + value: ok");
 
     // === css computed style ===
     page.goto(r#"data:text/html,<div id="styled" style="color: rgb(255, 0, 0); font-size: 20px;">Red</div>"#).await?;
-    let el = page.find("#styled").await?;
+    let el = page.locator("#styled").element().await?;
     let color = el.css("color").await?;
     assert_eq!(color, "rgb(255, 0, 0)");
     println!("16. css: ok");
@@ -193,7 +191,7 @@ async fn main() -> Result<()> {
     // === Element::text ===
     page.goto(r#"data:text/html,<p id="t">Hello World</p>"#)
         .await?;
-    let el = page.find("#t").await?;
+    let el = page.locator("#t").element().await?;
     let text = el.text().await?;
     assert_eq!(text, "Hello World");
     println!("17. Element::text: ok");
@@ -252,8 +250,12 @@ async fn main() -> Result<()> {
     println!("23. HTTP page: ok (url={url}, title={title})");
 
     // === Cookies ===
-    page.set_cookie("test_cookie", "test_value", Some("127.0.0.1"), Some("/"))
-        .await?;
+    page.set_cookies([eoka::SessionCookie::new(
+        "test_cookie",
+        "test_value",
+        "127.0.0.1",
+    )])
+    .await?;
     let cookies = page.cookies().await?;
     let found = cookies
         .iter()

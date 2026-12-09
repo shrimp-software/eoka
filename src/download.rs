@@ -17,7 +17,7 @@ pub struct DownloadBeginning {
     /// Initiating frame.
     pub frame_id: crate::FrameId,
     /// Chrome's download identifier and staging filename.
-    pub guid: String,
+    pub guid: crate::DownloadId,
     /// Resource URL; may contain secrets and must not be logged verbatim.
     pub url: String,
     /// Untrusted display name, never a safe filesystem path.
@@ -30,7 +30,7 @@ pub struct DownloadBeginning {
 #[non_exhaustive]
 pub struct DownloadProgress {
     /// Chrome's download identifier.
-    pub guid: String,
+    pub guid: crate::DownloadId,
     /// Bytes received, as reported by Chrome.
     pub received_bytes: f64,
     /// Expected bytes; zero can mean unknown.
@@ -75,7 +75,7 @@ pub enum DownloadEvent {
 /// let staging = std::env::temp_dir().join("eoka-downloads");
 /// std::fs::create_dir_all(&staging)?;
 /// let mut watch = browser.watch_downloads(&staging).await?;
-/// page.click("a[download]").await?;
+/// page.locator("a[download]").click().await?;
 /// while let Some(event) = watch.next_event_timeout(Duration::from_secs(30)).await? {
 ///     match event {
 ///         DownloadEvent::Beginning(begin) => println!("started {}", begin.guid),
@@ -220,7 +220,7 @@ impl DownloadWatch {
     }
 
     /// Cancel a GUID observed through this watcher. Does not delete published files.
-    pub async fn cancel(&self, guid: &str) -> Result<()> {
+    pub async fn cancel(&self, guid: &crate::DownloadId) -> Result<()> {
         send_bounded(
             &self.transport,
             "Browser.cancelDownload",
@@ -333,7 +333,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        watch.cancel("flood").await.unwrap();
+        watch.cancel(&"flood".into()).await.unwrap();
         assert!(watch.next_event().await.is_err());
         watch.stop().await.unwrap();
         let watch = DownloadWatch::begin(transport, slot.clone(), &std::env::temp_dir())

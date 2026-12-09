@@ -23,7 +23,7 @@ fn role_and_label_queries_default_to_any_name_and_substring_matching() {
         LocatorQuery::Role {
             role: "button".into(),
             name: None,
-            exact: false
+            matching: TextMatch::Contains
         }
     );
     let label: LocatorQuery = serde_json::from_str(r#"{"kind":"label","text":"Email"}"#).unwrap();
@@ -33,7 +33,7 @@ fn role_and_label_queries_default_to_any_name_and_substring_matching() {
         LocatorQuery::Role {
             role: "link".into(),
             name: Some("Docs".into()),
-            exact: false
+            matching: TextMatch::Contains
         }
     );
     let spec = LocatorSpec::role("textbox");
@@ -212,7 +212,7 @@ fn expectation_constructors_take_selector_strings() {
         Expectation::Text {
             target: LocatorSpec::css("#w"),
             value: "Hi".into(),
-            contains: true,
+            matching: TextMatch::Contains,
         }
     );
     assert_eq!(
@@ -225,7 +225,7 @@ fn expectation_constructors_take_selector_strings() {
         Expectation::url_contains("/done"),
         Expectation::Url {
             value: "/done".into(),
-            contains: true
+            matching: TextMatch::Contains
         }
     );
     assert_eq!(Expectation::all([Expectation::DocumentReady]).kind(), "all");
@@ -248,12 +248,46 @@ fn action_kind_target_expectation_and_navigation() {
 #[test]
 fn default_options_wait_for_the_target_for_thirty_seconds() {
     let options = ActionOptions::default();
-    assert!(options.wait_for_target);
+    assert_eq!(options.target, TargetWait::Wait);
     assert_eq!(options.timeout_ms, 30_000);
     assert_eq!(options.destination, Destination::CurrentOrNew);
     assert!(options.expect.is_none() && options.observer.is_none());
     // Deserialized defaults agree with `Default`.
     let parsed: ActionOptions = serde_json::from_str("{}").unwrap();
-    assert_eq!(parsed.wait_for_target, options.wait_for_target);
+    assert_eq!(parsed.target, options.target);
+    let fail_fast: ActionOptions = serde_json::from_str(r#"{"wait_for_target":false}"#).unwrap();
+    assert_eq!(fail_fast.target, TargetWait::FailFast);
+    let wire = serde_json::to_value(ActionOptions::default().fail_fast()).unwrap();
+    assert_eq!(wire["wait_for_target"], false);
     assert_eq!(parsed.timeout_ms, options.timeout_ms);
+}
+
+#[test]
+fn text_match_keeps_the_bool_wire_flags() {
+    let exact: LocatorQuery =
+        serde_json::from_value(serde_json::json!({"kind": "text", "text": "Go", "exact": true}))
+            .unwrap();
+    assert_eq!(
+        exact,
+        LocatorQuery::Text {
+            text: "Go".into(),
+            matching: TextMatch::Exact
+        }
+    );
+    assert_eq!(serde_json::to_value(&exact).unwrap()["exact"], true);
+    let substring: LocatorQuery =
+        serde_json::from_value(serde_json::json!({"kind": "label", "text": "Email"})).unwrap();
+    assert!(matches!(
+        substring,
+        LocatorQuery::Label {
+            matching: TextMatch::Contains,
+            ..
+        }
+    ));
+
+    let url: Expectation =
+        serde_json::from_value(serde_json::json!({"kind": "url", "value": "/done"})).unwrap();
+    assert_eq!(url, Expectation::url("/done"));
+    let part = serde_json::to_value(Expectation::url_contains("/done")).unwrap();
+    assert_eq!(part["contains"], true);
 }

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Evidence, LocatorSpec};
+use super::{Evidence, LocatorSpec, TextMatch};
 
 /// An observable completion condition. Values are not copied into receipts, and
 /// `Debug` prints only the kind.
@@ -36,9 +36,11 @@ pub enum Expectation {
     Url {
         /// Expected or requested value.
         value: String,
-        #[serde(default)]
         /// Accept a substring instead of an exact match.
-        contains: bool,
+        #[serde(rename = "contains", with = "super::text_match::contains_flag")]
+        #[serde(default = "super::text_match::contains_flag::default")]
+        #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+        matching: TextMatch,
     },
     /// Wait for a rendered target.
     Visible {
@@ -56,9 +58,11 @@ pub enum Expectation {
         target: LocatorSpec,
         /// Expected or requested value.
         value: String,
-        #[serde(default)]
         /// Accept a substring instead of an exact match.
-        contains: bool,
+        #[serde(rename = "contains", with = "super::text_match::contains_flag")]
+        #[serde(default = "super::text_match::contains_flag::default")]
+        #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+        matching: TextMatch,
     },
     /// Wait for a form value.
     Value {
@@ -81,6 +85,15 @@ pub enum Expectation {
         /// Requested option values.
         values: Vec<String>,
     },
+    /// Wait for the loaded top document's fetch/XHR requests to finish and
+    /// stay idle. `WebSockets`, workers and subframes are outside this scope.
+    /// A tab attached without a navigation since fails with
+    /// `precondition_failed` until it navigates or reloads.
+    NetworkIdle {
+        /// How long no request may be active, counted from when the wait
+        /// starts or, after an action, from verification.
+        idle_ms: u64,
+    },
 }
 
 impl std::fmt::Debug for Expectation {
@@ -97,9 +110,9 @@ impl std::fmt::Debug for Expectation {
 /// use eoka::Expectation;
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
 /// // One condition that must become true after the click.
-/// page.click("#save").expect(Expectation::text("#status", "Saved")).await?;
+/// page.locator("#save").click().expect(Expectation::text("#status", "Saved")).await?;
 /// // Several at once, within the action's one deadline.
-/// page.click("text:Next")
+/// page.locator("text:Next").click()
 ///     .expect(Expectation::all([
 ///         Expectation::url_contains("/step-2"),
 ///         Expectation::visible("h1"),
@@ -128,6 +141,7 @@ impl Expectation {
             Self::Value { .. } => Evidence::Value,
             Self::Checked { .. } => Evidence::Checked,
             Self::Selected { .. } => Evidence::Selected,
+            Self::NetworkIdle { .. } => Evidence::NetworkIdle,
         }
     }
 
@@ -172,7 +186,7 @@ impl Expectation {
     pub fn url(url: impl Into<String>) -> Self {
         Self::Url {
             value: url.into(),
-            contains: false,
+            matching: TextMatch::Exact,
         }
     }
 
@@ -180,7 +194,7 @@ impl Expectation {
     pub fn url_contains(part: impl Into<String>) -> Self {
         Self::Url {
             value: part.into(),
-            contains: true,
+            matching: TextMatch::Contains,
         }
     }
 
@@ -189,7 +203,7 @@ impl Expectation {
         Self::Text {
             target: target.into(),
             value: text.into(),
-            contains: false,
+            matching: TextMatch::Exact,
         }
     }
 
@@ -198,7 +212,7 @@ impl Expectation {
         Self::Text {
             target: target.into(),
             value: text.into(),
-            contains: true,
+            matching: TextMatch::Contains,
         }
     }
 
@@ -226,6 +240,14 @@ impl Expectation {
         Self::Selected {
             target: target.into(),
             values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// The top document has loaded and no fetch/XHR request has been active
+    /// for `idle` (rounded up to a whole millisecond).
+    pub fn network_idle(idle: std::time::Duration) -> Self {
+        Self::NetworkIdle {
+            idle_ms: super::duration_to_ms(idle),
         }
     }
 

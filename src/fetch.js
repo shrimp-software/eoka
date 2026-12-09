@@ -7,7 +7,7 @@ try {
         headers: request.headers,
         body: request.body ?? undefined,
         redirect: request.redirect,
-        credentials: 'include',
+        credentials: request.credentials,
         signal: controller.signal,
     });
     const result = {

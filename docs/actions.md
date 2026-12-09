@@ -27,8 +27,10 @@ page.locator("role:button:Log in")
     .await?;
 ```
 
-The same methods sit on `Page` (`page.click("#save")`, `page.fill(..)`,
-`page.select(..)`, `page.goto(..)`, ...), on `Locator` and on `Element`.
+Element actions live on `Locator` (and on a pinned `Element`); `Page` keeps
+only `page.goto(..)` and `page.act(..)` for the rest: `back`, `forward`,
+`reload`, a key press, or typing into the focused control are
+`page.act(Action::back())` and so on.
 
 Actions use strict locators, visibility/enabled checks, stable hit-tested
 pointer positions and one deadline. The receipt (and `Error::receipt()` on
@@ -40,9 +42,10 @@ Fill, select, upload, focus, hover, scroll and navigation verify their own
 result. A click, typing, key press, submit or drag cannot know what the page
 should do, so without `.expect(..)` a successful await proves dispatch only
 and the outcome is `OutcomeUnknown`; always inspect the receipt. `.strict()`
-refuses those actions without an expectation instead. `Page::act(action,
-options)` is the same contract for a serialized `Action` (strict), and
-`Page::explore` its lenient twin.
+refuses those actions without an expectation instead. `Page::act(action)`
+runs a serialized `Action` (from an agent's JSON, say) through the same
+builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
+to it too.
 
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
@@ -52,7 +55,7 @@ that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
 `elapsed_ms`.
 
 ```rust
-let receipt = page.click("#save").expect(Expectation::visible("#saved")).await?;
+let receipt = page.locator("#save").click().expect(Expectation::visible("#saved")).await?;
 assert_eq!(receipt.action, ActionKind::Click);
 assert_eq!(receipt.verification, Some(Evidence::Visible));
 println!("took {:?}", receipt.elapsed);
@@ -99,11 +102,11 @@ A string without one of these prefixes is refused rather than guessed.
 
 One rule covers every surface: a prefixed string means its locator
 everywhere, and a bare string keeps the meaning of the parameter it is passed
-to. Selector parameters (`page.click("#save")`, `page.locator(..)`, the Node
+to. Selector parameters (`page.locator(..)`, `Expectation::visible(..)`, the Node
 and Go SDKs' `click`/`fill`) read a bare string as CSS; agent targets
 (eoka-tools' CLI and MCP tools and `step`) read it as text. A prefixed string
 passed to a selector parameter is read as that locator when it is converted
-(`From<&str>`), before anything runs: `page.click("text:Log in")` clicks by
+(`From<&str>`), before anything runs: `page.locator("text:Log in").click()` clicks by
 text. `label` and `text` also name elements, so `label:hover`,
 `label:not(.x)` or `text::before` (the rest a lowercase CSS pseudo-class or a
 pseudo-element, not followed by a space) keeps its CSS meaning; write `css:`
@@ -114,12 +117,12 @@ instead of matching nothing.
 ## Finding elements
 
 ```rust
-page.find("#button").await?;                    // CSS selector, first match
-page.find("#email, [name='email']").await?;     // selector list: first match in the document
-page.find_all(".item").await?;                  // all matches
-page.find("text:Sign In").await?;               // by visible text, interactive first
-page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
-page.exists("#popup").await?;                   // Ok(false) on a miss; errors propagate
+page.locator("#button").element().await?;                 // CSS selector, first match
+page.locator("#email, [name='email']").element().await?;  // selector list: first match in the document
+page.locator(".item").all().await?;                       // all matches, as pinned Element handles
+page.locator("text:Sign In").element().await?;            // by visible text, interactive first
+page.locator("text:Apple").nth(1);                        // 2nd match (interactive ones first, see below)
+page.locator("#popup").exists().await?;                   // Ok(false) on a miss; errors propagate
 
 // What a person or screen reader sees: implicit ARIA roles and accessible names.
 page.locator("role:button:save")                  // <button>Save draft</button>
@@ -128,7 +131,6 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
-page.locator("button").all().await?;            // every match as Element handles
 ```
 
 Locators, finders and expectations see into shadow roots and frames: CSS,
@@ -149,7 +151,7 @@ matches pays for nothing more:
 So `page.locator("text:Claim coupon")` reaches a button inside an iframe, and
 `Expectation::visible("text:Claimed!")` verifies a click there. A strict query is ambiguous only within the frame that answers: a
 match in the top document hides any in a frame. Use `in_frame(frame_id)` to
-search one frame only (no fallback to others), and `Page::frame_sessions` to
+search one frame only (no fallback to others), and `Page::frames` to
 list them. An `Element` found in a frame stays pinned to that frame.
 
 Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
@@ -160,14 +162,14 @@ duplicate does not make the match ambiguous. The accessible name comes from
 `aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
 alternatives, the text of name-from-content roles (buttons, links, headings,
 cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
-text match case-insensitively as substrings; set `exact: true` for a whole,
-case-sensitive match.
+text match case-insensitively as substrings; set `matching: TextMatch::Exact`
+for a whole, case-sensitive match (`"exact": true` in JSON).
 
 `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 interactive matches when any element like a button or link matches, so static
 matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
-`LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
-were removed.
+`LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
+`LocatorSpec::new`); starts-with and ends-with matching were removed.
 
 ### A target that matches nothing
 
@@ -208,14 +210,14 @@ choosing the next step, such as trying another target after `none`, not proof:
 the outcome stays `OutcomeUnknown`.
 
 ```rust
-let receipt = page.click("#button").await?;     // dispatched; outcome unknown
+let receipt = page.locator("#button").click().await?;     // dispatched; outcome unknown
 if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
 // By visible text, with human-like mouse movement (hover takes .human() too).
-page.click("text:Submit").human().await?;
+page.locator("text:Submit").click().human().await?;
 page.locator("#row").double_click().await?;
 
 // Proven: VerifiedComplete, or Err with a receipt. Applies to this call only.
-page.click("#button")
+page.locator("#button").click()
     .expect(Expectation::text("#status", "Done"))
     .timeout(Duration::from_secs(5))
     .await?;
@@ -245,12 +247,12 @@ rules, as does `Expectation::Visible`. Visible does not mean enabled or clickabl
 ## Typing
 
 ```rust
-page.fill("#email", "user@example.com").await?;     // clear + type + verify
-page.fill("#volume", "50").await?;                    // range: validates, sets, input/change
+page.locator("#email").fill("user@example.com").await?;     // clear + type + verify
+page.locator("#volume").fill("50").await?;                    // range: validates, sets, input/change
 page.locator("#search").type_text("query").await?;   // append; proves dispatch only
-page.type_text("more").await?;                       // into the focused control
+page.act(Action::insert_text("more")).await?;                       // into the focused control
 // Key events at irregular pacing (InputMode::Human on a serialized action).
-page.fill("#email", "user@example.com").human().await?;
+page.locator("#email").fill("user@example.com").human().await?;
 ```
 
 `InputMode::Human` types about four characters a second (Dhakal et al.
@@ -290,7 +292,12 @@ page.wait_until(Expectation::all([
 ]))
 .timeout(Duration::from_secs(10))
 .await?;
-page.wait_for_network_idle(Duration::from_millis(500), Duration::from_secs(30)).await?; // XHR/fetch idle
+// XHR/fetch idle for 500ms; also works as an action's `.expect(..)`.
+page.wait_until(Expectation::network_idle(Duration::from_millis(500))).await?;
+page.locator("#load-more")
+    .click()
+    .expect(Expectation::network_idle(Duration::from_millis(500)))
+    .await?;
 ```
 
 Network idle uses a private CDP session installed before a new page navigates.
@@ -301,11 +308,15 @@ Workers, subframes, and WebSockets are outside this scope. A previously untracke
 tab attached with `attach_page` needs a full navigation or reload before this
 wait can succeed; changing only the URL fragment is insufficient. Disconnection
 or tracking failure returns an error, and the timeout bounds the entire wait.
+Quiet time counts from when the wait starts or, after an action, from when
+verification starts, so a key or click that triggers a request a moment later
+is not reported idle before it begins; `network_idle` never holds before an
+action dispatches.
 
 ## Elements
 
 ```rust
-let elem = page.find("#btn").await?;
+let elem = page.locator("#btn").element().await?;
 elem.click().await?;
 elem.click().human().await?;        // human-like mouse movement
 elem.is_visible().await?;           // Result<bool>
@@ -338,23 +349,23 @@ two non-modifier keys such as `"Ctrl+A+B"`) fails with `invalid_argument`
 before anything is sent. `ControlOrMeta` is Cmd on macOS and Ctrl elsewhere.
 
 ```rust
-page.press_key("Enter").await?;
-page.press_key("ControlOrMeta+A").await?;  // select all; +C copies, +V pastes
+page.act(Action::press_key("Enter")).await?;
+page.act(Action::press_key("ControlOrMeta+A")).await?;  // select all; +C copies, +V pastes
 let keyboard = page.keyboard();            // held across calls, browser-native CDP input
 keyboard.down("Shift").await?;
 keyboard.press("ArrowRight").await?;       // down + up while Shift is held
 keyboard.up("Shift").await?;
 page.release_all_inputs().await?; // cleanup interrupted held input
 
-page.hover("#menu").await?;
-page.hover("#menu").human().await?;
+page.locator("#menu").hover().await?;
+page.locator("#menu").hover().human().await?;
 
-page.select("#country", ["US"]).await?;                       // by value
+page.locator("#country").select(["US"]).await?;                       // by value
 page.locator("#country").select_by_label(["United States"]).await?;
-page.select("#tags", ["rust", "cdp"]).await?;                 // a multiple select
+page.locator("#tags").select(["rust", "cdp"]).await?;                 // a multiple select
 
-page.upload("input[type='file']", ["/path/to/file.pdf"]).await?;   // any AsRef<Path>
-page.upload("input[type='file']", ["/a.pdf", "/b.pdf"]).await?;
+page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // any AsRef<Path>
+page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
 
 ## Horizontal dragging and cleanup
@@ -366,7 +377,7 @@ Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:
 
 ```rust
-let human = page.human();
+let human = eoka::stealth::Human::new(&page);
 let result = tokio::time::timeout(
     std::time::Duration::from_secs(5),
     human.drag_horizontal_by(120.0, 120.0, 150.0),
@@ -383,12 +394,13 @@ dropping the helper only schedules best-effort release. Cleanup failures require
 Use a locator with one deadline for actions. `eoka::with_retry(attempts,
 delay, operation)`, a free function, retries only
 `Error::is_retryable` errors: an action error qualifies only when no input
-was sent, so an uncertain timeout is never replayed. It remains available for
-caller-chosen read-only operations.
+was sent, so an uncertain timeout is never replayed, and a failed raw
+`Mouse`, `Keyboard` or `Human` input never qualifies. Reads and `eval` are
+retried on transient errors, so pass only script that is safe to run twice.
 
 ```rust
 let receipt = page
-    .click("#save")
+    .locator("#save").click()
     .expect(Expectation::visible("#confirmation"))
     .timeout(Duration::from_secs(5))
     .await?;

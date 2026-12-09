@@ -419,7 +419,7 @@ pub struct Browser {
     /// `try_attach_existing`). `close()` must never send `Browser.close` to
     /// a process we don't own, regardless of `config.mode`.
     reused: bool,
-    /// Config, fingerprint (None in live-session mode) and evasion script
+    /// Config, fingerprint (None in `Mode::Plain`) and evasion script
     /// every page of this browser is set up with.
     setup: SessionSetup,
     /// Child setups of contexts with their own identity, for their shared
@@ -508,7 +508,7 @@ impl Browser {
     /// let browser = eoka::Browser::launch_with(|config| {
     ///     config.launch.headless = false;
     ///     if let Some(stealth) = config.stealth_mut() {
-    ///         stealth.timezone = Some("Europe/Berlin".into());
+    ///         stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
     ///     }
     /// })
     /// .await?;
@@ -525,7 +525,7 @@ impl Browser {
     /// Connect to a running Chrome at a `DevTools` port on `127.0.0.1` or a
     /// browser WebSocket URL. Defaults to [`BrowserConfig::plain`], so a
     /// user's own browser keeps its tabs untouched (no evasion scripts, full
-    /// CDP access); set another config with [`Connect::config`].
+    /// CDP access); the [`Connect`] setters change mode, proxy credentials and the rest.
     ///
     /// ```no_run
     /// # async fn run() -> eoka::Result<()> {
@@ -546,7 +546,7 @@ impl Browser {
         // languages without the geo lookup.
         let proxy_country = config
             .stealth()
-            .filter(|stealth| stealth.timezone.is_none())
+            .filter(|stealth| stealth.timezone.fixed().is_none())
             .and(config.proxy.as_ref())
             .and_then(|proxy| proxy.country.clone());
         if let Some(country) = &proxy_country {
@@ -570,7 +570,7 @@ impl Browser {
         }
         let geo_align = config
             .stealth()
-            .is_some_and(|stealth| stealth.geo_align && stealth.timezone.is_none());
+            .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
         let transport = match prepared.child.take() {
             Some(child) => {
                 Transport::new_with_runtime_options(
@@ -590,7 +590,7 @@ impl Browser {
             Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
         if let (true, Some(country)) = (spawned, proxy_country) {
             browser.adopt_country(&country)?;
-        } else if spawned && geo_align {
+        } else if geo_align {
             browser.align_geo().await;
         }
         if spawned && !browser.setup.config.is_plain() {
@@ -697,14 +697,30 @@ impl Browser {
         let transport = connect_transport(&ws_url, &config).await?;
         // Skip the evasion script and fingerprint for plain sessions.
         let fingerprint = config.stealth().map(|stealth| {
-            Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.as_deref())
+            Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.fixed())
         });
-        Self::from_transport(transport, config, fingerprint, true).await
+        let geo_align = config
+            .stealth()
+            .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
+        let mut browser = Self::from_transport(transport, config, fingerprint, true).await?;
+        if geo_align {
+            browser.align_geo().await;
+        }
+        Ok(browser)
     }
 
     /// Create a new page and navigate to URL. Navigation is verified the
     /// same way as [`Page::goto`]. When setup or navigation fails, the new
     /// tab is closed before the error is returned.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(browser: eoka::Browser) -> eoka::Result<()> {
+    /// let page = browser.new_page("https://example.com").await?;
+    /// println!("{}", page.title().await?);
+    /// # Ok(()) }
+    /// ```
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
         if let Err(error) = page.goto(url).await {
@@ -809,9 +825,19 @@ impl Browser {
         Ok(())
     }
 
-    /// Gracefully close an owned browser, including owned live-session launches.
+    /// Gracefully close an owned browser, including [`Mode::Plain`](crate::Mode::Plain) launches.
     /// Attached browsers are only disconnected, regardless of configuration.
     /// Chrome has a bounded opportunity to flush state before forced termination.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(_unused: ()) -> eoka::Result<()> {
+    /// let browser = eoka::Browser::launch().await?;
+    /// // ... drive pages ...
+    /// browser.close().await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn close(self) -> Result<()> {
         if self.reused {
             self.connection.disconnect().await

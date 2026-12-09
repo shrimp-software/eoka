@@ -20,7 +20,7 @@ fn done() -> Expectation {
     Expectation::Text {
         target: LocatorSpec::css("#result"),
         value: "done".into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     }
 }
 
@@ -45,14 +45,12 @@ async fn click_now(
     selector: &str,
     expect: Option<Expectation>,
 ) -> eoka::Result<eoka::ActionReceipt> {
-    page.explore(
-        Action::Click {
-            target: LocatorSpec::css(selector),
-            pace: eoka::Pace::Native,
-            count: eoka::ClickCount::Single,
-        },
-        page.action_options().fail_fast().with_expect(expect),
-    )
+    page.act(Action::Click {
+        target: LocatorSpec::css(selector),
+        pace: eoka::Pace::Native,
+        count: eoka::ClickCount::Single,
+    })
+    .options(page.action_options().fail_fast().with_expect(expect))
     .await
 }
 
@@ -83,7 +81,7 @@ fn assert_not_sent(result: eoka::Result<eoka::ActionReceipt>, what: &str) {
 #[ignore = "requires Chrome; local action fixture"]
 async fn plain_click_dispatches_and_reports_an_unknown_outcome() {
     let (_server, browser, page) = open().await;
-    let receipt = page.click("#go").await.unwrap();
+    let receipt = page.locator("#go").click().await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
     assert_eq!(receipt.verification, None);
@@ -95,11 +93,11 @@ async fn plain_click_dispatches_and_reports_an_unknown_outcome() {
 #[ignore = "requires Chrome; local action fixture"]
 async fn expecting_proves_completion_for_page_and_element_calls() {
     let (_server, browser, page) = open().await;
-    let receipt = page.click("#go").expect(done()).await.unwrap();
+    let receipt = page.locator("#go").click().expect(done()).await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(receipt.verification, Some(eoka::Evidence::Text));
 
-    let element = page.find("#noop").await.unwrap();
+    let element = page.locator("#noop").element().await.unwrap();
     let receipt = element.click().await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     assert_eq!(hits(&page).await, 2);
@@ -113,7 +111,8 @@ async fn an_unmet_expectation_fails_without_replaying_the_click() {
     // Long enough to dispatch on a slow host (400ms expired before dispatch
     // on macOS CI), short enough to keep the test quick.
     let error = page
-        .click("#noop")
+        .locator("#noop")
+        .click()
         .expect(done())
         .timeout(Duration::from_secs(2))
         .await
@@ -150,7 +149,8 @@ async fn unavailable_targets_are_errors_and_receive_no_input() {
     let (_server, browser, page) = open().await;
     for selector in ["#missing", "#hidden", "#covered"] {
         let error = page
-            .click(selector)
+            .locator(selector)
+            .click()
             .timeout(Duration::from_millis(300))
             .await
             .unwrap_err();
@@ -174,7 +174,11 @@ async fn explicit_option_apis_stay_strict() {
         count: eoka::ClickCount::Single,
     };
     for error in [
-        page.act(click, ActionOptions::default()).await.unwrap_err(),
+        page.act(click)
+            .options(ActionOptions::default())
+            .strict()
+            .await
+            .unwrap_err(),
         page.locator("#go").click().strict().await.unwrap_err(),
     ] {
         assert!(error.receipt().is_some() && error.code() == "expectation_required");
@@ -187,7 +191,7 @@ async fn explicit_option_apis_stay_strict() {
 #[ignore = "requires Chrome; local action fixture"]
 async fn replaced_elements_are_not_retargeted() {
     let (_server, browser, page) = open().await;
-    let original = page.find("#go").await.unwrap();
+    let original = page.locator("#go").element().await.unwrap();
     page.eval("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++\">Go</button>`").discard()
         .await
         .unwrap();
@@ -200,11 +204,11 @@ async fn replaced_elements_are_not_retargeted() {
 #[ignore = "requires Chrome; local action fixture"]
 async fn calls_can_move_to_another_task_and_do_nothing_until_awaited() {
     let (_server, browser, page) = open().await;
-    let unused = page.click("#go");
+    let unused = page.locator("#go").click();
     drop(unused);
     assert_eq!(hits(&page).await, 0);
 
-    let call = page.click("#noop");
+    let call = page.locator("#noop").click();
     tokio::spawn(call.into_future()).await.unwrap().unwrap();
     assert_eq!(hits(&page).await, 1);
     browser.close().await.unwrap();
@@ -218,11 +222,11 @@ async fn handle_defaults_apply_to_shorthand_and_found_elements() {
         eoka::ActionDefaults::default().with_timeout(Duration::from_millis(300)),
     );
     let started = std::time::Instant::now();
-    assert!(quick.click("#missing").await.is_err());
-    assert!(quick.fill("#missing", "x").await.is_err());
+    assert!(quick.locator("#missing").click().await.is_err());
+    assert!(quick.locator("#missing").fill("x").await.is_err());
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 
-    let element = quick.find("#noop").await.unwrap();
+    let element = quick.locator("#noop").element().await.unwrap();
     let receipt = element.click().await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     assert_eq!(hits(&page).await, 1);
@@ -249,7 +253,10 @@ async fn type_text_requires_an_editable_focus() {
         "document.getElementById('go').focus()",
     ] {
         page.eval(focus).discard().await.unwrap();
-        let error = page.type_text("lost").await.unwrap_err();
+        let error = page
+            .act(eoka::Action::insert_text("lost"))
+            .await
+            .unwrap_err();
         assert!(
             matches!(error.receipt(), Some(receipt)
                 if error.code() == "input_state" && receipt.outcome == ActionOutcome::NotDispatched),
@@ -261,7 +268,7 @@ async fn type_text_requires_an_editable_focus() {
         .discard()
         .await
         .unwrap();
-    let receipt = page.type_text("kept").await.unwrap();
+    let receipt = page.act(eoka::Action::insert_text("kept")).await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     let value: String = page
         .eval("document.getElementById('field').value")

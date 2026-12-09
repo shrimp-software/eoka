@@ -34,15 +34,15 @@ browser.close().await?;
 ## Tabs
 
 ```rust
-let page1 = browser.new_page("https://a.com").await?;
-let page2 = browser.new_page("https://b.com").await?;
+let page1 = browser.new_page("data:text/html,<title>one</title>").await?;
+let page2 = browser.new_page("data:text/html,<title>two</title>").await?;
 browser.activate_tab(page1.target_id()).await?;
 browser.close_tab(page2.target_id()).await?;
 ```
 
 Tab ids are `TargetId`s (`TabInfo::id`, `Page::target_id`), a type of their
 own like `FrameId`, `SessionId`, `RequestId`, `BrowserContextId` and
-`BackendNodeId`, so one kind of id cannot be passed where another goes. Each
+`BackendNodeId` (plus `DownloadId` and `NodeId`), so one kind of id cannot be passed where another goes. Each
 serializes as the bare string (or number) and converts from one:
 `browser.attach_page(&TargetId::from(id))` for an id read from `/json` or a
 file.
@@ -148,8 +148,10 @@ Attach to a browser you already launched with `--remote-debugging-port` instead 
 spawning one. `Browser::connect` takes a port (HTTP discovery on `127.0.0.1`)
 or a browser WebSocket URL, and defaults to `BrowserConfig::plain()`
 (`Mode::Plain`), so the user's tabs are left untouched (no evasion injection,
-full CDP access). `.config(..)` sets another config, such as one with proxy
-credentials or `Mode::Stealth`.
+full CDP access). Its setters cover only what applies to a running Chrome:
+`.stealth(Stealth, Viewport)` switches to `Mode::Stealth` with that viewport,
+`.proxy_credentials(user, password)` answers proxy challenges, plus
+`.cdp_timeout(..)` and `.ignore_cert_errors()`.
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
@@ -166,9 +168,11 @@ browser.disconnect().await?;                                // leaves Chrome run
 
 ## Browser ownership and debugging ports
 
-Explicit debugging ports are preserved; live launches default to a nonzero port.
+Explicit debugging ports are preserved; `Mode::Plain` launches default to a
+fixed nonzero port, so other tools can attach.
 `close()` gives owned browsers up to five seconds to flush state before termination.
-Attached browsers are only disconnected, regardless of live-mode configuration.
+Browsers eoka attached to (`Browser::connect`) are only disconnected, whatever
+their mode.
 
 ## Crashes and lost connections
 
@@ -210,8 +214,9 @@ Pages the client opens get eoka's fingerprint and evasions, and keep them after
 the client disconnects. The default `RuntimeMode::Emulate` keeps
 `Runtime.enable` off Chrome and synthesizes the execution-context events those
 clients need; console and page-error events are not delivered. Set
-`options.runtime = RuntimeMode::Forward` to get them, at the cost of a
-`Runtime.enable` detectors can see. Run
+`options.mode = ProxyMode::Stealth { runtime: RuntimeMode::Forward }` to get
+them, at the cost of a `Runtime.enable` detectors can see, or
+`ProxyMode::PassThrough` to forward all traffic unchanged. Run
 `cargo run --example cdp_proxy` for a ready endpoint.
 
 `serve_cdp` needs the `cdp-proxy` cargo feature (on by default).

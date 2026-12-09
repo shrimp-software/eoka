@@ -56,7 +56,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # Every subsystem is on by default; `default-features = false` drops the
 # ones an application does not use (see docs/configuration.md#cargo-features).
 default = ["patcher", "cdp-proxy", "recording"]
-# Opt-in Chrome binary patching (`Stealth::patch_binary`, `stealth::ChromePatcher`).
+# Opt-in Chrome binary patching (`LaunchOptions::patch_binary`, `stealth::ChromePatcher`).
 patcher = ["dep:aho-corasick", "dep:memmap2"]
 # Loopback CDP endpoint for other clients (`Browser::serve_cdp`, `cdp::CdpProxy`).
 cdp-proxy = []
@@ -80,6 +80,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [[example]]
 name = "cdp_proxy"
 required-features = ["cdp-proxy"]
+
+# Same as CI: backtraces keep file and line, builds run ~20% faster and the
+# target dir is half the size of full debuginfo.
+[profile.dev]
+debug = "line-tables-only"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

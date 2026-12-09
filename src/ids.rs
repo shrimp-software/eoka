@@ -196,6 +196,12 @@ string_id! {
 }
 
 string_id! {
+    /// Chrome's download id (`guid`), also the download's staging filename;
+    /// see [`DownloadBeginning::guid`](crate::DownloadBeginning::guid).
+    DownloadId
+}
+
+string_id! {
     /// A CDP browser context id (`browserContextId`); see
     /// [`BrowserContext::id`](crate::BrowserContext::id).
     BrowserContextId
@@ -251,6 +257,60 @@ impl schemars::JsonSchema for BackendNodeId {
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         i64::json_schema(generator)
+    }
+}
+
+/// A Chrome frontend DOM node id (`nodeId`), valid only in the CDP session
+/// that pushed it; prefer [`BackendNodeId`], which stays stable for a node's
+/// lifetime within one document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NodeId(i32);
+
+impl NodeId {
+    /// The id as Chrome numbers it.
+    pub const fn get(self) -> i32 {
+        self.0
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl From<i32> for NodeId {
+    fn from(id: i32) -> Self {
+        Self(id)
+    }
+}
+
+impl From<NodeId> for i32 {
+    fn from(id: NodeId) -> Self {
+        id.0
+    }
+}
+
+impl PartialEq<i32> for NodeId {
+    fn eq(&self, other: &i32) -> bool {
+        self.0 == *other
+    }
+}
+
+/// The schema of a plain integer, inlined, so schemas read as before.
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for NodeId {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "NodeId".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        i32::json_schema(generator)
     }
 }
 

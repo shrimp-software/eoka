@@ -14,10 +14,8 @@ use held::held_key_from_combo;
 pub(crate) use held::HeldInputState;
 
 use super::{MouseButton, Page};
-use crate::action::ActionCall;
 use crate::cdp::{MouseButton as CdpMouseButton, MouseEventType, Session};
 use crate::error::Result;
-use crate::stealth::Human;
 
 /// Brief pause between micro-interactions (e.g. focus→type, `select_all→delete`).
 const INTERACTION_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
@@ -86,7 +84,7 @@ impl Mouse<'_> {
 }
 
 /// Raw key input that can hold keys across calls: what [`Page::keyboard`]
-/// returns. For one key press, use [`Page::press_key`].
+/// returns. For one key press, use [`Action::press_key`](crate::Action::press_key) through [`Page::act`].
 #[derive(Clone, Copy)]
 pub struct Keyboard<'a> {
     session: &'a Session,
@@ -108,7 +106,7 @@ impl Keyboard<'_> {
     }
 
     /// Press and release `key` (`down` then `up`) as a raw primitive that,
-    /// unlike [`Page::press_key`], runs while other keys or buttons are held,
+    /// unlike [`Action::press_key`](crate::Action::press_key), runs while other keys or buttons are held,
     /// so held modifiers apply. It verifies nothing and returns no receipt.
     pub async fn press(self, key: &str) -> Result<()> {
         self.down(key).await?;
@@ -157,36 +155,5 @@ impl Page {
             .cleanup_failed
             .store(false, std::sync::atomic::Ordering::Release);
         Ok(())
-    }
-
-    /// Type text into the focused editable element; to focus a target first,
-    /// use [`Locator::type_text`](crate::Locator::type_text). Awaiting proves
-    /// dispatch only; see [`ActionCall`].
-    pub fn type_text(&self, text: impl Into<String>) -> ActionCall {
-        ActionCall::new(self, crate::Action::insert_text(text))
-    }
-
-    /// Get a Human helper for human-like interactions.
-    ///
-    /// Its pointer actions share this Page's held-input coordinator.
-    pub fn human(&self) -> Human<'_> {
-        Human::new(&self.session)
-    }
-
-    /// Press a key with optional modifiers (e.g., "Enter", "Ctrl+A",
-    /// "Cmd+Shift+S"). `ControlOrMeta` is Cmd on macOS and Ctrl elsewhere, so
-    /// `ControlOrMeta+A` selects all, `+C` copies and `+V` pastes on any platform.
-    ///
-    /// Printable keys retain their case and carry text on key-down, so Chrome
-    /// generates native editing events unless the page cancels the default action.
-    /// Shift uses US-keyboard ASCII mappings; other single Unicode characters are
-    /// sent literally. Control, Alt and Meta suppress text. An unknown key name
-    /// (`"Entr"`) fails with `invalid_argument` before anything is sent. For
-    /// complete strings or composed text, use [`Page::type_text`] rather than a
-    /// key combination. Like every action it is refused while input is held;
-    /// to press a key with modifiers held by [`Keyboard::down`], use
-    /// [`Keyboard::press`]. Awaiting proves dispatch only; see [`ActionCall`].
-    pub fn press_key(&self, key: impl Into<String>) -> ActionCall {
-        ActionCall::new(self, crate::Action::press_key(key))
     }
 }

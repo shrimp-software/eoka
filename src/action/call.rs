@@ -48,11 +48,11 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// use std::time::Duration;
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
 /// // Dispatch only: the receipt says what was seen, not what was proven.
-/// let receipt = page.click("#menu").await?;
+/// let receipt = page.locator("#menu").click().await?;
 /// println!("{:?} {:?}", receipt.outcome, receipt.effect);
 ///
 /// // Proven: Ok means the status text appeared within 5s.
-/// page.click("#submit")
+/// page.locator("#submit").click()
 ///     .expect(Expectation::text("#status", "Done"))
 ///     .timeout(Duration::from_secs(5))
 ///     .await?;
@@ -198,7 +198,7 @@ impl ActionCall {
 
     /// Fail with `expectation_required` before dispatch when a click, typing,
     /// key press, submit or drag has no expectation, instead of returning an
-    /// `OutcomeUnknown` receipt. The same contract as [`Page::act`].
+    /// `OutcomeUnknown` receipt.
     pub fn strict(mut self) -> Self {
         self.strict = true;
         self

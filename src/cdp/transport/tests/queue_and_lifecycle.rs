@@ -56,8 +56,9 @@ async fn commands_on_a_detached_session_fail_without_waiting_for_their_deadline(
         let (transport, mut peer) = pending_test_peer().await;
         let mut lifecycle = transport.watch_target_lifecycle();
         let params = json!({});
-        let detached = transport.send_to_session::<_, Value>("gone", "Fixture.detached", &params);
-        let survivor = transport.send_to_session::<_, Value>("alive", "Fixture.alive", &params);
+        let detached =
+            transport.send_to_session_str::<_, Value>("gone", "Fixture.detached", &params);
+        let survivor = transport.send_to_session_str::<_, Value>("alive", "Fixture.alive", &params);
         tokio::pin!(detached, survivor);
         let mut sent = Vec::new();
         for _ in 0..2 {
@@ -126,7 +127,12 @@ async fn blocked_commands_fail_clearly_and_honour_filter_cdp() {
             .send::<_, Value>("Runtime.enable", &json!({}))
             .await,
         transport
-            .send_to_session_with_dispatch::<_, Value>("s", "Console.enable", &json!({}), &dispatch)
+            .send_to_session_with_dispatch_str::<_, Value>(
+                "s",
+                "Console.enable",
+                &json!({}),
+                &dispatch,
+            )
             .await,
     ] {
         let error = result.unwrap_err();
@@ -248,8 +254,8 @@ async fn close_reaps_the_owned_child_on_a_blocking_thread() {
 async fn a_crashed_session_fails_page_commands_until_navigation_replaces_its_renderer() {
     let (transport, mut peer) = pending_test_peer().await;
     let params = json!({});
-    let crashed = transport.send_to_session::<_, Value>("crashed", "Runtime.evaluate", &params);
-    let survivor = transport.send_to_session::<_, Value>("alive", "Runtime.evaluate", &params);
+    let crashed = transport.send_to_session_str::<_, Value>("crashed", "Runtime.evaluate", &params);
+    let survivor = transport.send_to_session_str::<_, Value>("alive", "Runtime.evaluate", &params);
     tokio::pin!(crashed, survivor);
     let mut sent = Vec::new();
     for _ in 0..2 {
@@ -286,7 +292,7 @@ async fn a_crashed_session_fails_page_commands_until_navigation_replaces_its_ren
     // Refused before reaching Chrome, whose renderer would never answer.
     let error = tokio::time::timeout(
         Duration::from_secs(1),
-        transport.send_to_session::<_, Value>("crashed", "DOM.getDocument", &params),
+        transport.send_to_session_str::<_, Value>("crashed", "DOM.getDocument", &params),
     )
     .await
     .unwrap()
@@ -295,7 +301,7 @@ async fn a_crashed_session_fails_page_commands_until_navigation_replaces_its_ren
 
     // Navigation still goes out, and Chrome's recovery event lifts the block.
     let url = json!({"url":"about:blank"});
-    let navigate = transport.send_to_session::<_, Value>("crashed", "Page.navigate", &url);
+    let navigate = transport.send_to_session_str::<_, Value>("crashed", "Page.navigate", &url);
     tokio::pin!(navigate);
     let command = tokio::select! {
         _ = &mut navigate => panic!("no reply yet"),
@@ -309,7 +315,8 @@ async fn a_crashed_session_fails_page_commands_until_navigation_replaces_its_ren
     .await;
     send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
     navigate.await.unwrap();
-    let evaluate = transport.send_to_session::<_, Value>("crashed", "Runtime.evaluate", &params);
+    let evaluate =
+        transport.send_to_session_str::<_, Value>("crashed", "Runtime.evaluate", &params);
     tokio::pin!(evaluate);
     let command = tokio::select! {
         _ = &mut evaluate => panic!("no reply yet"),
@@ -348,7 +355,7 @@ async fn a_live_page_keeps_a_slow_command_waiting() {
         send_json(&mut peer, json!({"id":command["id"],"result":{"ok":true}})).await;
     };
     let (result, ()) = tokio::join!(
-        transport.send_to_session::<_, Value>("s", "DOM.slow", &params),
+        transport.send_to_session_str::<_, Value>("s", "DOM.slow", &params),
         peer_side
     );
     assert_eq!(result.unwrap(), json!({"ok":true}));
@@ -365,7 +372,7 @@ async fn a_hung_page_fails_unresponsive_before_the_deadline() {
     };
     let params = json!({});
     let started = std::time::Instant::now();
-    let send = transport.send_to_session::<_, Value>("s", "DOM.hung", &params);
+    let send = transport.send_to_session_str::<_, Value>("s", "DOM.hung", &params);
     let peer_side = async {
         let _command = next_command(&mut peer).await;
         let _probe = next_command(&mut peer).await;
@@ -401,7 +408,7 @@ async fn browser_side_commands_are_not_probed() {
         .await;
     };
     let (result, ()) = tokio::join!(
-        transport.send_to_session::<_, Value>("s", "Page.navigate", &params),
+        transport.send_to_session_str::<_, Value>("s", "Page.navigate", &params),
         peer_side
     );
     assert_eq!(result.unwrap(), json!({"frameId":"f"}));
@@ -417,7 +424,7 @@ async fn a_closed_session_reply_is_target_closed() {
         send_json(&mut peer, json!({"id":command["id"],"error":{"code":-32001,"message":"Session with given id not found."}})).await;
     };
     let (result, ()) = tokio::join!(
-        transport.send_to_session::<_, Value>("s", "Runtime.evaluate", &params),
+        transport.send_to_session_str::<_, Value>("s", "Runtime.evaluate", &params),
         reply
     );
     let error = result.unwrap_err();

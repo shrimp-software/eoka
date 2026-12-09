@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::shorthand;
+use super::{shorthand, TextMatch};
 use crate::{BackendNodeId, FrameId, Result};
 
 /// A query evaluated afresh immediately before an action.
@@ -14,7 +14,7 @@ pub enum LocatorQuery {
     /// Resolve a pinned frontend node from an Element handle.
     Node {
         /// Chrome DOM node identifier for the original document.
-        id: i32,
+        id: crate::NodeId,
     },
     /// Match a CSS selector.
     Css {
@@ -25,9 +25,11 @@ pub enum LocatorQuery {
     Text {
         /// Text to match or insert.
         text: String,
-        #[serde(default)]
         /// Require an exact, trimmed text match.
-        exact: bool,
+        #[serde(rename = "exact", with = "super::text_match::exact_flag")]
+        #[serde(default = "super::text_match::exact_flag::default")]
+        #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+        matching: TextMatch,
     },
     /// Match an exact placeholder attribute.
     Placeholder {
@@ -42,17 +44,21 @@ pub enum LocatorQuery {
         #[serde(default)]
         /// Accessible name to match, case-insensitively as a substring unless `exact`.
         name: Option<String>,
-        #[serde(default)]
         /// Require the whole accessible name, with case.
-        exact: bool,
+        #[serde(rename = "exact", with = "super::text_match::exact_flag")]
+        #[serde(default = "super::text_match::exact_flag::default")]
+        #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+        matching: TextMatch,
     },
     /// Match a form control by its `<label>`, `aria-label` or `aria-labelledby` text.
     Label {
         /// Label text to match, case-insensitively as a substring unless `exact`.
         text: String,
-        #[serde(default)]
         /// Require the whole label text, with case.
-        exact: bool,
+        #[serde(rename = "exact", with = "super::text_match::exact_flag")]
+        #[serde(default = "super::text_match::exact_flag::default")]
+        #[cfg_attr(feature = "schema", schemars(with = "bool"))]
+        matching: TextMatch,
     },
     /// Resolve a pinned node without retargeting a replacement.
     BackendNode {
@@ -224,7 +230,7 @@ impl LocatorSpec {
         Self {
             query: LocatorQuery::Text {
                 text: text.into(),
-                exact: false,
+                matching: TextMatch::Contains,
             },
             frame_id: None,
             index: None,
@@ -236,7 +242,7 @@ impl LocatorSpec {
         Self::new(LocatorQuery::Role {
             role: role.into(),
             name: None,
-            exact: false,
+            matching: TextMatch::Contains,
         })
     }
 
@@ -246,7 +252,7 @@ impl LocatorSpec {
         Self::new(LocatorQuery::Role {
             role: role.into(),
             name: Some(name.into()),
-            exact: false,
+            matching: TextMatch::Contains,
         })
     }
 
@@ -254,7 +260,7 @@ impl LocatorSpec {
     pub fn label(text: impl Into<String>) -> Self {
         Self::new(LocatorQuery::Label {
             text: text.into(),
-            exact: false,
+            matching: TextMatch::Contains,
         })
     }
 

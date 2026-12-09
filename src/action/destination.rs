@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use futures_util::future::{select, Either};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 
 use super::runner::Seen;
 use crate::error::classify::{cdp_failure, CdpFailure};
@@ -78,6 +79,7 @@ impl DestinationWatch {
         &mut self,
         expect: &Expectation,
         seen: &Seen,
+        since: Instant,
     ) -> Result<Option<String>> {
         loop {
             match self.events.try_recv().as_deref() {
@@ -118,7 +120,7 @@ impl DestinationWatch {
         }
         let mut matches = Vec::new();
         if self.scope != Destination::NewTab && !self.origin_closed {
-            match observe(&self.origin, expect, Some(seen)).await? {
+            match observe(&self.origin, expect, Some(seen), since).await? {
                 Observation::Matches => matches.push(self.origin.target_id().as_str().to_owned()),
                 Observation::Closed => self.origin_closed = true,
                 Observation::Pending => {}
@@ -138,7 +140,7 @@ impl DestinationWatch {
                 *page = Some(Page::new(session, self.origin.config.clone()));
             }
             if let Some(page) = page {
-                match observe(page, expect, None).await? {
+                match observe(page, expect, None, since).await? {
                     Observation::Matches => matches.push(id.clone()),
                     Observation::Closed => closed.push(id.clone()),
                     Observation::Pending => {}
@@ -183,7 +185,12 @@ enum Observation {
     Closed,
 }
 
-async fn observe(page: &Page, expect: &Expectation, seen: Option<&Seen>) -> Result<Observation> {
+async fn observe(
+    page: &Page,
+    expect: &Expectation,
+    seen: Option<&Seen>,
+    since: Instant,
+) -> Result<Observation> {
     let mut events = page.session().transport().subscribe();
     let destroyed = async {
         loop {
@@ -199,7 +206,7 @@ async fn observe(page: &Page, expect: &Expectation, seen: Option<&Seen>) -> Resu
             }
         }
     };
-    let observation = std::pin::pin!(page.observe_expectation(expect));
+    let observation = std::pin::pin!(page.observe_expectation(expect, since));
     let destroyed = std::pin::pin!(destroyed);
     let result = select(observation, destroyed).await;
     match result {
@@ -278,7 +285,7 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_millis(500),
-            observe(&page, &Expectation::DocumentReady, None),
+            observe(&page, &Expectation::DocumentReady, None, Instant::now()),
         )
         .await;
         connection.transport().close().await.unwrap();

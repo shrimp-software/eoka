@@ -7,7 +7,7 @@ fn expected_text(selector: &str, value: &str) -> ActionOptions {
     ActionOptions::expecting(Expectation::Text {
         target: LocatorSpec::css(selector),
         value: value.into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     })
     .with_timeout(std::time::Duration::from_secs(2))
 }
@@ -65,7 +65,9 @@ async fn fill_select_and_navigation_verify_intrinsic_results() {
     let server=support::HttpFixture::html("<input id=name><select id=choice><option value=a>A</option><option value=b>B</option></select>").await;
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.act(Action::navigate(&server.url), ActionOptions::default())
+    page.act(Action::navigate(&server.url))
+        .options(ActionOptions::default())
+        .strict()
         .await
         .unwrap();
     page.locator("#name").fill("secret").strict().await.unwrap();
@@ -184,14 +186,15 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     let first = page.clone();
     let task = tokio::spawn(async move {
         first
-            .act(
-                Action::Click {
-                    target: LocatorSpec::css("#go"),
-                    pace: eoka::Pace::Human,
-                    count: eoka::ClickCount::Single,
-                },
+            .act(Action::Click {
+                target: LocatorSpec::css("#go"),
+                pace: eoka::Pace::Human,
+                count: eoka::ClickCount::Single,
+            })
+            .options(
                 expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10)),
             )
+            .strict()
             .await
     });
     tokio::time::timeout(Duration::from_secs(8), async {
@@ -203,7 +206,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     .unwrap();
     task.abort();
     let _ = task.await;
-    page.fill("#field", "next").await.unwrap();
+    page.locator("#field").fill("next").await.unwrap();
     assert_eq!(page.eval::<u32>("window.up").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
@@ -222,14 +225,18 @@ async fn pinned_handles_never_click_replacements_and_already_true_expectations_r
     let done = Expectation::Text {
         target: LocatorSpec::css("#result"),
         value: "done".into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     };
-    let original = page.find("#go").await.unwrap();
+    let original = page.locator("#go").element().await.unwrap();
     page.eval("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++;document.getElementById('result').textContent='done'\">Replacement</button>`").discard().await.unwrap();
     assert!(original.click().await.is_err());
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 0);
-    page.click("#go").expect(done.clone()).await.unwrap();
-    let error = page.click("#go").expect(done).await.unwrap_err();
+    page.locator("#go")
+        .click()
+        .expect(done.clone())
+        .await
+        .unwrap();
+    let error = page.locator("#go").click().expect(done).await.unwrap_err();
     assert!(
         matches!(error.receipt(), Some(receipt) if error.code() == "expectation_already_satisfied" && receipt.dispatch==DispatchState::NotSent)
     );
@@ -250,9 +257,9 @@ async fn framed_actions_wait_for_parent_interception() {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|f| f.name.as_deref() == Some("child"))
+                .find(|f| f.info.name.as_deref() == Some("child"))
             {
-                break frame.id;
+                break frame.info.id;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -263,7 +270,7 @@ async fn framed_actions_wait_for_parent_interception() {
     let options = ActionOptions::expecting(Expectation::Text {
         target: locator.specification(),
         value: "1".into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     })
     .with_timeout(std::time::Duration::from_secs(2));
     page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
@@ -286,7 +293,8 @@ async fn framed_actions_wait_for_parent_interception() {
 async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     struct RefusePrimary;
     impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             Box::pin(async move {
                 if preparation {
                     Ok(())
@@ -311,7 +319,7 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending)
     );
-    page.fill("#field", "next").await.unwrap();
+    page.locator("#field").fill("next").await.unwrap();
     assert_eq!(page.eval::<u32>("window.inputEvents").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
@@ -323,7 +331,8 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
 async fn refused_human_typing_sends_no_cleanup_key_up() {
     struct RefuseAfter(std::sync::atomic::AtomicUsize);
     impl eoka::DispatchObserver for RefuseAfter {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             Box::pin(async move {
                 if preparation || self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
                     Ok(())
@@ -335,7 +344,8 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
     }
     struct RefusePrimary;
     impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             Box::pin(async move {
                 if preparation {
                     Ok(())
@@ -355,14 +365,13 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
         });
         options.observer = Some(std::sync::Arc::new(RefusePrimary));
         let error = page
-            .act(
-                Action::Type {
-                    target: Some(LocatorSpec::css("#field")),
-                    text: text.into(),
-                    input_mode: eoka::InputMode::Human,
-                },
-                options,
-            )
+            .act(Action::Type {
+                target: Some(LocatorSpec::css("#field")),
+                text: text.into(),
+                input_mode: eoka::InputMode::Human,
+            })
+            .options(options)
+            .strict()
             .await
             .unwrap_err();
         assert!(
@@ -370,7 +379,7 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
             "{error:?}"
         );
     }
-    page.fill("#field", "next").await.unwrap();
+    page.locator("#field").fill("next").await.unwrap();
     page.release_all_inputs().await.unwrap();
     assert_eq!(page.eval::<u32>("window.keys").await.unwrap(), 0);
 
@@ -382,14 +391,13 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
         value: "ab".into(),
     });
     options.observer = Some(std::sync::Arc::new(RefuseAfter(0.into())));
-    page.act(
-        Action::Type {
-            target: Some(LocatorSpec::css("#field")),
-            text: "ab".into(),
-            input_mode: eoka::InputMode::Human,
-        },
-        options,
-    )
+    page.act(Action::Type {
+        target: Some(LocatorSpec::css("#field")),
+        text: "ab".into(),
+        input_mode: eoka::InputMode::Human,
+    })
+    .options(options)
+    .strict()
     .await
     .unwrap_err();
     page.release_all_inputs().await.unwrap();
@@ -409,14 +417,13 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     let page = browser.new_page(&server.url).await.unwrap();
     page.mouse().move_to(5.0, 5.0).await.unwrap();
     page.eval::<serde_json::Value>("moves=[]").await.unwrap();
-    page.act(
-        Action::Click {
-            target: LocatorSpec::css("#go"),
-            pace: eoka::Pace::Human,
-            count: eoka::ClickCount::Single,
-        },
-        expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10)),
-    )
+    page.act(Action::Click {
+        target: LocatorSpec::css("#go"),
+        pace: eoka::Pace::Human,
+        count: eoka::ClickCount::Single,
+    })
+    .options(expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10)))
+    .strict()
     .await
     .unwrap();
     let moves: Vec<(f64, f64, f64, f64)> = page.eval("moves").await.unwrap();
@@ -438,14 +445,12 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     // Repeated human clicks aim at varying points inside the target instead
     // of its exact centre every time.
     for _ in 0..5 {
-        page.explore(
-            Action::Click {
-                target: LocatorSpec::css("#go"),
-                pace: eoka::Pace::Human,
-                count: eoka::ClickCount::Single,
-            },
-            ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)),
-        )
+        page.act(Action::Click {
+            target: LocatorSpec::css("#go"),
+            pace: eoka::Pace::Human,
+            count: eoka::ClickCount::Single,
+        })
+        .options(ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)))
         .await
         .unwrap();
     }
@@ -469,13 +474,12 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
 
     // A human hover ends on its own move: the path stops one point short.
     page.eval::<serde_json::Value>("moves=[]").await.unwrap();
-    page.act(
-        Action::Hover {
-            target: LocatorSpec::css("#result"),
-            pace: eoka::Pace::Human,
-        },
-        ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)),
-    )
+    page.act(Action::Hover {
+        target: LocatorSpec::css("#result"),
+        pace: eoka::Pace::Human,
+    })
+    .options(ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)))
+    .strict()
     .await
     .unwrap();
     let moves: Vec<(f64, f64, f64, f64)> = page.eval("moves").await.unwrap();
@@ -497,7 +501,8 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
         primary: std::sync::atomic::AtomicUsize,
     }
     impl eoka::DispatchObserver for Count {
-        fn before_dispatch(&self, preparation: bool) -> eoka::ObserverFuture<'_> {
+        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+            let preparation = phase == eoka::DispatchPhase::Preparation;
             let counter = if preparation {
                 &self.preparation
             } else {
@@ -515,14 +520,13 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
     let mut options =
         expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10));
     options.observer = Some(count.clone());
-    page.act(
-        Action::Click {
-            target: LocatorSpec::css("#go"),
-            pace: eoka::Pace::Human,
-            count: eoka::ClickCount::Single,
-        },
-        options,
-    )
+    page.act(Action::Click {
+        target: LocatorSpec::css("#go"),
+        pace: eoka::Pace::Human,
+        count: eoka::ClickCount::Single,
+    })
+    .options(options)
+    .strict()
     .await
     .unwrap();
     assert_eq!(
@@ -544,19 +548,17 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
     page.eval("document.body.innerHTML=\"<style>#go{margin:200px;width:160px;height:60px;transition:transform .1s}#go:hover{transform:scale(1.15)}</style><button id=go onclick='window.hits++'>Go</button>\";window.hits=0").discard().await.unwrap();
     let options = || ActionOptions::default().with_timeout(std::time::Duration::from_secs(10));
     for _ in 0..4 {
-        page.explore(
-            Action::Click {
-                target: LocatorSpec::css("#go"),
-                pace: eoka::Pace::Human,
-                count: eoka::ClickCount::Single,
-            },
-            options(),
-        )
+        page.act(Action::Click {
+            target: LocatorSpec::css("#go"),
+            pace: eoka::Pace::Human,
+            count: eoka::ClickCount::Single,
+        })
+        .options(options())
         .await
         .unwrap();
         page.mouse().move_to(5.0, 5.0).await.unwrap();
     }
-    let element = page.find("#go").await.unwrap();
+    let element = page.locator("#go").element().await.unwrap();
     for _ in 0..4 {
         element
             .click()

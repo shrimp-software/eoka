@@ -1,4 +1,5 @@
 use super::*;
+use crate::TextMatch;
 use std::time::Duration;
 
 #[test]
@@ -85,7 +86,7 @@ fn only_node_and_backend_node_queries_are_pinned() {
     let backend = spec(LocatorQuery::BackendNode { id: 7.into() });
     assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
     assert!(is_pinned(&backend));
-    let node = spec(LocatorQuery::Node { id: 3 });
+    let node = spec(LocatorQuery::Node { id: 3.into() });
     assert_eq!(pinned(&node), Some(json!({"nodeId": 3})));
     assert!(is_pinned(&node));
     for query in [
@@ -94,17 +95,17 @@ fn only_node_and_backend_node_queries_are_pinned() {
         },
         LocatorQuery::Text {
             text: "a".into(),
-            exact: false,
+            matching: TextMatch::Contains,
         },
         LocatorQuery::Placeholder { text: "a".into() },
         LocatorQuery::Role {
             role: "button".into(),
             name: None,
-            exact: false,
+            matching: TextMatch::Contains,
         },
         LocatorQuery::Label {
             text: "a".into(),
-            exact: false,
+            matching: TextMatch::Contains,
         },
     ] {
         let spec = spec(query);
@@ -114,11 +115,11 @@ fn only_node_and_backend_node_queries_are_pinned() {
 }
 
 #[test]
-fn with_first_index_overrides_any_index() {
+fn with_first_index_keeps_an_explicit_index() {
     let mut spec = LocatorSpec::css("p");
     assert_eq!(with_first_index(spec.clone()).index, Some(0));
     spec.index = Some(4);
-    assert_eq!(with_first_index(spec).index, Some(0));
+    assert_eq!(with_first_index(spec).index, Some(4));
 }
 
 /// The context id of the page's cached top-frame world, if any.
@@ -136,7 +137,7 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
     let base = serve(|path| format!("<p id=p>{}</p>", path.trim_start_matches('/'))).await;
     let browser = launch().await;
     let page = browser.new_page(&format!("{base}/old")).await.unwrap();
-    let old = page.find("p").await.unwrap();
+    let old = page.locator("p").element().await.unwrap();
     assert_eq!(old.text().await.unwrap(), "old");
     let dead = cached_world(&page).expect("the first find caches a world");
     page.goto(format!("{base}/new")).await.unwrap();
@@ -196,7 +197,16 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
         start.elapsed()
     );
     // The new document resolves in the same world.
-    assert_eq!(page.find("p").await.unwrap().text().await.unwrap(), "new");
+    assert_eq!(
+        page.locator("p")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "new"
+    );
     assert_eq!(cached_world(&page), Some(world));
     browser.close().await.unwrap();
 }
@@ -263,7 +273,7 @@ async fn pinned_frame_element_works(page: &Page) {
                 index: None,
             },
             value: "clicked".into(),
-            contains: false,
+            matching: TextMatch::Exact,
         })
         .timeout(Duration::from_secs(5))
         .await

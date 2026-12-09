@@ -84,31 +84,6 @@ impl Session {
         Ok(result.cookies)
     }
 
-    /// Set a cookie
-    pub(crate) async fn set_cookie(
-        &self,
-        name: &str,
-        value: &str,
-        url: Option<&str>,
-        domain: Option<&str>,
-        path: Option<&str>,
-    ) -> Result<bool> {
-        let result: NetworkSetCookieResult = self
-            .send(
-                "Network.setCookie",
-                &NetworkSetCookie {
-                    name: name.to_string(),
-                    value: value.to_string(),
-                    url: url.map(String::from),
-                    domain: domain.map(String::from),
-                    path: path.map(String::from),
-                    ..Default::default()
-                },
-            )
-            .await?;
-        Ok(result.success)
-    }
-
     /// Delete cookies
     pub(crate) async fn delete_cookies(
         &self,

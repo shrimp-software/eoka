@@ -17,7 +17,8 @@ async fn test_held_input_and_release_all() {
         .expect("Failed to navigate");
 
     let (x, y) = page
-        .find("#target")
+        .locator("#target")
+        .element()
         .await
         .expect("Missing target")
         .center()
@@ -36,7 +37,8 @@ async fn test_held_input_and_release_all() {
         .up(x + 20.0, y, MouseButton::Left)
         .await
         .expect("Failed to release mouse");
-    page.find("#input")
+    page.locator("#input")
+        .element()
         .await
         .expect("Missing input")
         .focus()
@@ -87,7 +89,8 @@ async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_s
         .expect("Failed to navigate");
 
     let (x, y) = page
-        .find("#target")
+        .locator("#target")
+        .element()
         .await
         .expect("Missing target")
         .center()
@@ -99,19 +102,17 @@ async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_s
         .expect("Failed to hold right mouse button");
 
     let clone = page.clone();
-    assert!(clone.hover("#target").await.is_err());
+    assert!(clone.locator("#target").hover().await.is_err());
     clone
         .mouse()
         .move_to(x, y)
         .await
         .expect("Failed to move held pointer");
-    clone
-        .human()
+    eoka::stealth::Human::new(&clone)
         .move_to(x, y)
         .await
         .expect("Failed to move held pointer");
-    clone
-        .human()
+    eoka::stealth::Human::new(&clone)
         .move_and_click(x, y)
         .await
         .expect("Failed to click held pointer");
@@ -159,7 +160,8 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
         .expect("Failed to attach second Page handle");
 
     let (x, y) = first
-        .find("#target")
+        .locator("#target")
+        .element()
         .await
         .expect("Missing target")
         .center()
@@ -190,7 +192,8 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
         .expect("Failed to release left mouse button");
 
     second
-        .find("#input")
+        .locator("#input")
+        .element()
         .await
         .expect("Missing input")
         .focus()
@@ -245,7 +248,8 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .expect("Failed to navigate");
 
     let (x, y) = page
-        .find("#target")
+        .locator("#target")
+        .element()
         .await
         .expect("Missing target")
         .center()
@@ -259,7 +263,7 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
     // the same target state as Page rather than bypassing the held right mask.
     // A move to where the pointer already is sends nothing, so move within
     // the 160px target.
-    Human::new(page.session())
+    Human::new(&page)
         .with_speed(HumanSpeed::Fast)
         .move_to(x + 40.0, y + 30.0)
         .await
@@ -277,7 +281,8 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .await
         .expect("Failed to release right mouse button");
 
-    page.find("#input")
+    page.locator("#input")
+        .element()
         .await
         .expect("Missing input")
         .focus()
@@ -287,7 +292,7 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
         .down("Ctrl")
         .await
         .expect("Failed to press control");
-    page.human()
+    eoka::stealth::Human::new(&page)
         .with_speed(HumanSpeed::Fast)
         .press_key("a")
         .await
@@ -325,7 +330,8 @@ async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
         .expect("Failed to navigate");
 
     let (x, y) = page
-        .find("#target")
+        .locator("#target")
+        .element()
         .await
         .expect("Missing target")
         .center()
@@ -350,7 +356,8 @@ async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
         "pointer events: {pointer_events:?}"
     );
 
-    page.find("#input")
+    page.locator("#input")
+        .element()
         .await
         .expect("Missing input")
         .focus()

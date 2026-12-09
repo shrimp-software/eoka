@@ -27,7 +27,9 @@ async fn a_context_isolates_storage_and_keeps_the_identity() {
     let server = support::HttpFixture::html(PAGE).await;
     let browser = support::browser().await;
     let main = browser.new_page(&server.url).await.unwrap();
-    main.set_cookie("main", "1", None, None).await.unwrap();
+    main.set_cookies([eoka::SessionCookie::new("main", "1", "")])
+        .await
+        .unwrap();
     let _: bool = main
         .eval("localStorage.setItem('owner', 'main'), true")
         .await
@@ -44,7 +46,7 @@ async fn a_context_isolates_storage_and_keeps_the_identity() {
     assert_eq!(identity(&isolated).await, identity(&main).await);
 
     isolated
-        .set_cookie("isolated", "1", None, None)
+        .set_cookies([eoka::SessionCookie::new("isolated", "1", "")])
         .await
         .unwrap();
     let names: Vec<String> = main
@@ -150,15 +152,17 @@ async fn pages_of_one_browser_are_all_visible_and_act_side_by_side() {
     let done = || eoka::Expectation::Text {
         target: eoka::LocatorSpec::css("#go"),
         value: "done".into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     };
     let (a, b) = tokio::join!(
         first
-            .click("#go")
+            .locator("#go")
+            .click()
             .expect(done())
             .timeout(Duration::from_secs(5)),
         second
-            .click("#go")
+            .locator("#go")
+            .click()
             .expect(done())
             .timeout(Duration::from_secs(5)),
     );

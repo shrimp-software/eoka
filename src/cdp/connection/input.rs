@@ -10,7 +10,9 @@ impl Session {
         &self,
         event: InputDispatchMouseEvent,
     ) -> Result<()> {
-        self.send_void("Input.dispatchMouseEvent", &event).await
+        self.send_void("Input.dispatchMouseEvent", &event)
+            .await
+            .map_err(crate::Error::input_may_have_landed)
     }
 
     /// Dispatch a key event with full modifier support
@@ -18,6 +20,8 @@ impl Session {
         &self,
         event: InputDispatchKeyEventFull,
     ) -> Result<()> {
-        self.send_void("Input.dispatchKeyEvent", &event).await
+        self.send_void("Input.dispatchKeyEvent", &event)
+            .await
+            .map_err(crate::Error::input_may_have_landed)
     }
 }

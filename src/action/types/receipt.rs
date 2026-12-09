@@ -149,6 +149,8 @@ kinds! {
         Selected => "selected",
         /// The file input read back the requested files.
         Files => "files",
+        /// A `network_idle` expectation held.
+        NetworkIdle => "network_idle",
     }
 }
 
@@ -194,7 +196,7 @@ pub struct ActionReceipt {
     #[cfg_attr(feature = "schema", schemars(with = "u64"))]
     pub finished_at: SystemTime,
     /// Native GUID observed for a download expectation.
-    pub download_guid: Option<String>,
+    pub download_guid: Option<crate::DownloadId>,
     /// Action kind, without submitted values.
     pub action: ActionKind,
     /// Chrome target identifier.
@@ -226,12 +228,12 @@ pub struct ActionReceipt {
 /// ```no_run
 /// use eoka::{ActionOutcome, DispatchState, Expectation};
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-/// let receipt = page.click("#buy").expect(Expectation::visible("#thanks")).await?;
+/// let receipt = page.locator("#buy").click().expect(Expectation::visible("#thanks")).await?;
 /// assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
 /// println!("took {:?}", receipt.elapsed);
 ///
 /// // A failed action still carries what happened.
-/// if let Err(error) = page.click("#buy").expect(Expectation::visible("#thanks")).await {
+/// if let Err(error) = page.locator("#buy").click().expect(Expectation::visible("#thanks")).await {
 ///     if let Some(receipt) = error.receipt() {
 ///         let maybe_sent = receipt.dispatch != DispatchState::NotSent;
 ///         println!("{}: input may have landed: {maybe_sent}", error.code());

@@ -84,7 +84,7 @@ async fn destination_survives_the_origin_window_closing() {
         .new_page(&format!("{}opener", server.url))
         .await
         .unwrap();
-    parent.click("#open").await.unwrap();
+    parent.locator("#open").click().await.unwrap();
     let origin = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(tab) = browser
@@ -141,7 +141,11 @@ async fn sequential_input_stops_when_the_page_moves_focus() {
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<input id=password><input id=other>';password.oninput=()=>other.focus()").discard()
         .await.unwrap();
-    let error = page.fill("#password", "fixture-secret").await.unwrap_err();
+    let error = page
+        .locator("#password")
+        .fill("fixture-secret")
+        .await
+        .unwrap_err();
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::OutcomeUnknown)
     );
@@ -156,15 +160,16 @@ async fn default_fill_delivers_separate_native_input_events_and_preserves_focus(
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<input id=email><input id=password hidden><button id=submit disabled>Submit</button>';window.inputs=[];window.previous='';email.onblur=()=>{password.hidden=false;password.focus()};password.oninput=e=>{inputs.push({value:e.target.value,trusted:e.isTrusted});submit.disabled=previous.length===0;previous=e.target.value}").discard().await.unwrap();
-    page.fill("#email", "test@example.com").await.unwrap();
+    page.locator("#email")
+        .fill("test@example.com")
+        .await
+        .unwrap();
     assert!(page.eval::<bool>("password.hidden").await.unwrap());
-    page.explore(
-        Action::PressKey { key: "Tab".into() },
-        ActionOptions::default(),
-    )
-    .await
-    .unwrap();
-    page.fill("#password", "aé😀").await.unwrap();
+    page.act(Action::PressKey { key: "Tab".into() })
+        .options(ActionOptions::default())
+        .await
+        .unwrap();
+    page.locator("#password").fill("aé😀").await.unwrap();
     assert_eq!(page.eval::<String>("password.value").await.unwrap(), "aé😀");
     assert_eq!(page.eval::<usize>("inputs.length").await.unwrap(), 3);
     assert!(page
@@ -207,7 +212,9 @@ async fn failed_navigation_retains_chrome_error_text() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     let error = page
-        .act(Action::navigate(url), ActionOptions::default())
+        .act(Action::navigate(url))
+        .options(ActionOptions::default())
+        .strict()
         .await
         .unwrap_err();
     assert!(error.receipt().is_some());
@@ -224,38 +231,35 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<input id=value><input id=locked readonly>';window.hits=0;document.querySelector('#value').oninput=()=>hits++").discard().await.unwrap();
-    page.act(
-        Action::Fill {
-            target: LocatorSpec::css("#value"),
-            value: "bulk".into(),
-            input_mode: InputMode::Bulk,
-        },
-        ActionOptions::default(),
-    )
+    page.act(Action::Fill {
+        target: LocatorSpec::css("#value"),
+        value: "bulk".into(),
+        input_mode: InputMode::Bulk,
+    })
+    .options(ActionOptions::default())
+    .strict()
     .await
     .unwrap();
     assert_eq!(page.eval::<u32>("hits").await.unwrap(), 1);
     let error = page
-        .act(
-            Action::Fill {
-                target: LocatorSpec::css("#locked"),
-                value: "x".into(),
-                input_mode: InputMode::Sequential,
-            },
-            ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)),
-        )
+        .act(Action::Fill {
+            target: LocatorSpec::css("#locked"),
+            value: "x".into(),
+            input_mode: InputMode::Sequential,
+        })
+        .options(ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)))
+        .strict()
         .await
         .unwrap_err();
     assert!(error.to_string().contains("readonly"), "{error}");
     let error = page
-        .act(
-            Action::Fill {
-                target: LocatorSpec::css("#value"),
-                value: "x".repeat(5000),
-                input_mode: InputMode::Sequential,
-            },
-            ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)),
-        )
+        .act(Action::Fill {
+            target: LocatorSpec::css("#value"),
+            value: "x".repeat(5000),
+            input_mode: InputMode::Sequential,
+        })
+        .options(ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)))
+        .strict()
         .await
         .unwrap_err();
     assert!(
@@ -332,7 +336,7 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
                     conditions: vec![
                         Expectation::Url {
                             value: server.url.clone(),
-                            contains: false,
+                            matching: eoka::TextMatch::Exact,
                         },
                         Expectation::Enabled {
                             target: LocatorSpec::css("#ready"),
@@ -340,7 +344,10 @@ async fn click_follows_the_matching_popup_and_waits_for_its_application() {
                         },
                     ],
                 }))
-                .with_timeout(std::time::Duration::from_secs(3))
+                // A new window's first navigation takes over 3s on the
+                // Windows CI runners; the test is about which target is
+                // verified, not how fast.
+                .with_timeout(std::time::Duration::from_secs(10))
                 .with_destination(Destination::CurrentOrNew),
         )
         .strict()

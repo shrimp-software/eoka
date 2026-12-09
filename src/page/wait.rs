@@ -121,24 +121,18 @@ impl Page {
             timeout: self.action_defaults.timeout,
         }
     }
-
-    /// Wait for the loaded top document's fetch/XHR requests to finish and stay
-    /// idle for `idle`. Includes response bodies and requests started
-    /// before this call. `WebSockets`, workers and subframes are outside this scope.
-    /// Newly attached, previously untracked tabs require a full navigation or
-    /// reload first; Eoka never reloads automatically. The timeout bounds the
-    /// complete wait, including any pending header cleanup.
-    pub async fn wait_for_network_idle(&self, idle: Duration, timeout: Duration) -> Result<()> {
-        self.session.wait_for_network_idle(idle, timeout).await
-    }
 }
 
 /// Retry `operation` up to `attempts` times (at least once), sleeping `delay`
 /// between attempts.
 ///
 /// Only errors for which [`Error::is_retryable`] holds are retried; any
-/// other error is returned at once. An action error is retried only when
-/// no input was sent, so a retry never repeats input that may have landed.
+/// other error is returned at once. Input is never repeated once it may have
+/// landed: an action error is retried only when its receipt says nothing was
+/// sent, and errors from raw [`Mouse`](crate::Mouse),
+/// [`Keyboard`](crate::Keyboard) and [`Human`](crate::stealth::Human) input
+/// are not retried. Other calls (`eval`, reads) are retried on transient
+/// errors, so retry only work that is safe to repeat.
 /// Once the attempts run out the error is `retry_exhausted`, carrying the last.
 ///
 /// ```no_run

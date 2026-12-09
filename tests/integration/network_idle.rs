@@ -30,7 +30,8 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    page.wait_for_network_idle(Duration::from_millis(20), Duration::from_secs(3))
+    page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(20)))
+        .timeout(Duration::from_secs(3))
         .await
         .unwrap();
     let before: String = page.eval("fetch.toString()").await.unwrap();
@@ -40,7 +41,8 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
         .unwrap();
     received.recv().await.unwrap();
     assert_eq!(
-        page.wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(80))
+        page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+            .timeout(Duration::from_millis(80))
             .await
             .unwrap_err()
             .code(),
@@ -49,20 +51,23 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
     support::set_network_domain(&page, true).await;
     support::set_network_domain(&page, false).await;
     assert!(page
-        .wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(80))
+        .wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_millis(80))
         .await
         .is_err());
     let a = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(50), Duration::from_secs(3))
+            page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(50)))
+                .timeout(Duration::from_secs(3))
                 .await
         }
     });
     let b = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(100), Duration::from_secs(3))
+            page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(100)))
+                .timeout(Duration::from_secs(3))
                 .await
         }
     });
@@ -81,7 +86,8 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
         .unwrap();
     for _ in 0..3 {
         page.eval("new Promise((resolve,reject)=>{xhr.onload=resolve;xhr.onerror=reject;xhr.open('GET','/fast');xhr.send();})").discard().await.unwrap();
-        page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
+        page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+            .timeout(Duration::from_secs(1))
             .await
             .unwrap();
     }
@@ -91,24 +97,28 @@ async fn native_idle_tracks_bodies_xhr_redirects_and_concurrent_waiters() {
         .unwrap();
     assert_eq!(received.recv().await.unwrap(), "/slow-redirect");
     assert!(page
-        .wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(80))
+        .wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_millis(80))
         .await
         .is_err());
     body_gate.add_permits(1);
-    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
+    page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_secs(1))
         .await
         .unwrap();
 
     page.eval("window.abort = new AbortController(); void fetch('/slow-abort', {signal:abort.signal}).then(r=>r.text()).catch(()=>{});").discard().await.unwrap();
     received.recv().await.unwrap();
     page.eval("abort.abort()").discard().await.unwrap();
-    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(2))
+    page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_secs(2))
         .await
         .unwrap();
     body_gate.add_permits(1);
     browser.close().await.unwrap();
     assert!(page
-        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(500))
+        .wait_until(eoka::Expectation::network_idle(Duration::ZERO))
+        .timeout(Duration::from_millis(500))
         .await
         .is_err());
 }
@@ -121,7 +131,8 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
     let managed = browser.new_page(&fixture.url).await.unwrap();
     let duplicate = browser.attach_page(managed.target_id()).await.unwrap();
     duplicate
-        .wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
+        .wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_secs(1))
         .await
         .unwrap();
     let managed_id = managed.target_id().to_owned();
@@ -129,7 +140,8 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
     drop(managed);
     let managed = browser.attach_page(&managed_id).await.unwrap();
     managed
-        .wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
+        .wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_secs(1))
         .await
         .unwrap();
     let target: Value = managed
@@ -148,7 +160,7 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         )
         .await
         .unwrap();
-    let raw_session = raw["sessionId"].as_str().unwrap();
+    let raw_session = &eoka::SessionId::from(raw["sessionId"].as_str().unwrap());
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let result: Value = transport.send_to_session(raw_session, "Runtime.evaluate", &json!({
@@ -168,7 +180,8 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .await
         .unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::ZERO, Duration::from_secs(1))
+        .wait_until(eoka::Expectation::network_idle(Duration::ZERO))
+        .timeout(Duration::from_secs(1))
         .await
         .unwrap_err()
         .to_string()
@@ -178,21 +191,24 @@ async fn attached_documents_require_navigation_and_managed_reattach_reuses_track
         .await
         .unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::ZERO, Duration::from_secs(1))
+        .wait_until(eoka::Expectation::network_idle(Duration::ZERO))
+        .timeout(Duration::from_secs(1))
         .await
         .unwrap_err()
         .to_string()
         .contains("full navigation"));
-    attached.reload().await.unwrap();
+    attached.act(eoka::Action::reload()).await.unwrap();
     // Wait for the actual new document; reload itself only acknowledges dispatch.
     attached.eval("new Promise(resolve=>{if(document.readyState==='complete')resolve();else addEventListener('load',resolve,{once:true});})").discard().await.unwrap();
     attached
-        .wait_for_network_idle(Duration::from_millis(20), Duration::from_secs(2))
+        .wait_until(eoka::Expectation::network_idle(Duration::from_millis(20)))
+        .timeout(Duration::from_secs(2))
         .await
         .unwrap();
     browser.close_tab(attached.target_id()).await.unwrap();
     assert!(attached
-        .wait_for_network_idle(Duration::ZERO, Duration::from_millis(500))
+        .wait_until(eoka::Expectation::network_idle(Duration::ZERO))
+        .timeout(Duration::from_millis(500))
         .await
         .is_err());
     browser.close().await.unwrap();
@@ -221,7 +237,8 @@ async fn a_new_request_restarts_the_quiet_period_and_cancelled_waits_do_not_stop
     let wait = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(300), Duration::from_secs(3))
+            page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(300)))
+                .timeout(Duration::from_secs(3))
                 .await
         }
     });
@@ -233,17 +250,20 @@ async fn a_new_request_restarts_the_quiet_period_and_cancelled_waits_do_not_stop
     wait.abort();
     assert!(wait.await.unwrap_err().is_cancelled());
     assert!(page
-        .wait_for_network_idle(Duration::from_millis(10), Duration::from_millis(80))
+        .wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_millis(80))
         .await
         .is_err());
     gate.add_permits(1);
-    page.wait_for_network_idle(Duration::from_millis(10), Duration::from_secs(1))
+    page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(10)))
+        .timeout(Duration::from_secs(1))
         .await
         .unwrap();
     let mut wait = tokio::spawn({
         let page = page.clone();
         async move {
-            page.wait_for_network_idle(Duration::from_millis(300), Duration::from_secs(3))
+            page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(300)))
+                .timeout(Duration::from_secs(3))
                 .await
         }
     });
@@ -258,5 +278,59 @@ async fn a_new_request_restarts_the_quiet_period_and_cancelled_waits_do_not_stop
         .is_err());
     gate.add_permits(1);
     wait.await.unwrap().unwrap();
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local request lifecycle fixtures"]
+async fn network_idle_is_an_action_expectation_and_combines_with_all() {
+    let body_gate = Arc::new(Semaphore::new(0));
+    let gate = body_gate.clone();
+    let fixture = HttpFixture::start(move |request| {
+        let gate = gate.clone();
+        async move {
+            let mut response = Response::html(
+                "<button id='go' onclick=\"setTimeout(() => fetch('/slow').then(r => r.text()).then(t => document.body.dataset.done = t), 50)\">go</button>",
+            );
+            if request.target == "/slow" {
+                response = Response::html("done");
+                response.body_gate = Some(gate);
+            }
+            response
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let idle = eoka::Expectation::network_idle(Duration::from_millis(200));
+    // Nothing pending, but quiet time counts from verification: never
+    // "already satisfied" before the click dispatches.
+    let click = tokio::spawn({
+        let page = page.clone();
+        let idle = idle.clone();
+        async move {
+            page.locator("#go")
+                .click()
+                .expect(idle)
+                .timeout(Duration::from_secs(5))
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        !click.is_finished(),
+        "idle reported while /slow was pending"
+    );
+    body_gate.add_permits(1);
+    let receipt = click.await.unwrap().unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::NetworkIdle));
+    assert!(!receipt.already_satisfied);
+    page.wait_until(eoka::Expectation::all([
+        idle,
+        eoka::Expectation::visible("body[data-done]"),
+    ]))
+    .timeout(Duration::from_secs(3))
+    .await
+    .unwrap();
     browser.close().await.unwrap();
 }
