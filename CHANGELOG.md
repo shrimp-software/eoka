@@ -470,6 +470,10 @@ Next release: 0.27.0.
 
 ### Added
 
+- `EOKA_NO_SANDBOX=1` (any value but `0` or `false`) makes
+  `LaunchOptions::default()` launch without Chrome's sandbox, the same
+  variable eoka-tools' CLI and MCP server read. Root containers can run the
+  browser tests, examples and bench without editing them.
 - **Proxy rotation and per-context proxies.** `Browser::new_context()` now
   returns a `NewContext` builder (awaiting it as before still works):
   `.proxy(Proxy)` gives the context its own proxy (Chrome's
@@ -497,7 +501,6 @@ Next release: 0.27.0.
   `Emulation.setLocaleOverride`, so `Intl` formats in that language (before,
   geo alignment changed `navigator.languages` but `Intl` stayed `en-US`);
   `Timezone::GeoAligned` also sets the geolocation.
-
 - **Typed CDP escape hatch.** `eoka::cdp::Command` (a `Serialize` params type
   with `METHOD` and a `Response` type) and `Session::execute`,
   `Transport::execute` and `Browser::execute` send any command without eoka

@@ -111,7 +111,9 @@ All browser tests are modules of one binary, `tests/integration.rs`
 Run one file with `cargo test --test integration -- --ignored page_coverage::`.
 Set `EOKA_TEST_CHROME_PATH` to the pinned Chrome (under
 `~/.cache/eoka/chrome-linux-x64-gnu-156.*`); a local beta Chrome may lack WebGL
-under Xvfb. Run one Chrome suite at a time.
+under Xvfb. Run one Chrome suite at a time. As root (cloud agent containers)
+set `EOKA_NO_SANDBOX=1`: Chrome refuses its sandbox there, and the variable
+makes `LaunchOptions::default()` unsandboxed.
 
 ## Architecture
 
