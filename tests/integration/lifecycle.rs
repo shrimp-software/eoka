@@ -137,7 +137,7 @@ async fn back_forward_cache_keeps_one_page() {
         .await
         .unwrap();
     for path in ["b", "c"] {
-        page.goto(&format!("{}{path}", fixture.url)).await.unwrap();
+        page.goto(format!("{}{path}", fixture.url)).await.unwrap();
     }
     let restored = |page: &eoka::Page| {
         let page = page.clone();
