@@ -97,9 +97,22 @@ pub(crate) struct Frame {
     pub name: Option<String>,
     #[serde(default)]
     pub url: String,
+    /// The URL's fragment, `#` included; Chrome leaves it out of `url`.
+    #[serde(default)]
+    pub url_fragment: Option<String>,
     /// Identifies the committed document; changes when a new one replaces it.
     #[serde(default)]
     pub loader_id: Option<String>,
+}
+
+impl Frame {
+    /// The frame's full URL, fragment included.
+    pub(crate) fn full_url(&self) -> String {
+        match &self.url_fragment {
+            Some(fragment) => format!("{}{fragment}", self.url),
+            None => self.url.clone(),
+        }
+    }
 }
 
 /// Page.setBypassCSP — disable CSP enforcement for the current page

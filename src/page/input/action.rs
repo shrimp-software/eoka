@@ -220,6 +220,7 @@ impl ActionInput {
         mode: crate::InputMode,
         mut before_insert: impl FnMut() -> F,
     ) -> Result<()> {
+        let text = &*crate::util::line_feeds(text);
         if mode == crate::InputMode::Human && !text.is_empty() {
             for ch in text.chars() {
                 before_insert().await?;

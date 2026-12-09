@@ -98,9 +98,25 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         })
 }
 
+/// `text` with each `"\r\n"` and lone `"\r"` as `"\n"`: the one line break
+/// text controls store, and the one typing inserts once.
+pub(crate) fn line_feeds(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_feeds_turns_every_line_break_into_one_feed() {
+        assert_eq!(line_feeds("a\r\nb\rc\nd"), "a\nb\nc\nd");
+        assert!(matches!(line_feeds("plain"), std::borrow::Cow::Borrowed(_)));
+    }
 
     #[test]
     fn deadline_after_saturates_oversized_timeouts() {
