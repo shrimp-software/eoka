@@ -73,12 +73,12 @@ async fn clicks_inside_closed_shadow_root_of_child_frame() {
     let browser = support::browser().await;
     let page = browser.new_page(&data_url(&outer)).await.unwrap();
     let frames = page.frames().await.unwrap();
-    let top_id = frames.first().expect("top frame").id.clone();
+    let top_id = frames.first().expect("top frame").info.id.clone();
     let frame = frames
         .into_iter()
-        .find(|frame| frame.id != top_id && frame.url.starts_with("data:text/html"))
+        .find(|frame| frame.info.id != top_id && frame.info.url.starts_with("data:text/html"))
         .expect("child frame");
-    page.locator(eoka::LocatorSpec::css("button#inner").in_frame(&frame.id))
+    page.locator(eoka::LocatorSpec::css("button#inner").in_frame(&frame.info.id))
         .click()
         .await
         .unwrap();
@@ -119,7 +119,7 @@ async fn element_handles_survive_a_shadow_click() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<p id=a data-q=\"it&#39;s\">alpha</p><div id=host></div>';const r=document.querySelector('#host').attachShadow({mode:'closed'});r.innerHTML='<button id=b>B</button>'").discard().await.unwrap();
-    let element = page.find("#a").await.unwrap();
+    let element = page.locator("#a").element().await.unwrap();
     page.locator("#b").click().await.unwrap();
     // Reaching a closed root goes through CDP's DOM, which must not invalidate
     // the handles' node ids.

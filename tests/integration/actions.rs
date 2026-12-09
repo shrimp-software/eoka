@@ -206,7 +206,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     .unwrap();
     task.abort();
     let _ = task.await;
-    page.fill("#field", "next").await.unwrap();
+    page.locator("#field").fill("next").await.unwrap();
     assert_eq!(page.eval::<u32>("window.up").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
@@ -227,12 +227,16 @@ async fn pinned_handles_never_click_replacements_and_already_true_expectations_r
         value: "done".into(),
         matching: eoka::TextMatch::Exact,
     };
-    let original = page.find("#go").await.unwrap();
+    let original = page.locator("#go").element().await.unwrap();
     page.eval("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++;document.getElementById('result').textContent='done'\">Replacement</button>`").discard().await.unwrap();
     assert!(original.click().await.is_err());
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 0);
-    page.click("#go").expect(done.clone()).await.unwrap();
-    let error = page.click("#go").expect(done).await.unwrap_err();
+    page.locator("#go")
+        .click()
+        .expect(done.clone())
+        .await
+        .unwrap();
+    let error = page.locator("#go").click().expect(done).await.unwrap_err();
     assert!(
         matches!(error.receipt(), Some(receipt) if error.code() == "expectation_already_satisfied" && receipt.dispatch==DispatchState::NotSent)
     );
@@ -253,9 +257,9 @@ async fn framed_actions_wait_for_parent_interception() {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|f| f.name.as_deref() == Some("child"))
+                .find(|f| f.info.name.as_deref() == Some("child"))
             {
-                break frame.id;
+                break frame.info.id;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -315,7 +319,7 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending)
     );
-    page.fill("#field", "next").await.unwrap();
+    page.locator("#field").fill("next").await.unwrap();
     assert_eq!(page.eval::<u32>("window.inputEvents").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
@@ -375,7 +379,7 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
             "{error:?}"
         );
     }
-    page.fill("#field", "next").await.unwrap();
+    page.locator("#field").fill("next").await.unwrap();
     page.release_all_inputs().await.unwrap();
     assert_eq!(page.eval::<u32>("window.keys").await.unwrap(), 0);
 
@@ -554,7 +558,7 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
         .unwrap();
         page.mouse().move_to(5.0, 5.0).await.unwrap();
     }
-    let element = page.find("#go").await.unwrap();
+    let element = page.locator("#go").element().await.unwrap();
     for _ in 0..4 {
         element
             .click()

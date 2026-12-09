@@ -1,6 +1,6 @@
 //! The `docs/` guides' Rust snippets, compiled as doctests.
 //!
-//! The guides show fragments (`page.click("#go").await?;`) so they read as
+//! The guides show fragments (`page.locator("#go").click().await?;`) so they read as
 //! recipes. `tests/guide_snippets.md` wraps each one in an async function whose
 //! parameters supply the names fragments use without defining (`page`,
 //! `browser`, `frame_id`, ...; a `let` in the fragment shadows them), and `lib.rs` includes that file as doctests,

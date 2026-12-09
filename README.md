@@ -38,9 +38,9 @@ use eoka::{Browser, Expectation, Result};
 async fn main() -> Result<()> {
     let browser = Browser::launch().await?;
     let page = browser.new_page("data:text/html,<input id=name><button onclick=\"document.body.dataset.done=1\">Save</button>").await?;
-    page.fill("#name", "hello").await?;
+    page.locator("#name").fill("hello").await?;
     let receipt = page
-        .click("button")
+        .locator("button").click()
         .expect(Expectation::visible("body[data-done]"))
         .await?;
     assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
@@ -68,13 +68,13 @@ async fn main() -> Result<()> {
     let browser = Browser::launch().await?;
     let page = browser.new_page("https://example.com/login").await?;
 
-    page.click("text:Sign In")
+    page.locator("text:Sign In").click()
         .human()
         .expect(Expectation::visible("#email"))
         .await?;
-    page.fill("#email", "user@example.com").human().await?;
-    page.fill("#password", "secret123").human().await?;
-    page.click("role:button:Log In")
+    page.locator("#email").fill("user@example.com").human().await?;
+    page.locator("#password").fill("secret123").human().await?;
+    page.locator("role:button:Log In").click()
         .human()
         .expect(Expectation::text_contains("#welcome", "Welcome back"))
         .timeout(Duration::from_secs(15))

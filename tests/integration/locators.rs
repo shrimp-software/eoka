@@ -12,7 +12,13 @@ fn expect_text(selector: &str, value: &str) -> ActionOptions {
 }
 
 async fn value(page: &eoka::Page, selector: &str) -> String {
-    page.find(selector).await.unwrap().value().await.unwrap()
+    page.locator(selector)
+        .element()
+        .await
+        .unwrap()
+        .value()
+        .await
+        .unwrap()
 }
 
 const ROLES: &str = r##"<nav><a href="#home">Home</a><a href="#docs">Docs</a></nav>
@@ -159,7 +165,8 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
         .strict()
         .await
         .unwrap();
-    page.find(eoka::LocatorSpec::text("Deep action"))
+    page.locator(eoka::LocatorSpec::text("Deep action"))
+        .element()
         .await
         .unwrap();
     assert_eq!(
@@ -310,7 +317,8 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
         .await
         .unwrap();
     let subscribed = page
-        .find(eoka::LocatorSpec::text("Subscribed!"))
+        .locator(eoka::LocatorSpec::text("Subscribed!"))
+        .element()
         .await
         .unwrap();
     assert!(subscribed.is_visible().await.unwrap());
@@ -355,12 +363,13 @@ async fn a_miss_in_a_very_deep_document_fails_alone_and_deep_closed_roots_resolv
     let server = support::HttpFixture::html(page_html).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    let Err(missing) = page.find("#absent").await else {
+    let Err(missing) = page.locator("#absent").element().await else {
         panic!("#absent matched");
     };
     assert_eq!(missing.code(), eoka::ErrorCode::ElementNotFound);
     let button = page
-        .find(eoka::LocatorSpec::text("Deep inside"))
+        .locator(eoka::LocatorSpec::text("Deep inside"))
+        .element()
         .await
         .unwrap();
     assert_eq!(button.tag_name().await.unwrap(), "button");
