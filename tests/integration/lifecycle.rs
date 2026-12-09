@@ -120,3 +120,38 @@ async fn test_new_page_waits_for_navigation() {
     assert!(page.url().await.unwrap().starts_with(&fixture.url));
     browser.close().await.unwrap();
 }
+
+// Chrome keeps up to six pages per tab in its back/forward cache, each with
+// its own renderer process, so a tab that browsed eight sites held ~1 GiB.
+// eoka keeps one: Back to the previous page is still restored from the cache,
+// and a page two steps back loads afresh.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn back_forward_cache_keeps_one_page() {
+    const PAGE: &str = "<script>window.__restored = null;\
+        addEventListener('pageshow', e => { window.__restored = e.persisted; });</script>page";
+    let browser = support::browser().await;
+    let fixture = support::HttpFixture::html(PAGE).await;
+    let page = browser
+        .new_page(&format!("{}a", fixture.url))
+        .await
+        .unwrap();
+    for path in ["b", "c"] {
+        page.goto(format!("{}{path}", fixture.url)).await.unwrap();
+    }
+    let restored = |page: &eoka::Page| {
+        let page = page.clone();
+        async move { page.eval("window.__restored").await.unwrap() }
+    };
+
+    page.act(eoka::Action::back()).await.unwrap();
+    assert!(page.url().await.unwrap().ends_with("/b"));
+    let restored_b: Option<bool> = restored(&page).await;
+    assert_eq!(restored_b, Some(true), "one step back comes from the cache");
+
+    page.act(eoka::Action::back()).await.unwrap();
+    assert!(page.url().await.unwrap().ends_with("/a"));
+    let restored_a: Option<bool> = restored(&page).await;
+    assert_eq!(restored_a, Some(false), "two steps back loads afresh");
+    browser.close().await.unwrap();
+}
