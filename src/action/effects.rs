@@ -55,6 +55,17 @@ impl Effect {
         }
     }
 
+    /// `self` followed by `next`: the stronger one, except that a started
+    /// navigation that ends within the document (a fragment link) is a
+    /// same-document navigation, not a pending load.
+    pub(super) fn then(self, next: Self) -> Self {
+        if self == Self::NavigationStarted && next == Self::SameDocumentNavigation {
+            next
+        } else {
+            self.max(next)
+        }
+    }
+
     /// Strong effects end the window at once.
     pub(super) fn strong(self) -> bool {
         self >= Self::FormSubmit
@@ -261,6 +272,19 @@ mod tests {
             Effect::Navigation.public()
         );
         assert!(Effect::Download > Effect::Navigation);
+        // A fragment link requests a navigation that stays in the document.
+        assert_eq!(
+            Effect::NavigationStarted.then(Effect::SameDocumentNavigation),
+            Effect::SameDocumentNavigation
+        );
+        assert_eq!(
+            Effect::SameDocumentNavigation.then(Effect::NavigationStarted),
+            Effect::NavigationStarted
+        );
+        assert_eq!(
+            Effect::FormSubmit.then(Effect::SameDocumentNavigation),
+            Effect::FormSubmit
+        );
         assert!(Effect::DomChange.settles() && !Effect::NavigationStarted.settles());
         assert!(!Effect::None.settles());
         assert!(Effect::FormSubmit.strong() && Effect::Navigation.strong());

@@ -47,7 +47,7 @@ impl Page {
     /// Get current URL
     pub async fn url(&self) -> Result<String> {
         let frame_tree = self.session.get_frame_tree().await?;
-        Ok(frame_tree.frame.url)
+        Ok(frame_tree.frame.full_url())
     }
 
     /// Disable CSP enforcement for the current page.

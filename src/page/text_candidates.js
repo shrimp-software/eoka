@@ -4,9 +4,12 @@ function(text, mode) {
     // innermost matching static elements, never their ancestors. `deepAll`
     // and `shadowOf` come from the enclosing resolve.js, which reaches open
     // shadow roots and the closed ones CDP hands it.
-    const needle = mode === 'exact' ? text : text.toLowerCase();
+    // Runs of whitespace, line breaks and no-break spaces included, read as
+    // one space: "Sign&nbsp;In" and "Sign<br>In" both match "Sign In".
+    const squash = s => s.replace(/\s+/g, ' ').trim();
+    const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const matches = el => {
-        const raw = (el.innerText || el.textContent || el.value || '').trim();
+        const raw = squash(el.innerText || el.textContent || el.value || '');
         return mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle);
     };
     const interactive = deepAll('a,button,input[type="submit"],input[type="button"],[role="button"],[onclick]').filter(matches);

@@ -46,6 +46,19 @@ Next release: 0.27.0.
 
 ### Changed
 
+- A stealth identity no longer claims a platform the host can contradict.
+  `Browser::connect(..).stealth(..)` without a configured user agent used to
+  pick a random Windows/macOS identity with a stale Chrome version (a Linux
+  Chrome 158 was announced as Windows Chrome 139); it now takes the running
+  Chrome's own user agent (`HeadlessChrome` read as `Chrome`). A launch whose
+  Chrome version can't be read claims the host's platform instead of a random
+  one, and so does `Fingerprint::resolve(None, ..)`. On a Mac host the
+  client-hint architecture is the CPU's (an Intel Mac said `arm`), and the
+  WebGL evasion reports a real Intel/AMD Mac GPU as is. Detectors measure the
+  CPU (NaN payloads, float rounding), fonts and GPU, so a borrowed platform
+  only adds contradictions; `Fingerprint::random` still exists for callers
+  who want one.
+
 - **Breaking:** `Page` drops 19 more methods that duplicated a locator, `act`,
   an `Expectation` or a config field (56 to 37 public methods). Element actions
   live on `Locator`: `page.click(x)` is `page.locator(x).click()`, and the
@@ -448,6 +461,21 @@ Next release: 0.27.0.
 - `BrowserPool` no longer launches one browser too many when an `acquire`
   races a refill finishing, and a refill finishing during `close` is closed
   rather than left in the pool.
+- `Page::url`, `Page::frames` and `Expectation::url`/`url_contains` include
+  the URL fragment: Chrome's frame URL leaves it out, so a hash-routed app's
+  `url_contains("#/dashboard")` never held and `url()` dropped the route.
+- `fill` and `type_text` reach controls inside closed shadow roots: the
+  per-character focus check read `host.shadowRoot`, which is `null` for a
+  closed root, and stalled until the deadline. `Expectation::focused` sees
+  them too.
+- `fill`/`type_text` insert one line break for `"\r\n"` (and a lone `"\r"`):
+  a textarea received two, and `fill` then failed with `value_mismatch`.
+- A click on a fragment link (`href="#section"`) reports
+  `same_document_navigation` and settles early, instead of `navigation`
+  after the full 250ms window.
+- Text locators and `Expectation::text`/`text_contains` read each run of
+  whitespace as one space, so `text:Sign In` finds `Sign&nbsp;In` and
+  `<p>Saved<br>just now</p>` has the text `Saved just now`.
 
 - CDP proxy (`RuntimeMode::Emulate`): Playwright's `page.evaluate()` on a new
   blank tab no longer hangs. The emulated `Runtime.executionContextCreated`

@@ -198,7 +198,8 @@ impl Expectation {
         }
     }
 
-    /// The text of `target` is exactly `text` (trimmed).
+    /// The text of `target` is exactly `text`. Both are trimmed and each run
+    /// of whitespace (line breaks, no-break spaces) compares as one space.
     pub fn text(target: impl Into<LocatorSpec>, text: impl Into<String>) -> Self {
         Self::Text {
             target: target.into(),
@@ -207,7 +208,8 @@ impl Expectation {
         }
     }
 
-    /// The text of `target` contains `text`.
+    /// The text of `target` contains `text`, whitespace compared as in
+    /// [`Expectation::text`].
     pub fn text_contains(target: impl Into<LocatorSpec>, text: impl Into<String>) -> Self {
         Self::Text {
             target: target.into(),
