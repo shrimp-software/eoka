@@ -12,12 +12,21 @@ const PAGE: &str = r#"<a id="away" href="/next">Next page</a>
 <p id="out">pending</p>"#;
 
 async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u64) {
-    let receipt = page.click(selector).await.unwrap();
+    let receipt = page.locator(selector).click().await.unwrap();
     (
         receipt.effect.map(|e| e.to_string()).unwrap_or_default(),
         receipt.outcome,
         u64::try_from(receipt.elapsed.as_millis()).unwrap(),
     )
+}
+
+async fn landed(page: &eoka::Page, path: &str) {
+    page.wait_until(Expectation::Url {
+        value: path.into(),
+        matching: eoka::TextMatch::Contains,
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -26,6 +35,11 @@ async fn plain_clicks_report_what_they_visibly_did() {
     let server = support::HttpFixture::html(PAGE).await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
+    // Resolve once first, so the timed click measures the click and its
+    // short watch, not the first lookup's setup on a slow host.
+    page.wait_until(Expectation::visible("#noop"))
+        .await
+        .unwrap();
 
     let (kind, outcome, elapsed) = effect(&page, "#noop").await;
     assert_eq!(
@@ -44,15 +58,14 @@ async fn plain_clicks_report_what_they_visibly_did() {
         (kind.as_str(), outcome),
         ("navigation", ActionOutcome::OutcomeUnknown)
     );
+    // The click reports a navigation once it starts; a goto sent before it
+    // commits would race it (and lose as `navigation_aborted`).
+    landed(&page, "/next").await;
 
     page.goto(&server.url).await.unwrap();
     let kind = effect(&page, "#send").await.0;
     assert!(kind == "form_submit" || kind == "navigation", "{kind}");
-    // The click returns once it saw the submit start; a goto while that
-    // navigation is still committing is aborted by it.
-    page.wait_until(Expectation::url_contains("/next?q=x"))
-        .await
-        .unwrap();
+    landed(&page, "/next?q=x").await;
 
     // Last: the popup takes the foreground, and a background tab renders no frames.
     page.goto(&server.url).await.unwrap();
@@ -81,7 +94,8 @@ async fn an_expected_click_keeps_its_verification() {
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
     let receipt = page
-        .click("#add")
+        .locator("#add")
+        .click()
         .expect(Expectation::Visible {
             target: LocatorSpec::text("added"),
         })
@@ -105,7 +119,8 @@ async fn a_click_on_a_tab_a_popup_hid_shows_it_and_lands() {
     let hidden: String = page.eval("document.visibilityState").await.unwrap();
     assert_eq!(hidden, "hidden");
     let started = std::time::Instant::now();
-    page.click("#add")
+    page.locator("#add")
+        .click()
         .expect(Expectation::Visible {
             target: LocatorSpec::text("added"),
         })

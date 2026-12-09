@@ -156,11 +156,13 @@ async fn pages_of_one_browser_are_all_visible_and_act_side_by_side() {
     };
     let (a, b) = tokio::join!(
         first
-            .click("#go")
+            .locator("#go")
+            .click()
             .expect(done())
             .timeout(Duration::from_secs(5)),
         second
-            .click("#go")
+            .locator("#go")
+            .click()
             .expect(done())
             .timeout(Duration::from_secs(5)),
     );

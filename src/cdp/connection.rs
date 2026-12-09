@@ -477,6 +477,21 @@ impl Session {
         .map_err(|_| crate::Error::timeout(super::network_idle::NOT_IDLE))?
     }
 
+    /// Whether the top document has been network-idle for `idle` since
+    /// `since`; a non-blocking check for the expectation poll loop.
+    pub(crate) async fn network_quiet(
+        &self,
+        idle: std::time::Duration,
+        since: tokio::time::Instant,
+    ) -> Result<bool> {
+        self.target.headers.wait().await?;
+        let monitor =
+            self.target.monitor.lock().await.clone().ok_or_else(|| {
+                crate::Error::cdp_msg("Network idle monitoring is not initialized")
+            })?;
+        monitor.is_quiet(idle, since)
+    }
+
     pub(crate) async fn attach_frame_target(&self, target_id: &str) -> Result<Session> {
         attach_session(&self.transport, &self.targets, target_id).await
     }

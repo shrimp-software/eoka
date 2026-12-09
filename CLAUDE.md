@@ -185,13 +185,14 @@ sourced; click timing, overshoot and the speed factors are choices (the
 CHANGELOG lists which). Human clicks aim inside the target, typed
 capitals press a real Shift, and no move repeats the pointer's position. Fill fails with `ValueMismatch`
 (character counts only) once a different value has been stable for 750ms.
-Locators, finders (`find`, `Locator::all`, `exists`), waits and `Element`
+Locators, finders (`Locator::element`, `all`, `exists`), waits and `Element`
 reads all resolve in one cached isolated world per frame
 (`src/action/locator.rs`), never in the page's main world; pinned `Element`
-nodes too, each in the world of its own same-process frame when no `frame_id` is given. `find` and `exists` take the first match and are never
+nodes too, each in the world of its own same-process frame when no `frame_id` is given. `element` and `exists` take the first match (or the `nth`) and are never
 ambiguous; `exists` returns `Result<bool>`. Waiting has one entry,
 `Page::wait_until(Expectation)` (a `WaitUntil` builder with `.timeout`,
-default the page's action deadline), plus `wait_for_network_idle`; there is
+default the page's action deadline), network idle included
+(`Expectation::NetworkIdle`, also an action expectation); there is
 no sleep helper. Waits and action expectations share one poll loop
 (`src/page/wait.rs`: 10/20/50ms backoff, one deadline, a navigation race or
 lost context is "not yet").
@@ -207,7 +208,11 @@ JavaScript runs through `Page::eval`/`eval_fn`, which return an `Eval` builder
 whose doc (`src/page/evaluate.rs`) is the one statement of the frame, json,
 no_await and discard rules.
 
-Every action method on `Page`, `Locator` and `Element` returns one builder,
+`Page` has no element action shortcuts: element actions live on `Locator`
+(and pinned `Element`), untargeted ones (history, keys, focused typing) go
+through `Page::act`, and only `goto` stays on `Page`. A new `Page` method
+must not duplicate a locator, `act`, an `Expectation` or a config field.
+Every action method on `Locator` and `Element` (and `goto`/`act`) returns one builder,
 `ActionCall` (`src/action/call.rs`): `.expect(..)` proves one call,
 `.human()` sets `Pace::Human` (click/hover) or `InputMode::Human` (fill/type)
 and refuses other actions, `.timeout(Duration)` sets its deadline (1ms..=24h;
@@ -218,7 +223,7 @@ options. Arguments that can never work (an unknown key name, a role no
 element can have, a non-UTF-8 upload path) fail with `invalid_argument`
 before dispatch. No method name carries a pace (`.human()` does). A plain
 `.await` proves dispatch only (`OutcomeUnknown`) unless
-the action verifies itself. `Page::locator`, `find` and the action methods
+the action verifies itself. `Page::locator` and the action methods
 take `impl Into<LocatorSpec>` (a string with a one-line prefix is that
 locator unless it reads as CSS, decided once in `From<&str>`; otherwise CSS.
 `LocatorSpec::css` never guesses). `Page::act(Action)` is the serialized entry
@@ -407,7 +412,7 @@ an explicitly configured user agent must match it; the detected Chrome version
 updates it. macOS identities claim Apple-silicon renderers and `arm`.
 
 ### Text Finding Priority
-`src/page/text_candidates.js` is shared by every text locator (`find`,
+`src/page/text_candidates.js` is shared by every text locator (`element`,
 `wait_until`, actions), in the isolated world:
 1. Interactive elements: `a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]`
 2. Otherwise the innermost static match among `div, span, p, label, h1-h6, li, td, th`

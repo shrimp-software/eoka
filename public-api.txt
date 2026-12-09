@@ -401,6 +401,7 @@ pub eoka::Evidence::Focused
 pub eoka::Evidence::Hidden
 pub eoka::Evidence::Hovered
 pub eoka::Evidence::InViewport
+pub eoka::Evidence::NetworkIdle
 pub eoka::Evidence::Selected
 pub eoka::Evidence::Text
 pub eoka::Evidence::Url
@@ -425,6 +426,8 @@ pub eoka::Expectation::Focused
 pub eoka::Expectation::Focused::target: eoka::LocatorSpec
 pub eoka::Expectation::Hidden
 pub eoka::Expectation::Hidden::target: eoka::LocatorSpec
+pub eoka::Expectation::NetworkIdle
+pub eoka::Expectation::NetworkIdle::idle_ms: u64
 pub eoka::Expectation::Selected
 pub eoka::Expectation::Selected::target: eoka::LocatorSpec
 pub eoka::Expectation::Selected::values: alloc::vec::Vec<alloc::string::String>
@@ -448,6 +451,7 @@ pub fn eoka::Expectation::enabled(impl core::convert::Into<eoka::LocatorSpec>) -
 pub fn eoka::Expectation::focused(impl core::convert::Into<eoka::LocatorSpec>) -> Self
 pub fn eoka::Expectation::hidden(impl core::convert::Into<eoka::LocatorSpec>) -> Self
 pub fn eoka::Expectation::kind(&self) -> &'static str
+pub fn eoka::Expectation::network_idle(core::time::Duration) -> Self
 pub fn eoka::Expectation::selected<V: core::convert::Into<alloc::string::String>>(impl core::convert::Into<eoka::LocatorSpec>, impl core::iter::traits::collect::IntoIterator<Item = V>) -> Self
 pub fn eoka::Expectation::text(impl core::convert::Into<eoka::LocatorSpec>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::Expectation::text_contains(impl core::convert::Into<eoka::LocatorSpec>, impl core::convert::Into<alloc::string::String>) -> Self
@@ -521,6 +525,9 @@ pub eoka::OptionMatch::ValueOrLabel
 #[non_exhaustive] pub enum eoka::Pace
 pub eoka::Pace::Human
 pub eoka::Pace::Native
+#[non_exhaustive] pub enum eoka::PointCheck
+pub eoka::PointCheck::Geometry
+pub eoka::PointCheck::Input
 #[non_exhaustive] pub enum eoka::Profile
 pub eoka::Profile::Durable
 pub eoka::Profile::Durable::profile: core::option::Option<alloc::string::String>
@@ -664,7 +671,6 @@ impl core::ops::drop::Drop for eoka::Browser
 pub fn eoka::Browser::drop(&mut self)
 #[non_exhaustive] pub struct eoka::BrowserConfig
 pub eoka::BrowserConfig::cdp_timeout: core::time::Duration
-pub eoka::BrowserConfig::debug_dir: core::option::Option<std::path::PathBuf>
 pub eoka::BrowserConfig::ignore_cert_errors: bool
 pub eoka::BrowserConfig::launch: eoka::LaunchOptions
 pub eoka::BrowserConfig::mode: eoka::Mode
@@ -798,7 +804,6 @@ pub fn eoka::CapturedRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core:
 pub struct eoka::Connect
 impl eoka::Connect
 pub fn eoka::Connect::cdp_timeout(self, core::time::Duration) -> Self
-pub fn eoka::Connect::debug_dir(self, impl core::convert::Into<std::path::PathBuf>) -> Self
 pub fn eoka::Connect::ignore_cert_errors(self) -> Self
 pub fn eoka::Connect::proxy_credentials(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::Connect::stealth(self, eoka::Stealth, eoka::Viewport) -> Self
@@ -1021,6 +1026,7 @@ pub fn eoka::FrameId::schema_name() -> alloc::borrow::Cow<'static, str>
 #[non_exhaustive] pub struct eoka::FrameInfo
 pub eoka::FrameInfo::id: eoka::FrameId
 pub eoka::FrameInfo::name: core::option::Option<alloc::string::String>
+pub eoka::FrameInfo::parent_id: core::option::Option<eoka::FrameId>
 pub eoka::FrameInfo::url: alloc::string::String
 pub struct eoka::FrameResponseCapture
 impl eoka::FrameResponseCapture
@@ -1047,7 +1053,6 @@ pub eoka::FrameResponseCaptureReport::responses: alloc::vec::Vec<eoka::CapturedF
 pub eoka::FrameResponseCaptureReport::worker_failed: bool
 pub struct eoka::FrameSession
 pub eoka::FrameSession::info: eoka::FrameInfo
-pub eoka::FrameSession::parent_id: core::option::Option<eoka::FrameId>
 impl eoka::FrameSession
 pub fn eoka::FrameSession::is_out_of_process(&self) -> bool
 pub fn eoka::FrameSession::session(&self) -> &eoka::cdp::Session
@@ -1092,6 +1097,8 @@ pub async fn eoka::Locator::content_quad(&self) -> eoka::Result<[f64; 8]>
 pub async fn eoka::Locator::count(&self) -> eoka::Result<usize>
 pub fn eoka::Locator::double_click(&self) -> eoka::ActionCall
 pub fn eoka::Locator::drag(&self, f64, f64) -> eoka::ActionCall
+pub async fn eoka::Locator::element(&self) -> eoka::Result<eoka::Element>
+pub async fn eoka::Locator::exists(&self) -> eoka::Result<bool>
 pub fn eoka::Locator::fill(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
 pub fn eoka::Locator::first(self) -> Self
 pub fn eoka::Locator::focus(&self) -> eoka::ActionCall
@@ -1186,9 +1193,8 @@ impl eoka::Page
 pub fn eoka::Page::act(&self, eoka::Action) -> eoka::ActionCall
 impl eoka::Page
 pub fn eoka::Page::action_options(&self) -> eoka::ActionOptions
-pub async fn eoka::Page::reset_viewport(&self) -> eoka::Result<()>
 pub fn eoka::Page::session(&self) -> &eoka::cdp::Session
-pub async fn eoka::Page::set_viewport(&self, u32, u32, f64) -> eoka::Result<()>
+pub async fn eoka::Page::set_viewport(&self, core::option::Option<eoka::Viewport>) -> eoka::Result<()>
 pub fn eoka::Page::target_id(&self) -> &eoka::TargetId
 pub fn eoka::Page::with_action_defaults(&self, eoka::ActionDefaults) -> Self
 impl eoka::Page
@@ -1202,29 +1208,9 @@ pub async fn eoka::Page::restore_state(&self, &eoka::BrowserState) -> eoka::Resu
 pub async fn eoka::Page::set_cookies(&self, impl core::iter::traits::collect::IntoIterator<Item = eoka::SessionCookie>) -> eoka::Result<()>
 pub async fn eoka::Page::set_extra_headers(&self, std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>) -> eoka::Result<()>
 impl eoka::Page
-pub fn eoka::Page::back(&self) -> eoka::ActionCall
-pub fn eoka::Page::forward(&self) -> eoka::ActionCall
-pub fn eoka::Page::goto(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
-pub async fn eoka::Page::handle_dialog(&self, eoka::DialogResponse) -> eoka::Result<()>
-pub async fn eoka::Page::ignore_cert_errors(&self, bool) -> eoka::Result<()>
-pub fn eoka::Page::reload(&self) -> eoka::ActionCall
-pub async fn eoka::Page::set_bypass_csp(&self, bool) -> eoka::Result<()>
-pub async fn eoka::Page::set_javascript_enabled(&self, bool) -> eoka::Result<()>
-pub async fn eoka::Page::set_user_agent(&self, &str) -> eoka::Result<()>
-pub async fn eoka::Page::url(&self) -> eoka::Result<alloc::string::String>
-impl eoka::Page
 pub async fn eoka::Page::capture_frame_responses(&self, &eoka::FrameId, eoka::FrameResponseCaptureOptions) -> eoka::Result<eoka::FrameResponseCapture>
 impl eoka::Page
-pub fn eoka::Page::click(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::ActionCall
-pub async fn eoka::Page::exists(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Result<bool>
-pub fn eoka::Page::fill(&self, impl core::convert::Into<eoka::LocatorSpec>, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
-pub async fn eoka::Page::find(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Result<eoka::Element>
-pub fn eoka::Page::hover(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::ActionCall
-pub fn eoka::Page::select<V: core::convert::Into<alloc::string::String>>(&self, impl core::convert::Into<eoka::LocatorSpec>, impl core::iter::traits::collect::IntoIterator<Item = V>) -> eoka::ActionCall
-pub fn eoka::Page::upload<P: core::convert::AsRef<std::path::Path>>(&self, impl core::convert::Into<eoka::LocatorSpec>, impl core::iter::traits::collect::IntoIterator<Item = P>) -> eoka::ActionCall
-impl eoka::Page
 pub async fn eoka::Page::content(&self) -> eoka::Result<alloc::string::String>
-pub async fn eoka::Page::debug_snapshot(&self, &str) -> eoka::Result<eoka::PageState>
 pub fn eoka::Page::screenshot(&self) -> eoka::Screenshot<'_>
 pub async fn eoka::Page::text(&self) -> eoka::Result<alloc::string::String>
 pub async fn eoka::Page::title(&self) -> eoka::Result<alloc::string::String>
@@ -1234,32 +1220,25 @@ pub fn eoka::Page::eval_fn<T>(&self, &str, &[serde_json::value::Value]) -> eoka:
 impl eoka::Page
 pub async fn eoka::Page::fetch(&self, &eoka::FetchRequest) -> eoka::Result<eoka::FetchResponse>
 impl eoka::Page
-pub async fn eoka::Page::frame_ancestor_ids(&self, &eoka::FrameId) -> eoka::Result<alloc::vec::Vec<eoka::FrameId>>
-pub async fn eoka::Page::frame_point_for_input(&self, &eoka::FrameId, f64, f64) -> eoka::Result<(f64, f64)>
-pub async fn eoka::Page::frame_point_to_viewport(&self, &eoka::FrameId, f64, f64) -> eoka::Result<(f64, f64)>
-pub async fn eoka::Page::frame_sessions(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameSession>>
-pub async fn eoka::Page::frames(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameInfo>>
+pub async fn eoka::Page::frame_point_to_viewport(&self, &eoka::FrameId, f64, f64, eoka::PointCheck) -> eoka::Result<(f64, f64)>
+pub async fn eoka::Page::frames(&self) -> eoka::Result<alloc::vec::Vec<eoka::FrameSession>>
+impl eoka::Page
+pub fn eoka::Page::goto(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
+pub async fn eoka::Page::handle_dialog(&self, eoka::DialogResponse) -> eoka::Result<()>
+pub async fn eoka::Page::set_bypass_csp(&self, bool) -> eoka::Result<()>
+pub async fn eoka::Page::set_javascript_enabled(&self, bool) -> eoka::Result<()>
+pub async fn eoka::Page::set_user_agent(&self, &str) -> eoka::Result<()>
+pub async fn eoka::Page::url(&self) -> eoka::Result<alloc::string::String>
 impl eoka::Page
 pub fn eoka::Page::keyboard(&self) -> eoka::Keyboard<'_>
 pub fn eoka::Page::mouse(&self) -> eoka::Mouse<'_>
-pub fn eoka::Page::press_key(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
 pub async fn eoka::Page::release_all_inputs(&self) -> eoka::Result<()>
-pub fn eoka::Page::type_text(&self, impl core::convert::Into<alloc::string::String>) -> eoka::ActionCall
 impl eoka::Page
 pub fn eoka::Page::locator(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Locator
 impl eoka::Page
 pub async fn eoka::Page::start_recording(&self, eoka::NativeRecordingOptions) -> core::result::Result<eoka::NativeRecording, eoka::Error>
 impl eoka::Page
-pub async fn eoka::Page::wait_for_network_idle(&self, core::time::Duration, core::time::Duration) -> eoka::Result<()>
 pub fn eoka::Page::wait_until(&self, eoka::Expectation) -> eoka::WaitUntil<'_>
-#[non_exhaustive] pub struct eoka::PageState
-pub eoka::PageState::button_count: u32
-pub eoka::PageState::form_count: u32
-pub eoka::PageState::input_count: u32
-pub eoka::PageState::link_count: u32
-pub eoka::PageState::screenshot: std::path::PathBuf
-pub eoka::PageState::title: alloc::string::String
-pub eoka::PageState::url: alloc::string::String
 #[non_exhaustive] pub struct eoka::Proxy
 pub eoka::Proxy::country: core::option::Option<alloc::string::String>
 pub eoka::Proxy::password: core::option::Option<alloc::string::String>
@@ -1486,6 +1465,7 @@ pub eoka::Viewport::height: u32
 pub eoka::Viewport::width: u32
 impl eoka::Viewport
 pub fn eoka::Viewport::new(u32, u32) -> Self
+pub fn eoka::Viewport::scaled(self, f64) -> Self
 impl core::default::Default for eoka::Viewport
 pub fn eoka::Viewport::default() -> Self
 pub struct eoka::WaitUntil<'a>

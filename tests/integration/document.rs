@@ -128,12 +128,20 @@ async fn test_element_finding() {
     .expect("Failed to navigate");
 
     // Find by ID
-    let btn = page.find("#btn").await.expect("Failed to find button");
+    let btn = page
+        .locator("#btn")
+        .element()
+        .await
+        .expect("Failed to find button");
     let html = btn.outer_html().await.expect("Failed to get HTML");
     assert!(html.contains("Click Me"));
 
     // Find by class
-    let input = page.find(".input").await.expect("Failed to find input");
+    let input = page
+        .locator(".input")
+        .element()
+        .await
+        .expect("Failed to find input");
     let html = input.outer_html().await.expect("Failed to get HTML");
     assert!(html.contains("type=\"text\""));
 
@@ -157,7 +165,7 @@ async fn test_element_not_found() {
         .await
         .expect("Failed to navigate");
 
-    let result = page.find("#nonexistent").await;
+    let result = page.locator("#nonexistent").element().await;
     assert!(result.is_err());
 
     browser.close().await.expect("Failed to close browser");
@@ -217,7 +225,7 @@ async fn test_wait_for_element() {
         .timeout(Duration::from_secs(5))
         .await
         .expect("Element not found");
-    let element = page.find("#delayed").await.unwrap();
+    let element = page.locator("#delayed").element().await.unwrap();
     let html = element.outer_html().await.expect("Failed to get HTML");
     assert!(html.contains("Loaded!"));
 
@@ -266,7 +274,8 @@ async fn self_navigating_fixture() -> support::HttpFixture {
 /// cached), then start the page's own navigation.
 async fn load_origin(page: &eoka::Page, fixture: &support::HttpFixture) {
     page.goto(&fixture.url).await.expect("Failed to navigate");
-    page.find(eoka::LocatorSpec::text("Origin"))
+    page.locator(eoka::LocatorSpec::text("Origin"))
+        .element()
         .await
         .expect("origin text");
     page.eval("go()").discard().await.expect("start navigation");
@@ -300,7 +309,11 @@ async fn test_text_lookup_after_page_initiated_navigation() {
         .timeout(Duration::from_secs(5))
         .await
         .expect("wait_until across a page-initiated navigation");
-    let link = page.find("text:Destination link").await.unwrap();
+    let link = page
+        .locator("text:Destination link")
+        .element()
+        .await
+        .unwrap();
     assert!(link
         .outer_html()
         .await
@@ -310,7 +323,8 @@ async fn test_text_lookup_after_page_initiated_navigation() {
     load_origin(&page, &fixture).await;
     wait_for_destination(&page).await;
     let link = page
-        .find(eoka::LocatorSpec::text("Destination link"))
+        .locator(eoka::LocatorSpec::text("Destination link"))
+        .element()
         .await
         .expect("find_by_text after a page-initiated navigation");
     assert!(link

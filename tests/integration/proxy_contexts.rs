@@ -419,7 +419,7 @@ async fn popups_report_their_contexts_identity() {
         assert_eq!(again.eval::<String>("report()").await.unwrap(), own);
         drop(again);
 
-        page.click("#blank").await.unwrap();
+        page.locator("#blank").click().await.unwrap();
         let blank: String = page
             .eval(&wait_for("localStorage.getItem('blankReport')"))
             .await
@@ -427,7 +427,7 @@ async fn popups_report_their_contexts_identity() {
         assert_eq!(blank, own, "target=_blank popup");
         // The new tab hides its opener; the next click shows it again.
 
-        page.click("#open").await.unwrap();
+        page.locator("#open").click().await.unwrap();
         let opened: String = page.eval(&wait_for("window.popupReport")).await.unwrap();
         assert_eq!(opened, own, "window.open popup");
 
