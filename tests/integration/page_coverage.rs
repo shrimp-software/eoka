@@ -731,13 +731,20 @@ async fn fill_and_focus_reach_controls_inside_closed_shadow_roots() {
     // Focus is retargeted at each closed host; the per-character focus check
     // used to see only the host and stopped typing until the deadline.
     let receipt = page
-        .fill("#deep", "inside")
+        .locator("#deep")
+        .fill("inside")
         .options(options())
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert_eq!(
-        page.find("#deep").await.unwrap().value().await.unwrap(),
+        page.locator("#deep")
+            .element()
+            .await
+            .unwrap()
+            .value()
+            .await
+            .unwrap(),
         "inside"
     );
     page.wait_until(Expectation::focused("#deep"))
@@ -757,14 +764,21 @@ async fn fill_and_type_insert_one_line_break_for_crlf() {
         .await
         .unwrap();
     let receipt = page
-        .fill("#t", "one\r\ntwo\rthree")
+        .locator("#t")
+        .fill("one\r\ntwo\rthree")
         .options(options())
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     page.locator("#t").type_text("\r\nfour").await.unwrap();
     assert_eq!(
-        page.find("#t").await.unwrap().value().await.unwrap(),
+        page.locator("#t")
+            .element()
+            .await
+            .unwrap()
+            .value()
+            .await
+            .unwrap(),
         "one\ntwo\nthree\nfour"
     );
     browser.close().await.unwrap();
@@ -780,7 +794,8 @@ async fn the_url_and_url_expectations_include_the_fragment() {
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
     let receipt = page
-        .click("#route")
+        .locator("#route")
+        .click()
         .expect(Expectation::url_contains("#/dashboard"))
         .timeout(Duration::from_secs(2))
         .await
@@ -795,7 +810,7 @@ async fn the_url_and_url_expectations_include_the_fragment() {
         .await
         .unwrap();
     let frames = page.frames().await.unwrap();
-    assert_eq!(frames[0].url, format!("{}#/dashboard", server.url));
+    assert_eq!(frames[0].info.url, format!("{}#/dashboard", server.url));
     page.goto(format!("{}#top", server.url)).await.unwrap();
     assert_eq!(page.url().await.unwrap(), format!("{}#top", server.url));
     browser.close().await.unwrap();
@@ -813,7 +828,8 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
     .await
     .unwrap();
     assert_eq!(
-        page.find("text:Sign In")
+        page.locator("text:Sign In")
+            .element()
             .await
             .unwrap()
             .tag_name()
@@ -822,7 +838,8 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
         "button"
     );
     assert_eq!(
-        page.find("text:saved just")
+        page.locator("text:saved just")
+            .element()
             .await
             .unwrap()
             .tag_name()
