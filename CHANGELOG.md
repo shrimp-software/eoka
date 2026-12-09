@@ -32,6 +32,11 @@ Next release: 0.27.0.
 
 ### Performance
 
+- `role:` and `label:` locators map each `<label>` to its control in one pass
+  instead of reading `el.labels`, which Chrome answers by walking the whole
+  document per element the first time and again after any DOM change
+  (5,000 product cards: a `role:button:Add to cart` or `label:Search` lookup
+  6.7 s to 0.15 s).
 - `Locator::all` with 32 or more matches pins them with one `DOM.describeNode` of
   their common ancestor instead of one call per match (5,000 list items:
   218 ms to 90 ms). It falls back to a call per match when the matches sit
