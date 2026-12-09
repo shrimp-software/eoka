@@ -20,7 +20,7 @@ fn done() -> Expectation {
     Expectation::Text {
         target: LocatorSpec::css("#result"),
         value: "done".into(),
-        contains: false,
+        matching: eoka::TextMatch::Exact,
     }
 }
 
@@ -45,14 +45,12 @@ async fn click_now(
     selector: &str,
     expect: Option<Expectation>,
 ) -> eoka::Result<eoka::ActionReceipt> {
-    page.explore(
-        Action::Click {
-            target: LocatorSpec::css(selector),
-            pace: eoka::Pace::Native,
-            count: eoka::ClickCount::Single,
-        },
-        page.action_options().fail_fast().with_expect(expect),
-    )
+    page.act(Action::Click {
+        target: LocatorSpec::css(selector),
+        pace: eoka::Pace::Native,
+        count: eoka::ClickCount::Single,
+    })
+    .options(page.action_options().fail_fast().with_expect(expect))
     .await
 }
 
@@ -172,7 +170,11 @@ async fn explicit_option_apis_stay_strict() {
         count: eoka::ClickCount::Single,
     };
     for error in [
-        page.act(click, ActionOptions::default()).await.unwrap_err(),
+        page.act(click)
+            .options(ActionOptions::default())
+            .strict()
+            .await
+            .unwrap_err(),
         page.locator("#go").click().strict().await.unwrap_err(),
     ] {
         assert!(error.receipt().is_some() && error.code() == "expectation_required");

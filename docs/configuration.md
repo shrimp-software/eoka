@@ -21,7 +21,7 @@ let browser = Browser::launch_with(|config| {
         eoka::Proxy::new("http://127.0.0.1:8080").with_credentials("user", "pass"),
     );
     if let Some(stealth) = config.stealth_mut() {
-        stealth.timezone = Some("Europe/Berlin".into());
+        stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
     }
 }).await?;
 ```
@@ -31,7 +31,7 @@ let browser = Browser::launch_with(|config| {
 | Field | Type | What it sets |
 |---|---|---|
 | `mode` | `Mode` | `Mode::Stealth(Stealth)` (default) or `Mode::Plain` |
-| `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`; ignored when connecting |
+| `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`, `patch_binary`; ignored when connecting |
 | `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
 | `proxy` | `Option<Proxy>` | proxy server and credentials for the whole browser (contexts can have their own; see [Browser](browser.md#proxies-per-context-rotation-and-geo-identity)) |
 | `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |
@@ -48,17 +48,15 @@ settings exist only in that mode, so a plain session cannot carry them:
   platform is reported as is, so its name agrees with its limits and pixels.
 - `fingerprint_noise` (default false) adds per-identity canvas and audio
   noise; detectors such as CreepJS catch it, so it is opt-in.
-- `user_agent` and `timezone` pin the identity's values. Without a
-  `timezone`, the identity takes the host's own zone (`TZ` or
-  `/etc/localtime`) when it names a region, else a random US zone; behind a
-  proxy or on a UTC server, set `timezone`, `geo_align` or the proxy's
-  `country`.
-- `geo_align` (default false) aligns timezone, `navigator.languages`, the
-  `Intl` locale and geolocation with the browser's apparent public IP via a
-  one-shot lookup before the first real navigation. Ignored when `timezone`
-  is set. A `config.proxy` with a `country` (`Proxy::with_country`) sets the
-  same from that country without the lookup.
-- `patch_binary` (default false), see below.
+- `user_agent` pins the identity's user agent.
+- `timezone` is a `Timezone`: `Host` (default: the host's own zone, from `TZ`
+  or `/etc/localtime`, when it names a region, else a random US zone),
+  `Fixed("Europe/Berlin")`, or `GeoAligned`, which aligns the timezone,
+  `navigator.languages`, the `Intl` locale and geolocation with the browser's
+  apparent public IP through a one-shot lookup before the first real
+  navigation (launch or connect). Unless it is `Fixed`, a `config.proxy` with
+  a `country` (`Proxy::with_country`) sets the same from that country without
+  the lookup. Behind a proxy or on a UTC server, use one of those.
 
 `Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,
 evasions or viewport override, and full CDP access. It is the default of
@@ -81,7 +79,9 @@ or relative explicit path fails without discovering another browser. On Linux an
 installed wrapper script resolves to its associated ELF binary, never to an
 unrelated browser.
 
-Binary patching is opt-in (`Stealth::patch_binary`). Stock Chrome and Chrome for
+Binary patching is opt-in (`LaunchOptions::patch_binary`), so only a launch can
+ask for it, and it always starts its own Chrome (a durable profile's running
+Chrome is not borrowed). Stock Chrome and Chrome for
 Testing contain no automation markers, so the default launches them unchanged.
 When enabled, the patcher rewrites only ChromeDriver's `$cdc_`, `$wdc_` and
 `$chromeDriver` inside non-executable sections, refuses binaries it cannot parse,
@@ -141,8 +141,8 @@ process embedding this crate cannot execute destructors: it cannot guarantee
 Chrome or runtime cleanup. These are not portable parent-death OS guarantees.
 
 For reusable presets or advanced setup, start from a `BrowserConfig` and set
-its fields, then pass it to `Browser::launch().config(..)` (or
-`Browser::connect(..).config(..)`, or `BrowserPool::new`). The config types are
+its fields, then pass it to `Browser::launch().config(..)` (or `BrowserPool::new`;
+`Browser::connect(..)` has its own setters, since launch options do not apply). The config types are
 `#[non_exhaustive]`, so new settings are not breaking changes and struct
 literals are not allowed outside eoka:
 
@@ -151,7 +151,7 @@ let mut config = BrowserConfig::visible(); // headless: false
 config.viewport = Viewport::new(1366, 768);
 config.launch.profile = Profile::durable("/var/lib/my-app/profile");
 if let Some(stealth) = config.stealth_mut() {
-    stealth.timezone = Some("Europe/Berlin".into());
+    stealth.timezone = eoka::Timezone::Fixed("Europe/Berlin".into());
 }
 
 let browser = Browser::launch().config(config).await?;
@@ -163,15 +163,15 @@ Three subsystems are on by default and can be left out:
 
 | Feature | Enables |
 |---|---|
-| `patcher` | Binary patching: `Stealth::patch_binary` and `eoka::stealth::ChromePatcher` (pulls in `aho-corasick` and `memmap2`) |
-| `cdp-proxy` | `Browser::serve_cdp` and `eoka::cdp::{CdpProxy, CdpProxyOptions, RuntimeMode}` |
+| `patcher` | Binary patching: `LaunchOptions::patch_binary` and `eoka::stealth::ChromePatcher` (pulls in `aho-corasick` and `memmap2`) |
+| `cdp-proxy` | `Browser::serve_cdp` and `eoka::cdp::{CdpProxy, CdpProxyOptions, ProxyMode, RuntimeMode}` |
 | `recording` | Native recording: `Page::start_recording`, `NativeRecording`, `NativeRecordingOptions`, `RecordingChunk` |
 
 ```toml
 eoka = { version = "0.27", default-features = false, features = ["recording"] }
 ```
 
-With a feature off its API is not compiled. `Stealth::patch_binary` stays (so
+With a feature off its API is not compiled. `LaunchOptions::patch_binary` stays (so
 configs keep building), but a launch that sets it without `patcher` fails with
 a `launch` error before Chrome starts rather than run an unpatched binary.
 The opt-in `schema` feature adds `schemars::JsonSchema` to the action types,

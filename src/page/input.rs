@@ -17,7 +17,6 @@ use super::{MouseButton, Page};
 use crate::action::ActionCall;
 use crate::cdp::{MouseButton as CdpMouseButton, MouseEventType, Session};
 use crate::error::Result;
-use crate::stealth::Human;
 
 /// Brief pause between micro-interactions (e.g. focus→type, `select_all→delete`).
 const INTERACTION_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
@@ -164,13 +163,6 @@ impl Page {
     /// dispatch only; see [`ActionCall`].
     pub fn type_text(&self, text: impl Into<String>) -> ActionCall {
         ActionCall::new(self, crate::Action::insert_text(text))
-    }
-
-    /// Get a Human helper for human-like interactions.
-    ///
-    /// Its pointer actions share this Page's held-input coordinator.
-    pub fn human(&self) -> Human<'_> {
-        Human::new(&self.session)
     }
 
     /// Press a key with optional modifiers (e.g., "Enter", "Ctrl+A",

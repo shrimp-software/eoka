@@ -23,7 +23,7 @@ async fn test_click_element() {
         .expect(Expectation::Text {
             target: LocatorSpec::css("#btn"),
             value: "Clicked!".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })
         .await
         .expect("Failed to click");
@@ -96,7 +96,7 @@ async fn test_press_key() {
         .expect(Expectation::Text {
             target: LocatorSpec::css("#result"),
             value: "Enter".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })
         .await
         .expect("Failed to press key");
@@ -112,7 +112,7 @@ async fn test_press_key() {
         .expect(Expectation::Text {
             target: LocatorSpec::css("#result"),
             value: "Tab".into(),
-            contains: false,
+            matching: eoka::TextMatch::Exact,
         })
         .await
         .expect("Failed to press tab");

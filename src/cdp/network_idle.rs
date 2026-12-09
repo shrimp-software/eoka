@@ -272,7 +272,7 @@ impl NetworkMonitor {
         };
         transport.install_idle_route(&monitor.session, &monitor.state);
         let tree: Value = transport
-            .send_to_session(&monitor.session, "Page.getFrameTree", &json!({}))
+            .send_to_session_str(&monitor.session, "Page.getFrameTree", &json!({}))
             .await?;
         {
             let frame = &tree["frameTree"]["frame"];
@@ -292,7 +292,7 @@ impl NetworkMonitor {
             ("Network.enable", json!({"maxPostDataSize":0})),
         ] {
             transport
-                .send_to_session::<_, Value>(&monitor.session, method, &params)
+                .send_to_session_str::<_, Value>(&monitor.session, method, &params)
                 .await?;
         }
         {

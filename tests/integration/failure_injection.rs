@@ -277,7 +277,7 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
         page.find("#target").await.unwrap().text().await.unwrap(),
         "second"
     );
-    assert!(page.find_all("b").await.unwrap().len() >= 600);
+    assert!(page.locator("b").all().await.unwrap().len() >= 600);
     let after = pid(page.clone()).await;
     assert!(
         after.iter().any(|pid| !before.contains(pid)),

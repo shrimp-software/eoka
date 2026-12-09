@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use super::Page;
 use crate::error::{Error, Result};
-use crate::fetch::{BrowserFetchOutcome, BrowserFetchRequest, BrowserFetchResponse};
 use crate::session::{BrowserState, SessionCookie};
 
 fn session_cookie(c: crate::cdp::types::Cookie) -> SessionCookie {
@@ -55,26 +54,6 @@ impl Page {
         })
     }
 
-    /// Fetch a URL from inside the page context.
-    pub async fn fetch(&self, request: BrowserFetchRequest) -> Result<BrowserFetchResponse> {
-        let script = crate::fetch::fetch_script(&request)?;
-        self.eval(&script).await
-    }
-
-    /// Fetch multiple URLs from inside the page context.
-    pub async fn fetch_many(
-        &self,
-        requests: Vec<BrowserFetchRequest>,
-    ) -> Result<Vec<BrowserFetchOutcome>> {
-        if requests.len() > 100 {
-            return Err(Error::invalid_argument(
-                "fetch_many accepts at most 100 requests",
-            ));
-        }
-        let script = crate::fetch::fetch_many_script(&requests)?;
-        self.eval(&script).await
-    }
-
     /// Get the cookies that apply to the current page URL, including `HttpOnly` ones.
     /// Use [`all_cookies`](Self::all_cookies) for every site in the browser context.
     pub async fn cookies(&self) -> Result<Vec<SessionCookie>> {
@@ -86,25 +65,6 @@ impl Page {
     pub async fn all_cookies(&self) -> Result<Vec<SessionCookie>> {
         let cookies = self.session.get_all_cookies().await?;
         Ok(cookies.into_iter().map(session_cookie).collect())
-    }
-
-    /// Set a cookie
-    pub async fn set_cookie(
-        &self,
-        name: &str,
-        value: &str,
-        domain: Option<&str>,
-        path: Option<&str>,
-    ) -> Result<()> {
-        let url = self.cookie_url().await?;
-        let success = self
-            .session
-            .set_cookie(name, value, url.as_deref(), domain, path)
-            .await?;
-        if !success {
-            return Err(Error::cdp_msg("Failed to set cookie"));
-        }
-        Ok(())
     }
 
     /// Delete a cookie
@@ -120,19 +80,48 @@ impl Page {
         self.session.clear_all_cookies().await
     }
 
-    /// Bulk-import cookies (e.g., restored from a prior `cookies()` dump).
+    /// Set cookies, such as ones saved from [`all_cookies`](Self::all_cookies)
+    /// or built with [`SessionCookie::new`].
     ///
     /// A `domain` without a leading dot stays host-only, and partitioned
-    /// (CHIPS) cookies keep their partition.
-    pub async fn set_cookies_bulk(&self, cookies: Vec<SessionCookie>) -> Result<()> {
-        let cdp_cookies = cookies
-            .into_iter()
-            .map(|c| crate::cdp::types::NetworkSetCookie {
+    /// (CHIPS) cookies keep their partition. An empty `domain` scopes the
+    /// cookie to the current page's URL (host-only), which fails with
+    /// `invalid_argument` on `about:blank`.
+    ///
+    /// ```no_run
+    /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
+    /// use eoka::SessionCookie;
+    ///
+    /// let saved = page.all_cookies().await?;
+    /// page.set_cookies(saved).await?;
+    /// page.set_cookies([SessionCookie::new("theme", "dark", "")]).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn set_cookies(
+        &self,
+        cookies: impl IntoIterator<Item = SessionCookie>,
+    ) -> Result<()> {
+        let mut page_url = None;
+        let mut cdp_cookies = Vec::new();
+        for c in cookies {
+            let (url, domain) = if c.domain.is_empty() {
+                if page_url.is_none() {
+                    page_url = Some(self.cookie_url().await?.ok_or_else(|| {
+                        Error::invalid_argument(
+                            "a cookie without a domain needs a page URL, not about:blank",
+                        )
+                    })?);
+                }
+                (page_url.clone(), None)
+            } else {
+                (None, Some(c.domain))
+            };
+            cdp_cookies.push(crate::cdp::types::NetworkSetCookie {
                 name: c.name,
                 value: c.value,
-                url: None,
-                domain: Some(c.domain),
-                path: Some(c.path),
+                url,
+                domain,
+                path: (!c.path.is_empty()).then_some(c.path),
                 secure: Some(c.secure),
                 http_only: Some(c.http_only),
                 same_site: c.same_site,
@@ -143,8 +132,8 @@ impl Page {
                         top_level_site: key.top_level_site,
                         has_cross_site_ancestor: key.has_cross_site_ancestor,
                     }),
-            })
-            .collect();
+            });
+        }
         self.session.set_cookies(cdp_cookies).await
     }
 
@@ -178,8 +167,8 @@ impl Page {
     ///
     /// Cookies are restored first, so the first request to the saved URL already
     /// carries them. This replaces the browser context's whole cookie jar, so
-    /// cookies added after the capture are removed. A live session is never wiped,
-    /// because the browser isn't ours: saved cookies and storage entries are added
+    /// cookies added after the capture are removed. A [`Mode::Plain`](crate::Mode::Plain)
+    /// browser is never wiped, because it may be someone else's: saved cookies and storage entries are added
     /// or overwritten, and its other cookies and storage entries stay.
     ///
     /// Storage is written only when the saved URL loads on its own origin. If it
@@ -195,7 +184,7 @@ impl Page {
         if !self.config.is_plain() {
             self.clear_all_cookies().await?;
         }
-        self.set_cookies_bulk(state.cookies.clone()).await?;
+        self.set_cookies(state.cookies.clone()).await?;
         self.goto(&state.url).await?;
 
         let has_storage = !state.local_storage.is_empty() || !state.session_storage.is_empty();

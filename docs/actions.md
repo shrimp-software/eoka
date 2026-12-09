@@ -40,9 +40,10 @@ Fill, select, upload, focus, hover, scroll and navigation verify their own
 result. A click, typing, key press, submit or drag cannot know what the page
 should do, so without `.expect(..)` a successful await proves dispatch only
 and the outcome is `OutcomeUnknown`; always inspect the receipt. `.strict()`
-refuses those actions without an expectation instead. `Page::act(action,
-options)` is the same contract for a serialized `Action` (strict), and
-`Page::explore` its lenient twin.
+refuses those actions without an expectation instead. `Page::act(action)`
+runs a serialized `Action` (from an agent's JSON, say) through the same
+builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
+to it too.
 
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
@@ -116,7 +117,7 @@ instead of matching nothing.
 ```rust
 page.find("#button").await?;                    // CSS selector, first match
 page.find("#email, [name='email']").await?;     // selector list: first match in the document
-page.find_all(".item").await?;                  // all matches
+page.locator(".item").all().await?;             // all matches, as pinned Element handles
 page.find("text:Sign In").await?;               // by visible text, interactive first
 page.locator("text:Apple").nth(1);             // 2nd match (interactive ones first, see below)
 page.exists("#popup").await?;                   // Ok(false) on a miss; errors propagate
@@ -128,7 +129,6 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
-page.locator("button").all().await?;            // every match as Element handles
 ```
 
 Locators, finders and expectations see into shadow roots and frames: CSS,
@@ -160,14 +160,14 @@ duplicate does not make the match ambiguous. The accessible name comes from
 `aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
 alternatives, the text of name-from-content roles (buttons, links, headings,
 cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
-text match case-insensitively as substrings; set `exact: true` for a whole,
-case-sensitive match.
+text match case-insensitively as substrings; set `matching: TextMatch::Exact`
+for a whole, case-sensitive match (`"exact": true` in JSON).
 
 `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 interactive matches when any element like a button or link matches, so static
 matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
-`LocatorQuery::Text { exact: true }`; starts-with and ends-with matching
-were removed.
+`LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
+`LocatorSpec::new`); starts-with and ends-with matching were removed.
 
 ### A target that matches nothing
 
@@ -366,7 +366,7 @@ Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:
 
 ```rust
-let human = page.human();
+let human = eoka::stealth::Human::new(&page);
 let result = tokio::time::timeout(
     std::time::Duration::from_secs(5),
     human.drag_horizontal_by(120.0, 120.0, 150.0),
@@ -383,8 +383,9 @@ dropping the helper only schedules best-effort release. Cleanup failures require
 Use a locator with one deadline for actions. `eoka::with_retry(attempts,
 delay, operation)`, a free function, retries only
 `Error::is_retryable` errors: an action error qualifies only when no input
-was sent, so an uncertain timeout is never replayed. It remains available for
-caller-chosen read-only operations.
+was sent, so an uncertain timeout is never replayed, and a failed raw
+`Mouse`, `Keyboard` or `Human` input never qualifies. Reads and `eval` are
+retried on transient errors, so pass only script that is safe to run twice.
 
 ```rust
 let receipt = page

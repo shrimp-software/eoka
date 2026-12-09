@@ -180,10 +180,10 @@ async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     let (sender, mut receiver) = mpsc::channel(1);
     let dropped = Arc::new(AtomicU64::new(0));
     transport
-        .install_request_route("owned", sender.clone(), dropped.clone())
+        .install_request_route_str("owned", sender.clone(), dropped.clone())
         .unwrap();
     assert!(transport
-        .install_request_route("owned", sender, dropped.clone())
+        .install_request_route_str("owned", sender, dropped.clone())
         .is_err());
     pause(&mut peer, "queued").await;
     pause(&mut peer, "overflow").await;
@@ -191,7 +191,7 @@ async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     assert_eq!(dropped.load(Ordering::Relaxed), 1);
     let delivered = receiver.recv().await.unwrap();
     assert_eq!(delivered.params["requestId"], "queued");
-    transport.remove_request_route("owned");
+    transport.remove_request_route_str("owned");
     let dispatch = CommandDispatch::new();
     let reply = async {
         let command = continuation(&mut peer, "queued").await;
@@ -209,7 +209,7 @@ async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     let (sender, receiver) = mpsc::channel(1);
     drop(receiver);
     transport
-        .install_request_route("owned", sender, dropped.clone())
+        .install_request_route_str("owned", sender, dropped.clone())
         .unwrap();
     pause(&mut peer, "closed").await;
     continuation(&mut peer, "closed").await;
@@ -281,7 +281,7 @@ mod unicode_post_data {
         let (sender, mut receiver) = mpsc::channel(1);
         let dropped = Arc::new(AtomicU64::new(0));
         transport
-            .install_request_route("owned-binary", sender, dropped.clone())
+            .install_request_route_str("owned-binary", sender, dropped.clone())
             .unwrap();
         for (index, (raw, expected)) in CASES.iter().enumerate() {
             let id = format!("owned-{index}");
@@ -328,7 +328,7 @@ mod unicode_post_data {
         let dropped = Arc::new(AtomicU64::new(0));
         transport.install_response_route("response-binary", response_sender, dropped.clone());
         transport
-            .install_request_route("response-binary", request_sender, dropped.clone())
+            .install_request_route_str("response-binary", request_sender, dropped.clone())
             .unwrap();
         pause(
             &mut peer,
@@ -413,7 +413,7 @@ mod repaired_adjacent_messages {
                     let params = json!({});
                     let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
                         tokio::join!(
-                            transport.send_to_session::<_, Value>(
+                            transport.send_to_session_str::<_, Value>(
                                 "reply-session",
                                 "Fixture.repaired",
                                 &params
@@ -559,7 +559,7 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
     let dispatch = CommandDispatch::new();
     let params = json!({"requestId":"pause"});
     {
-        let send = transport.send_to_session_with_dispatch::<_, Value>(
+        let send = transport.send_to_session_with_dispatch_str::<_, Value>(
             "session",
             "Fetch.fulfillRequest",
             &params,
@@ -571,7 +571,7 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
             .is_err());
         assert!(!dispatch.may_have_been_sent());
         let error = transport
-            .send_to_session_with_dispatch::<_, Value>(
+            .send_to_session_with_dispatch_str::<_, Value>(
                 "session",
                 "Fetch.continueRequest",
                 &params,
@@ -592,7 +592,7 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
         send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
     };
     let (result, ()) = tokio::join!(
-        transport.send_to_session_with_dispatch::<_, Value>(
+        transport.send_to_session_with_dispatch_str::<_, Value>(
             "session",
             "Fetch.continueRequest",
             &params,
@@ -603,7 +603,7 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
     result.unwrap();
     assert!(fallback.may_have_been_sent());
     assert!(transport
-        .send_to_session_with_dispatch::<_, Value>(
+        .send_to_session_with_dispatch_str::<_, Value>(
             "session",
             "Fetch.fulfillRequest",
             &params,
@@ -622,7 +622,7 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     let params = json!({"requestId":"pause"});
     let cancelled = CommandDispatch::new();
     {
-        let send = transport.send_to_session_with_dispatch::<_, Value>(
+        let send = transport.send_to_session_with_dispatch_str::<_, Value>(
             "session",
             "Fetch.fulfillRequest",
             &params,
@@ -639,7 +639,7 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     transport.cmd_timeout = Duration::from_millis(10);
     let timed_out = CommandDispatch::new();
     assert!(transport
-        .send_to_session_with_dispatch::<_, Value>(
+        .send_to_session_with_dispatch_str::<_, Value>(
             "session",
             "Fetch.fulfillRequest",
             &params,
@@ -662,7 +662,7 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
         .unwrap();
     };
     let (result, ()) = tokio::join!(
-        transport.send_to_session_with_dispatch::<_, Value>(
+        transport.send_to_session_with_dispatch_str::<_, Value>(
             "session",
             "Fetch.fulfillRequest",
             &params,
@@ -676,7 +676,7 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     transport.writer.lock().await.close().await.unwrap();
     let write_failure = CommandDispatch::new();
     assert!(transport
-        .send_to_session_with_dispatch::<_, Value>(
+        .send_to_session_with_dispatch_str::<_, Value>(
             "session",
             "Fetch.continueRequest",
             &params,

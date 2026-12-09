@@ -18,7 +18,7 @@ async fn shuts_down_streams(shutdown: Shutdown) {
     let (request_tx, mut requests) = mpsc::channel(1);
     let (response_tx, mut responses) = mpsc::channel(1);
     transport
-        .install_request_route("owned", request_tx, Arc::new(AtomicU64::new(0)))
+        .install_request_route_str("owned", request_tx, Arc::new(AtomicU64::new(0)))
         .unwrap();
     transport.install_response_route("owned", response_tx, Arc::new(AtomicU64::new(0)));
 
@@ -87,7 +87,7 @@ async fn shuts_down_streams(shutdown: Shutdown) {
 
     let (request_tx, mut late_requests) = mpsc::channel(1);
     assert!(transport
-        .install_request_route("late", request_tx, Arc::new(AtomicU64::new(0)))
+        .install_request_route_str("late", request_tx, Arc::new(AtomicU64::new(0)))
         .is_err());
     let (response_tx, mut late_responses) = mpsc::channel(1);
     transport.install_response_route("late", response_tx, Arc::new(AtomicU64::new(0)));

@@ -3,10 +3,9 @@ use std::{future::Future, future::IntoFuture, marker::PhantomData, pin::Pin};
 use super::Page;
 use crate::cdp::RuntimeEvaluateResult;
 use crate::error::{Error, Result};
-use crate::FrameId;
+use crate::{FrameId, LocatorSpec};
 
 const MAX_FUNCTION_BYTES: usize = 1_048_576;
-const MAX_FRAME_SELECTOR_BYTES: usize = 4096;
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -67,10 +66,23 @@ pub enum Frame {
     /// A frame ID from [`Page::frames`], including nested out-of-process frames.
     /// Detached or unrelated IDs are rejected.
     Id(FrameId),
-    /// A CSS selector (at most 4096 bytes) that must match exactly one `iframe`
-    /// or `frame` element in the top document. Frame URLs and numeric indices
-    /// are not selectors; use [`Frame::Id`] for nested frames.
-    Selector(String),
+    /// A locator that must match exactly one `iframe` or `frame` element,
+    /// resolved like any other locator (CSS, `text:`, `role:`, ...). Build it
+    /// with [`Frame::element`].
+    Element(LocatorSpec),
+}
+
+impl Frame {
+    /// The frame owned by the one `iframe`/`frame` element `target` matches.
+    pub fn element(target: impl Into<LocatorSpec>) -> Self {
+        Self::Element(target.into())
+    }
+}
+
+impl From<FrameId> for Frame {
+    fn from(id: FrameId) -> Self {
+        Self::Id(id)
+    }
 }
 
 enum Source {
@@ -126,7 +138,7 @@ type EvalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 ///     .await?;
 /// let inner: String = page
 ///     .eval("document.title")
-///     .frame(Frame::Selector("iframe#checkout".into()))
+///     .frame(Frame::element("iframe#checkout"))
 ///     .await?;
 /// page.eval::<()>("startPolling()").no_await().discard().await?;
 /// # drop((count, sum, inner));
@@ -188,11 +200,6 @@ fn prepare(source: Source, options: &Options) -> Result<Prepared> {
         Source::Expression(expression) => (expression, false),
         Source::Function(invocation) => (invocation?, true),
     };
-    if let Some(Frame::Selector(selector)) = &options.frame {
-        if selector.len() > MAX_FRAME_SELECTOR_BYTES {
-            return Err(Error::invalid_argument("Frame selector exceeds 4096 bytes"));
-        }
-    }
     if options.discard {
         let expression = match (function, options.no_await) {
             (false, _) => source,
@@ -255,7 +262,9 @@ impl<'a, T: serde::de::DeserializeOwned + 'a> IntoFuture for Eval<'a, T> {
                 Some(frame) => {
                     let frame_id = match frame {
                         Frame::Id(id) => id.into_string(),
-                        Frame::Selector(selector) => page.frame_id_for_selector(&selector).await?,
+                        Frame::Element(target) => {
+                            crate::action::owned_frame_id(page, &target).await?
+                        }
                     };
                     page.evaluate_in_frame_world(&frame_id, &prepared.expression, await_promise)
                         .await?
@@ -503,22 +512,9 @@ mod tests {
     }
 
     #[test]
-    fn argument_and_selector_errors_surface_before_dispatch() {
+    fn argument_errors_surface_before_dispatch() {
         let source = Source::Function(function_expression("f", &[serde_json::json!(f64::MAX)]));
         let error = prepare(source, &Options::default()).unwrap_err();
         assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
-        let selector = "a".repeat(MAX_FRAME_SELECTOR_BYTES + 1);
-        let error = prepare(
-            Source::Expression("x".into()),
-            &options(Some(Frame::Selector(selector)), false, None, false),
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
-        let selector = "a".repeat(MAX_FRAME_SELECTOR_BYTES);
-        assert!(prepare(
-            Source::Expression("x".into()),
-            &options(Some(Frame::Selector(selector)), false, None, false),
-        )
-        .is_ok());
     }
 }

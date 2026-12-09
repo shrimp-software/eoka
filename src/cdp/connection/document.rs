@@ -97,27 +97,6 @@ impl Session {
         .await
     }
 
-    /// Evaluate `expression` in `context_id` without awaiting, keeping the
-    /// result as a remote object in `object_group`.
-    pub(crate) async fn evaluate_object_in_context(
-        &self,
-        expression: &str,
-        context_id: i64,
-        object_group: &str,
-    ) -> Result<RuntimeEvaluateResult> {
-        self.send(
-            "Runtime.evaluate",
-            &RuntimeEvaluate {
-                await_promise: false,
-                context_id: Some(context_id),
-                expression,
-                object_group: Some(object_group),
-                return_by_value: false,
-            },
-        )
-        .await
-    }
-
     /// Evaluate a JavaScript expression and return the result by value,
     /// awaiting a promise result when `await_promise` is set.
     pub(crate) async fn evaluate(
