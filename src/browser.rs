@@ -695,9 +695,29 @@ impl Browser {
         };
         let config = Arc::new(config);
         let transport = connect_transport(&ws_url, &config).await?;
+        // Without a configured agent, the identity follows the Chrome being
+        // driven: its own user agent names the platform it really runs on.
+        let running_user_agent = match config.stealth() {
+            Some(stealth) if stealth.user_agent.is_none() => transport
+                .send::<_, crate::cdp::types::BrowserGetVersionResult>(
+                    "Browser.getVersion",
+                    &crate::cdp::types::BrowserGetVersion {},
+                )
+                .await
+                .ok()
+                .map(|version| version.user_agent.replace("HeadlessChrome/", "Chrome/"))
+                .filter(|agent| agent.contains("Chrome/")),
+            _ => None,
+        };
         // Skip the evasion script and fingerprint for plain sessions.
         let fingerprint = config.stealth().map(|stealth| {
-            Fingerprint::resolve(stealth.user_agent.as_deref(), stealth.timezone.fixed())
+            Fingerprint::resolve(
+                stealth
+                    .user_agent
+                    .as_deref()
+                    .or(running_user_agent.as_deref()),
+                stealth.timezone.fixed(),
+            )
         });
         let geo_align = config
             .stealth()

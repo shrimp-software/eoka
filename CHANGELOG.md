@@ -46,6 +46,19 @@ Next release: 0.27.0.
 
 ### Changed
 
+- A stealth identity no longer claims a platform the host can contradict.
+  `Browser::connect(..).stealth(..)` without a configured user agent used to
+  pick a random Windows/macOS identity with a stale Chrome version (a Linux
+  Chrome 158 was announced as Windows Chrome 139); it now takes the running
+  Chrome's own user agent (`HeadlessChrome` read as `Chrome`). A launch whose
+  Chrome version can't be read claims the host's platform instead of a random
+  one, and so does `Fingerprint::resolve(None, ..)`. On a Mac host the
+  client-hint architecture is the CPU's (an Intel Mac said `arm`), and the
+  WebGL evasion reports a real Intel/AMD Mac GPU as is. Detectors measure the
+  CPU (NaN payloads, float rounding), fonts and GPU, so a borrowed platform
+  only adds contradictions; `Fingerprint::random` still exists for callers
+  who want one.
+
 - **Breaking:** launch-only and conflicting stealth settings can no longer be
   written. `Stealth::patch_binary` moved to `LaunchOptions::patch_binary`
   (`Connect` has no launch options; a patched launch never borrows a running

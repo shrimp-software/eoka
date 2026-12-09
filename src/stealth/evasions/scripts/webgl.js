@@ -7,7 +7,9 @@
 const _eoka_glSoftware = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i;
 const _eoka_glFitsPlatform = (renderer) => {
     const platform = '__EOKA_PLATFORM__';
-    if (platform.startsWith('Mac')) return renderer.startsWith('ANGLE (Apple');
+    if (platform.startsWith('Mac')) {
+        return /^ANGLE \((Apple|Intel Inc\.|AMD|ATI Technologies Inc\.),/.test(renderer) && !/Direct3D|D3D1[12]|Mesa|Vulkan/.test(renderer);
+    }
     if (platform.startsWith('Win')) return /Direct3D|D3D1[12]/.test(renderer);
     return !/Direct3D|D3D1[12]|ANGLE \(Apple/.test(renderer);
 };

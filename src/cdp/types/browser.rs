@@ -78,6 +78,9 @@ pub(crate) type BrowserGetVersion = Empty;
 pub(crate) struct BrowserGetVersionResult {
     #[serde(default)]
     pub product: String,
+    /// Chrome's own user agent, `HeadlessChrome/` in headless mode.
+    #[serde(default, rename = "userAgent")]
+    pub user_agent: String,
 }
 
 pub(crate) type BrowserClose = Empty;
