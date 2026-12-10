@@ -161,6 +161,25 @@ impl Connection {
         remove_target_state(&self.targets, target_id).await;
     }
 
+    /// Apply `metrics` (`Emulation.setDeviceMetricsOverride` parameters) on
+    /// the session that holds eoka's viewport for a target. Nothing to do
+    /// when eoka never set one there.
+    #[cfg(feature = "cdp-proxy")]
+    pub(crate) async fn mirror_viewport(
+        &self,
+        target_id: &str,
+        metrics: serde_json::Value,
+    ) -> Result<()> {
+        let state = self.targets.lock_unpoisoned().get(target_id).cloned();
+        match state {
+            Some(state) => {
+                page::mirror_metrics(&state.viewport, metrics, self.transport.command_timeout())
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Get a reference to the transport
     pub fn transport(&self) -> &Arc<Transport> {
         &self.transport
