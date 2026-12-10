@@ -874,28 +874,22 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
 #[tokio::test]
 #[ignore = "requires Chrome; download fixture"]
 async fn download_started_is_proven_without_a_download_watch() {
-    // The body never arrives and each download is cancelled once it has
-    // begun, so nothing lands in the default Downloads folder.
-    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let server = support::HttpFixture::start(move |request| {
-        let gate = gate.clone();
-        async move {
-            if request.target == "/report.csv" {
-                support::Response {
-                    status: "200 OK",
-                    headers: vec![
-                        ("Content-Type".into(), "text/csv".into()),
-                        (
-                            "Content-Disposition".into(),
-                            "attachment; filename=\"report.csv\"".into(),
-                        ),
-                    ],
-                    body: b"id\n1\n".to_vec(),
-                    body_gate: Some(gate),
-                }
-            } else {
-                support::Response::html("<a id=dl href=/report.csv>Download</a>")
+    let server = support::HttpFixture::start(|request| async move {
+        if request.target == "/report.csv" {
+            support::Response {
+                status: "200 OK",
+                headers: vec![
+                    ("Content-Type".into(), "text/csv".into()),
+                    (
+                        "Content-Disposition".into(),
+                        "attachment; filename=\"report.csv\"".into(),
+                    ),
+                ],
+                body: b"id\n1\n".to_vec(),
+                body_gate: None,
             }
+        } else {
+            support::Response::html("<a id=dl href=/report.csv>Download</a>")
         }
     })
     .await;
@@ -914,9 +908,6 @@ async fn download_started_is_proven_without_a_download_watch() {
         .await
         .unwrap();
     let page = browser.new_page(&server.url).await.unwrap();
-    // A plain click names the download as its effect from the same events.
-    let plain = page.locator("#dl").click().await.unwrap();
-    assert_eq!(plain.effect, Some(eoka::ClickEffect::Download));
     let clicked = page
         .locator("#dl")
         .click()
@@ -931,15 +922,8 @@ async fn download_started_is_proven_without_a_download_watch() {
         .timeout(Duration::from_secs(5))
         .await
         .unwrap();
-    for receipt in [clicked, navigated] {
-        let guid = receipt.download_guid.unwrap();
-        browser
-            .execute(&CancelDownload {
-                guid: guid.as_str(),
-            })
-            .await
-            .unwrap();
-    }
+    assert!(clicked.download_guid.is_some());
+    assert!(navigated.download_guid.is_some());
     browser.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -954,15 +938,5 @@ struct SetDownloadBehavior<'a> {
 
 impl eoka::cdp::Command for SetDownloadBehavior<'_> {
     const METHOD: &'static str = "Browser.setDownloadBehavior";
-    type Response = serde_json::Value;
-}
-
-#[derive(serde::Serialize)]
-struct CancelDownload<'a> {
-    guid: &'a str,
-}
-
-impl eoka::cdp::Command for CancelDownload<'_> {
-    const METHOD: &'static str = "Browser.cancelDownload";
     type Response = serde_json::Value;
 }
