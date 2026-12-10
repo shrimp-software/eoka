@@ -538,3 +538,88 @@ async fn the_reader_tracks_each_sessions_open_dialog() {
         .await
         .unwrap();
 }
+
+/// Sends `events`, then answers a browser command sent after them: once it
+/// returns, the reader has read every event.
+async fn settle(transport: &Transport, peer: &mut WebSocketStream<TcpStream>, events: Vec<Value>) {
+    for event in events {
+        send_json(peer, event).await;
+    }
+    let params = json!({});
+    let reply = async {
+        let command = next_command(peer).await;
+        send_json(peer, json!({"id":command["id"],"result":{}})).await;
+    };
+    let (result, ()) = tokio::join!(
+        transport.send::<_, Value>("Browser.getVersion", &params),
+        reply
+    );
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn the_reader_tracks_navigations_until_they_commit_or_stop() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let started = |frame: &str, url: &str| {
+        json!({"method":"Page.frameStartedNavigating","sessionId":"page",
+            "params":{"frameId":frame,"url":url,"loaderId":"L","navigationType":"differentDocument"}})
+    };
+    let event = |method: &str, frame: &str| json!({"method":method,"sessionId":"page","params":{"frameId":frame}});
+
+    settle(
+        &transport,
+        &mut peer,
+        vec![
+            started("main", "http://a.test/slow"),
+            started("child", "http://b.test/"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        transport
+            .pending_navigation("page", Some("main"))
+            .as_deref(),
+        Some("http://a.test/slow")
+    );
+    assert_eq!(transport.pending_navigation("other", None), None);
+
+    // A commit ends it; so do a same-document navigation, a stop and a detach.
+    settle(
+        &transport,
+        &mut peer,
+        vec![json!({"method":"Page.frameNavigated","sessionId":"page",
+        "params":{"frame":{"id":"main","loaderId":"L","url":"http://a.test/slow"}}})],
+    )
+    .await;
+    assert_eq!(transport.pending_navigation("page", Some("main")), None);
+    assert_eq!(transport.document_epoch("page"), 1);
+    assert_eq!(
+        transport.pending_navigation("page", None).as_deref(),
+        Some("http://b.test/")
+    );
+    for end in [
+        "Page.navigatedWithinDocument",
+        "Page.frameStoppedLoading",
+        "Page.frameDetached",
+    ] {
+        settle(
+            &transport,
+            &mut peer,
+            vec![started("child", "http://b.test/"), event(end, "child")],
+        )
+        .await;
+        assert_eq!(transport.pending_navigation("page", None), None, "{end}");
+    }
+
+    // A crash takes the renderer's navigations with it.
+    settle(
+        &transport,
+        &mut peer,
+        vec![
+            started("main", "http://a.test/"),
+            json!({"method":"Inspector.targetCrashed","sessionId":"page","params":{}}),
+        ],
+    )
+    .await;
+    assert_eq!(transport.pending_navigation("page", None), None);
+}

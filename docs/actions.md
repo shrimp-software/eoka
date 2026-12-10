@@ -171,7 +171,11 @@ matches are then unreachable; `Locator::count` and `all` see the same list. Exac
 `LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
 locators and `Expectation::text` read each run of whitespace (line breaks,
-`&nbsp;`) as one space, so `text:Sign In` matches `Sign&nbsp;In`.
+`&nbsp;`) as one space, so `text:Sign In` matches `Sign&nbsp;In`. They ignore
+soft hyphens and zero-width spaces, and read page text in Unicode NFC, so
+`text:Café` matches a page that writes `e` and a combining accent. Text,
+label and placeholder queries that are blank (`text:`) fail with
+`invalid_argument`, since they would match every element.
 
 ### A target that matches nothing
 

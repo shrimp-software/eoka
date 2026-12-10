@@ -42,6 +42,8 @@ mod drag;
 mod drag_cancellation;
 #[path = "integration/drag_coordination.rs"]
 mod drag_coordination;
+#[path = "integration/edge_cases.rs"]
+mod edge_cases;
 #[path = "integration/exploration.rs"]
 mod exploration;
 #[path = "integration/failure_injection.rs"]

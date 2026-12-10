@@ -934,9 +934,7 @@ pub(super) enum Pick {
 /// first frame with a match answers alone: a strict query is ambiguous only
 /// within that frame.
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
-    if let LocatorQuery::Role { role, .. } = &spec.query {
-        super::types::validate_role(role)?;
-    }
+    super::types::validate_query(&spec.query)?;
     let (node, frame_id) = start(page, spec).await?;
     match query_frame(node, &frame_id, spec, pick).await {
         Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,

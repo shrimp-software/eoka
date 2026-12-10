@@ -162,7 +162,7 @@ const ARIA_ROLES: &[&str] = &[
 
 /// Refuse a role no element can have, so a typo (`buton`) fails at once
 /// instead of matching nothing until the deadline.
-pub(crate) fn validate_role(role: &str) -> Result<()> {
+fn validate_role(role: &str) -> Result<()> {
     let role = role.trim().to_ascii_lowercase();
     if ARIA_ROLES.contains(&role.as_str())
         || role
@@ -177,6 +177,30 @@ pub(crate) fn validate_role(role: &str) -> Result<()> {
     Err(crate::Error::invalid_argument(format!(
         "{role:?} is not an ARIA role (such as button, link, textbox, checkbox, heading)"
     )))
+}
+
+/// Refuse a query that can never mean what it says before anything is sent:
+/// a role no element can have, or text, label or placeholder text that is
+/// empty once whitespace is squashed (it would match every element).
+pub(crate) fn validate_query(query: &LocatorQuery) -> Result<()> {
+    let (kind, text) = match query {
+        LocatorQuery::Role { role, .. } => return validate_role(role),
+        LocatorQuery::Text { text, .. } => ("text", text),
+        LocatorQuery::Label { text, .. } => ("label", text),
+        LocatorQuery::Placeholder { text } => ("placeholder", text),
+        LocatorQuery::Node { .. } | LocatorQuery::BackendNode { .. } | LocatorQuery::Css { .. } => {
+            return Ok(())
+        }
+    };
+    let blank = text
+        .chars()
+        .all(|c| c.is_whitespace() || matches!(c, '\u{AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}'));
+    if blank {
+        return Err(crate::Error::invalid_argument(format!(
+            "a {kind} locator needs non-blank text; it would match every element"
+        )));
+    }
+    Ok(())
 }
 
 /// A serializable locator. Frame identifiers and backend nodes are pinned identities.

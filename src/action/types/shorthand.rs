@@ -25,12 +25,10 @@ impl FromStr for LocatorSpec {
     /// Parse the one-line form. Matching is the same as the constructors:
     /// `text:`, `label:` and `role:<role>:<name>` match a case-insensitive
     /// substring; `id:` matches the exact `id` attribute.
-    /// A role that no element can have (`role:buton`) is refused.
+    /// A role that no element can have (`role:buton`) and blank text are refused.
     fn from_str(source: &str) -> Result<Self, Self::Err> {
         let spec = parse(source)?;
-        if let LocatorQuery::Role { role, .. } = &spec.query {
-            super::validate_role(role)?;
-        }
+        super::validate_query(&spec.query)?;
         Ok(spec)
     }
 }
@@ -385,6 +383,22 @@ mod tests {
             assert_eq!(error.code(), ErrorCode::InvalidArgument, "{source}");
             assert!(error.message().contains("css:<selector>"), "{source}");
         }
+    }
+
+    #[test]
+    fn blank_text_is_refused_because_it_would_match_everything() {
+        for source in [
+            "text:",
+            "text:   ",
+            "label:\u{200B}",
+            "placeholder: \u{AD} ",
+        ] {
+            let error = source.parse::<LocatorSpec>().unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidArgument, "{source:?}");
+            assert!(error.message().contains("non-blank"), "{source:?}");
+        }
+        assert!("text:.".parse::<LocatorSpec>().is_ok());
+        assert!("role:button: ".parse::<LocatorSpec>().is_ok());
     }
 
     #[test]

@@ -304,7 +304,11 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
 /// `properties.js`, without the layout reads that would force a layout per
 /// character.
 async fn require_focused_editable(node: &Node) -> Result<()> {
-    if node.call(include_str!("input_target.js"), vec![]).await? != true {
+    let ready = node
+        .call(include_str!("input_target.js"), vec![])
+        .await
+        .map_err(|error| document_replaced(error, "during input"))?;
+    if ready != true {
         return Err(actionability_changed(
             "input target detached, lost focus or became readonly",
         ));
@@ -698,10 +702,60 @@ pub(super) async fn pause() {
     tokio::time::sleep(PAUSE).await;
 }
 
+/// A target whose document went away under the action (its own input
+/// navigated the page, say) is stale: report that, not Chrome's lost-context
+/// error.
+pub(super) fn document_replaced(error: Error, when: &str) -> Error {
+    if matches!(
+        cdp_failure(&error),
+        Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
+    ) {
+        Error::coded(
+            ErrorCode::TargetStale,
+            format!("the target's document was replaced {when}"),
+        )
+    } else {
+        error
+    }
+}
+
+/// Stops the tab's loading when dropped while armed. Until `Page.navigate`
+/// answers, Chrome holds the page's renderer-side commands, so a navigation
+/// abandoned by its deadline or caller is stopped rather than left holding
+/// the tab until its server answers. One waiting on a `beforeunload` dialog
+/// is left for the dialog's answer to decide.
+struct StopUnfinished(Option<crate::cdp::Session>);
+
+impl Drop for StopUnfinished {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.take() {
+            if session
+                .transport()
+                .dialog(session.session_id().as_str())
+                .is_some()
+            {
+                return;
+            }
+            crate::util::spawn_detached(async move {
+                if let Err(error) = session
+                    .send::<_, Value>("Page.stopLoading", &json!({}))
+                    .await
+                {
+                    tracing::debug!("stopping an abandoned navigation failed: {error}");
+                }
+            });
+        }
+    }
+}
+
 async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Verification> {
+    dispatch.note("navigation");
+    let mut unfinished = StopUnfinished(Some(page.session().clone()));
     let result = dispatch
         .send(page.session(), "Page.navigate", params, false)
-        .await?;
+        .await;
+    unfinished.0 = None;
+    let result = result?;
     let is_download = result["isDownload"] == true;
     if let NavigationStart::NoCommit { download } =
         classify_navigation(is_download, result["errorText"].as_str())?

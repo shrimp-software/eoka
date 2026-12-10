@@ -6,7 +6,9 @@ function(text, mode) {
     // shadow roots and the closed ones CDP hands it.
     // Runs of whitespace, line breaks and no-break spaces included, read as
     // one space: "Sign&nbsp;In" and "Sign<br>In" both match "Sign In".
-    const squash = s => s.replace(/\s+/g, ' ').trim();
+    // Composed and decomposed accents compare equal, and soft hyphens and
+    // zero-width spaces are not text.
+    const squash = s => s.normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const matches = el => {
         const raw = squash(el.innerText || el.textContent || el.value || '');
