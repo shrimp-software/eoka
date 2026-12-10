@@ -45,7 +45,23 @@ function(query, pick, closed) {
             return target ? textOf(target) : '';
         }).join(' '));
     };
-    const labelsOf = el => squash(Array.from(el.labels || []).map(textOf).join(' '));
+    // `el.labels` walks the whole tree scope on first use per element (seconds
+    // on a page with thousands of controls), so one pass maps each <label> to
+    // its control instead.
+    let labelled = null;
+    const labelsOf = el => {
+        if (!labelled) {
+            labelled = new Map();
+            for (const label of deepAll('label')) {
+                const control = label.control;
+                if (!control) continue;
+                const list = labelled.get(control);
+                if (list) list.push(label);
+                else labelled.set(control, [label]);
+            }
+        }
+        return squash((labelled.get(el) || []).map(textOf).join(' '));
+    };
     // The implicit ARIA role (HTML-AAM), or the first explicit token.
     const roleOf = el => {
         const explicit = (el.getAttribute('role') || '').trim().split(/\s+/)[0];
