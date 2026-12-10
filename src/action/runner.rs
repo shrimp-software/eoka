@@ -333,8 +333,15 @@ impl Page {
     ) -> Result<(Option<Node>, Verification)> {
         loop {
             let attempt = async {
-                let mut node =
-                    perform::prepare(self, action, dispatch, wait_for_target, document).await?;
+                let mut node = perform::prepare(
+                    self,
+                    action,
+                    cleanup.input()?,
+                    dispatch,
+                    wait_for_target,
+                    document,
+                )
+                .await?;
                 if matches!(action, Action::Hover { .. }) {
                     if let Some(node) = node.as_mut() {
                         node.arm_hover().await?;

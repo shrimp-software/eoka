@@ -675,9 +675,14 @@ impl Browser {
             let config = Arc::make_mut(&mut config);
             config.mode = crate::Mode::Plain;
         }
-        let geo_align = config
-            .stealth()
-            .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
+        // Behind a proxy whose country is unknown, the host's zone would
+        // contradict the IP every detector geolocates, so `Host` aligns too.
+        let geo_align = config.stealth().is_some_and(|stealth| {
+            stealth.timezone == crate::Timezone::GeoAligned
+                || (stealth.timezone == crate::Timezone::Host
+                    && config.proxy.is_some()
+                    && proxy_country.is_none())
+        });
         let transport = match prepared.chrome.take() {
             Some(PreparedChrome::Spawned { child, devtools }) => {
                 Transport::new_with_runtime_options(
@@ -892,6 +897,7 @@ impl Browser {
             self.discard_target(page.target_id().as_str()).await;
             return Err(error);
         }
+        page.forget_blank_entry().await;
         Ok(page)
     }
 
@@ -926,7 +932,11 @@ impl Browser {
     ///
     /// ```no_run
     /// # #[tokio::main] async fn main() -> eoka::Result<()> {
-    /// let browser = eoka::Browser::launch().await?;
+    /// // WebRTC stays behind proxies browser-wide, as context proxies need.
+    /// let browser = eoka::Browser::launch_with(|config| {
+    ///     config.launch.extra_args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+    /// })
+    /// .await?;
     /// let proxy = eoka::Proxy::parse("http://user:pass@198.51.100.4:8080")?.with_country("JP");
     /// let tokyo = browser.new_context().proxy(proxy).await?;
     /// assert_eq!(tokyo.timezone(), Some("Asia/Tokyo"));

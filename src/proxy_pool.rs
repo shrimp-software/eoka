@@ -43,7 +43,11 @@ pub enum Rotation {
 ///      http://user:pass@203.0.113.7:8080 DE
 ///      203.0.113.8:8080:user:pass US",
 /// )?;
-/// let browser = eoka::Browser::launch().await?;
+/// // WebRTC stays behind proxies browser-wide, as context proxies need.
+/// let browser = eoka::Browser::launch_with(|config| {
+///     config.launch.extra_args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+/// })
+/// .await?;
 /// let mut context = browser.new_context().proxy(pool.sticky("alice")?).await?;
 /// let page = context.new_page("https://example.com").await?;
 /// if page.text().await?.contains("Access denied") {

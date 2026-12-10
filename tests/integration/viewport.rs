@@ -49,7 +49,14 @@ async fn assert_native_metrics(page: &Page, exposed: &Value) {
         )
         .await
         .unwrap();
-    assert_eq!(exposed, &native["result"]["value"]);
+    // The main world's screen keeps room for the platform's panel (screen.js);
+    // device emulation makes Chrome's own avail size the whole screen.
+    let mut exposed = exposed.clone();
+    let mut native = native["result"]["value"].clone();
+    assert!(exposed["availHeight"].as_u64() <= exposed["screenHeight"].as_u64());
+    exposed["availHeight"].take();
+    native["availHeight"].take();
+    assert_eq!(exposed, native);
     assert_eq!(exposed["resolutionMatches"], true);
 }
 

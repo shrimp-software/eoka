@@ -162,3 +162,18 @@ pub enum DialogKind {
     #[serde(rename = "beforeunload")]
     BeforeUnload,
 }
+
+impl Page {
+    /// Drop the about:blank entry a new tab opened on, so a page that opened
+    /// with a URL has `history.length` 1, as a tab opened on a link or a
+    /// typed address does. Best effort: a failure leaves the entry.
+    pub(crate) async fn forget_blank_entry(&self) {
+        if let Err(error) = self
+            .session()
+            .send::<_, serde_json::Value>("Page.resetNavigationHistory", &serde_json::json!({}))
+            .await
+        {
+            tracing::debug!("could not reset the new tab's history: {error}");
+        }
+    }
+}

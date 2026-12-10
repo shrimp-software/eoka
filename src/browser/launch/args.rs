@@ -1,7 +1,7 @@
 //! Chrome launch switches: window and screen sizing, stealth flags and the
 //! merge of user list switches into eoka's.
 
-use crate::stealth::fingerprint::Fingerprint;
+use crate::stealth::fingerprint::{work_area_insets, Fingerprint};
 use crate::BrowserConfig;
 
 /// Height of Chrome's tab strip and toolbar in CSS pixels. Measured on
@@ -26,14 +26,34 @@ fn window_size_for_viewport(width: u32, height: u32) -> (u32, u32) {
     (width, height.saturating_add(BROWSER_CHROME_HEIGHT))
 }
 
-/// Smallest common screen that contains the window, or the window itself
-/// when it is larger than every listed screen.
-fn screen_for_window(width: u32, height: u32) -> (u32, u32) {
+/// Smallest common screen whose work area (the screen less `insets`)
+/// contains the window, or one just big enough when no listed screen does.
+fn screen_for_window(width: u32, height: u32, (top, bottom): (u32, u32)) -> (u32, u32) {
+    let needed = height.saturating_add(top).saturating_add(bottom);
     SCREEN_SIZES
         .iter()
         .copied()
-        .find(|&(screen_width, screen_height)| screen_width >= width && screen_height >= height)
-        .unwrap_or((width, height))
+        .find(|&(screen_width, screen_height)| screen_width >= width && screen_height >= needed)
+        .unwrap_or((width, needed))
+}
+
+/// The WebRTC IP handling policy that keeps WebRTC to proxied transports.
+pub(crate) const WEBRTC_PROXIED_ONLY: &str = "disable_non_proxied_udp";
+
+/// Whether this launch keeps WebRTC behind proxies: it has a proxy (eoka
+/// adds the policy), or its `extra_args` set the policy itself.
+pub(crate) fn webrtc_proxied_only(config: &BrowserConfig) -> bool {
+    let flag = "--webrtc-ip-handling-policy=";
+    let chosen = config
+        .launch
+        .extra_args
+        .iter()
+        .rev()
+        .find_map(|arg| arg.strip_prefix(flag));
+    match chosen {
+        Some(policy) => policy == WEBRTC_PROXIED_ONLY,
+        None => config.proxy.is_some(),
+    }
 }
 
 /// Back/forward cache bound: one page per tab (Chrome's default is six).
@@ -44,7 +64,8 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
     let launch = &config.launch;
     let (window_width, window_height) =
         window_size_for_viewport(config.viewport.width, config.viewport.height);
-    let (screen_width, screen_height) = screen_for_window(window_width, window_height);
+    let insets = work_area_insets(fingerprint.platform);
+    let (screen_width, screen_height) = screen_for_window(window_width, window_height, insets);
     let mut args = vec![
         // Core automation hiding
         "--disable-blink-features=AutomationControlled".into(),
@@ -97,17 +118,21 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         // JS, which leaves a detectable proxy/identity behind.
         "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2".into(),
     ];
-    // New headless mode otherwise reports a fixed 800x600 screen. The
-    // screen must contain the window, so it cannot equal the viewport. Ozone
-    // (Linux) takes the size for headless and headed windows alike; macOS and
-    // Windows headless take `--screen-info` (Chrome 142+), and headed windows
-    // there report the real display.
-    if cfg!(target_os = "linux") {
+    // New headless mode otherwise reports a fixed 800x600 screen with no
+    // panel. The screen must contain the window, so it cannot equal the
+    // viewport, and its work area leaves room for the platform's panel, as a
+    // desktop's does. Headless takes both through `--screen-info` (Chrome
+    // 142+); headed Linux (Xvfb) takes the size through Ozone, and headed
+    // windows elsewhere report the real display.
+    if launch.headless {
+        let (top, bottom) = insets;
+        args.push(format!(
+            "--screen-info={{{screen_width}x{screen_height} workAreaTop={top} workAreaBottom={bottom}}}"
+        ));
+    } else if cfg!(target_os = "linux") {
         args.push(format!(
             "--ozone-override-screen-size={screen_width},{screen_height}"
         ));
-    } else if launch.headless {
-        args.push(format!("--screen-info={{{screen_width}x{screen_height}}}"));
     }
     if !launch.sandbox {
         args.push("--no-sandbox".into());
@@ -133,8 +158,9 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
     if launch.headless {
         args.push("--headless=new".into());
         // Headless places the window at (10,10), which pushes a full-width
-        // window past the right edge of the screen.
-        args.push("--window-position=0,0".into());
+        // window past the right edge of the screen. A maximized window sits
+        // at the top of the work area.
+        args.push(format!("--window-position=0,{}", insets.0));
     } else {
         // Headed Chrome without a usable GPU (Xvfb, a VM, a server) refuses
         // the SwiftShader fallback and so has no WebGL at all, which real
@@ -156,7 +182,7 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
     // public IP); with a proxy, keep it to proxied transports only.
     if let Some(ref proxy) = config.proxy {
         args.push(format!("--proxy-server={}", proxy.server));
-        args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+        args.push(format!("--webrtc-ip-handling-policy={WEBRTC_PROXIED_ONLY}"));
     }
 
     // Extra user-supplied args (e.g. --use-fake-ui-for-media-stream)
@@ -260,18 +286,21 @@ mod tests {
 
     #[test]
     fn screen_contains_the_window() {
-        assert_eq!(screen_for_window(1920, 1167), (1920, 1200));
-        assert_eq!(screen_for_window(1280, 807), (1440, 900));
+        assert_eq!(screen_for_window(1920, 1167, (32, 0)), (1920, 1200));
+        assert_eq!(screen_for_window(1280, 807, (0, 48)), (1440, 900));
+        // The panel pushes a window that fills a screen to the next size.
+        assert_eq!(screen_for_window(1366, 768, (0, 0)), (1366, 768));
+        assert_eq!(screen_for_window(1366, 768, (0, 48)), (1440, 900));
         for &(width, height) in &[(1, 1), (1366, 768), (1920, 1167), (2560, 1527)] {
-            let (screen_width, screen_height) = screen_for_window(width, height);
-            assert!(screen_width >= width && screen_height >= height);
+            let (screen_width, screen_height) = screen_for_window(width, height, (25, 0));
+            assert!(screen_width >= width && screen_height >= height + 25);
         }
     }
 
     #[test]
     fn oversized_window_becomes_the_screen() {
-        assert_eq!(screen_for_window(5000, 3000), (5000, 3000));
-        assert_eq!(screen_for_window(1000, 4000), (1000, 4000));
+        assert_eq!(screen_for_window(5000, 3000, (0, 0)), (5000, 3000));
+        assert_eq!(screen_for_window(1000, 4000, (32, 0)), (1000, 4032));
     }
 
     #[test]
@@ -280,13 +309,12 @@ mod tests {
         let fingerprint = Fingerprint::resolve(None, None);
         let args = stealth_args(&config, &fingerprint);
         assert!(args.contains(&"--window-size=1920,1167".to_string()));
-        let screen = if cfg!(target_os = "linux") {
-            "--ozone-override-screen-size=1920,1200"
-        } else {
-            "--screen-info={1920x1200}"
-        };
-        assert!(args.contains(&screen.to_string()));
-        assert!(args.contains(&"--window-position=0,0".to_string()));
+        let (top, bottom) = work_area_insets(fingerprint.platform);
+        let (width, height) = screen_for_window(1920, 1167, (top, bottom));
+        let screen =
+            format!("--screen-info={{{width}x{height} workAreaTop={top} workAreaBottom={bottom}}}");
+        assert!(args.contains(&screen), "{args:?}");
+        assert!(args.contains(&format!("--window-position=0,{top}")));
 
         let visible = stealth_args(&BrowserConfig::visible(), &fingerprint);
         assert!(!visible
@@ -399,14 +427,22 @@ mod tests {
         assert!(!direct
             .iter()
             .any(|a| a.starts_with("--webrtc-ip-handling-policy")));
-        let proxied = stealth_args(
-            &BrowserConfig {
-                proxy: Some(crate::Proxy::new("http://127.0.0.1:8080")),
-                ..BrowserConfig::default()
-            },
-            &fp,
-        );
-        assert!(proxied.iter().any(|a| a == policy));
+        assert!(!webrtc_proxied_only(&BrowserConfig::default()));
+        let proxied = BrowserConfig {
+            proxy: Some(crate::Proxy::new("http://127.0.0.1:8080")),
+            ..BrowserConfig::default()
+        };
+        assert!(stealth_args(&proxied, &fp).iter().any(|a| a == policy));
+        assert!(webrtc_proxied_only(&proxied));
+        let mut opted_in = BrowserConfig::default();
+        opted_in.launch.extra_args.push(policy.into());
+        assert!(webrtc_proxied_only(&opted_in));
+        let mut opted_out = proxied;
+        opted_out
+            .launch
+            .extra_args
+            .push("--webrtc-ip-handling-policy=default".into());
+        assert!(!webrtc_proxied_only(&opted_out));
     }
 
     // Regression: Xvfb/headless has no pointing device, so Blink reports

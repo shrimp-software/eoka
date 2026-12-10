@@ -131,8 +131,8 @@ pub(crate) async fn coordinated_mouse_wheel(
     session
         .dispatch_mouse_event_full(crate::cdp::InputDispatchMouseEvent {
             r#type: MouseEventType::MouseWheel,
-            x,
-            y,
+            x: x.round(),
+            y: y.round(),
             button: None,
             click_count: None,
             buttons: (buttons != 0).then_some(buttons),
@@ -441,7 +441,9 @@ pub(super) async fn release_held(
 }
 
 /// A pointer event as every input path sends it: `buttons` is the mask
-/// after the event, and pressure is 0.5 while any button is held.
+/// after the event, and pressure is 0.5 while any button is held. The point
+/// is rounded to whole CSS pixels: a mouse reports device pixels, so a
+/// fractional coordinate at a device pixel ratio of 1 is a synthetic tell.
 pub(super) fn mouse_event(
     event_type: MouseEventType,
     x: f64,
@@ -452,8 +454,8 @@ pub(super) fn mouse_event(
 ) -> crate::cdp::InputDispatchMouseEvent {
     crate::cdp::InputDispatchMouseEvent {
         r#type: event_type,
-        x,
-        y,
+        x: x.round(),
+        y: y.round(),
         button: button.map(MouseButton::cdp),
         click_count,
         buttons: Some(buttons),
@@ -532,7 +534,8 @@ mod tests {
     use serde_json::json;
 
     // The action engine built these payloads as JSON literals before it
-    // shared the typed builders; the wire format must not change.
+    // shared the typed builders; the wire format must not change, except that
+    // points are whole CSS pixels (a fractional mouse point is a tell).
     #[test]
     fn typed_events_match_the_engine_payloads_they_replaced() {
         use MouseEventType::{MouseMoved, MousePressed, MouseReleased};
@@ -540,7 +543,7 @@ mod tests {
             |event: crate::cdp::InputDispatchMouseEvent| serde_json::to_value(event).unwrap();
         assert_eq!(
             wire(mouse_event(MouseMoved, 1.5, 2.0, None, None, 0)),
-            json!({"type":"mouseMoved","x":1.5,"y":2.0,"buttons":0,"force":0.0})
+            json!({"type":"mouseMoved","x":2.0,"y":2.0,"buttons":0,"force":0.0})
         );
         assert_eq!(
             wire(mouse_event(
@@ -551,7 +554,7 @@ mod tests {
                 Some(2),
                 1
             )),
-            json!({"type":"mousePressed","x":1.5,"y":2.0,"button":"left","buttons":1,"clickCount":2,"force":0.5})
+            json!({"type":"mousePressed","x":2.0,"y":2.0,"button":"left","buttons":1,"clickCount":2,"force":0.5})
         );
         assert_eq!(
             wire(mouse_event(
@@ -562,7 +565,7 @@ mod tests {
                 Some(2),
                 0
             )),
-            json!({"type":"mouseReleased","x":1.5,"y":2.0,"button":"left","buttons":0,"clickCount":2,"force":0.0})
+            json!({"type":"mouseReleased","x":2.0,"y":2.0,"button":"left","buttons":0,"clickCount":2,"force":0.0})
         );
         assert_eq!(
             wire(mouse_event(MouseMoved, 3.0, 4.0, None, None, 1)),

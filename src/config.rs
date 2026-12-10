@@ -55,9 +55,10 @@ pub struct Stealth {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Timezone {
     /// The host's own zone (`TZ` or `/etc/localtime`) when it names a
-    /// region, else a random US zone (a durable profile keeps the one it
-    /// drew first). Behind a proxy or on a UTC server, use `Fixed` or
-    /// `GeoAligned`.
+    /// region, else a US zone chosen from the machine's id, so one machine
+    /// (one IP) keeps one zone across launches. Behind a launch proxy with no
+    /// [`Proxy::country`], it aligns with the proxy's IP as `GeoAligned`
+    /// does.
     #[default]
     Host,
     /// This IANA timezone, such as `America/New_York`.

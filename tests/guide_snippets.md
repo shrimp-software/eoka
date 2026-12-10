@@ -383,13 +383,18 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:114
+docs/browser.md:119
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
-async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn snippet(browser: eoka::Browser, config: eoka::BrowserConfig, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = eoka::Browser::launch_with(|config| {
+    config.launch.extra_args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+})
+.await?;
+
 // One proxy per line (any form Proxy::parse takes), optionally its country.
 let pool = eoka::ProxyPool::parse(
     "http://user:pass@203.0.113.7:8080 DE
@@ -413,7 +418,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:179
+docs/browser.md:189
 
 ```rust,no_run
 #![allow(unused)]
@@ -435,7 +440,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:242
+docs/browser.md:252
 
 ```rust,no_run
 #![allow(unused)]
@@ -453,7 +458,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:273
+docs/browser.md:283
 
 ```rust,no_run
 #![allow(unused)]
@@ -503,7 +508,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:111
+docs/configuration.md:136
 
 ```rust,no_run
 #![allow(unused)]
@@ -523,7 +528,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:151
+docs/configuration.md:176
 
 ```rust,no_run
 #![allow(unused)]

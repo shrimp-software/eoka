@@ -92,6 +92,32 @@ impl ActionInput {
         Ok(())
     }
 
+    /// Turn the mouse wheel at `(x, y)`; a preparation command.
+    pub(crate) async fn wheel(
+        &mut self,
+        dispatch: &Dispatch,
+        (x, y): (f64, f64),
+        (delta_x, delta_y): (f64, f64),
+    ) -> Result<()> {
+        let buttons = self.state.mouse_button_mask();
+        let mut event = mouse_event(MouseEventType::MouseWheel, x, y, None, None, buttons);
+        event.delta_x = Some(delta_x);
+        event.delta_y = Some(delta_y);
+        self.send_mouse(dispatch, event, true).await?;
+        self.state.pointer = Some((x, y));
+        Ok(())
+    }
+
+    /// Where the pointer is, if anything has moved it.
+    pub(crate) fn pointer(&self) -> Option<(f64, f64)> {
+        self.state.pointer
+    }
+
+    /// Pixels one wheel notch scrolls for this target's identity.
+    pub(crate) fn wheel_notch(&self) -> f64 {
+        self.state.wheel_notch()
+    }
+
     /// Move the pointer before input; a preparation command.
     pub(crate) async fn move_to(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
         self.pointer_to(dispatch, x, y, true).await
@@ -124,9 +150,18 @@ impl ActionInput {
         let start = profile::approach_start(self.state.pointer, viewport);
         let mut path = HUMAN_SPEED.motion(start, (x, y), target, Some(viewport));
         if stop_short {
+            // The caller's own move ends the path; no point before it may
+            // round onto its pixel, or that move would have zero movement.
+            let end = (x.round(), y.round());
             path.pop();
+            while path
+                .last()
+                .is_some_and(|((px, py), _)| (px.round(), py.round()) == end)
+            {
+                path.pop();
+            }
         }
-        let mut pacer = profile::Pacer::new(path);
+        let mut pacer = profile::Pacer::new(path).from(self.state.pointer);
         while let Some((px, py)) = pacer.next().await {
             self.move_to(dispatch, px, py).await?;
         }
@@ -199,6 +234,54 @@ impl ActionInput {
         }
     }
 
+    /// Select everything in the focused field from the keyboard, as a person
+    /// does before retyping it: the platform's shortcut modifier goes down,
+    /// then A, then the modifier comes up.
+    pub(crate) async fn select_all(&mut self, dispatch: &Dispatch) -> Result<()> {
+        let modifier = if cfg!(target_os = "macos") {
+            "Meta"
+        } else {
+            "Control"
+        };
+        let (id, held) = held_key_from_combo(modifier);
+        let modifiers = self
+            .state
+            .reserve_key_down(id.clone(), held.clone())
+            .map_err(crate::Error::input_state)?;
+        if let Err(error) = self
+            .send_key(
+                dispatch,
+                key_event(&held, crate::cdp::KeyEventType::KeyDown, modifiers),
+            )
+            .await
+        {
+            self.state.cancel_key_down(&id);
+            return Err(error);
+        }
+        profile::shift_lead().await;
+        let typed = type_char(
+            &self.session,
+            &mut self.state,
+            Sink::Tracked(dispatch),
+            'a',
+            HUMAN_SPEED.keystroke().0,
+        )
+        .await;
+        profile::shift_trail().await;
+        let (held, modifiers) = self
+            .state
+            .key_up_event(&id)
+            .map_err(crate::Error::input_state)?;
+        let released = self
+            .send_key(
+                dispatch,
+                key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers),
+            )
+            .await;
+        self.state.finish_key_up(&id);
+        typed.and(released)
+    }
+
     pub(crate) async fn key(&mut self, dispatch: &Dispatch, key: &str) -> Result<()> {
         let (id, held) = held_key_from_combo(key);
         let modifiers = self
@@ -243,16 +326,18 @@ impl ActionInput {
                 tokio::time::sleep(gap).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
+            // Real keystrokes at machine speed: a page sees keydown, keypress
+            // and keyup around each input event, as it does from a keyboard.
             for ch in text.chars() {
                 before_insert().await?;
-                Sink::Tracked(dispatch)
-                    .send(
-                        &self.session,
-                        "Input.insertText",
-                        serde_json::json!({"text":ch.to_string()}),
-                        false,
-                    )
-                    .await?;
+                type_char(
+                    &self.session,
+                    &mut self.state,
+                    Sink::Tracked(dispatch),
+                    ch,
+                    Duration::ZERO,
+                )
+                .await?;
             }
         } else {
             before_insert().await?;
