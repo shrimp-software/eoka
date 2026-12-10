@@ -74,6 +74,9 @@ Next release: 0.27.0.
 
 ### Changed
 
+- `Page::fetch` runs in an eoka isolated world instead of the page's main
+  world, so page scripts that wrap `fetch` neither see nor change it, and the
+  page's service worker no longer answers it.
 - Input no longer looks synthetic. `InputMode::Sequential` (the default for
   fill and type) presses a key per character (`keydown`, `keypress`, `keyup`
   around each input event) instead of inserting text with no key events.
@@ -94,7 +97,6 @@ Next release: 0.27.0.
   the window sits at its top), so `availHeight` no longer equals `height`.
   `new_page` drops the about:blank entry, so `history.length` is 1. A Linux
   launch warns once when the host's fonts look like a server's.
-
 - Stealth patches no longer show up in error stacks. A page that throws
   through a patched method or getter (an illegal invocation, a rejected
   `enumerateDevices`, `toString` on a foreign receiver) saw extra
@@ -703,6 +705,15 @@ Next release: 0.27.0.
 
 ### Added
 
+- `Browser::fetch` and `BrowserContext::fetch` send a request through
+  Chrome's own network stack (its TLS, HTTP/2 and headers, its cookie jar)
+  without opening a page of the site. It leaves from a hidden tab at the
+  origin of the new `FetchRequest::referrer` (or the URL's), whose document
+  eoka serves itself, so the site sees no page load and nothing renders. An
+  origin's first request opens that tab (~0.1 s); later ones cost only the
+  round trip (1.6 ms on the bench's local fixture, where loading its
+  5,000-item page takes 82 ms; `bench --only fetch`). Service workers are
+  bypassed; the hidden tabs are not in `tabs()`.
 - Scoped locators: `Element::locator` and `Locator::locator` search only
   inside one element (its descendants, through shadow roots), so a list is
   read row by row: `for row in page.locator(".product").all().await? {

@@ -297,7 +297,7 @@ jobs:
             # Service worker registration aborts on the Windows runner in
             # every mode (plain, headed, unsandboxed); see the platform
             # review's open items.
-            filter: not test(=stealth::service_worker_matches_the_page)
+            filter: not test(=stealth::service_worker_matches_the_page) and not test(=fetch::fetch_bypasses_service_workers)
     defaults:
       run:
         shell: bash

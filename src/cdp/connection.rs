@@ -202,6 +202,7 @@ impl Connection {
         url: &str,
         browser_context: Option<&str>,
         new_window: bool,
+        background: bool,
     ) -> Result<String> {
         let result: TargetCreateTargetResult = self
             .transport
@@ -211,6 +212,7 @@ impl Connection {
                     url,
                     browser_context_id: browser_context,
                     new_window,
+                    background,
                 },
             )
             .await?;

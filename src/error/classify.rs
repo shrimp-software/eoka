@@ -117,6 +117,13 @@ pub(crate) fn is_stale_world(error: &Error) -> bool {
     )
 }
 
+/// Whether Chrome refused a call because its context was already gone, so
+/// nothing ran. Narrower than [`is_stale_world`]: "Execution context was
+/// destroyed" can also end a call that already ran.
+pub(crate) fn context_not_found(error: &Error) -> bool {
+    cdp_message_contains(error, &["Cannot find context with specified id"])
+}
+
 /// The error for an isolated world that stayed replaced through every retry
 /// while Chrome itself reported no error. It carries Chrome's lost-context
 /// text, so [`is_navigation_race`] and [`CdpFailure::ContextLost`] match it.

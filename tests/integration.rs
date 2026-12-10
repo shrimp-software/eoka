@@ -50,6 +50,8 @@ mod edge_cases;
 mod exploration;
 #[path = "integration/failure_injection.rs"]
 mod failure_injection;
+#[path = "integration/fetch.rs"]
+mod fetch;
 #[path = "integration/forms.rs"]
 mod forms;
 #[path = "integration/frame_response_capture.rs"]

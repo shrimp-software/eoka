@@ -1,4 +1,5 @@
-//! [`Page::fetch`]: bounded text requests from inside the page.
+//! [`Page::fetch`] and [`Browser::fetch`](crate::Browser::fetch): bounded
+//! text requests through Chrome's own network stack.
 
 use crate::{Error, Page, Result};
 use serde::{Deserialize, Serialize};
@@ -35,9 +36,9 @@ pub enum FetchCredentials {
     Omit,
 }
 
-/// A request [`Page::fetch`] sends from inside the page, with its cookies.
-/// For text, not binary downloads. `Debug` omits header values, the body and
-/// URL queries.
+/// A request [`Page::fetch`] or [`Browser::fetch`](crate::Browser::fetch)
+/// sends through Chrome, with its cookies. For text, not binary downloads.
+/// `Debug` omits header values, the body and URL queries.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -56,6 +57,12 @@ pub struct FetchRequest {
     pub credentials: FetchCredentials,
     /// Retained raw body-byte limit; zero requests headers only.
     pub max_bytes: usize,
+    /// The page URL the request is sent from, which sets its `Referer`
+    /// header. [`Browser::fetch`](crate::Browser::fetch) sends from a
+    /// document at this URL's origin, so `Origin`, `Sec-Fetch-Site` and CORS
+    /// are as that page's own requests; [`Page::fetch`] needs it on the
+    /// page's origin. `None`: the page's URL, or the request URL's origin.
+    pub referrer: Option<String>,
 }
 
 impl FetchRequest {
@@ -69,6 +76,7 @@ impl FetchRequest {
             redirect: FetchRedirect::Follow,
             credentials: FetchCredentials::Include,
             max_bytes: 1024 * 1024,
+            referrer: None,
         }
     }
 }
@@ -111,6 +119,10 @@ impl std::fmt::Debug for FetchRequest {
             .field("redirect", &self.redirect)
             .field("credentials", &self.credentials)
             .field("max_bytes", &self.max_bytes)
+            .field(
+                "referrer",
+                &self.referrer.as_deref().map(crate::util::without_query),
+            )
             .finish()
     }
 }
@@ -133,8 +145,14 @@ impl std::fmt::Debug for FetchResponse {
 }
 
 impl Page {
-    /// Fetch `request.url` from inside the page with its credentials, and
-    /// return at most `max_bytes` of the decoded text body.
+    /// Fetch `request.url` from this page's origin with its cookies, and
+    /// return at most `max_bytes` of the decoded text body. To send a request
+    /// without opening a page on its site, use
+    /// [`Browser::fetch`](crate::Browser::fetch).
+    ///
+    /// The request runs in an eoka isolated world: page scripts that wrap
+    /// `fetch` neither see nor change it. Cross-origin URLs are subject to
+    /// CORS, as the page's own requests are.
     ///
     /// `max_bytes` accepts zero (headers only) through
     /// [`MAX_TEXT_FETCH_BYTES`] (16 MiB). Known binary MIME bodies are omitted
@@ -155,13 +173,32 @@ impl Page {
                 "max_bytes must not exceed {MAX_TEXT_FETCH_BYTES} bytes"
             )));
         }
-        let request = serde_json::to_string(request)?;
-        let script = format!(
-            "(async () => {{ const request = {request}; {} }})()",
-            include_str!("fetch.js")
-        );
-        self.eval(&script).await
+        let request = serde_json::to_value(request)?;
+        let response =
+            crate::action::call_in_top_world(self, include_str!("fetch.js"), &[request]).await?;
+        Ok(serde_json::from_value(response)?)
     }
+}
+
+/// The `scheme://host[:port]` of an absolute `http(s)` URL without
+/// credentials, lowercased.
+pub(crate) fn http_origin(url: &str) -> Result<String> {
+    let invalid = || {
+        Error::invalid_argument(format!(
+            "expected an absolute http(s) URL: {}",
+            crate::util::without_query(url)
+        ))
+    };
+    let (scheme, rest) = url.split_once("://").ok_or_else(invalid)?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(invalid());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.contains(['*', '\\']) {
+        return Err(invalid());
+    }
+    Ok(format!("{scheme}://{}", authority.to_ascii_lowercase()))
 }
 
 #[cfg(test)]
@@ -175,6 +212,7 @@ mod tests {
             .headers
             .insert("authorization".into(), "secret-header".into());
         request.body = Some("secret-body".into());
+        request.referrer = Some("https://example.test/page?ref=secret-referrer".into());
         let response = FetchResponse {
             url: request.url.clone(),
             status: 200,
@@ -191,9 +229,36 @@ mod tests {
             assert!(debug.contains("https://example.test/api"), "{debug}");
             assert!(debug.contains("authorization"), "{debug}");
             assert!(debug.contains("body_bytes"), "{debug}");
-            for secret in ["secret-query", "secret-header", "secret-body"] {
+            for secret in [
+                "secret-query",
+                "secret-header",
+                "secret-body",
+                "secret-referrer",
+            ] {
                 assert!(!debug.contains(secret), "{debug}");
             }
+        }
+    }
+
+    #[test]
+    fn http_origin_keys_shells_by_scheme_host_and_port() {
+        assert_eq!(
+            http_origin("HTTPS://API.Example.com:8443/v1?q=1").ok(),
+            Some("https://api.example.com:8443".to_owned())
+        );
+        assert_eq!(
+            http_origin("http://localhost#x").ok(),
+            Some("http://localhost".to_owned())
+        );
+        for bad in [
+            "/api",
+            "data:text/plain,x",
+            "ftp://a.test/",
+            "https://u:p@a.test/",
+            "https:///x",
+            "https://a*.test/",
+        ] {
+            assert!(http_origin(bad).is_err(), "{bad}");
         }
     }
 }

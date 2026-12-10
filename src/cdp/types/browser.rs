@@ -11,6 +11,8 @@ pub(crate) struct TargetCreateTarget<'a> {
     pub browser_context_id: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub new_window: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
