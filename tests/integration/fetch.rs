@@ -7,9 +7,8 @@ use std::sync::{Arc, Mutex};
 
 type Seen = Arc<Mutex<Vec<support::Request>>>;
 
-const SERVICE_WORKER: &str = "self.addEventListener('install',e=>self.skipWaiting());\
-    self.addEventListener('activate',e=>e.waitUntil(clients.claim()));\
-    self.addEventListener('fetch',e=>e.respondWith(new Response('from the worker')));";
+const SERVICE_WORKER: &str = "self.addEventListener('install',()=>self.skipWaiting());\
+    self.addEventListener('fetch',e=>{if(e.request.url.endsWith('/api'))e.respondWith(new Response('from the worker'))});";
 const REGISTER: &str =
     "<!doctype html><link rel=icon href=data:,><p id=state></p><script>navigator.serviceWorker.register('/sw.js')\
     .then(()=>navigator.serviceWorker.ready).then(()=>{state.textContent='ready'},e=>{state.textContent=e.message.split('): ').pop()})</script>";
@@ -186,6 +185,7 @@ async fn fetch_bypasses_service_workers_and_page_scripts() {
     page.wait_until(eoka::Expectation::text("#state", "ready"))
         .await
         .unwrap();
+    page.goto(format!("{base}/register")).await.unwrap();
     let worker: String = page
         .eval("fetch('/api').then(r => r.text())")
         .await
