@@ -32,6 +32,9 @@ Next release: 0.27.0.
 
 ### Performance
 
+- Each page eoka opens costs ~24 MiB less: launches disable Chrome's
+  `WebUIOmniboxPopup`, which kept the address bar's dropdown preloaded as a
+  WebUI renderer in every window (eoka gives every page its own window).
 - `role:` and `label:` locators map each `<label>` to its control in one pass
   instead of reading `el.labels`, which Chrome answers by walking the whole
   document per element the first time and again after any DOM change
@@ -509,6 +512,13 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `watch_downloads` on Windows gives Chrome the download directory without
+  the `\\?\` prefix that `canonicalize` adds, which Chrome does not accept.
+- A stealth `Browser::connect` gives popups and shared workers of its
+  contexts their identity, as a launch does. A browser only resumes targets
+  in contexts another client created (that client sets them up), and a
+  context is disposed when the connection that created it closes, so a
+  killed client leaves none behind.
 - Canvas noise (`fingerprint_noise`) depends on the pixel's position, not on
   the `getImageData` rectangle, so reading a pixel through two rectangles
   returns the same value.
@@ -625,6 +635,13 @@ Next release: 0.27.0.
   hostname) is cleared before launch instead of refusing the profile.
 
 ### Added
+
+- Several processes can share one Chrome, each in its own context:
+  `Browser::endpoint()` gives a launched browser's `DevTools` URL to connect
+  to, `BrowserContext::tabs` lists one context's tabs, and
+  `BrowserContext::watch_downloads` watches one context's downloads,
+  also on a connected browser (only that context's downloads are reported:
+  Chrome tells every client about every download).
 
 - `Page::dialog()` returns the JavaScript dialog open on the page
   (`JavaScriptDialog`: `DialogKind`, message, url, default prompt).

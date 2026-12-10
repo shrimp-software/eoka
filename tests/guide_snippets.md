@@ -323,7 +323,25 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:92
+docs/browser.md:86
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let endpoint = browser.endpoint().expect("a launched browser has one").to_owned();
+// In another process:
+let client = eoka::Browser::connect(endpoint.as_str())
+    .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+    .await?;
+let context = client.new_context().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:108
 
 ```rust,no_run
 #![allow(unused)]
@@ -353,7 +371,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:157
+docs/browser.md:173
 
 ```rust,no_run
 #![allow(unused)]
@@ -375,7 +393,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:211
+docs/browser.md:227
 
 ```rust,no_run
 #![allow(unused)]
@@ -389,7 +407,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:236
+docs/browser.md:252
 
 ```rust,no_run
 #![allow(unused)]

@@ -73,8 +73,24 @@ stored state is separate. It can have its own proxy and geo identity instead
 (next section). Contexts live in memory like an incognito window, but in probes on
 Chrome 158 pages could not tell: the storage quota, IndexedDB, service workers
 and third-party cookies behave as in the default context. Five contexts used
-about two thirds of the memory of five browsers. `watch_downloads` covers only the
-default context.
+about two thirds of the memory of five browsers. `browser.watch_downloads`
+covers the default context and `context.watch_downloads` one context.
+
+Several processes can share one Chrome: one launches it and hands
+`browser.endpoint()` (its `DevTools` WebSocket URL) to the others, and each
+connects in stealth mode and works in its own context (`context.tabs()` lists
+only that context's tabs). A client gives its own
+contexts' popups and shared workers its identity and only resumes everyone
+else's; its contexts close when it disconnects, even if it is killed.
+
+```rust
+let endpoint = browser.endpoint().expect("a launched browser has one").to_owned();
+// In another process:
+let client = eoka::Browser::connect(endpoint.as_str())
+    .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+    .await?;
+let context = client.new_context().await?;
+```
 
 Use `BrowserPool` when sessions need separate fingerprints or Chrome
 processes. Each acquired browser belongs to the caller and is never reused.

@@ -510,6 +510,13 @@ impl Browser {
         !self.connection.transport().is_closed()
     }
 
+    /// The browser's `DevTools` WebSocket URL, for another process to
+    /// [`connect`](Self::connect) to this Chrome (each client then works in
+    /// its own [`BrowserContext`]). `None` when the connection has no URL.
+    pub fn endpoint(&self) -> Option<&str> {
+        self.connection.transport().browser_endpoint()
+    }
+
     /// Whether this handle owns the Chrome process, rather than borrowing it.
     pub fn owns_process(&self) -> bool {
         !self.reused
@@ -527,6 +534,7 @@ impl Browser {
         crate::DownloadWatch::begin(
             self.connection.transport().clone(),
             self.download_slot.clone(),
+            None,
             directory,
         )
         .await
@@ -641,24 +649,34 @@ impl Browser {
         } else if geo_align {
             browser.align_geo().await;
         }
-        if spawned && !browser.setup.config.is_plain() {
-            if let Some(children) = &browser.setup.children {
-                let contexts = Arc::clone(&browser.contexts);
-                crate::cdp::connection::set_up_shared_workers(
-                    browser.connection.transport(),
-                    Arc::clone(children),
-                    Arc::new(move |context: &str| {
-                        contexts
-                            .lock_unpoisoned()
-                            .get(context)
-                            .and_then(|setup| setup.children.clone())
-                    }),
-                    Arc::clone(&browser.popups),
-                )
-                .await?;
-            }
+        if spawned {
+            browser.set_up_new_targets().await?;
         }
         Ok(browser)
+    }
+
+    /// Give shared workers and popups their context's identity as they
+    /// start (see `set_up_shared_workers`). Plain browsers set up nothing.
+    async fn set_up_new_targets(&self) -> Result<()> {
+        if self.setup.config.is_plain() {
+            return Ok(());
+        }
+        let Some(children) = &self.setup.children else {
+            return Ok(());
+        };
+        let contexts = Arc::clone(&self.contexts);
+        crate::cdp::connection::set_up_shared_workers(
+            self.connection.transport(),
+            Arc::clone(children),
+            Arc::new(move |context: &str| {
+                contexts
+                    .lock_unpoisoned()
+                    .get(context)
+                    .and_then(|setup| setup.children.clone())
+            }),
+            Arc::clone(&self.popups),
+        )
+        .await
     }
 
     /// Finish a launch or connect: log the Chrome version and build the
@@ -800,6 +818,7 @@ impl Browser {
         if geo_align {
             browser.align_geo().await;
         }
+        browser.set_up_new_targets().await?;
         Ok(browser)
     }
 
