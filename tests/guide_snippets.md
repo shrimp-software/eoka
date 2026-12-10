@@ -505,7 +505,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:11
+docs/network.md:13
 
 ```rust,no_run
 #![allow(unused)]
@@ -546,7 +546,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:52
+docs/network.md:54
 
 ```rust,no_run
 #![allow(unused)]
@@ -561,7 +561,23 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:60
+docs/network.md:68
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let mut request = eoka::FetchRequest::get("https://api.example.com/v1/items?page=2");
+request.referrer = Some("https://www.example.com/items".into());
+let response = browser.fetch(&request).await?;
+println!("{} {}", response.status, response.body);
+Ok(())
+}
+fn main() {}
+```
+
+docs/network.md:89
 
 ```rust,no_run
 #![allow(unused)]

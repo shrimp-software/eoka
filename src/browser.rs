@@ -9,6 +9,7 @@ pub(crate) mod discovery;
 mod geo;
 mod launch;
 mod pool;
+mod shells;
 mod start;
 
 pub use context::{BrowserContext, NewContext};
@@ -426,11 +427,22 @@ async fn open_blank_page(
     setup: &SessionSetup,
     browser_context: Option<&str>,
 ) -> Result<Page> {
+    open_page(connection, setup, browser_context, false).await
+}
+
+/// [`open_blank_page`]; a `background` page opens as an inactive tab that
+/// never takes focus, for pages nobody looks at.
+async fn open_page(
+    connection: &Connection,
+    setup: &SessionSetup,
+    browser_context: Option<&str>,
+    background: bool,
+) -> Result<Page> {
     // Each page eoka opens in a browser it set up gets its own window, so
     // pages driven side by side all render; a user's own browser keeps tabs.
-    let new_window = setup.config.stealth().is_some();
+    let new_window = !background && setup.config.stealth().is_some();
     let target_id = connection
-        .create_target("about:blank", browser_context, new_window)
+        .create_target("about:blank", browser_context, new_window, background)
         .await?;
     let opened = async {
         let session = connection.attach_to_target(&target_id).await?;
@@ -496,6 +508,8 @@ pub struct Browser {
     contexts: ContextSetups,
     /// Popups set up when they opened (see `set_up_shared_workers`).
     popups: crate::cdp::connection::PopupTargets,
+    /// Hidden pages [`fetch`](Self::fetch) sends requests from.
+    shells: shells::Shells,
 }
 
 /// Each open [`BrowserContext`]'s setup, by `browserContextId`.
@@ -764,6 +778,7 @@ impl Browser {
             setup: SessionSetup::new(config, fingerprint),
             contexts: Arc::default(),
             popups: Arc::default(),
+            shells: shells::Shells::default(),
         })
     }
 
@@ -901,6 +916,33 @@ impl Browser {
         open_blank_page(&self.connection, &self.setup, None).await
     }
 
+    /// Send a request through Chrome's own network stack without opening a
+    /// page of the site: TLS, HTTP/2 and headers are this Chrome's, and the
+    /// browser's cookies go with it (responses set them too).
+    ///
+    /// The request leaves from a hidden tab at the origin of
+    /// [`FetchRequest::referrer`](crate::FetchRequest::referrer), or of the
+    /// URL itself: a document eoka serves to that tab, so the site sees no
+    /// page load and nothing renders. The first request to an origin opens
+    /// its tab; later ones reuse it. These tabs are not in [`tabs`](Self::tabs).
+    /// The request is otherwise as [`Page::fetch`] sends it, including its
+    /// limits and CORS when the referrer's origin differs from the URL's.
+    /// `url` must be an absolute `http(s)` URL.
+    ///
+    /// ```no_run
+    /// # async fn demo(browser: &eoka::Browser) -> eoka::Result<()> {
+    /// let mut request = eoka::FetchRequest::get("https://api.example.com/v1/items?page=2");
+    /// request.referrer = Some("https://www.example.com/items".into());
+    /// let response = browser.fetch(&request).await?;
+    /// println!("{} {}", response.status, response.body);
+    /// # Ok(()) }
+    /// ```
+    pub async fn fetch(&self, request: &crate::FetchRequest) -> Result<crate::FetchResponse> {
+        self.shells
+            .fetch(&self.connection, &self.setup, None, request)
+            .await
+    }
+
     /// Create an isolated [`BrowserContext`] in this browser: its own
     /// cookies, storage and cache, like a separate profile, but opened in
     /// about 0.1s and without another Chrome process. Await the returned
@@ -970,7 +1012,7 @@ impl Browser {
         let targets = self.connection.get_targets().await?;
         Ok(targets
             .into_iter()
-            .filter(|t| t.r#type == "page")
+            .filter(|t| t.r#type == "page" && !self.shells.contains(&t.target_id))
             .map(|t| TabInfo {
                 id: t.target_id.into(),
                 title: t.title,
@@ -1018,6 +1060,7 @@ impl Browser {
     /// ```
     pub async fn close(self) -> Result<()> {
         if self.reused {
+            self.shells.close(&self.connection).await;
             self.connection.disconnect().await
         } else {
             self.connection.close().await
@@ -1027,12 +1070,17 @@ impl Browser {
     /// Drop the WebSocket without sending `Browser.close`. Use this when
     /// connected to a user-owned browser to disconnect without killing it.
     pub async fn disconnect(self) -> Result<()> {
+        self.shells.close(&self.connection).await;
         self.connection.disconnect().await
     }
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        if !self.owns_process() && !self.connection.transport().is_closed() {
+            let (shells, connection) = (self.shells.clone(), self.connection.clone());
+            crate::util::spawn_detached(async move { shells.close(&connection).await });
+        }
         if self.owns_process() {
             if let Err(error) = self.connection.transport().cleanup_owned() {
                 tracing::warn!(

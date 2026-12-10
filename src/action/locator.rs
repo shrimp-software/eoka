@@ -660,6 +660,48 @@ where
     }
 }
 
+/// Calls `function` once with JSON `args` in the top frame's isolated world
+/// and returns its awaited value. A world that is gone before `function`
+/// starts is replaced; once it may have run, nothing is retried, so a
+/// request it sends is never sent twice.
+pub(crate) async fn call_in_top_world(
+    page: &Page,
+    function: &str,
+    args: &[Value],
+) -> Result<Value> {
+    let node = Node::new(page.session().clone(), None, None);
+    let frame_id = page.target_id().as_str();
+    let arguments: Vec<Value> = args.iter().map(|value| json!({ "value": value })).collect();
+    let reply = in_world(&node, frame_id, |world| {
+        let params = json!({
+            "functionDeclaration": format!(
+                "function(...args){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return ({function})(...args)}}",
+                world.token
+            ),
+            "arguments": arguments,
+            "executionContextId": world.context,
+            "returnByValue": true,
+            "awaitPromise": true,
+        });
+        let session = node.session.clone();
+        async move {
+            match session.send::<_, Value>("Runtime.callFunctionOn", &params).await {
+                Err(error) if classify::context_not_found(&error) => {
+                    Ok(Attempt::Stale(Some(error)))
+                }
+                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
+                result => result.map(Attempt::Done),
+            }
+        }
+    })
+    .await?;
+    let reply: crate::cdp::types::RuntimeEvaluateResult = serde_json::from_value(reply)?;
+    if let Some(exception) = reply.exception_details {
+        return Err(Error::javascript(&exception));
+    }
+    Ok(reply.result.value.unwrap_or(Value::Null))
+}
+
 /// The `DOM.resolveNode` parameters for a pinned query, or `None`.
 fn pinned(spec: &LocatorSpec) -> Option<Value> {
     match spec.query {

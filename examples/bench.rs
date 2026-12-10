@@ -10,7 +10,7 @@
 //! cargo run --release --example bench -- --only startup,actions
 //! ```
 //!
-//! Sections: `startup`, `pages`, `actions`, `memory`, `throughput`.
+//! Sections: `startup`, `pages`, `fetch`, `actions`, `memory`, `throughput`.
 //! Memory (PSS) and CPU come from `/proc` and are reported on Linux only.
 //! Set `EOKA_TEST_CHROME_PATH` to pick the Chrome binary.
 
@@ -29,8 +29,11 @@ const FORM_PAGE: &str = "<!doctype html><title>bench</title>\
 <input id=name><button id=go onclick=\"document.getElementById('out').textContent='Hello '+document.getElementById('name').value\">Go</button>\
 <p id=out></p>";
 
+/// A JSON body for `/api`, the call a page would make for its data.
+const API_BODY: &str = r#"{"items":[{"id":1,"name":"Item one","price":9.99},{"id":2,"name":"Item two","price":19.99}],"next":"cursor-2"}"#;
+
 /// Start a minimal HTTP server on `host`: `/` is a small form, `/big` a page
-/// with 5,000 list items and a button at the end.
+/// with 5,000 list items and a button at the end, `/api` a JSON response.
 async fn serve_fixture(host: &str) -> BenchResult<String> {
     let listener = tokio::net::TcpListener::bind((host, 0)).await?;
     let address = listener.local_addr()?;
@@ -62,6 +65,8 @@ async fn serve_fixture(host: &str) -> BenchResult<String> {
                 let line = String::from_utf8_lossy(&request);
                 let (status, body): (&str, &str) = if line.starts_with("GET /big ") {
                     ("200 OK", &big)
+                } else if line.starts_with("GET /api ") {
+                    ("200 OK", API_BODY)
                 } else if line.starts_with("GET / ") || line.starts_with("GET /visit") {
                     ("200 OK", FORM_PAGE)
                 } else {
@@ -387,6 +392,59 @@ async fn bench_pages(base: &str, quick: bool) -> BenchResult<Value> {
         "new_page_fixture_ms": with_url,
         "new_context_close_ms": context_create,
         "context_page_close_ms": context_page,
+    }))
+}
+
+/// A site's data through a page load versus a request through Chrome.
+async fn bench_fetch(base: &str, quick: bool) -> BenchResult<Value> {
+    println!("requests through Chrome");
+    let runs = if quick { 10 } else { 50 };
+    let browser = Browser::launch_with(configure).await?;
+    let api = eoka::FetchRequest::get(format!("{base}/api"));
+    let big = format!("{base}/big");
+    let page = browser.new_blank_page().await?;
+
+    let load = sample(runs, |_| async {
+        page.goto(&big).await?;
+        Ok(())
+    })
+    .await?;
+    let first = sample(runs, |_| async {
+        let context = browser.new_context().await?;
+        context.fetch(&api).await?;
+        context.close().await?;
+        Ok(())
+    })
+    .await?;
+    let context_only = sample(runs, |_| async {
+        browser.new_context().await?.close().await?;
+        Ok(())
+    })
+    .await?;
+    browser.fetch(&api).await?;
+    let warm = sample(runs, |_| async {
+        browser.fetch(&api).await?;
+        Ok(())
+    })
+    .await?;
+    let from_page = sample(runs, |_| async {
+        page.fetch(&api).await?;
+        Ok(())
+    })
+    .await?;
+    browser.close().await?;
+
+    print_row("goto(5,000-item page)", &load);
+    print_row("new_context + fetch + close", &first);
+    print_row("new_context + close", &context_only);
+    print_row("browser.fetch (warm origin)", &warm);
+    print_row("page.fetch", &from_page);
+    Ok(json!({
+        "goto_big_ms": load,
+        "context_first_fetch_ms": first,
+        "context_only_ms": context_only,
+        "browser_fetch_warm_ms": warm,
+        "page_fetch_ms": from_page,
     }))
 }
 
@@ -823,6 +881,9 @@ async fn main() -> BenchResult<()> {
     }
     if wants("pages") {
         report.insert("pages", bench_pages(&base, quick).await?);
+    }
+    if wants("fetch") {
+        report.insert("fetch", bench_fetch(&base, quick).await?);
     }
     if wants("actions") {
         report.insert("actions", bench_actions(&base, quick).await?);

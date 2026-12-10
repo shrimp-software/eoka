@@ -659,6 +659,7 @@ pub fn eoka::Browser::connect(impl core::convert::Into<eoka::Endpoint>) -> eoka:
 pub async fn eoka::Browser::disconnect(self) -> eoka::Result<()>
 pub fn eoka::Browser::endpoint(&self) -> core::option::Option<&str>
 pub async fn eoka::Browser::execute<C: eoka::cdp::Command + core::marker::Sync>(&self, &C) -> eoka::Result<<C as eoka::cdp::Command>::Response>
+pub async fn eoka::Browser::fetch(&self, &eoka::FetchRequest) -> eoka::Result<eoka::FetchResponse>
 pub fn eoka::Browser::is_connected(&self) -> bool
 pub fn eoka::Browser::launch() -> eoka::Launch
 pub fn eoka::Browser::launch_with(impl core::ops::function::FnOnce(&mut eoka::BrowserConfig)) -> eoka::Launch
@@ -689,6 +690,7 @@ pub fn eoka::BrowserConfig::default() -> Self
 pub struct eoka::BrowserContext
 impl eoka::BrowserContext
 pub async fn eoka::BrowserContext::close(self) -> eoka::Result<()>
+pub async fn eoka::BrowserContext::fetch(&self, &eoka::FetchRequest) -> eoka::Result<eoka::FetchResponse>
 pub fn eoka::BrowserContext::geolocation(&self) -> core::option::Option<eoka::Geolocation>
 pub fn eoka::BrowserContext::id(&self) -> &eoka::BrowserContextId
 pub fn eoka::BrowserContext::languages(&self) -> &[alloc::string::String]
@@ -939,6 +941,7 @@ pub eoka::FetchRequest::headers: std::collections::hash::map::HashMap<alloc::str
 pub eoka::FetchRequest::max_bytes: usize
 pub eoka::FetchRequest::method: alloc::string::String
 pub eoka::FetchRequest::redirect: eoka::FetchRedirect
+pub eoka::FetchRequest::referrer: core::option::Option<alloc::string::String>
 pub eoka::FetchRequest::url: alloc::string::String
 impl eoka::FetchRequest
 pub fn eoka::FetchRequest::get(impl core::convert::Into<alloc::string::String>) -> Self

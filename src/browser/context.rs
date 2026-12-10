@@ -241,6 +241,7 @@ impl<'a> NewContext<'a> {
             worker_setups,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             disposed: AtomicBool::new(false),
+            shells: super::shells::Shells::default(),
         })
     }
 
@@ -420,6 +421,8 @@ pub struct BrowserContext {
     worker_setups: ContextSetups,
     download_slot: Arc<tokio::sync::Semaphore>,
     disposed: AtomicBool,
+    /// Hidden pages [`fetch`](Self::fetch) sends requests from.
+    shells: super::shells::Shells,
 }
 
 impl BrowserContext {
@@ -471,6 +474,19 @@ impl BrowserContext {
         open_blank_page(&self.connection, &self.setup, Some(self.id.as_str())).await
     }
 
+    /// [`Browser::fetch`](crate::Browser::fetch) with this context's
+    /// cookies, proxy and identity.
+    pub async fn fetch(&self, request: &crate::FetchRequest) -> Result<crate::FetchResponse> {
+        self.shells
+            .fetch(
+                &self.connection,
+                &self.setup,
+                Some(self.id.as_str()),
+                request,
+            )
+            .await
+    }
+
     /// The context's open tabs, as [`Browser::tabs`] lists the browser's.
     ///
     /// [`Browser::tabs`]: crate::Browser::tabs
@@ -479,7 +495,9 @@ impl BrowserContext {
         Ok(targets
             .into_iter()
             .filter(|t| {
-                t.r#type == "page" && t.browser_context_id.as_deref() == Some(self.id.as_str())
+                t.r#type == "page"
+                    && t.browser_context_id.as_deref() == Some(self.id.as_str())
+                    && !self.shells.contains(&t.target_id)
             })
             .map(|t| crate::TabInfo {
                 id: t.target_id.into(),

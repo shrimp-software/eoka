@@ -3,6 +3,8 @@
 Part of the [eoka](../README.md) guide. Snippets assume `use eoka::*;` and an async context returning `eoka::Result`.
 
 - [Network and cookies](#network-and-cookies)
+- [Requests through Chrome](#requests-through-chrome)
+- [Downloads](#downloads)
 - [Frame response capture](#frame-response-capture)
 - [Low-level request ownership](#low-level-request-ownership)
 
@@ -55,7 +57,34 @@ let header = session.cookie_header_for("https://example.com/account")?;
 let cookies = session.cookies_for_url("https://example.com/account")?;
 ```
 
-To fetch from inside the page, with its cookies:
+## Requests through Chrome
+
+`browser.fetch` sends a request through Chrome's own network stack without
+opening a page of the site: the TLS, HTTP/2 and header fingerprints are this
+Chrome's, the browser's cookies go with it, and `Set-Cookie` on the response
+lands in the same jar. Cookies a page earns (say, a bot challenge it cleared)
+serve later calls for free.
+
+```rust
+let mut request = eoka::FetchRequest::get("https://api.example.com/v1/items?page=2");
+request.referrer = Some("https://www.example.com/items".into());
+let response = browser.fetch(&request).await?;
+println!("{} {}", response.status, response.body);
+```
+
+The request leaves from a hidden tab at the referrer's origin (or the URL's own,
+without one). eoka serves that tab an empty document itself, so the site sees
+no page load and nothing renders: the first request to an origin opens a tab
+(~0.1 s), later ones cost only the round trip (1.6 ms against a local server,
+where loading a 5,000-item page takes 82 ms). `Origin`, `Referer` and
+`Sec-Fetch-Site` are what that page's own requests would carry, and CORS
+applies when the two origins differ. Service workers are bypassed. The hidden
+tabs are not in `tabs()` and close with the browser. `context.fetch` does the
+same with a context's cookies, proxy and identity. Chrome treats the hidden
+document as public, so its cross-origin requests to local-network hosts are
+refused; same-origin ones work.
+
+To fetch from inside a page, with its cookies:
 
 ```rust
 let mut request = eoka::FetchRequest::get("/api/me");
@@ -68,7 +97,10 @@ assert!(response.bytes_read <= 8192);
 `MAX_TEXT_FETCH_BYTES` (16 MiB). Known binary MIME bodies are omitted. Reading
 cancels at the limit and reports conservative truncation; incomplete trailing
 UTF-8 is omitted. This bounds retained text, not Chrome's native buffers. For
-several URLs, join several `fetch` futures.
+several URLs, join several `fetch` futures. `page.fetch` runs in an eoka
+isolated world, so page scripts that wrap `fetch` neither see nor change it.
+
+## Downloads
 
 For native files, `browser.watch_downloads(&staging_directory)` exclusively configures
 `allowAndName` and subscribes before the caller triggers input. `DownloadWatch`
