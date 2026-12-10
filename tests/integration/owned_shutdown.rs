@@ -123,3 +123,53 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
         "borrowed close terminated the owned browser"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires Chrome; verifies a dropped owner keeps durable cookies"]
+async fn dropping_an_owned_browser_keeps_durable_cookies() {
+    let directory = Directory::new();
+    let profile = directory.0.join("profile");
+    let launch = || {
+        let profile = profile.clone();
+        Browser::launch_with(move |c| {
+            c.mode = eoka::Mode::Plain;
+            c.launch.profile = eoka::Profile::durable(&profile);
+        })
+    };
+    let read = |page: eoka::Page| async move {
+        let cookies: serde_json::Value = page
+            .session()
+            .send(
+                "Network.getCookies",
+                &serde_json::json!({"urls":["https://fixture.invalid/"]}),
+            )
+            .await
+            .unwrap();
+        cookies["cookies"][0]["value"].clone()
+    };
+    let browser = launch().await.unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    let mut cookie = SessionCookie::new("dropped-owner", "kept", "fixture.invalid");
+    cookie.secure = true;
+    cookie.expires = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            + 3600.0,
+    );
+    page.set_cookies(vec![cookie]).await.unwrap();
+    drop(page);
+    let started = std::time::Instant::now();
+    drop(browser);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "a dropped owner waited {:?} for Chrome",
+        started.elapsed()
+    );
+    let browser = launch().await.unwrap();
+    let value = read(browser.new_blank_page().await.unwrap()).await;
+    browser.close().await.unwrap();
+    assert_eq!(value, "kept", "dropping the owner lost a durable cookie");
+}

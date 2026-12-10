@@ -142,7 +142,7 @@ impl Transport {
 /// once cleaned, so a failed attempt keeps what still needs cleanup.
 fn cleanup_parts(child: &mut Option<Child>, runtime: &mut Option<RuntimeDirectory>) -> Result<()> {
     if let Some(process) = child.as_mut() {
-        stop_child(process)?;
+        close_child(process)?;
         *child = None;
     }
     if let Some(directory) = runtime.as_mut() {

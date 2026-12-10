@@ -34,6 +34,37 @@ pub(crate) fn stop_child(child: &mut Child) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How long an owner that drops Chrome without `Browser.close` waits for it
+/// to close itself before killing it.
+#[cfg(unix)]
+const GRACEFUL_EXIT: Duration = Duration::from_secs(5);
+
+/// Close an owned Chrome as `Browser.close` would, then reap it.
+///
+/// On Unix, closing the owner tether (Chrome's `DevTools` pipe) makes Chrome
+/// shut down cleanly, flushing cookies and the rest of the profile. Chrome
+/// that has not exited within [`GRACEFUL_EXIT`], and Chrome on Windows, is
+/// killed.
+pub(crate) fn close_child(child: &mut Child) -> std::io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    if let Some(tether) = child.stdin.take() {
+        drop(tether);
+        let exited = poll_blocking(
+            Some(Instant::now() + GRACEFUL_EXIT),
+            Duration::from_millis(5),
+            || child.try_wait().transpose(),
+        );
+        if exited.transpose()?.is_some() {
+            return Ok(());
+        }
+        tracing::warn!("Chrome did not close within {GRACEFUL_EXIT:?}; terminating it");
+    }
+    stop_child(child)
+}
+
 /// How long to retry an exec that fails with `ETXTBSY`.
 const EXECUTABLE_BUSY_RETRY: Duration = Duration::from_secs(2);
 

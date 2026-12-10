@@ -285,15 +285,6 @@ impl Session {
             .await
     }
 
-    /// Override `navigator.hardwareConcurrency` for this page and its workers.
-    pub(crate) async fn set_hardware_concurrency_override(&self, count: u8) -> Result<()> {
-        self.send_void(
-            "Emulation.setHardwareConcurrencyOverride",
-            &serde_json::json!({ "hardwareConcurrency": count }),
-        )
-        .await
-    }
-
     /// Give this page's out-of-process iframes, dedicated workers and service
     /// workers the page's identity; page-level overrides and init scripts do
     /// not reach them. Auto-attach pauses each child until its setup is sent. Iframe

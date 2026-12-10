@@ -244,7 +244,14 @@ impl ProxyPool {
 
     fn cool_down(&self, state: &mut PoolState, index: usize) {
         if let Some(entry) = state.proxies.get_mut(index) {
-            entry.cooling_until = Some(Instant::now() + self.cooldown);
+            let now = Instant::now();
+            // A cooldown past what `Instant` can hold benches the proxy for
+            // good; thirty years stands in for that.
+            let forever = Duration::from_secs(86_400 * 365 * 30);
+            entry.cooling_until = Some(
+                now.checked_add(self.cooldown)
+                    .unwrap_or_else(|| now + forever),
+            );
         }
         state.sticky.retain(|_, assigned| *assigned != index);
     }
@@ -312,6 +319,15 @@ mod tests {
             picked,
             ["http://a:1", "http://b:1", "http://c:1", "http://a:1"]
         );
+    }
+
+    #[test]
+    fn an_unbounded_cooldown_does_not_overflow() {
+        let pool = pool(&["http://a:1", "http://b:1"]).with_cooldown(Duration::MAX);
+        let first = pool.pick().unwrap();
+        pool.report_blocked(&first);
+        assert_eq!(pool.available(), 1);
+        assert_ne!(pool.pick().unwrap(), first);
     }
 
     #[test]

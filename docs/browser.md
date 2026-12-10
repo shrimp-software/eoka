@@ -198,6 +198,8 @@ Linux and macOS it also runs with `--remote-debugging-pipe` on a pipe only that
 process holds, so if the process exits without closing the browser (killed,
 crashed, `std::process::exit`), Chrome sees the pipe close and shuts down
 cleanly, flushing a durable profile and releasing its lock. Dropping a
+`Browser` closes that pipe the same way and blocks until Chrome exits (killing
+it after 5s); prefer `close().await` in async code. On Windows a dropped
 `Browser` kills its Chrome at once.
 
 When Chrome exits or the `DevTools` socket drops, pending and later calls fail

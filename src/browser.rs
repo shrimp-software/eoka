@@ -108,10 +108,6 @@ fn child_setup(
     stealth: &crate::Stealth,
     fp: &Fingerprint,
 ) -> crate::cdp::connection::ChildSetup {
-    let concurrency = (
-        "Emulation.setHardwareConcurrencyOverride",
-        serde_json::json!({ "hardwareConcurrency": fp.hardware_concurrency }),
-    );
     let user_agent = serde_json::json!(ua_override_for(fp));
     let mut frame = vec![
         ("Emulation.setUserAgentOverride", user_agent.clone()),
@@ -119,7 +115,6 @@ fn child_setup(
             "Emulation.setTimezoneOverride",
             serde_json::json!({ "timezoneId": fp.timezone }),
         ),
-        concurrency.clone(),
     ];
     if let Some(locale) = locale_override(fp) {
         frame.push((
@@ -155,7 +150,6 @@ fn child_setup(
         own_proxy: setup.own_proxy,
         proxy_auth: setup.proxy_auth.clone(),
         worker: vec![
-            concurrency,
             ("Network.setUserAgentOverride", user_agent),
             (
                 "Runtime.evaluate",
@@ -308,9 +302,6 @@ impl SessionSetup {
                         .set_geolocation_override(&geolocation_params(geolocation))
                         .await?;
                 }
-                session
-                    .set_hardware_concurrency_override(fp.hardware_concurrency)
-                    .await?;
                 if !preset {
                     session.set_up_children(Arc::clone(children)).await?;
                 }
@@ -456,9 +447,11 @@ async fn discard_target(connection: &Connection, target_id: &str) {
 /// Prefer [`close`](Self::close) (or [`disconnect`](Self::disconnect) for a
 /// Chrome eoka did not start): it sends `Browser.close`, waits up to 5s for
 /// the process to exit and reports cleanup errors. Dropping a `Browser` that
-/// owns its Chrome kills that process at once (synchronously, waiting for it to
-/// exit) and removes its ephemeral profile directory; failures are only
-/// logged, and native recordings get no `Browser.close`-time cleanup. Dropping
+/// owns its Chrome blocks the current thread while Chrome closes: on Linux and
+/// macOS it closes Chrome's `DevTools` pipe, which shuts Chrome down cleanly
+/// (flushing a durable profile), and kills it after 5s; on Windows it kills
+/// it at once. It then removes the ephemeral profile directory. Failures are
+/// only logged, and native recordings get no `Browser.close`-time cleanup. Dropping
 /// a `Browser` connected to someone else's Chrome leaves that Chrome running;
 /// the `DevTools` socket closes once the last [`Page`] of it is dropped too.
 pub struct Browser {
@@ -697,6 +690,21 @@ impl Browser {
         let connection = Connection::new(transport);
         let version = connection.version().await?;
         tracing::info!("Connected to Chrome: {}", version.product);
+        // An identity that follows the installed Chrome claims the version
+        // actually running, also when it could not be read before launch.
+        let mut fingerprint = fingerprint;
+        if let (Some(fp), Some(stealth)) = (fingerprint.as_mut(), config.stealth()) {
+            if stealth.user_agent.is_none() {
+                if let Some(running) = version
+                    .product
+                    .rsplit('/')
+                    .next()
+                    .filter(|v| Fingerprint::native_chrome_user_agent(v).is_some())
+                {
+                    fp.follow_chrome_version(running);
+                }
+            }
+        }
         Ok(Self {
             connection,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -774,6 +782,9 @@ impl Browser {
             Endpoint::Port(port) => discover_browser_ws(port).await?,
             Endpoint::WebSocket(url) => url,
         };
+        if let Some(user_agent) = config.stealth().and_then(|s| s.user_agent.as_deref()) {
+            crate::stealth::fingerprint::check_user_agent(user_agent)?;
+        }
         let config = Arc::new(config);
         let transport = connect_transport(&ws_url, &config).await?;
         // Without a configured agent, the identity follows the Chrome being
@@ -993,7 +1004,7 @@ mod tests {
         // Chrome appends the quality values itself (en-US,en becomes
         // en-US,en;q=0.9), so the override carries the bare list. Sending
         // q-values here produced a doubled `en;q=0.9;q=0.9` header.
-        let fp = Fingerprint::random();
+        let fp = Fingerprint::random("156.0.8078.80");
         let override_payload = ua_override_for(&fp);
         let accept_language = override_payload.accept_language.unwrap();
         assert_eq!(accept_language, fp.languages.join(","));

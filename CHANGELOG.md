@@ -74,6 +74,50 @@ Next release: 0.27.0.
 
 ### Changed
 
+- Stealth patches no longer show up in error stacks. A page that throws
+  through a patched method or getter (an illegal invocation, a rejected
+  `enumerateDevices`, `toString` on a foreign receiver) saw extra
+  `Object.apply` frames, and with `Error.stackTraceLimit = 1` saw only those;
+  stacks, `Error.prepareStackTrace` call sites and limits now match plain
+  Chrome. Patches also run on builtins cached before the page loads, so a
+  page that hooks `Function.prototype.call`, `Reflect.apply` or `WeakMap`
+  methods sees no calls from eoka.
+- Breaking: the identity follows the Chrome that runs it. `Fingerprint`
+  loses `hardware_concurrency` and `device_memory` (Chrome's own values are
+  the host's, which is what a real install reports; the override made
+  workers and pages disagree with the host), `keyboard_map_json` and
+  `media_devices_json`; `random_user_agent()` is removed, and
+  `Fingerprint::random` takes the Chrome version to claim. Client-hint
+  brands use Chrome's own GREASE for that major instead of a fixed list.
+  Persisted identities still load. `Stealth::user_agent` must be a desktop
+  Chrome user agent (Android, Chrome OS, iOS or non-Chrome agents fail with
+  `invalid_argument` instead of being claimed as Windows or Linux).
+- Generated user agents name only Chrome's major version
+  (`Chrome/156.0.0.0`), as Chrome's own reduced user agent does; they carried
+  the full version, which no real Chrome sends, on plain launches too. The full
+  version stays in the client hints. Stored identities move to the reduced
+  form on their next launch. Made-up speech voices are new objects on each
+  `getVoices()` call, as on Windows.
+- Removed evasions that changed nothing on desktop Chrome or added a tell:
+  the battery (`getBattery`) and Bluetooth patches, the keyboard layout map,
+  and the `navigator.platform`, `maxTouchPoints` and `deviceMemory` getters
+  (`Emulation.setUserAgentOverride` already sets the platform for pages;
+  workers get a platform patch only when the claimed platform differs from
+  the host's). Made-up speech voices and media devices are now instances of
+  their real interfaces with no own properties, and pre-permission
+  `enumerateDevices` lists at most one device per kind with empty ids and
+  labels, as Chrome does.
+- Breaking: text locators (`text:`, `has_text`) match the innermost rendered
+  element holding the text, not its ancestors or hidden copies. A match
+  inside a button or link resolves to that control; `<body onclick>` and
+  `<html>` are never treated as controls, and elements hidden by
+  `display`, `visibility` or `content-visibility` no longer count towards
+  `nth` or strictness.
+- Dropping an owned `Browser` without `close()` shuts Chrome down cleanly on
+  Linux and macOS (it closes Chrome's `DevTools` pipe and waits up to 5s
+  before killing it), so a durable profile keeps cookies set just before the
+  drop. It used to kill Chrome at once and lose them.
+
 - A stealth identity no longer claims a platform the host can contradict.
   `Browser::connect(..).stealth(..)` without a configured user agent used to
   pick a random Windows/macOS identity with a stale Chrome version (a Linux
@@ -475,7 +519,11 @@ Next release: 0.27.0.
   in contexts another client created (that client sets them up), and a
   context is disposed when the connection that created it closes, so a
   killed client leaves none behind.
-
+- Canvas noise (`fingerprint_noise`) depends on the pixel's position, not on
+  the `getImageData` rectangle, so reading a pixel through two rectangles
+  returns the same value.
+- `ProxyPool::with_cooldown(Duration::MAX)` no longer panics on the first
+  failure; the proxy stays benched.
 - An action whose input opens a JavaScript dialog (`alert`, `confirm`,
   `prompt`, `beforeunload`) no longer hangs until its deadline and fails
   `unresponsive`. It ends as soon as the dialog opens and leaves it open: a

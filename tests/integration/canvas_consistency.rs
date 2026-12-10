@@ -201,3 +201,48 @@ async fn offscreen_and_worker_canvases_match_the_page_canvas() {
         }
     }
 }
+
+// Regression: the noise was a stream restarted for every `getImageData`
+// call, so one pixel read through two rectangles came back different, the
+// textbook noise detector. Noise now depends on the pixel's position only.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_pixel_reads_the_same_through_any_rectangle() {
+    let fixture = HttpFixture::html("<!doctype html><title>canvas</title>").await;
+    let browser = crate::support::launch(|c| {
+        c.stealth_mut().unwrap().fingerprint_noise = true;
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page
+        .eval(
+            r"(() => {
+  const c = document.createElement('canvas');
+  c.width = 16; c.height = 16;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgb(120,80,40)'; ctx.fillRect(0, 0, 16, 16);
+  const whole = ctx.getImageData(0, 0, 16, 16).data;
+  const at = (data, width, x, y) => data[(y * width + x) * 4];
+  const mismatches = [];
+  let noised = 0;
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    const expected = at(whole, 16, x, y);
+    if (expected !== 120) noised++;
+    const single = ctx.getImageData(x, y, 1, 1).data[0];
+    const block = ctx.getImageData(x - 1, y - 1, 3, 3).data[4 * 4];
+    const flipped = ctx.getImageData(x + 1, y + 1, -2, -2).data[3 * 4];
+    if (single !== expected || block !== expected || flipped !== expected) mismatches.push([x, y, expected, single, block, flipped]);
+  }
+  return { mismatches, noised };
+})()",
+        )
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+    assert_eq!(v["mismatches"], json!([]), "{v}");
+    let noised = v["noised"].as_u64().unwrap();
+    assert!(
+        noised > 32 && noised < 224,
+        "about half the pixels carry noise: {v}"
+    );
+}

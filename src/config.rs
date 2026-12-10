@@ -41,7 +41,10 @@ pub struct Stealth {
     /// it as a lie, while the unnoised values are those of every browser on
     /// the same hardware.
     pub fingerprint_noise: bool,
-    /// Custom user agent (`None`: the installed Chrome's, else a realistic one).
+    /// Custom user agent: a desktop Chrome one (Windows, macOS or Linux),
+    /// whose platform the identity then claims. Others fail the launch with
+    /// `invalid_argument`. `None` claims the running Chrome's version on
+    /// the host's platform.
     pub user_agent: Option<String>,
     /// Where the timezone comes from (default [`Timezone::Host`]).
     pub timezone: Timezone,

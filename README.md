@@ -6,8 +6,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Stealth browser automation in Rust. eoka drives a real Chrome over its own
-CDP transport, with no WebDriver, Node or Playwright in between, and passes
-bot detection without the bloat.
+CDP transport, with no WebDriver, Node or Playwright in between, and looks
+like a plain Chrome to the public bot detectors.
 
 - **Stealth by default.** Native-shaped evasions patched onto prototypes, a
   CDP command filter that keeps `Runtime.enable` and friends off the wire,
@@ -112,9 +112,11 @@ Binary patching (`patcher`), the CDP endpoint for Playwright and Puppeteer
 eoka's stealth is measured every night against public detectors and 30
 bot-protected sites, next to Patchright and nodriver, on the
 [eoka-tools scoreboard](https://github.com/shrimp-software/eoka-tools/tree/scoreboard).
-As of 0.23, CreepJS reports 0% headless, 0% stealth and no lies in headless
-and headed launches, Sannysoft passes every row, and the rebrowser bot
-detector passes 6/6.
+CreepJS reports 0% headless, 0% stealth and no lies, Sannysoft passes every
+row, and the rebrowser bot detector passes 6/6. Protected sites are harder:
+on December 10, 2026 eoka got through 16 of the 30, headed nodriver 15 and
+headed Patchright 14, and Cloudflare and DataDome still block eoka on most
+of the sites they guard. Check the scoreboard for current numbers.
 
 Most detection comes from CDP leaks rather than JavaScript: `Runtime.enable`
 alone makes a page's `console` observable. eoka refuses those commands at the

@@ -99,8 +99,6 @@ pub fn eoka::stealth::ChromePatcher::with_cache_dir(&std::path::Path, &std::path
 #[non_exhaustive] pub struct eoka::stealth::Fingerprint
 pub eoka::stealth::Fingerprint::chrome_full_version: alloc::string::String
 pub eoka::stealth::Fingerprint::chrome_major: alloc::string::String
-pub eoka::stealth::Fingerprint::device_memory: u8
-pub eoka::stealth::Fingerprint::hardware_concurrency: u8
 pub eoka::stealth::Fingerprint::languages: alloc::vec::Vec<alloc::string::String>
 pub eoka::stealth::Fingerprint::media_devices: eoka::stealth::MediaDevicesSpec
 pub eoka::stealth::Fingerprint::noise_seed: u32
@@ -116,11 +114,9 @@ pub fn eoka::Fingerprint::ch_architecture(&self) -> &'static str
 pub fn eoka::Fingerprint::ch_brands(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub fn eoka::Fingerprint::ch_full_version_brands(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub fn eoka::Fingerprint::ch_platform(&self) -> &'static str
-pub fn eoka::Fingerprint::keyboard_map_json(&self) -> alloc::string::String
-pub fn eoka::Fingerprint::media_devices_json(&self) -> alloc::string::String
 pub fn eoka::Fingerprint::native_chrome_user_agent(&str) -> core::option::Option<alloc::string::String>
 pub fn eoka::Fingerprint::nav_platform(&self) -> &'static str
-pub fn eoka::Fingerprint::random() -> Self
+pub fn eoka::Fingerprint::random(&str) -> Self
 pub fn eoka::Fingerprint::resolve(core::option::Option<&str>, core::option::Option<&str>) -> Self
 pub fn eoka::Fingerprint::resolve_for_profile(core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&std::path::Path>) -> core::io::error::Result<Self>
 pub struct eoka::stealth::Human<'a>
@@ -151,7 +147,6 @@ pub eoka::stealth::SpeechVoice::voice_uri: alloc::string::String
 pub fn eoka::stealth::build_evasion_script(&eoka::Stealth) -> alloc::string::String
 pub fn eoka::stealth::build_evasion_script_for(&eoka::Stealth, &eoka::Fingerprint) -> alloc::string::String
 pub fn eoka::stealth::find_chrome() -> eoka::Result<std::path::PathBuf>
-pub fn eoka::stealth::random_user_agent() -> alloc::string::String
 #[non_exhaustive] pub enum eoka::Action
 pub eoka::Action::Click
 pub eoka::Action::Click::count: eoka::ClickCount
@@ -965,8 +960,6 @@ pub fn eoka::FetchResponse::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::f
 #[non_exhaustive] pub struct eoka::Fingerprint
 pub eoka::Fingerprint::chrome_full_version: alloc::string::String
 pub eoka::Fingerprint::chrome_major: alloc::string::String
-pub eoka::Fingerprint::device_memory: u8
-pub eoka::Fingerprint::hardware_concurrency: u8
 pub eoka::Fingerprint::languages: alloc::vec::Vec<alloc::string::String>
 pub eoka::Fingerprint::media_devices: eoka::stealth::MediaDevicesSpec
 pub eoka::Fingerprint::noise_seed: u32
@@ -982,11 +975,9 @@ pub fn eoka::Fingerprint::ch_architecture(&self) -> &'static str
 pub fn eoka::Fingerprint::ch_brands(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub fn eoka::Fingerprint::ch_full_version_brands(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub fn eoka::Fingerprint::ch_platform(&self) -> &'static str
-pub fn eoka::Fingerprint::keyboard_map_json(&self) -> alloc::string::String
-pub fn eoka::Fingerprint::media_devices_json(&self) -> alloc::string::String
 pub fn eoka::Fingerprint::native_chrome_user_agent(&str) -> core::option::Option<alloc::string::String>
 pub fn eoka::Fingerprint::nav_platform(&self) -> &'static str
-pub fn eoka::Fingerprint::random() -> Self
+pub fn eoka::Fingerprint::random(&str) -> Self
 pub fn eoka::Fingerprint::resolve(core::option::Option<&str>, core::option::Option<&str>) -> Self
 pub fn eoka::Fingerprint::resolve_for_profile(core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&std::path::Path>) -> core::io::error::Result<Self>
 pub struct eoka::FrameId(_)
