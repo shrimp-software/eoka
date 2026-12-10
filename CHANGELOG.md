@@ -535,6 +535,17 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `.expect(Expectation::DownloadStarted)` on a click or `goto` timed out
+  once a `DownloadWatch` had stopped: it waited only for
+  `Browser.downloadWillBegin`, which Chrome stops sending when download
+  events are turned off. It now also takes the page's own
+  `Page.downloadWillBegin`.
+- `{:?}` of an `Error`, which `fn main() -> eoka::Result<()>` prints, is its
+  message and code instead of a derived dump of the receipt that started
+  `Error { message: "", ...`; `{:#?}` keeps the whole structure.
+- An `ambiguous_target` error names the locator and how many elements it
+  matched (`css:.product a matched 10 elements; pick one with .first() or
+  .nth(i)`).
 - A navigation that waits on a slow server no longer locks the tab. Chrome
   holds every renderer-side command until a navigation commits, so after a
   `goto` timed out (or its future was dropped) every later `eval`, locator and
@@ -703,6 +714,16 @@ Next release: 0.27.0.
   round trip (1.6 ms on the bench's local fixture, where loading its
   5,000-item page takes 82 ms; `bench --only fetch`). Service workers are
   bypassed; the hidden tabs are not in `tabs()`.
+- Scoped locators: `Element::locator` and `Locator::locator` search only
+  inside one element (its descendants, through shadow roots), so a list is
+  read row by row: `for row in page.locator(".product").all().await? {
+  row.locator("a") ... }`. The scope is `LocatorSpec::within` (JSON field
+  `within`, itself a locator); it displays as `css:.row >> css:a`. An
+  element scope fails with `target_stale` after a new document, like the
+  element.
+- `BrowserState::save` and `BrowserState::load` keep a captured login on
+  disk for `Page::restore_state` (atomic, `0600` on Unix), as
+  `BrowserSession` already did for plain-HTTP cookies.
 - Several processes can share one Chrome, each in its own context:
   `Browser::endpoint()` gives a launched browser's `DevTools` URL to connect
   to, `BrowserContext::tabs` lists one context's tabs, and

@@ -510,6 +510,11 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     assert!(first.is_visible().await.unwrap());
     let ambiguous = page.locator("p.item").state().await.unwrap_err();
     assert_eq!(ambiguous.code(), eoka::ErrorCode::AmbiguousTarget);
+    let count = page.locator("p.item").count().await.unwrap();
+    assert_eq!(
+        ambiguous.message(),
+        format!("css:p.item matched {count} elements; pick one with .first() or .nth(i)")
+    );
 
     let all = page.locator("p.item").all().await.unwrap();
     let mut ids = Vec::new();
@@ -864,6 +869,80 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
         .unwrap_err();
     assert_eq!(error.code(), eoka::ErrorCode::Timeout);
     browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; download fixture"]
+async fn download_started_is_proven_without_a_download_watch() {
+    let server = support::HttpFixture::start(|request| async move {
+        if request.target == "/report" {
+            let mut response = support::Response::html("contents");
+            response.headers.push((
+                "Content-Disposition".into(),
+                "attachment; filename=f.txt".into(),
+            ));
+            response
+        } else {
+            support::Response::html("<a id=dl href=/report>Download</a>")
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    // Downloads allowed into a temporary directory with download events
+    // off (what a stopped `DownloadWatch` leaves, apart from the directory):
+    // Chrome then sends no `Browser.downloadWillBegin`.
+    let directory = std::env::temp_dir().join(format!("eoka-download-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    browser
+        .execute(&SetDownloadBehavior {
+            behavior: "allowAndName",
+            download_path: directory.to_str().unwrap(),
+            events_enabled: false,
+        })
+        .await
+        .unwrap();
+    let page = browser.new_page(&server.url).await.unwrap();
+    let mut events = page.session().transport().subscribe();
+    let clicked = page
+        .locator("#dl")
+        .click()
+        .expect(Expectation::DownloadStarted)
+        .timeout(Duration::from_secs(20))
+        .await
+        .unwrap_or_else(|error| {
+            let mut seen = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if event.method.contains("ownload") || event.method.contains("Navigat") {
+                    seen.push(format!("{} {}", event.method, event.params["frameId"]));
+                }
+            }
+            let frames = format!("{:?}", page.target_id());
+            panic!("{error}; main frame {frames}; events: {seen:#?}")
+        });
+    assert_eq!(clicked.outcome, ActionOutcome::VerifiedComplete);
+    let navigated = page
+        .goto(format!("{}report", server.url))
+        .expect(Expectation::DownloadStarted)
+        .timeout(Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert!(clicked.download_guid.is_some());
+    assert!(navigated.download_guid.is_some());
+    browser.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetDownloadBehavior<'a> {
+    behavior: &'a str,
+    download_path: &'a str,
+    events_enabled: bool,
+}
+
+impl eoka::cdp::Command for SetDownloadBehavior<'_> {
+    const METHOD: &'static str = "Browser.setDownloadBehavior";
+    type Response = serde_json::Value;
 }
 
 #[tokio::test]

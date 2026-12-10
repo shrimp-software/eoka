@@ -310,3 +310,22 @@ fn raw_input_errors_are_never_retryable() {
     assert!(!sent.is_retryable());
     assert!(Error::transport("socket closed").is_retryable());
 }
+
+#[test]
+fn debug_is_the_message_and_code_and_alternate_is_the_structure() {
+    let action = Error::action(
+        ErrorCode::ExpectationAlreadySatisfied,
+        receipt(crate::DispatchState::NotSent),
+        Error::coded(ErrorCode::ExpectationAlreadySatisfied, "already holds"),
+    );
+    assert_eq!(
+        format!("{action:?}"),
+        "Action expectation_already_satisfied: already holds"
+    );
+    let missing = Error::element_not_found("#a");
+    assert_eq!(
+        format!("{missing:?}"),
+        "Element not found: #a [element_not_found]"
+    );
+    assert!(format!("{action:#?}").contains("receipt"));
+}

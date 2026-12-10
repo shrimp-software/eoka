@@ -35,7 +35,27 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:119
+docs/actions.md:78
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.locator("text:Open report").click()
+    .destination(Destination::NewTab)
+    .expect(Expectation::visible("#report"))
+    .await?;
+if let Some(id) = &receipt.destination_target_id {
+    let popup = browser.attach_page(id).await?;
+    println!("{}", popup.title().await?);
+}
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:136
 
 ```rust,no_run
 #![allow(unused)]
@@ -61,7 +81,25 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:224
+docs/actions.md:158
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+for row in page.locator(".product").all().await? {   // each row's own link and price
+    let name = row.locator("a").element().await?.text().await?;
+    let price = row.locator(".price").element().await?.text().await?;
+    println!("{name}: {price}");
+}
+page.locator("tr.order").nth(2).locator("role:button:Cancel").click().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:255
 
 ```rust,no_run
 #![allow(unused)]
@@ -100,7 +138,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:265
+docs/actions.md:296
 
 ```rust,no_run
 #![allow(unused)]
@@ -118,7 +156,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:281
+docs/actions.md:312
 
 ```rust,no_run
 #![allow(unused)]
@@ -136,7 +174,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:313
+docs/actions.md:344
 
 ```rust,no_run
 #![allow(unused)]
@@ -167,7 +205,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:350
+docs/actions.md:381
 
 ```rust,no_run
 #![allow(unused)]
@@ -194,7 +232,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:383
+docs/actions.md:414
 
 ```rust,no_run
 #![allow(unused)]
@@ -223,7 +261,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:411
+docs/actions.md:442
 
 ```rust,no_run
 #![allow(unused)]
@@ -242,7 +280,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:433
+docs/actions.md:464
 
 ```rust,no_run
 #![allow(unused)]
@@ -525,6 +563,8 @@ let every_site = page.all_cookies().await?; // whole browser context
 // Storage covers the current origin only. Restoring replaces all cookies, except
 // in `Mode::Plain`, where saved cookies are merged in and nothing is deleted.
 let state = page.capture_state().await?;
+state.save("state.json")?;                      // 0600, atomic
+let state = eoka::BrowserState::load("state.json")?;
 page.restore_state(&state).await?;
 
 // One setter for one cookie or many; an empty domain means this page's host.
@@ -551,7 +591,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:54
+docs/network.md:57
 
 ```rust,no_run
 #![allow(unused)]
@@ -566,7 +606,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:68
+docs/network.md:71
 
 ```rust,no_run
 #![allow(unused)]
@@ -582,7 +622,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:89
+docs/network.md:92
 
 ```rust,no_run
 #![allow(unused)]

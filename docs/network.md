@@ -19,6 +19,8 @@ let every_site = page.all_cookies().await?; // whole browser context
 // Storage covers the current origin only. Restoring replaces all cookies, except
 // in `Mode::Plain`, where saved cookies are merged in and nothing is deleted.
 let state = page.capture_state().await?;
+state.save("state.json")?;                      // 0600, atomic
+let state = eoka::BrowserState::load("state.json")?;
 page.restore_state(&state).await?;
 
 // One setter for one cookie or many; an empty domain means this page's host.
@@ -47,9 +49,10 @@ id, including requests another capture saw or that came before it started:
 the Network domain stays enabled after a capture stops (disabling it would
 also drop extra headers), so a capture started later still reads them.
 
-A saved `BrowserSession` scopes cookies to a URL by RFC 6265 rules, with exact
-values. An ambiguous URL fails with `invalid_url`; `save` writes the file `0600`
-atomically.
+`BrowserSession` is for replaying cookies over plain HTTP, outside the
+browser; restore a browser from a `BrowserState`. It scopes cookies to a URL
+by RFC 6265 rules, with exact values. An ambiguous URL fails with
+`invalid_url`; `save` writes the file `0600` atomically.
 
 ```rust
 let session = eoka::BrowserSession::load("session.json")?;

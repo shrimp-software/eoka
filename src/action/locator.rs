@@ -52,9 +52,41 @@ pub struct ControlState {
 pub struct Locator {
     pub(crate) page: Page,
     pub(crate) spec: LocatorSpec,
+    /// The page document an [`Element`] scope belongs to: once the page
+    /// commits another one, its node id may name a different element.
+    pub(crate) document: Option<u64>,
 }
 
 impl Locator {
+    /// Fails with `target_stale` once an element scope's document is gone.
+    fn live(&self) -> Result<()> {
+        match self.document {
+            Some(document) if document != self.page.document() => Err(stale()),
+            _ => Ok(()),
+        }
+    }
+
+    /// A locator for `target` inside the one element this locator matches
+    /// (its descendants, through shadow roots), in that element's frame.
+    /// This locator stays strict: pick a row with [`nth`](Self::nth), or
+    /// scope to each of [`all`](Self::all) with [`Element::locator`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// let row = page.locator("tr.order").nth(2);
+    /// row.locator("role:button:Cancel").click().await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn locator(&self, target: impl Into<LocatorSpec>) -> Locator {
+        Locator {
+            page: self.page.clone(),
+            spec: target.into().within(self.spec.clone()),
+            document: self.document,
+        }
+    }
+
     /// The content box of the one match, as four corners `[x1, y1, ..., x4,
     /// y4]` in content corner order (transforms keep it; it is not a
     /// normalized bounding box). Coordinates belong to the viewport of the
@@ -70,6 +102,7 @@ impl Locator {
     /// # Ok(()) }
     /// ```
     pub async fn content_quad(&self) -> Result<[f64; 8]> {
+        self.live()?;
         let node = resolve(&self.page, &self.spec)
             .await?
             .ok_or_else(|| Error::element_not_found(self.spec.to_string()))?;
@@ -110,6 +143,7 @@ impl Locator {
     /// # Ok(()) }
     /// ```
     pub async fn element(&self) -> Result<Element> {
+        self.live()?;
         first_element(&self.page, self.spec.clone())
             .await?
             .ok_or_else(|| Error::element_not_found(self.spec.to_string()))
@@ -130,6 +164,7 @@ impl Locator {
     /// # Ok(()) }
     /// ```
     pub async fn exists(&self) -> Result<bool> {
+        self.live()?;
         Ok(first_element(&self.page, self.spec.clone())
             .await?
             .is_some())
@@ -138,6 +173,7 @@ impl Locator {
     /// Every current match, in composed document order, as pinned handles.
     /// Ignores the index; never ambiguous.
     pub async fn all(&self) -> Result<Vec<Element>> {
+        self.live()?;
         all_elements(&self.page, &self.spec).await
     }
 
@@ -148,6 +184,7 @@ impl Locator {
 
     /// Inspect the current match without dispatching input or generating a selector.
     pub async fn state(&self) -> Result<Option<ControlState>> {
+        self.live()?;
         let Some(node) = resolve(&self.page, &self.spec).await? else {
             return Ok(None);
         };
@@ -168,9 +205,10 @@ impl Locator {
         self.spec.index = Some(index);
         self
     }
-    /// Restrict resolution to a pinned frame identifier.
+    /// Restrict resolution to a pinned frame identifier (a scoped locator's
+    /// outermost scope).
     pub fn in_frame(mut self, frame_id: impl Into<crate::FrameId>) -> Self {
-        self.spec.frame_id = Some(frame_id.into());
+        self.spec = self.spec.in_frame(frame_id);
         self
     }
     /// Return the serializable query.
@@ -179,7 +217,11 @@ impl Locator {
     }
 
     fn call(&self, action: Action) -> ActionCall {
-        ActionCall::new(&self.page, action)
+        let call = ActionCall::new(&self.page, action);
+        match self.document {
+            Some(document) => call.pinned(document),
+            None => call,
+        }
     }
 
     /// Click once.
@@ -297,6 +339,7 @@ impl Page {
         Locator {
             page: self.clone(),
             spec: target.into(),
+            document: None,
         }
     }
 }
@@ -977,11 +1020,39 @@ pub(super) enum Pick {
 /// within that frame.
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     super::types::validate_query(&spec.query)?;
+    if let Some(scope) = &spec.within {
+        return query_within(page, scope, spec, pick).await;
+    }
     let (node, frame_id) = start(page, spec).await?;
-    match query_frame(node, &frame_id, spec, pick).await {
+    match query_frame(node, &frame_id, spec, pick, None).await {
         Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
         result => result,
     }
+}
+
+/// Runs `spec` inside the one element `scope` matches, in that element's
+/// frame and isolated world. The scope's node carries the query, so its
+/// object, frame session and attachment live as long as the result.
+async fn query_within(
+    page: &Page,
+    scope: &LocatorSpec,
+    spec: &LocatorSpec,
+    pick: Pick,
+) -> Result<Option<Node>> {
+    if spec.frame_id.is_some() || is_pinned(spec) {
+        return Err(Error::invalid_argument(format!(
+            "{spec}: a scoped locator takes its scope's frame and cannot pin a node"
+        )));
+    }
+    let Some(node) = Box::pin(resolve(page, scope)).await? else {
+        return Ok(None);
+    };
+    let frame_id = node
+        .frame_id
+        .clone()
+        .unwrap_or_else(|| page.target_id().as_str().to_owned());
+    let scope_object = node.object.clone();
+    query_frame(node, &frame_id, spec, pick, Some(&scope_object)).await
 }
 
 /// The first of the page's child frames, in tree order, where `spec` matches.
@@ -989,7 +1060,7 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
     for frame in page.frames().await?.into_iter().skip(1) {
         let frame_id = frame.info.id.as_str().to_owned();
         let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
-        match query_frame(node, &frame_id, spec, pick).await {
+        match query_frame(node, &frame_id, spec, pick, None).await {
             Ok(None) => {}
             // A frame that went away or navigated while it was searched.
             Err(error) if error.raised_by_chrome() => {
@@ -1002,12 +1073,14 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
 }
 
 /// Runs the query in one frame: its open DOM, then with its closed shadow
-/// roots when the open DOM has no match.
+/// roots when the open DOM has no match. With `scope` (an object in the
+/// frame's isolated world), only that element's descendants match.
 async fn query_frame(
     mut node: Node,
     frame_id: &str,
     spec: &LocatorSpec,
     pick: Pick,
+    scope: Option<&str>,
 ) -> Result<Option<Node>> {
     let query = serde_json::to_value(&spec.query)?;
     let pick = match pick {
@@ -1017,7 +1090,7 @@ async fn query_frame(
     };
     for closed in [false, true] {
         let Some(result) = in_world(&node, frame_id, |world| {
-            run_query(&node, world, &query, &pick, closed, false)
+            run_query(&node, world, &query, &pick, scope, closed, false)
         })
         .await?
         else {
@@ -1025,13 +1098,15 @@ async fn query_frame(
             return Ok(None);
         };
         if let Some(exception) = result.get("exceptionDetails") {
-            if exception["exception"]["description"]
-                .as_str()
-                .is_some_and(|text| text.contains(AMBIGUOUS))
-            {
+            let description = exception["exception"]["description"].as_str().unwrap_or("");
+            if description.contains(AMBIGUOUS) {
+                let matches = description
+                    .split_once(" (")
+                    .and_then(|(_, rest)| rest.split_once(' '))
+                    .map_or("several", |(count, _)| count);
                 return Err(Error::coded(
                     ErrorCode::AmbiguousTarget,
-                    "locator matched multiple elements; select first/nth explicitly",
+                    format!("{spec} matched {matches} elements; pick one with .first() or .nth(i)"),
                 ));
             }
             // Any other exception means the query itself is invalid, such
@@ -1055,6 +1130,7 @@ async fn run_query(
     world: World,
     query: &Value,
     pick: &Value,
+    scope: Option<&str>,
     closed: bool,
     by_value: bool,
 ) -> Result<Attempt<Option<Value>>> {
@@ -1079,11 +1155,15 @@ async fn run_query(
     } else {
         Vec::new()
     };
-    let mut arguments = vec![json!({"value":query}), json!({"value":pick})];
+    let scope = scope.map_or_else(
+        || json!({ "value": null }),
+        |object| json!({ "objectId": object }),
+    );
+    let mut arguments = vec![json!({"value":query}), json!({"value":pick}), scope];
     arguments.extend(roots.iter().map(|root| json!({"objectId":root})));
     let params = json!({
         "functionDeclaration":format!(
-            "function(query,pick,...closed){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return ({function})(query,pick,closed)}}",
+            "function(query,pick,scope,...closed){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return ({function})(query,pick,scope,closed)}}",
             world.token
         ),
         "arguments":arguments,
@@ -1118,13 +1198,15 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
     let query = serde_json::to_value(&spec.query)?;
     let pick = json!({ "similar": true });
     let reply = in_world(&node, &frame_id, |world| {
-        run_query(&node, world, &query, &pick, false, true)
+        run_query(&node, world, &query, &pick, None, false, true)
     })
     .await?
     .unwrap_or_default();
     let value = &reply["result"]["value"];
+    // Suggestions from the whole page would point outside a scope.
     let similar = value["similar"]
         .as_array()
+        .filter(|_| spec.within.is_none())
         .map(|items| {
             items
                 .iter()
