@@ -914,6 +914,9 @@ async fn download_started_is_proven_without_a_download_watch() {
         .await
         .unwrap();
     let page = browser.new_page(&server.url).await.unwrap();
+    // A plain click names the download as its effect from the same events.
+    let plain = page.locator("#dl").click().await.unwrap();
+    assert_eq!(plain.effect, Some(eoka::ClickEffect::Download));
     let clicked = page
         .locator("#dl")
         .click()
