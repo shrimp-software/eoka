@@ -471,6 +471,24 @@ impl BrowserContext {
         open_blank_page(&self.connection, &self.setup, Some(self.id.as_str())).await
     }
 
+    /// The context's open tabs, as [`Browser::tabs`] lists the browser's.
+    ///
+    /// [`Browser::tabs`]: crate::Browser::tabs
+    pub async fn tabs(&self) -> Result<Vec<crate::TabInfo>> {
+        let targets = self.connection.get_targets().await?;
+        Ok(targets
+            .into_iter()
+            .filter(|t| {
+                t.r#type == "page" && t.browser_context_id.as_deref() == Some(self.id.as_str())
+            })
+            .map(|t| crate::TabInfo {
+                id: t.target_id.into(),
+                title: t.title,
+                url: t.url,
+            })
+            .collect())
+    }
+
     /// Reserve this context's download settings and subscribe before
     /// triggering a download, as [`Browser::watch_downloads`] does for the
     /// default context. Works on a connected browser too: the settings are

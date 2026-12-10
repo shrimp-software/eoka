@@ -239,6 +239,10 @@ async fn clients_of_one_chrome_set_up_only_their_own_contexts() {
         )
     );
 
+    let listed = berlin.tabs().await.unwrap();
+    assert_eq!(listed.len(), 2, "the page and its popup: {listed:?}");
+    assert!(listed.iter().any(|tab| tab.id == *berlin_page.target_id()));
+
     let staging =
         std::env::temp_dir().join(format!("eoka-shared-downloads-{}", std::process::id()));
     std::fs::create_dir_all(&staging).unwrap();

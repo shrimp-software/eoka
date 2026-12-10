@@ -585,7 +585,8 @@ Next release: 0.27.0.
 
 - Several processes can share one Chrome, each in its own context:
   `Browser::endpoint()` gives a launched browser's `DevTools` URL to connect
-  to, and `BrowserContext::watch_downloads` watches one context's downloads,
+  to, `BrowserContext::tabs` lists one context's tabs, and
+  `BrowserContext::watch_downloads` watches one context's downloads,
   also on a connected browser (only that context's downloads are reported:
   Chrome tells every client about every download).
 

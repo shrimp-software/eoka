@@ -700,6 +700,7 @@ pub fn eoka::BrowserContext::languages(&self) -> &[alloc::string::String]
 pub async fn eoka::BrowserContext::new_blank_page(&self) -> eoka::Result<eoka::Page>
 pub async fn eoka::BrowserContext::new_page(&self, &str) -> eoka::Result<eoka::Page>
 pub fn eoka::BrowserContext::proxy(&self) -> core::option::Option<&eoka::Proxy>
+pub async fn eoka::BrowserContext::tabs(&self) -> eoka::Result<alloc::vec::Vec<eoka::TabInfo>>
 pub fn eoka::BrowserContext::timezone(&self) -> core::option::Option<&str>
 pub async fn eoka::BrowserContext::watch_downloads(&self, &std::path::Path) -> eoka::Result<eoka::DownloadWatch>
 impl core::fmt::Debug for eoka::BrowserContext

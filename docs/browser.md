@@ -78,7 +78,8 @@ covers the default context and `context.watch_downloads` one context.
 
 Several processes can share one Chrome: one launches it and hands
 `browser.endpoint()` (its `DevTools` WebSocket URL) to the others, and each
-connects in stealth mode and works in its own context. A client gives its own
+connects in stealth mode and works in its own context (`context.tabs()` lists
+only that context's tabs). A client gives its own
 contexts' popups and shared workers its identity and only resumes everyone
 else's; its contexts close when it disconnects, even if it is killed.
 
