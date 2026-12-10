@@ -89,6 +89,12 @@ Next release: 0.27.0.
   Persisted identities still load. `Stealth::user_agent` must be a desktop
   Chrome user agent (Android, Chrome OS, iOS or non-Chrome agents fail with
   `invalid_argument` instead of being claimed as Windows or Linux).
+- Generated user agents name only Chrome's major version
+  (`Chrome/156.0.0.0`), as Chrome's own reduced user agent does; they carried
+  the full version, which no real Chrome sends, on plain launches too. The full
+  version stays in the client hints. Stored identities move to the reduced
+  form on their next launch. Made-up speech voices are new objects on each
+  `getVoices()` call, as on Windows.
 - Removed evasions that changed nothing on desktop Chrome or added a tell:
   the battery (`getBattery`) and Bluetooth patches, the keyboard layout map,
   and the `navigator.platform`, `maxTouchPoints` and `deviceMemory` getters

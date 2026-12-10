@@ -98,8 +98,11 @@ impl MediaDevicesSpec {
     }
 }
 
-/// The UA string for a platform + Chrome full version.
+/// The UA string for a platform + Chrome full version. Like Chrome itself
+/// (user-agent reduction), it names only the major version: `Chrome/156.0.0.0`.
+/// The full version appears only in the client hints' full version list.
 fn ua_for(platform: Platform, chrome_full_version: &str) -> String {
+    let chrome_full_version = reduced_version(chrome_full_version);
     match platform {
         Platform::MacOS => format!(
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome_full_version} Safari/537.36"
@@ -267,15 +270,22 @@ impl Fingerprint {
     /// everything except its Chrome version, which follows the install.
     pub(crate) fn resolve_for_launch(
         configured_user_agent: Option<&str>,
-        detected_user_agent: Option<&str>,
+        detected_version: Option<&str>,
         timezone: Option<&str>,
         profile_dir: Option<&Path>,
     ) -> io::Result<Self> {
+        let fresh = || {
+            if let Some(ua) = configured_user_agent {
+                return Self::resolve(Some(ua), timezone);
+            }
+            let mut fp = Self::build(native_platform(), detected_version);
+            if let Some(tz) = timezone {
+                fp.timezone = tz.to_string();
+            }
+            fp
+        };
         let Some(profile_dir) = profile_dir else {
-            return Ok(Self::resolve(
-                configured_user_agent.or(detected_user_agent),
-                timezone,
-            ));
+            return Ok(fresh());
         };
 
         let path = profile_dir.join(PERSISTED_FINGERPRINT_FILE);
@@ -304,7 +314,7 @@ impl Fingerprint {
             }
             let mut changed = false;
             if configured_user_agent.is_none() {
-                if let Some(version) = detected_user_agent.and_then(chrome_full_version_of) {
+                if let Some(version) = detected_version {
                     changed |= fingerprint.follow_chrome_version(version);
                 }
             }
@@ -324,7 +334,7 @@ impl Fingerprint {
             return Ok(fingerprint);
         }
 
-        let fingerprint = Self::resolve(configured_user_agent.or(detected_user_agent), timezone);
+        let fingerprint = fresh();
         fingerprint.persist(profile_dir)?;
         Ok(fingerprint)
     }
@@ -339,20 +349,17 @@ impl Fingerprint {
     /// Moves this identity to another Chrome full version, keeping the rest.
     /// Returns whether anything changed.
     pub(crate) fn follow_chrome_version(&mut self, full_version: &str) -> bool {
-        if full_version == self.chrome_full_version && !self.user_agent.is_empty() {
-            return false;
-        }
-        let old = format!("Chrome/{}", self.chrome_full_version);
-        if !self.chrome_full_version.is_empty() && self.user_agent.contains(&old) {
-            self.user_agent = self
-                .user_agent
-                .replace(&old, &format!("Chrome/{full_version}"));
-        } else {
-            self.user_agent = ua_for(self.platform, full_version);
-        }
+        let before = (self.user_agent.clone(), self.chrome_full_version.clone());
+        self.user_agent = match chrome_full_version_of(&self.user_agent) {
+            Some(claimed) => self.user_agent.replace(
+                &format!("Chrome/{claimed}"),
+                &format!("Chrome/{}", reduced_version(full_version)),
+            ),
+            None => ua_for(self.platform, full_version),
+        };
         self.chrome_major = chrome_major_of(full_version).to_string();
         self.chrome_full_version = full_version.to_string();
-        true
+        before != (self.user_agent.clone(), self.chrome_full_version.clone())
     }
 
     /// Whether a Linux identity claims an ARM CPU.
@@ -492,6 +499,11 @@ fn chrome_full_version_of(user_agent: &str) -> Option<&str> {
         .nth(1)
         .and_then(|rest| rest.split(' ').next())
         .filter(|version| !version.is_empty())
+}
+
+/// A full version as Chrome's reduced user agent shows it: `156.0.0.0`.
+fn reduced_version(full_version: &str) -> String {
+    format!("{}.0.0.0", chrome_major_of(full_version))
 }
 
 /// The major version of a full Chrome version, e.g. `156`.

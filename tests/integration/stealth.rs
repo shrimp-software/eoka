@@ -548,7 +548,8 @@ async fn patched_members_behave_like_plain_chrome() {
 // (4..16) at random, so a 4-core host claimed 16 cores, which worker timing
 // refutes, and Chrome 147+ reports up to 32 GB anyway. They also claimed a
 // fixed `Not?A_Brand` brand, which Chrome derives from its major version.
-// The default identity reports what the host's Chrome reports.
+// The default identity reports what the host's Chrome reports, including its
+// reduced user agent (Chrome/156.0.0.0, never the full version).
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn default_identity_reports_the_hosts_chrome() {
@@ -575,8 +576,21 @@ async fn default_identity_reports_the_hosts_chrome() {
         .await;
         let page = browser.new_page(&fixture.url).await.unwrap();
         let v: Value = page.eval(PROBE).await.unwrap();
+        let product = browser.version().await.unwrap();
         browser.close().await.unwrap();
         assert_eq!(v["page"], v["worker"], "{v}");
+        let major = product
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap();
+        assert_eq!(
+            v["page"][4],
+            format!("{major}.0.0.0"),
+            "Chrome reduces its user agent to the major version"
+        );
         seen.push(v["page"].clone());
     }
     assert_eq!(seen[0], seen[1], "plain vs stealth");
@@ -584,7 +598,7 @@ async fn default_identity_reports_the_hosts_chrome() {
 
 // Voices and media devices are made by eoka where the host has none. They
 // must look like Chrome's own: no own properties, the interface's getters
-// answer, the same objects across calls in a new array each time, and the
+// answer, new objects in a new array on each call, and the
 // empty pre-permission values Chrome gives every page.
 #[tokio::test]
 #[ignore = "requires Chrome"]
@@ -623,7 +637,10 @@ async fn made_up_voices_and_devices_look_native() {
         assert_eq!(voice[7], "{}", "{voice}");
     }
     assert_eq!(v["freshArray"], true);
-    assert_eq!(v["sameVoices"], true);
+    assert_eq!(
+        v["sameVoices"], false,
+        "Chrome on Windows makes new voices per call"
+    );
     let devices = v["devices"].as_array().unwrap();
     assert!(!devices.is_empty(), "{v}");
     let mut kinds = Vec::new();

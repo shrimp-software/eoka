@@ -252,14 +252,14 @@ pub(super) fn prepare_browser_launch(
         chrome_path
     };
 
-    let detected_user_agent = if user_agent.is_none() {
-        installed_chrome_user_agent(&chrome_path, runtime.path(), cancelled)
+    let detected_version = if user_agent.is_none() {
+        installed_chrome_version(&chrome_path, runtime.path(), cancelled)
     } else {
         None
     };
     let fingerprint = Fingerprint::resolve_for_launch(
         user_agent,
-        detected_user_agent.as_deref(),
+        detected_version.as_deref(),
         timezone,
         (!profile.owned).then_some(profile.path.as_path()),
     )?;
@@ -359,7 +359,7 @@ fn validate_sandbox_args(config: &BrowserConfig) -> Result<()> {
     Ok(())
 }
 
-fn installed_chrome_user_agent(
+fn installed_chrome_version(
     chrome_path: &Path,
     runtime: &Path,
     cancelled: &AtomicBool,
@@ -374,7 +374,7 @@ fn installed_chrome_user_agent(
         let _ = (runtime, cancelled);
         version_cache::lookup(chrome_path, || installed_version_directory(chrome_path))?
     };
-    Fingerprint::native_chrome_user_agent(&version)
+    Fingerprint::native_chrome_user_agent(&version).map(|_| version)
 }
 
 /// The newest `a.b.c.d` directory beside the executable.

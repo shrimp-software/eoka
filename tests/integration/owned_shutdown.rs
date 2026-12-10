@@ -124,6 +124,7 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires Chrome; verifies a dropped owner keeps durable cookies"]
 async fn dropping_an_owned_browser_keeps_durable_cookies() {

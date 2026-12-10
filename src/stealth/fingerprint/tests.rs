@@ -5,7 +5,7 @@ use super::*;
 fn test_fingerprint_random_is_consistent() {
     for _ in 0..50 {
         let fp = Fingerprint::random("156.0.8078.80");
-        assert!(fp.user_agent.contains("Chrome/156.0.8078.80"));
+        assert!(fp.user_agent.contains("Chrome/156.0.0.0"));
         match fp.platform {
             Platform::MacOS => {
                 assert!(fp.user_agent.contains("Macintosh"));
@@ -23,7 +23,7 @@ fn test_fingerprint_random_is_consistent() {
                 unreachable!("random profiles currently target macOS or Windows")
             }
         }
-        assert!(fp.user_agent.contains(&fp.chrome_full_version));
+        assert_eq!(fp.chrome_full_version, "156.0.8078.80");
         assert!(fp.chrome_full_version.starts_with(&fp.chrome_major));
     }
 }
@@ -83,7 +83,7 @@ fn test_platform_surfaces_are_coherent() {
 #[test]
 fn test_native_chrome_user_agent_uses_supplied_version() {
     let ua = Fingerprint::native_chrome_user_agent("150.0.7871.182").unwrap();
-    assert!(ua.contains("Chrome/150.0.7871.182"));
+    assert!(ua.contains("Chrome/150.0.0.0"), "{ua}");
     assert!(Fingerprint::native_chrome_user_agent("not-a-version").is_none());
 }
 
@@ -155,12 +155,13 @@ fn test_random_is_internally_coherent_over_samples() {
                 unreachable!("random profiles currently target macOS or Windows")
             }
         }
-        // The UA always advertises the full Chrome version, and the full
-        // version always begins with the major.
+        // Like Chrome's reduced user agent, the UA names only the major
+        // version; the full version is for client hints.
         assert!(
-            fp.user_agent.contains(&fp.chrome_full_version),
-            "UA missing full version {}: {}",
-            fp.chrome_full_version,
+            fp.user_agent
+                .contains(&format!("Chrome/{}.0.0.0 ", fp.chrome_major)),
+            "UA is not reduced to major {}: {}",
+            fp.chrome_major,
             fp.user_agent
         );
         assert!(
@@ -331,11 +332,15 @@ fn test_persisted_software_renderer_is_replaced_once() {
 #[test]
 fn test_profile_identity_follows_detected_chrome_update() {
     let dir = temp_profile();
-    let old = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.8059.39 Safari/537.36";
-    let new = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.80 Safari/537.36";
-    let first = Fingerprint::resolve_for_launch(None, Some(old), None, Some(&dir)).unwrap();
-    let second = Fingerprint::resolve_for_launch(None, Some(new), None, Some(&dir)).unwrap();
-    assert_eq!(second.user_agent, new);
+    let first =
+        Fingerprint::resolve_for_launch(None, Some("155.0.8059.39"), None, Some(&dir)).unwrap();
+    let second =
+        Fingerprint::resolve_for_launch(None, Some("156.0.8078.80"), None, Some(&dir)).unwrap();
+    assert!(
+        second.user_agent.contains("Chrome/156.0.0.0"),
+        "{}",
+        second.user_agent
+    );
     assert_eq!(second.chrome_major, "156");
     assert_eq!(second.chrome_full_version, "156.0.8078.80");
     assert_eq!(second.noise_seed, first.noise_seed);
@@ -344,7 +349,11 @@ fn test_profile_identity_follows_detected_chrome_update() {
     let third = Fingerprint::resolve_for_profile(None, None, Some(&dir)).unwrap();
     assert_eq!(third.chrome_full_version, "156.0.8078.80");
     // An explicitly configured agent must still agree with the stored one.
-    assert!(Fingerprint::resolve_for_launch(Some(old), Some(new), None, Some(&dir)).is_err());
+    let other = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
+    assert!(
+        Fingerprint::resolve_for_launch(Some(other), Some("156.0.8078.80"), None, Some(&dir))
+            .is_err()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -466,6 +475,24 @@ fn only_desktop_chrome_agents_can_be_claimed() {
 // Without a user agent the Chrome version is unknown until a browser reports
 // it; no version is made up (a catalog of old releases claimed Chrome 133-150
 // on a 156 engine).
+// Regression: the UA carried Chrome's full version (Chrome/156.0.8078.80),
+// but Chrome reduces its own to Chrome/156.0.0.0, even with eoka's
+// --user-agent on plain launches, so plain and stealth agreed on a UA no
+// real Chrome sends. A stored identity is moved to the reduced form.
+#[test]
+fn user_agents_carry_only_the_major_version() {
+    let mut stored = Fingerprint::random("156.0.8078.80");
+    stored.user_agent = stored.user_agent.replace("156.0.0.0", "156.0.8078.80");
+    assert!(stored.follow_chrome_version("156.0.8078.80"));
+    assert!(stored.user_agent.contains("Chrome/156.0.0.0 "));
+    assert!(!stored.follow_chrome_version("156.0.8078.80"));
+    assert_eq!(stored.chrome_full_version, "156.0.8078.80");
+    assert!(stored
+        .ch_full_version_brands()
+        .iter()
+        .any(|(_, version)| version == "156.0.8078.80"));
+}
+
 #[test]
 fn an_unknown_chrome_version_stays_unknown_until_followed() {
     let mut fp = Fingerprint::resolve(None, None);
@@ -473,7 +500,7 @@ fn an_unknown_chrome_version_stays_unknown_until_followed() {
     assert_eq!(fp.chrome_full_version, "");
     assert!(fp.follow_chrome_version("158.0.8100.4"));
     assert!(
-        fp.user_agent.contains("Chrome/158.0.8100.4"),
+        fp.user_agent.contains("Chrome/158.0.0.0"),
         "{}",
         fp.user_agent
     );
