@@ -222,6 +222,10 @@ pub struct LocatorSpec {
     #[serde(default)]
     /// Explicit zero-based match index; absence requires a unique match.
     pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Search only inside the one element this locator matches (its
+    /// descendants, through shadow roots), in that element's frame.
+    pub within: Option<Box<LocatorSpec>>,
 }
 
 /// # Examples
@@ -246,6 +250,7 @@ impl LocatorSpec {
             },
             frame_id: None,
             index: None,
+            within: None,
         }
     }
 
@@ -258,6 +263,7 @@ impl LocatorSpec {
             },
             frame_id: None,
             index: None,
+            within: None,
         }
     }
 
@@ -294,13 +300,28 @@ impl LocatorSpec {
             query,
             frame_id: None,
             index: None,
+            within: None,
         }
     }
 
-    /// Resolve in the frame `frame_id` instead of the main frame.
+    /// Resolve in the frame `frame_id` instead of the main frame. A scoped
+    /// locator searches its scope's frame, so this pins the outermost scope.
     #[must_use]
     pub fn in_frame(mut self, frame_id: impl Into<FrameId>) -> Self {
-        self.frame_id = Some(frame_id.into());
+        match self.within.take() {
+            Some(scope) => self.within = Some(Box::new(scope.in_frame(frame_id))),
+            None => self.frame_id = Some(frame_id.into()),
+        }
+        self
+    }
+
+    /// Match only inside the one element `scope` matches: a row's link is
+    /// `LocatorSpec::css("a").within(LocatorSpec::css(".row").nth(3))`.
+    /// The scope is strict like any locator, so give it an index (or use
+    /// [`Element::locator`](crate::Element::locator)) when it matches several.
+    #[must_use]
+    pub fn within(mut self, scope: impl Into<LocatorSpec>) -> Self {
+        self.within = Some(Box::new(scope.into()));
         self
     }
 

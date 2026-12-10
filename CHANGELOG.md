@@ -674,6 +674,13 @@ Next release: 0.27.0.
 
 ### Added
 
+- Scoped locators: `Element::locator` and `Locator::locator` search only
+  inside one element (its descendants, through shadow roots), so a list is
+  read row by row: `for row in page.locator(".product").all().await? {
+  row.locator("a") ... }`. The scope is `LocatorSpec::within` (JSON field
+  `within`, itself a locator); it displays as `css:.row >> css:a`. An
+  element scope fails with `target_stale` after a new document, like the
+  element.
 - `BrowserState::save` and `BrowserState::load` keep a captured login on
   disk for `Page::restore_state` (atomic, `0600` on Unix), as
   `BrowserSession` already did for plain-HTTP cookies.

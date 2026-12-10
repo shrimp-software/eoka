@@ -497,3 +497,96 @@ async fn text_locators_pick_the_innermost_rendered_match() {
         Some("welcome")
     );
 }
+
+const ROWS: &str = r#"<ul>
+<li class="row"><a href="/1">Widget 1</a> <span class="price">$1</span> <button>Buy</button></li>
+<li class="row"><a href="/10">Widget 10</a> <span class="price">$10</span> <button>Buy</button></li>
+<li class="row"><div id="shadowed"></div></li>
+</ul><p id="out">pending</p>
+<script>
+for (const button of document.querySelectorAll('button')) {
+    button.onclick = () => { document.querySelector('#out').textContent = button.parentElement.querySelector('a').textContent; };
+}
+const root = document.querySelector('#shadowed').attachShadow({ mode: 'closed' });
+root.innerHTML = '<a href="/s">Shadow widget</a> <span class="price">$5</span>';
+</script>"#;
+
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn scoped_locators_search_one_element_and_its_shadow_roots() {
+    let server = support::HttpFixture::html(ROWS).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+
+    let mut rows = Vec::new();
+    for row in page.locator(".row").all().await.unwrap() {
+        let name = row
+            .locator("a")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let price = row
+            .locator(".price")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        rows.push(format!("{name} {price}"));
+    }
+    assert_eq!(rows, ["Widget 1 $1", "Widget 10 $10", "Shadow widget $5"]);
+
+    // A text locator inside the row is unambiguous although `Widget 1`
+    // also matches the second row; actions on it are strict within the row.
+    let second = page.locator(".row").nth(1);
+    assert_eq!(second.locator("text:Widget 1").count().await.unwrap(), 1);
+    second
+        .locator("role:button:Buy")
+        .click()
+        .options(expect_text("#out", "Widget 10"))
+        .await
+        .unwrap();
+
+    // The scope itself is strict, and the error names the whole chain.
+    let error = page.locator(".row").locator("a").click().await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::AmbiguousTarget);
+    assert!(
+        error.to_string().contains("css:.row matched 3 elements"),
+        "{error}"
+    );
+    // The scope's own element is not its descendant.
+    assert!(!page
+        .locator("#shadowed")
+        .locator("#shadowed")
+        .exists()
+        .await
+        .unwrap());
+    let miss = page
+        .locator(".row")
+        .nth(0)
+        .locator("text:Widget 10")
+        .click()
+        .options(
+            ActionOptions::default().with_missing_target(std::time::Duration::from_millis(200)),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        miss.to_string()
+            .contains("css:.row [match 0] >> text:Widget 10 matched nothing"),
+        "{miss}"
+    );
+
+    // An element scope is pinned to its document like the element.
+    let row = page.locator(".row").element().await.unwrap();
+    page.goto(&server.url).await.unwrap();
+    let Err(stale) = row.locator("a").element().await else {
+        panic!("an element scope from an old document resolved");
+    };
+    assert_eq!(stale.code(), eoka::ErrorCode::TargetStale);
+    browser.close().await.unwrap();
+}

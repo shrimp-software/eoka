@@ -150,6 +150,20 @@ page.locator(LocatorSpec::role("link")).count().await?;        // every exposed 
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
 ```
 
+To search inside one element, scope a locator to it. The scope is strict
+like any locator; the match is among its descendants (through its shadow
+roots) in its frame. A scope written out reads `css:.row [match 2] >>
+role:button:Cancel`; in JSON it is the `within` field, itself a locator.
+
+```rust
+for row in page.locator(".product").all().await? {   // each row's own link and price
+    let name = row.locator("a").element().await?.text().await?;
+    let price = row.locator(".price").element().await?.text().await?;
+    println!("{name}: {price}");
+}
+page.locator("tr.order").nth(2).locator("role:button:Cancel").click().await?;
+```
+
 Locators, finders and expectations see into shadow roots and frames: CSS,
 text, role, label and placeholder queries search the document and every
 shadow root, open or closed, in composed order (a host's shadow matches

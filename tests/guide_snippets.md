@@ -81,7 +81,25 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:241
+docs/actions.md:158
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+for row in page.locator(".product").all().await? {   // each row's own link and price
+    let name = row.locator("a").element().await?.text().await?;
+    let price = row.locator(".price").element().await?.text().await?;
+    println!("{name}: {price}");
+}
+page.locator("tr.order").nth(2).locator("role:button:Cancel").click().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:255
 
 ```rust,no_run
 #![allow(unused)]
@@ -120,7 +138,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:282
+docs/actions.md:296
 
 ```rust,no_run
 #![allow(unused)]
@@ -138,7 +156,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:298
+docs/actions.md:312
 
 ```rust,no_run
 #![allow(unused)]
@@ -156,7 +174,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:330
+docs/actions.md:344
 
 ```rust,no_run
 #![allow(unused)]
@@ -187,7 +205,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:367
+docs/actions.md:381
 
 ```rust,no_run
 #![allow(unused)]
@@ -214,7 +232,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:400
+docs/actions.md:414
 
 ```rust,no_run
 #![allow(unused)]
@@ -243,7 +261,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:428
+docs/actions.md:442
 
 ```rust,no_run
 #![allow(unused)]
@@ -262,7 +280,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:450
+docs/actions.md:464
 
 ```rust,no_run
 #![allow(unused)]

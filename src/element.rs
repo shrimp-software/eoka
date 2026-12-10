@@ -93,6 +93,30 @@ impl Element {
             },
             frame_id: self.frame_id.clone().map(crate::FrameId::from),
             index: None,
+            within: None,
+        }
+    }
+
+    /// A locator for `target` inside this element (its descendants, through
+    /// shadow roots), in its frame. Like the handle, it fails with
+    /// `target_stale` once the page commits another document.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
+    /// for row in page.locator(".product").all().await? {
+    ///     let name = row.locator("a").element().await?.text().await?;
+    ///     let price = row.locator(".price").element().await?.text().await?;
+    ///     println!("{name}: {price}");
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn locator(&self, target: impl Into<LocatorSpec>) -> crate::Locator {
+        crate::Locator {
+            page: self.page.clone(),
+            spec: target.into().within(self.action_target()),
+            document: Some(self.document),
         }
     }
 

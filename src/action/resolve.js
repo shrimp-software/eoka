@@ -1,4 +1,4 @@
-function(query, pick, closed) {
+function(query, pick, scope, closed) {
     // Closed shadow roots, which this world cannot reach from their hosts,
     // come in from CDP; open roots are read from their hosts.
     const closedOf = new Map(closed.map(root => [root.host, root]));
@@ -199,7 +199,7 @@ function(query, pick, closed) {
         const similar = Array.from(ranked).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([locator]) => locator);
         return { loaded: document.readyState === 'complete', similar };
     }
-    const all = (() => {
+    let all = (() => {
         switch (query.kind) {
             case 'css': return deepAll(query.selector);
             case 'placeholder': return deepAll('[placeholder]').filter(el => el.getAttribute('placeholder') === query.text);
@@ -217,6 +217,16 @@ function(query, pick, closed) {
             default: throw new Error('Unsupported locator');
         }
     })();
+    // A scoped query keeps the scope's descendants, across shadow roots.
+    if (scope) {
+        const inside = el => {
+            for (let node = el.parentNode || el.host; node; node = node.parentNode || node.host) {
+                if (node === scope) return true;
+            }
+            return false;
+        };
+        all = all.filter(inside);
+    }
     // No pick: every match, or null for none. Otherwise one element or
     // null; without an index, more than one match is ambiguous.
     if (pick === null) return all.length ? all : null;

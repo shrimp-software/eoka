@@ -901,6 +901,7 @@ pub async fn eoka::Element::get_attribute(&self, &str) -> eoka::Result<core::opt
 pub async fn eoka::Element::is_checked(&self) -> eoka::Result<bool>
 pub async fn eoka::Element::is_enabled(&self) -> eoka::Result<bool>
 pub async fn eoka::Element::is_visible(&self) -> eoka::Result<bool>
+pub fn eoka::Element::locator(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Locator
 pub async fn eoka::Element::outer_html(&self) -> eoka::Result<alloc::string::String>
 pub fn eoka::Element::scroll_into_view(&self) -> eoka::ActionCall
 pub async fn eoka::Element::tag_name(&self) -> eoka::Result<alloc::string::String>
@@ -1115,6 +1116,7 @@ pub fn eoka::Locator::first(self) -> Self
 pub fn eoka::Locator::focus(&self) -> eoka::ActionCall
 pub fn eoka::Locator::hover(&self) -> eoka::ActionCall
 pub fn eoka::Locator::in_frame(self, impl core::convert::Into<eoka::FrameId>) -> Self
+pub fn eoka::Locator::locator(&self, impl core::convert::Into<eoka::LocatorSpec>) -> eoka::Locator
 pub fn eoka::Locator::nth(self, usize) -> Self
 pub fn eoka::Locator::scroll_into_view(&self) -> eoka::ActionCall
 pub fn eoka::Locator::select<V: core::convert::Into<alloc::string::String>>(&self, impl core::iter::traits::collect::IntoIterator<Item = V>) -> eoka::ActionCall
@@ -1128,6 +1130,7 @@ pub fn eoka::Locator::upload<P: core::convert::AsRef<std::path::Path>>(&self, im
 pub eoka::LocatorSpec::frame_id: core::option::Option<eoka::FrameId>
 pub eoka::LocatorSpec::index: core::option::Option<usize>
 pub eoka::LocatorSpec::query: eoka::LocatorQuery
+pub eoka::LocatorSpec::within: core::option::Option<alloc::boxed::Box<eoka::LocatorSpec>>
 impl eoka::LocatorSpec
 pub fn eoka::LocatorSpec::css(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::LocatorSpec::in_frame(self, impl core::convert::Into<eoka::FrameId>) -> Self
@@ -1137,6 +1140,7 @@ pub fn eoka::LocatorSpec::nth(self, usize) -> Self
 pub fn eoka::LocatorSpec::role(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::LocatorSpec::role_named(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::LocatorSpec::text(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn eoka::LocatorSpec::within(self, impl core::convert::Into<eoka::LocatorSpec>) -> Self
 impl core::convert::From<&alloc::string::String> for eoka::LocatorSpec
 pub fn eoka::LocatorSpec::from(&alloc::string::String) -> Self
 impl core::convert::From<&eoka::LocatorSpec> for eoka::LocatorSpec
