@@ -70,12 +70,24 @@ cancels at the limit and reports conservative truncation; incomplete trailing
 UTF-8 is omitted. This bounds retained text, not Chrome's native buffers. For
 several URLs, join several `fetch` futures.
 
+Without a watch, a page can start a download on its own (an `<a download>` it
+clicks itself), and Chrome saves it in the user's Downloads folder. Set
+`LaunchOptions::download_dir` to an existing directory to keep such files
+there instead; contexts from `new_context` save none.
+
+```rust
+let browser = Browser::launch_with(|c| {
+    c.launch.download_dir = Some("/srv/agent/downloads".into());
+})
+.await?;
+```
+
 For native files, `browser.watch_downloads(&staging_directory)` exclusively configures
 `allowAndName` and subscribes before the caller triggers input. `DownloadWatch`
 exposes beginning/progress events, cancellation, popup ancestry, and explicit
 `stop()` cleanup. Only owned browsers are supported. Target discovery is enabled
 for the watch and stays enabled afterwards; `stop()` restores only the download
-behavior. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails:
+behavior, back to `download_dir` when the launch set one. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails:
 `next_event()` returns a `transport` error within about a second of the browser
 closing, and `next_event_timeout(duration)` returns `Ok(None)` when no event
 arrives in time. Both are cancel-safe. Failed restoration prevents further watchers on that browser. Drop schedules

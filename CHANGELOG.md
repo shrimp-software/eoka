@@ -626,6 +626,11 @@ Next release: 0.27.0.
 
 ### Added
 
+- `LaunchOptions::download_dir` (breaking for struct literals): downloads a
+  page starts on its own are saved in that directory instead of the user's
+  Downloads folder, where any page could write a file of its choosing. A
+  `DownloadWatch` restores this directory when it stops, not Chrome's
+  default.
 - `Page::dialog()` returns the JavaScript dialog open on the page
   (`JavaScriptDialog`: `DialogKind`, message, url, default prompt).
 - `EOKA_NO_SANDBOX=1` (any value but `0` or `false`) makes

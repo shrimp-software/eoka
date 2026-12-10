@@ -36,6 +36,8 @@ mod cookie_state;
 mod dialogs;
 #[path = "integration/document.rs"]
 mod document;
+#[path = "integration/downloads.rs"]
+mod downloads;
 #[path = "integration/drag.rs"]
 mod drag;
 #[path = "integration/drag_cancellation.rs"]
