@@ -273,6 +273,9 @@ pub(super) fn prepare_browser_launch(
         (!profile.owned).then_some(profile.path.as_path()),
     )?;
 
+    if !config.is_plain() {
+        warn_on_missing_fonts();
+    }
     let mut args = stealth_args(config, &fingerprint);
     args.push(format!("--user-data-dir={}", profile.path.display()));
     // An eoka-owned profile has no tabs to restore and every page is opened
@@ -459,4 +462,45 @@ fn patched_chrome(_chrome_path: &Path, _runtime: &Path) -> Result<PathBuf> {
     Err(Error::launch(
         "LaunchOptions::patch_binary needs eoka's `patcher` cargo feature, which this build disabled",
     ))
+}
+
+/// Font families a desktop Linux install has at least this many of; minimal
+/// containers have a handful.
+const DESKTOP_FONT_FAMILIES: usize = 20;
+
+/// Warn once when the Linux host's fonts mark it as a server: pages measure
+/// which fonts render (and whether emoji draw as boxes), and a container's
+/// few fonts with no colour emoji stand out from every desktop. See the
+/// configuration guide's font section for the packages to install.
+fn warn_on_missing_fonts() {
+    static CHECKED: std::sync::Once = std::sync::Once::new();
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    CHECKED.call_once(|| {
+        let Ok(output) = std::process::Command::new("fc-list")
+            .args([":", "family"])
+            .output()
+        else {
+            tracing::warn!("fontconfig (fc-list) is missing: pages will see almost no fonts; install a desktop font set (see docs/configuration.md#fonts)");
+            return;
+        };
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let families: std::collections::HashSet<&str> = listing
+            .lines()
+            .flat_map(|line| line.split(','))
+            .map(str::trim)
+            .filter(|family| !family.is_empty())
+            .collect();
+        let emoji = families
+            .iter()
+            .any(|family| family.to_ascii_lowercase().contains("emoji"));
+        if families.len() < DESKTOP_FONT_FAMILIES || !emoji {
+            tracing::warn!(
+                families = families.len(),
+                emoji,
+                "this host has a server's font set, which pages can measure; install a desktop font set with a colour emoji font (see docs/configuration.md#fonts)"
+            );
+        }
+    });
 }

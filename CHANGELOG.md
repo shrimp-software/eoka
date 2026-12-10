@@ -82,6 +82,16 @@ Next release: 0.27.0.
   Human clicks, hovers, fills and typing bring an off-screen top-frame target
   into view with mouse wheel notches before falling back to
   `scrollIntoView`. Every pointer event lands on whole CSS pixels.
+- Stealth launches close host-revealing gaps. WebRTC is kept to proxied
+  transports on every stealth launch (`disable_non_proxied_udp`): a
+  context's own proxy left STUN going out from the host. `Timezone::Host`
+  aligns with the proxy's IP behind a `config.proxy` without a country, and
+  on a UTC host picks its US zone from the machine id instead of at random
+  per launch; the host platform's reported GPU is likewise chosen once per
+  machine. Headless screens get a work area with the platform's panel (and
+  the window sits at its top), so `availHeight` no longer equals `height`.
+  `new_page` drops the about:blank entry, so `history.length` is 1. A Linux
+  launch warns once when the host's fonts look like a server's.
 
 - Stealth patches no longer show up in error stacks. A page that throws
   through a patched method or getter (an illegal invocation, a rejected

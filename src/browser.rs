@@ -638,9 +638,14 @@ impl Browser {
             let config = Arc::make_mut(&mut config);
             config.mode = crate::Mode::Plain;
         }
-        let geo_align = config
-            .stealth()
-            .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
+        // Behind a proxy whose country is unknown, the host's zone would
+        // contradict the IP every detector geolocates, so `Host` aligns too.
+        let geo_align = config.stealth().is_some_and(|stealth| {
+            stealth.timezone == crate::Timezone::GeoAligned
+                || (stealth.timezone == crate::Timezone::Host
+                    && config.proxy.is_some()
+                    && proxy_country.is_none())
+        });
         let transport = match prepared.chrome.take() {
             Some(PreparedChrome::Spawned { child, devtools }) => {
                 Transport::new_with_runtime_options(
@@ -855,6 +860,7 @@ impl Browser {
             self.discard_target(page.target_id().as_str()).await;
             return Err(error);
         }
+        page.forget_blank_entry().await;
         Ok(page)
     }
 

@@ -463,6 +463,7 @@ impl BrowserContext {
             discard_target(&self.connection, page.target_id().as_str()).await;
             return Err(error);
         }
+        page.forget_blank_entry().await;
         Ok(page)
     }
 
