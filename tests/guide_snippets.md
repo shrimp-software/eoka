@@ -35,7 +35,27 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:119
+docs/actions.md:78
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser, page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.locator("text:Open report").click()
+    .destination(Destination::NewTab)
+    .expect(Expectation::visible("#report"))
+    .await?;
+if let Some(id) = &receipt.destination_target_id {
+    let popup = browser.attach_page(id).await?;
+    println!("{}", popup.title().await?);
+}
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:136
 
 ```rust,no_run
 #![allow(unused)]
@@ -61,7 +81,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:224
+docs/actions.md:241
 
 ```rust,no_run
 #![allow(unused)]
@@ -100,7 +120,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:265
+docs/actions.md:282
 
 ```rust,no_run
 #![allow(unused)]
@@ -118,7 +138,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:281
+docs/actions.md:298
 
 ```rust,no_run
 #![allow(unused)]
@@ -136,7 +156,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:313
+docs/actions.md:330
 
 ```rust,no_run
 #![allow(unused)]
@@ -167,7 +187,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:350
+docs/actions.md:367
 
 ```rust,no_run
 #![allow(unused)]
@@ -194,7 +214,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:383
+docs/actions.md:400
 
 ```rust,no_run
 #![allow(unused)]
@@ -223,7 +243,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:411
+docs/actions.md:428
 
 ```rust,no_run
 #![allow(unused)]
@@ -242,7 +262,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:433
+docs/actions.md:450
 
 ```rust,no_run
 #![allow(unused)]
@@ -520,6 +540,8 @@ let every_site = page.all_cookies().await?; // whole browser context
 // Storage covers the current origin only. Restoring replaces all cookies, except
 // in `Mode::Plain`, where saved cookies are merged in and nothing is deleted.
 let state = page.capture_state().await?;
+state.save("state.json")?;                      // 0600, atomic
+let state = eoka::BrowserState::load("state.json")?;
 page.restore_state(&state).await?;
 
 // One setter for one cookie or many; an empty domain means this page's host.
@@ -546,7 +568,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:52
+docs/network.md:55
 
 ```rust,no_run
 #![allow(unused)]
@@ -561,7 +583,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:60
+docs/network.md:63
 
 ```rust,no_run
 #![allow(unused)]

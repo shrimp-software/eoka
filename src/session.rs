@@ -204,6 +204,25 @@ impl fmt::Debug for BrowserState {
     }
 }
 
+impl BrowserState {
+    /// Saves the state to a JSON file for a later
+    /// [`Page::restore_state`](crate::Page::restore_state). The file holds
+    /// live credentials for every site; it is written like
+    /// [`BrowserSession::save`] (atomic, `0600` on Unix).
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        write_private(
+            path.as_ref(),
+            serde_json::to_string_pretty(self)?.as_bytes(),
+        )?;
+        Ok(())
+    }
+
+    /// Loads a state written by [`BrowserState::save`].
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    }
+}
+
 impl BrowserSession {
     /// Create a new session from cookies
     pub fn new(cookies: Vec<SessionCookie>, user_agent: String, url: String) -> Self {

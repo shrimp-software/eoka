@@ -512,6 +512,16 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `.expect(Expectation::DownloadStarted)` on a click or `goto` timed out
+  unless a `DownloadWatch` was active: it waited only for
+  `Browser.downloadWillBegin`, which Chrome sends only while download events
+  are enabled. It now also takes the page's own `Page.downloadWillBegin`.
+- `{:?}` of an `Error`, which `fn main() -> eoka::Result<()>` prints, is its
+  message and code instead of a derived dump of the receipt that started
+  `Error { message: "", ...`; `{:#?}` keeps the whole structure.
+- An `ambiguous_target` error names the locator and how many elements it
+  matched (`css:.product a matched 10 elements; pick one with .first() or
+  .nth(i)`).
 - A navigation that waits on a slow server no longer locks the tab. Chrome
   holds every renderer-side command until a navigation commits, so after a
   `goto` timed out (or its future was dropped) every later `eval`, locator and
@@ -664,6 +674,9 @@ Next release: 0.27.0.
 
 ### Added
 
+- `BrowserState::save` and `BrowserState::load` keep a captured login on
+  disk for `Page::restore_state` (atomic, `0600` on Unix), as
+  `BrowserSession` already did for plain-HTTP cookies.
 - Several processes can share one Chrome, each in its own context:
   `Browser::endpoint()` gives a launched browser's `DevTools` URL to connect
   to, `BrowserContext::tabs` lists one context's tabs, and

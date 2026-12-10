@@ -775,6 +775,9 @@ pub eoka::BrowserState::local_storage: std::collections::hash::map::HashMap<allo
 pub eoka::BrowserState::session_storage: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub eoka::BrowserState::url: alloc::string::String
 pub eoka::BrowserState::user_agent: alloc::string::String
+impl eoka::BrowserState
+pub fn eoka::BrowserState::load(impl core::convert::AsRef<std::path::Path>) -> eoka::Result<Self>
+pub fn eoka::BrowserState::save(&self, impl core::convert::AsRef<std::path::Path>) -> eoka::Result<()>
 impl core::fmt::Debug for eoka::BrowserState
 pub fn eoka::BrowserState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct eoka::CapturedFrameResponse
@@ -919,6 +922,8 @@ impl core::convert::From<serde_json::error::Error> for eoka::Error
 pub fn eoka::Error::from(serde_json::error::Error) -> Self
 impl core::error::Error for eoka::Error
 pub fn eoka::Error::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for eoka::Error
+pub fn eoka::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for eoka::Error
 pub fn eoka::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct eoka::Eval<'a, T>

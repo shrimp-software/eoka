@@ -220,6 +220,6 @@ function(query, pick, closed) {
     // No pick: every match, or null for none. Otherwise one element or
     // null; without an index, more than one match is ambiguous.
     if (pick === null) return all.length ? all : null;
-    if (pick.index === null && all.length > 1) throw new Error(AMBIGUOUS);
+    if (pick.index === null && all.length > 1) throw new Error(`${AMBIGUOUS} (${all.length} matches)`);
     return all[pick.index ?? 0] ?? null;
 }

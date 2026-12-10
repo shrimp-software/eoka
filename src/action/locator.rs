@@ -983,13 +983,15 @@ async fn query_frame(
             return Ok(None);
         };
         if let Some(exception) = result.get("exceptionDetails") {
-            if exception["exception"]["description"]
-                .as_str()
-                .is_some_and(|text| text.contains(AMBIGUOUS))
-            {
+            let description = exception["exception"]["description"].as_str().unwrap_or("");
+            if description.contains(AMBIGUOUS) {
+                let matches = description
+                    .split_once(" (")
+                    .and_then(|(_, rest)| rest.split_once(' '))
+                    .map_or("several", |(count, _)| count);
                 return Err(Error::coded(
                     ErrorCode::AmbiguousTarget,
-                    "locator matched multiple elements; select first/nth explicitly",
+                    format!("{spec} matched {matches} elements; pick one with .first() or .nth(i)"),
                 ));
             }
             // Any other exception means the query itself is invalid, such

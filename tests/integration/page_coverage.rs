@@ -510,6 +510,11 @@ async fn finders_waits_and_element_reads_ignore_a_sabotaged_page_world() {
     assert!(first.is_visible().await.unwrap());
     let ambiguous = page.locator("p.item").state().await.unwrap_err();
     assert_eq!(ambiguous.code(), eoka::ErrorCode::AmbiguousTarget);
+    let count = page.locator("p.item").count().await.unwrap();
+    assert_eq!(
+        ambiguous.message(),
+        format!("css:p.item matched {count} elements; pick one with .first() or .nth(i)")
+    );
 
     let all = page.locator("p.item").all().await.unwrap();
     let mut ids = Vec::new();
@@ -863,5 +868,50 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), eoka::ErrorCode::Timeout);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; download fixture"]
+async fn download_started_is_proven_without_a_download_watch() {
+    let server = support::HttpFixture::start(|request| async move {
+        if request.target == "/report.csv" {
+            support::Response {
+                status: "200 OK",
+                headers: vec![
+                    ("Content-Type".into(), "text/csv".into()),
+                    (
+                        "Content-Disposition".into(),
+                        "attachment; filename=\"report.csv\"".into(),
+                    ),
+                ],
+                body: b"id\n1\n".to_vec(),
+                body_gate: None,
+            }
+        } else {
+            support::Response::html("<a id=dl href=/report.csv>Download</a>")
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    // A context's downloads are not saved, so nothing lands in ~/Downloads.
+    let context = browser.new_context().await.unwrap();
+    let page = context.new_page(&server.url).await.unwrap();
+    let receipt = page
+        .locator("#dl")
+        .click()
+        .expect(Expectation::DownloadStarted)
+        .timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert!(receipt.download_guid.is_some());
+    let receipt = page
+        .goto(format!("{}report.csv", server.url))
+        .expect(Expectation::DownloadStarted)
+        .timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(receipt.download_guid.is_some());
     browser.close().await.unwrap();
 }
