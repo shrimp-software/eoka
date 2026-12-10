@@ -65,19 +65,6 @@ pub(super) fn host_timezone() -> Option<String> {
     .clone()
 }
 
-/// Recent Chrome versions as (major, full) pairs.
-pub(super) const CHROME_VERSIONS: &[(&str, &str)] = &[
-    ("133", "133.0.6943.142"),
-    ("134", "134.0.6998.118"),
-    ("135", "135.0.7049.96"),
-    ("136", "136.0.7103.114"),
-    ("137", "137.0.7151.119"),
-    ("138", "138.0.7204.101"),
-    ("139", "139.0.7258.139"),
-    ("140", "140.0.7312.86"),
-    ("150", "150.0.7871.182"),
-];
-
 /// macOS client-hint platform versions (UA string is frozen at `10_15_7`).
 pub(super) const MACOS_CH_VERSIONS: &[&str] =
     &["13.6.0", "14.4.1", "14.5.0", "14.6.1", "15.0.0", "15.1.0"];
@@ -85,9 +72,27 @@ pub(super) const MACOS_CH_VERSIONS: &[&str] =
 /// Windows client-hint platform versions.
 pub(super) const WINDOWS_CH_VERSIONS: &[&str] = &["10.0.0", "15.0.0"];
 
-/// Linux client-hint platform versions. Chromium exposes a kernel-style
-/// version here rather than advertising the distribution release.
+/// Linux client-hint platform versions for a Linux identity on another
+/// host. Chromium reports the kernel version here rather than the
+/// distribution release; on a Linux host it is the host's own.
 pub(super) const LINUX_CH_VERSIONS: &[&str] = &["5.15.0", "6.8.0"];
+
+/// The running kernel as Chrome reports it in the client hints: its leading
+/// `major.minor.patch` (`6.8.0-41-generic` is `6.8.0`).
+fn host_kernel_version() -> Option<String> {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+    let numeric: String = release
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let parts: Vec<&str> = numeric.split('.').filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [major, minor, patch, ..] => Some(format!("{major}.{minor}.{patch}")),
+        [major, minor] => Some(format!("{major}.{minor}.0")),
+        _ => None,
+    }
+}
 
 /// WebGL renderers for Mac. Apple silicon only: macOS identities claim the
 /// `arm` client-hint architecture, which an Intel GPU would contradict.
@@ -110,12 +115,12 @@ pub(super) const WEBGL_RENDERERS_WINDOWS: &[&str] = &[
 
 /// WebGL renderers for Linux, as Chrome reports them on Mesa and NVIDIA
 /// drivers. Software renderers (`SwiftShader`, llvmpipe) must not appear here:
-/// they mark a headless host or VM.
+/// they mark a headless host or VM. None names a kernel (AMD's radeonsi
+/// strings do), which the client-hint platform version would contradict.
 pub(super) const WEBGL_RENDERERS_LINUX: &[&str] = &[
     "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)",
     "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
     "ANGLE (Intel, Mesa Intel(R) Xe Graphics (TGL GT2), OpenGL 4.6)",
-    "ANGLE (AMD, AMD Radeon RX 580 Series (radeonsi, polaris10, LLVM 15.0.7, DRM 3.54, 6.5.0-41-generic), OpenGL 4.6)",
     "ANGLE (NVIDIA Corporation, NVIDIA GeForce GTX 1660 SUPER/PCIe/SSE2, OpenGL 4.5.0)",
     "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.5.0)",
 ];
@@ -167,23 +172,6 @@ pub(super) fn default_voices_for(platform: Platform) -> Vec<SpeechVoice> {
         .collect()
 }
 
-/// US ANSI layout: `KeyboardLayoutMap.get(code)` entries for the punctuation
-/// and space keys. Letters and digits are generated programmatically.
-pub(super) const US_LAYOUT_ENTRIES: &[(&str, &str)] = &[
-    ("Backquote", "`"),
-    ("Minus", "-"),
-    ("Equal", "="),
-    ("BracketLeft", "["),
-    ("BracketRight", "]"),
-    ("Backslash", "\\"),
-    ("Semicolon", ";"),
-    ("Quote", "'"),
-    ("Comma", ","),
-    ("Period", "."),
-    ("Slash", "/"),
-    ("Space", " "),
-];
-
 /// The unmasked vendor Chrome reports alongside an ANGLE renderer string:
 /// `ANGLE (Intel, ...)` pairs with `Google Inc. (Intel)`.
 pub(super) fn webgl_vendor_for(renderer: &str) -> String {
@@ -204,8 +192,14 @@ pub(super) fn platform_webgl(platform: Platform) -> (String, String) {
     (webgl_vendor_for(renderer), renderer.to_string())
 }
 
-/// Client-hint platform version for a platform.
+/// Client-hint platform version for a platform: the host's kernel for a
+/// Linux identity on Linux.
 pub(super) fn platform_version(platform: Platform) -> String {
+    if platform == Platform::Linux && super::native_platform() == Platform::Linux {
+        if let Some(version) = host_kernel_version() {
+            return version;
+        }
+    }
     choose(match platform {
         Platform::MacOS => MACOS_CH_VERSIONS,
         Platform::Windows => WINDOWS_CH_VERSIONS,

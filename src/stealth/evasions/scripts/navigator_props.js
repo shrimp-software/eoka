@@ -1,25 +1,15 @@
-// Navigator values from the fingerprint. The same script runs in pages
-// (Navigator) and dedicated workers (WorkerNavigator), so a worker never
-// contradicts its page. Only members the interface really has are replaced:
-// `deviceMemory` is [SecureContext] and missing on http pages, and workers
-// have no `maxTouchPoints`. `vendor` is "Google Inc." natively, so it stays.
+// `navigator.languages`/`language` from the fingerprint. The same script runs
+// in pages (Navigator) and dedicated workers (WorkerNavigator), so a worker
+// never contradicts its page. Platform, user agent and client hints come from
+// `Emulation.setUserAgentOverride`, and every other navigator value is the
+// host's own, which is what a page can measure anyway.
 const _eoka_Navigator = typeof Navigator !== 'undefined' ? Navigator
     : typeof WorkerNavigator !== 'undefined' ? WorkerNavigator : null;
 if (_eoka_Navigator) {
     // Native `navigator.languages` returns the same frozen array on every read.
     const _eoka_languages = Object.freeze(__EOKA_LANGUAGES__);
-    const navProps = {
-        languages: () => _eoka_languages,
-        language: () => '__EOKA_LANGUAGE__',
-        platform: () => '__EOKA_PLATFORM__',
-        deviceMemory: () => __EOKA_MEM__,
-        maxTouchPoints: () => 0
-    };
-    for (const [prop, value] of Object.entries(navProps)) {
-        if (prop in _eoka_Navigator.prototype) {
-            _eoka_patchGetter(_eoka_Navigator.prototype, prop, () => value);
-        }
-    }
+    _eoka_patchGetter(_eoka_Navigator.prototype, 'languages', () => () => _eoka_languages);
+    _eoka_patchGetter(_eoka_Navigator.prototype, 'language', () => () => '__EOKA_LANGUAGE__');
 }
 
 // `navigator.cookieEnabled` stays native unless it reports false while a

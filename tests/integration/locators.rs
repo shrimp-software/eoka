@@ -446,3 +446,54 @@ async fn find_all_pins_every_match_through_shadow_roots_in_order() {
     }
     browser.close().await.unwrap();
 }
+
+const TEXT_TARGETS: &str = r##"<nav style="display:none"><a href="#mobile" onclick="out.textContent='hidden login'">Login</a></nav>
+<header><a href="#desktop" onclick="out.textContent='login'">Login</a></header>
+<div onclick="out.textContent='card'"><button onclick="out.textContent='buy'; event.stopPropagation()">Buy now</button></div>
+<a href="#save" onclick="out.textContent='save'"><span>Save</span></a>
+<p id="welcome" onclick="out.textContent='welcome'">Welcome</p>
+<p id="out">pending</p>"##;
+
+// Regression: text locators returned every matching control, ancestors
+// included, and hidden ones: `<div onclick><button>Buy now</button></div>`
+// was ambiguous, a hidden mobile "Login" made the visible one ambiguous (and
+// `.first()` picked the hidden one), and with `<body onclick>` the text
+// `Welcome` resolved to <body> and the click reported success on it.
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn text_locators_pick_the_innermost_rendered_match() {
+    let server = support::HttpFixture::html(TEXT_TARGETS).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.eval("document.body.setAttribute('onclick', \"if (event.target === document.body) out.textContent='body'\")")
+        .discard()
+        .await
+        .unwrap();
+
+    for (locator, outcome) in [
+        ("text:Login", "login"),
+        ("text:Buy now", "buy"),
+        ("text:Save", "save"),
+        ("text:Welcome", "welcome"),
+    ] {
+        page.locator(locator)
+            .click()
+            .options(expect_text("#out", outcome))
+            .strict()
+            .await
+            .unwrap_or_else(|error| panic!("{locator}: {error}"));
+    }
+    let login = page.locator("text:Login").first().element().await.unwrap();
+    assert_eq!(
+        login.get_attribute("href").await.unwrap().as_deref(),
+        Some("#desktop")
+    );
+    assert_eq!(page.locator("text:Login").count().await.unwrap(), 1);
+    let save = page.locator("text:Save").element().await.unwrap();
+    assert_eq!(save.tag_name().await.unwrap(), "a");
+    let welcome = page.locator("text:Welcome").element().await.unwrap();
+    assert_eq!(
+        welcome.get_attribute("id").await.unwrap().as_deref(),
+        Some("welcome")
+    );
+}

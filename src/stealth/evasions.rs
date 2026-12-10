@@ -6,19 +6,22 @@
 use crate::stealth::fingerprint::Fingerprint;
 use crate::Stealth;
 
-/// Prelude: native-function masking (`_eoka_mark`), the shared prototype patch
-/// helpers (`_eoka_patchMethod`/`_eoka_patchGetter`/`_eoka_instance`) and the
-/// noise PRNG step (`_eoka_lcg`).
+/// Prelude: cached natives, error-stack scrubbing (`_eoka_guard`), native
+/// `toString` for replacements (`_eoka_proxy`), the prototype patch helpers
+/// (`_eoka_patchMethod`/`_eoka_patchGetter`), fakes of native interfaces
+/// (`_eoka_fake`/`_eoka_answerFor`) and the noise functions.
 pub(crate) const NATIVE_TOSTRING_EVASION: &str =
     include_str!("evasions/scripts/native_tostring.js");
 
-/// Navigator properties (languages, platform, device memory) filled from the
-/// fingerprint, for pages and dedicated workers alike.
+/// `navigator.languages`/`language` from the fingerprint, for pages and
+/// dedicated workers alike.
 pub(crate) const NAVIGATOR_PROPS_EVASION: &str =
     include_str!("evasions/scripts/navigator_props.js");
 
-/// Battery API fix - Proxy over the real `BatteryManager` with spoofed values.
-pub(crate) const BATTERY_EVASION: &str = include_str!("evasions/scripts/battery.js");
+/// A worker's `navigator.platform` when the identity claims another
+/// platform than the host's (`__EOKA_WORKER_PLATFORM__`, JSON or null).
+pub(crate) const WORKER_PLATFORM_EVASION: &str =
+    include_str!("evasions/scripts/worker_platform.js");
 
 /// WebGL vendor/renderer spoof, gated by `Stealth::fingerprint_spoofing`.
 pub(crate) const WEBGL_EVASION: &str = include_str!("evasions/scripts/webgl.js");
@@ -29,37 +32,22 @@ pub(crate) const CANVAS_EVASION: &str = include_str!("evasions/scripts/canvas.js
 /// Audio buffer noise, gated by `Stealth::fingerprint_noise`.
 pub(crate) const AUDIO_EVASION: &str = include_str!("evasions/scripts/audio.js");
 
-/// Speech synthesis - headless Chrome has 0 voices, real Chrome has many.
-/// The fallback list is fingerprint data (`__EOKA_SPEECH_VOICES__`, JSON):
-/// platform-aware and stable per identity.
+/// Speech voices for a Windows/macOS identity on a host without voices
+/// (`__EOKA_SPEECH_VOICES__`, JSON).
 pub(crate) const SPEECH_EVASION: &str = include_str!("evasions/scripts/speech.js");
 
-/// Media devices - headless returns empty array. The fake device list is
-/// fingerprint data (`__EOKA_MEDIA_DEVICES__`, JSON) derived from the noise
-/// seed, so IDs are stable per identity and never shared across sessions.
+/// Media devices on a host without any: one device of each kind the identity
+/// has (`__EOKA_MEDIA_DEVICE_KINDS__`, JSON), as Chrome lists them before a
+/// capture permission.
 pub(crate) const MEDIA_DEVICES_EVASION: &str = include_str!("evasions/scripts/media_devices.js");
-
-/// Bluetooth API - only filled on platforms whose Chrome ships Web Bluetooth.
-/// Stock Linux Chrome exposes no `navigator.bluetooth`, so claiming it on a
-/// Linux identity is a platform tell; the script leaves that platform untouched.
-pub(crate) const BLUETOOTH_EVASION: &str = include_str!("evasions/scripts/bluetooth.js");
-
-/// `navigator.keyboard.getLayoutMap()` — stock Chrome exposes the Keyboard
-/// API on Windows/macOS/ChromeOS but not Linux, so Linux passes through.
-/// The map is fingerprint data (`__EOKA_KEYBOARD_MAP__`, JSON or null):
-/// US ANSI, matching the identity's en-US locale.
-pub(crate) const KEYBOARD_EVASION: &str = include_str!("evasions/scripts/keyboard.js");
 
 /// Build the complete evasion script for the given config and fingerprint.
 pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
     let mut scripts = vec![
         NATIVE_TOSTRING_EVASION, // must be first: defines the _eoka_* helpers
         NAVIGATOR_PROPS_EVASION,
-        BATTERY_EVASION,
         SPEECH_EVASION,
         MEDIA_DEVICES_EVASION,
-        KEYBOARD_EVASION,
-        BLUETOOTH_EVASION,
     ];
 
     if stealth.fingerprint_spoofing {
@@ -76,7 +64,11 @@ pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
 /// `WorkerNavigator` values and (when enabled) the WebGL identity and canvas
 /// noise on `OffscreenCanvas`.
 pub(crate) fn build_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -> String {
-    let mut scripts = vec![NATIVE_TOSTRING_EVASION, NAVIGATOR_PROPS_EVASION];
+    let mut scripts = vec![
+        NATIVE_TOSTRING_EVASION,
+        NAVIGATOR_PROPS_EVASION,
+        WORKER_PLATFORM_EVASION,
+    ];
     if stealth.fingerprint_spoofing {
         scripts.push(WEBGL_EVASION);
     }
@@ -86,9 +78,19 @@ pub(crate) fn build_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -
     assemble(&scripts, fp)
 }
 
-/// Join `scripts` into one IIFE and fill every placeholder from `fp`.
+/// Join `scripts` into one IIFE and fill every placeholder from `fp`. The
+/// `sourceURL` names the script so the prelude can tell its own stack frames
+/// from the page's (all other evaluated scripts are `<anonymous>`); it is
+/// derived from the identity's seed and never reaches a page's stack.
 fn assemble(scripts: &[&str], fp: &Fingerprint) -> String {
-    fill_placeholders(&format!("(function(){{{}}})();", scripts.join("\n")), fp)
+    let name = u64::from(fp.noise_seed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    fill_placeholders(
+        &format!(
+            "(function(){{{}}})();\n//# sourceURL={name:016x}.js\n",
+            scripts.join("\n")
+        ),
+        fp,
+    )
 }
 
 /// Escape a string for safe use in JavaScript string literals (single pass).
@@ -126,7 +128,6 @@ fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
         ("__EOKA_PLATFORM__", escape_js_string(fp.nav_platform())),
         ("__EOKA_LANGUAGES__", json(&fp.languages, "[]")),
         ("__EOKA_LANGUAGE__", escape_js_string(language)),
-        ("__EOKA_MEM__", fp.device_memory.to_string()),
         ("__EOKA_WEBGL_VENDOR__", escape_js_string(&fp.webgl_vendor)),
         (
             "__EOKA_WEBGL_RENDERER__",
@@ -134,8 +135,18 @@ fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
         ),
         ("__EOKA_NOISE_SEED__", fp.noise_seed.to_string()),
         ("__EOKA_SPEECH_VOICES__", json(&fp.voices, "[]")),
-        ("__EOKA_MEDIA_DEVICES__", fp.media_devices_json()),
-        ("__EOKA_KEYBOARD_MAP__", fp.keyboard_map_json()),
+        (
+            "__EOKA_WORKER_PLATFORM__",
+            if fp.nav_platform() == crate::stealth::fingerprint::host_nav_platform() {
+                "null".to_string()
+            } else {
+                json(&fp.nav_platform(), "null")
+            },
+        ),
+        (
+            "__EOKA_MEDIA_DEVICE_KINDS__",
+            json(&fp.media_devices.kinds(), "[]"),
+        ),
     ];
     placeholders
         .into_iter()
