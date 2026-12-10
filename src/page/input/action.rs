@@ -150,9 +150,18 @@ impl ActionInput {
         let start = profile::approach_start(self.state.pointer, viewport);
         let mut path = HUMAN_SPEED.motion(start, (x, y), target, Some(viewport));
         if stop_short {
+            // The caller's own move ends the path; no point before it may
+            // round onto its pixel, or that move would have zero movement.
+            let end = (x.round(), y.round());
             path.pop();
+            while path
+                .last()
+                .is_some_and(|((px, py), _)| (px.round(), py.round()) == end)
+            {
+                path.pop();
+            }
         }
-        let mut pacer = profile::Pacer::new(path);
+        let mut pacer = profile::Pacer::new(path).from(self.state.pointer);
         while let Some((px, py)) = pacer.next().await {
             self.move_to(dispatch, px, py).await?;
         }

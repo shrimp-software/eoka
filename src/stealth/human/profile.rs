@@ -327,6 +327,13 @@ impl Pacer {
         }
     }
 
+    /// Treat `pointer` as already sent, so the path's first point never
+    /// repeats the pixel the pointer is on.
+    pub(crate) fn from(mut self, pointer: Option<Point>) -> Self {
+        self.sent = pointer;
+        self
+    }
+
     /// The next position to send, once it is due.
     pub(crate) async fn next(&mut self) -> Option<Point> {
         loop {
