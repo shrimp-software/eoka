@@ -75,6 +75,7 @@ pub(super) async fn mutation(
 pub(super) async fn prepare(
     page: &Page,
     action: &Action,
+    input: &mut ActionInput,
     dispatch: &Dispatch,
     wait: Option<Duration>,
     document: Option<u64>,
@@ -124,10 +125,11 @@ pub(super) async fn prepare(
                 "target does not support this input action; use fill for native date/time controls",
             ));
         }
+        // A human fill or typing clicks its field, so it prepares like a click.
         let pointer = matches!(
             action,
             Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. }
-        );
+        ) || (is_human(action) && editable);
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
@@ -151,7 +153,7 @@ pub(super) async fn prepare(
         }
         if pointer || matches!(action, Action::ScrollIntoView { .. }) {
             if props["inViewport"] != true || (pointer && props["receives"] != true) {
-                mutation(&node, dispatch, SCROLL_CENTER, vec![], true).await?;
+                scroll_to(page, &node, is_human(action), input, dispatch).await?;
             }
             dispatch
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
@@ -183,6 +185,114 @@ pub(super) async fn prepare(
         dispatch.note("input dispatch");
         return Ok(Some(node));
     }
+}
+
+/// Whether `action` moves at a person's pace.
+fn is_human(action: &Action) -> bool {
+    match action {
+        Action::Click { pace, .. } | Action::Hover { pace, .. } => *pace == Pace::Human,
+        Action::Fill { input_mode, .. } | Action::Type { input_mode, .. } => {
+            *input_mode == crate::InputMode::Human
+        }
+        _ => false,
+    }
+}
+
+/// Focus an editable target the way a person does, by clicking it, unless it
+/// already has focus. A click that leaves focus elsewhere (a label that
+/// moves it, a handler that steals it) falls back to focusing it directly.
+async fn click_to_focus(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<()> {
+    if node.properties().await?["focused"] == true {
+        return Ok(());
+    }
+    let (_, (x, y)) = aimed_point(page, node, true, true).await?;
+    let size = target_size(node).await?;
+    input.human_move(dispatch, x, y, size, false).await?;
+    crate::stealth::human::profile::pre_press().await;
+    input.click(dispatch, x, y, 1, true).await?;
+    if node.properties().await?["focused"] != true {
+        mutation(node, dispatch, FOCUS, vec![], true).await?;
+    }
+    Ok(())
+}
+
+/// Scroll a target into view: by wheel first at a person's pace, then by
+/// `scrollIntoView` for whatever the wheel did not bring into view.
+async fn scroll_to(
+    page: &Page,
+    node: &Node,
+    human: bool,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<()> {
+    if human && node.properties().await?["inViewport"] != true {
+        wheel_into_view(page, node, input, dispatch).await?;
+    }
+    if !human || node.properties().await?["inViewport"] != true {
+        mutation(node, dispatch, SCROLL_CENTER, vec![], true).await?;
+    }
+    Ok(())
+}
+
+/// Most wheel notches one human scroll turns before it gives the rest to
+/// `scrollIntoView`.
+const MAX_WHEEL_NOTCHES: usize = 60;
+
+/// Bring a top-frame target into view with wheel notches at the pointer, as
+/// a person scrolls, instead of a script scroll that fires `scroll` events
+/// with no wheel input. Stops when the target is in the middle of the
+/// viewport, when a notch moves nothing (the pointer is over another
+/// scroller, or the page cannot scroll further) or after
+/// [`MAX_WHEEL_NOTCHES`]; the caller finishes with `scrollIntoView` if the
+/// target is still out of view. Frame targets keep the script scroll.
+async fn wheel_into_view(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<()> {
+    if node.frame_id.is_some() {
+        return Ok(());
+    }
+    let metrics = page
+        .session()
+        .send::<_, Value>("Page.getLayoutMetrics", &json!({}))
+        .await
+        .ok();
+    let (width, height) = crate::stealth::human::profile::viewport_size(metrics.as_ref());
+    let notch = input.wheel_notch();
+    let origin = match input.pointer() {
+        Some((x, y)) if x >= 0.0 && y >= 0.0 && x < width && y < height => (x, y),
+        _ => {
+            let x = width * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
+            let y = height * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
+            input.human_move(dispatch, x, y, None, false).await?;
+            (x, y)
+        }
+    };
+    let mut last: Option<f64> = None;
+    for _ in 0..MAX_WHEEL_NOTCHES {
+        let rect = &node.properties().await?["rect"];
+        let (Some(top), Some(rect_height)) = (rect[1].as_f64(), rect[3].as_f64()) else {
+            return Ok(());
+        };
+        let offset = top + rect_height / 2.0 - height / 2.0;
+        if offset.abs() <= height / 4.0 || last.is_some_and(|previous| (previous - top).abs() < 1.0)
+        {
+            return Ok(());
+        }
+        last = Some(top);
+        input
+            .wheel(dispatch, origin, (0.0, notch.copysign(offset)))
+            .await?;
+        crate::stealth::human::profile::wheel_gap().await;
+    }
+    Ok(())
 }
 
 /// Where a human pointer aims inside its target, as a pixel offset from the
@@ -382,14 +492,18 @@ pub(super) async fn perform(
         }
         Action::Fill {
             value, input_mode, ..
-        } => fill(required()?, input, dispatch, value, *input_mode).await,
+        } => fill(page, required()?, input, dispatch, value, *input_mode).await,
         Action::Type {
             target: Some(_),
             text,
             input_mode,
         } => {
             let node = required()?;
-            mutation(node, dispatch, FOCUS, vec![], true).await?;
+            if *input_mode == crate::InputMode::Human {
+                click_to_focus(page, node, input, dispatch).await?;
+            } else {
+                mutation(node, dispatch, FOCUS, vec![], true).await?;
+            }
             type_into(node, input, dispatch, text, *input_mode).await?;
             Ok(Verification::Explicit)
         }
@@ -549,6 +663,7 @@ async fn select_values(
 }
 
 async fn fill(
+    page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
@@ -576,6 +691,13 @@ async fn fill(
     }
     if props["fillMode"] == "native" {
         mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
+    } else if mode == crate::InputMode::Human {
+        click_to_focus(page, node, input, dispatch).await?;
+        let empty = props["value"].as_str().is_some_and(str::is_empty);
+        if !empty {
+            input.select_all(dispatch).await?;
+        }
+        type_into(node, input, dispatch, value, mode).await?;
     } else {
         mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
         type_into(node, input, dispatch, value, mode).await?;

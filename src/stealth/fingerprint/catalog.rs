@@ -46,6 +46,60 @@ pub(super) fn is_regional_timezone(zone: &str) -> bool {
 /// The host's IANA zone from `TZ` or the `/etc/localtime` link, when it
 /// names a populated region. The browser's IP is the host's unless a proxy
 /// is set, so this is the zone a detector expects.
+/// What identifies this machine across launches: `/etc/machine-id`, or the
+/// host name. Choices made from it (the fallback zone, the reported GPU)
+/// stay the same on every launch, so sessions from one machine and IP do not
+/// each claim a different device.
+fn machine_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        std::fs::read_to_string("/etc/machine-id")
+            .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+            .ok()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .or_else(|| std::env::var("HOSTNAME").ok())
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .unwrap_or_default()
+    })
+}
+
+/// `items[i]` for a stable hash (FNV-1a) of `salt` and `key`.
+fn stable_pick<'a, T>(items: &'a [T], salt: &str, key: &str) -> Option<&'a T> {
+    let hash = salt
+        .bytes()
+        .chain(key.bytes())
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let len = u64::try_from(items.len()).ok()?;
+    items.get(usize::try_from(hash.checked_rem(len)?).ok()?)
+}
+
+/// The fallback US zone for this machine (see [`machine_key`]).
+pub(super) fn machine_fallback_timezone() -> &'static str {
+    fallback_timezone_for(machine_key())
+}
+
+fn fallback_timezone_for(key: &str) -> &'static str {
+    stable_pick(FALLBACK_TIMEZONES, "timezone", key)
+        .copied()
+        .unwrap_or("America/New_York")
+}
+
+#[cfg(test)]
+#[test]
+fn machine_choices_are_stable() {
+    assert_eq!(fallback_timezone_for("abc"), fallback_timezone_for("abc"));
+    assert!(FALLBACK_TIMEZONES.contains(&fallback_timezone_for("")));
+    let zones: std::collections::HashSet<_> = (0..64)
+        .map(|i| fallback_timezone_for(&i.to_string()))
+        .collect();
+    assert!(zones.len() > 1);
+    let gpu = platform_webgl(super::native_platform());
+    assert_eq!(platform_webgl(super::native_platform()), gpu);
+}
+
 pub(super) fn host_timezone() -> Option<String> {
     static ZONE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     ZONE.get_or_init(|| {
@@ -184,11 +238,18 @@ pub(super) fn webgl_vendor_for(renderer: &str) -> String {
 
 /// A WebGL (vendor, renderer) pair for a platform.
 pub(super) fn platform_webgl(platform: Platform) -> (String, String) {
-    let renderer = *choose(match platform {
+    let renderers = match platform {
         Platform::MacOS => WEBGL_RENDERERS_MAC,
         Platform::Windows => WEBGL_RENDERERS_WINDOWS,
         Platform::Linux => WEBGL_RENDERERS_LINUX,
-    });
+    };
+    // The host's own platform claims one GPU per machine (a machine has one);
+    // an identity for another platform draws one per launch.
+    let renderer = if platform == super::native_platform() {
+        *stable_pick(renderers, "gpu", machine_key()).unwrap_or_else(|| choose(renderers))
+    } else {
+        *choose(renderers)
+    };
     (webgl_vendor_for(renderer), renderer.to_string())
 }
 

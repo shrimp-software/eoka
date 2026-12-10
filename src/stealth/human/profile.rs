@@ -327,6 +327,13 @@ impl Pacer {
         }
     }
 
+    /// Treat `pointer` as already sent, so the path's first point never
+    /// repeats the pixel the pointer is on.
+    pub(crate) fn from(mut self, pointer: Option<Point>) -> Self {
+        self.sent = pointer;
+        self
+    }
+
     /// The next position to send, once it is due.
     pub(crate) async fn next(&mut self) -> Option<Point> {
         loop {
@@ -336,7 +343,7 @@ impl Pacer {
             let last = self.motion.len() == 0;
             let late = tokio::time::Instant::now()
                 > due + Duration::from_secs_f64(MOVE_TICK.mean / 1000.0);
-            let pixel = |p: Point| (p.0.floor(), p.1.floor());
+            let pixel = |p: Point| (p.0.round(), p.1.round());
             let repeat = self.sent.is_some_and(|sent| pixel(sent) == pixel(point));
             if (late || repeat) && !last {
                 continue;

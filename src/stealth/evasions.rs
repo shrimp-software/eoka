@@ -41,6 +41,10 @@ pub(crate) const SPEECH_EVASION: &str = include_str!("evasions/scripts/speech.js
 /// capture permission.
 pub(crate) const MEDIA_DEVICES_EVASION: &str = include_str!("evasions/scripts/media_devices.js");
 
+/// A desktop panel's share of the screen (`__EOKA_WORK_AREA__`, JSON
+/// `[top, bottom]`), so the available area is smaller than the screen.
+pub(crate) const SCREEN_EVASION: &str = include_str!("evasions/scripts/screen.js");
+
 /// Build the complete evasion script for the given config and fingerprint.
 pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
     let mut scripts = vec![
@@ -48,6 +52,7 @@ pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
         NAVIGATOR_PROPS_EVASION,
         SPEECH_EVASION,
         MEDIA_DEVICES_EVASION,
+        SCREEN_EVASION,
     ];
 
     if stealth.fingerprint_spoofing {
@@ -142,6 +147,13 @@ fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
             } else {
                 json(&fp.nav_platform(), "null")
             },
+        ),
+        (
+            "__EOKA_WORK_AREA__",
+            json(
+                &crate::stealth::fingerprint::work_area_insets(fp.platform),
+                "[0,0]",
+            ),
         ),
         (
             "__EOKA_MEDIA_DEVICE_KINDS__",

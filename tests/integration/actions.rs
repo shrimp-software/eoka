@@ -381,11 +381,13 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
     }
     page.locator("#field").fill("next").await.unwrap();
     page.release_all_inputs().await.unwrap();
-    assert_eq!(page.eval::<u32>("window.keys").await.unwrap(), 0);
+    // Only the fill's own four keys, each down and up.
+    assert_eq!(page.eval::<u32>("window.keys").await.unwrap(), 8);
 
     // Refused mid-action: "a" goes down and up, then the keydown of "b" is
     // refused. Cleanup must not send a keyup for the "b" that never went down.
-    page.eval("document.querySelector('#field').value='';window.log=[];for(const type of ['keydown','keyup'])document.addEventListener(type,e=>log.push(type+':'+e.key))").discard().await.unwrap();
+    // The field has focus, so human typing presses no focus click first.
+    page.eval("document.querySelector('#field').value='';document.querySelector('#field').focus();window.log=[];for(const type of ['keydown','keyup'])document.addEventListener(type,e=>log.push(type+':'+e.key))").discard().await.unwrap();
     let mut options = ActionOptions::expecting(Expectation::Value {
         target: LocatorSpec::css("#field"),
         value: "ab".into(),
