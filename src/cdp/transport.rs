@@ -1,6 +1,7 @@
 //! CDP Transport Layer
 //!
-//! Handles communication with Chrome via WebSocket (tokio-tungstenite).
+//! Handles communication with Chrome via WebSocket (tokio-tungstenite) or,
+//! for a Chrome eoka starts without a debugging port, its `DevTools` pipe.
 //! Includes built-in filtering to block detectable CDP commands.
 
 use std::collections::HashMap;
@@ -11,7 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::Either;
-use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::value::RawValue;
@@ -24,6 +24,8 @@ use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStre
 mod connect;
 mod interception;
 mod pending;
+#[cfg(unix)]
+mod pipe;
 mod process;
 mod reader;
 mod runtime;
@@ -35,7 +37,7 @@ use crate::error::{Error, Result};
 use crate::util::LockExt;
 pub use connect::CommandFilter;
 #[cfg(test)]
-use connect::TransportParts;
+use connect::{TransportParts, Wire};
 pub use interception::RequestPause;
 use interception::{
     request_interception_command, FetchInterceptor, RequestRoute, RequestRoutes, ResponseRoute,
@@ -50,14 +52,27 @@ use pending::{
 #[cfg(unix)]
 pub(crate) use process::chrome_version_output;
 use process::ChildCleanupGuard;
-pub(crate) use process::{close_child, launch_chrome_with_profile_dir, stop_child};
+pub(crate) use process::{
+    close_child, launch_chrome_with_profile_dir, names_debugging_port, stop_child, DevTools,
+    DevToolsChannel,
+};
 pub(crate) use runtime::RuntimeDirectory;
-use shutdown::{duplicate_socket, SocketShutdownGuard};
+use shutdown::{ShutdownHandle, SocketShutdownGuard};
 
-/// The connected WebSocket stream and its split write/read halves.
+/// A connected WebSocket stream.
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
-type WsSink = SplitSink<WsStream, Message>;
-type WsSource = SplitStream<WsStream>;
+/// Write half of the connection to Chrome: a WebSocket or the `DevTools` pipe.
+type WsSink = std::pin::Pin<
+    Box<dyn futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Send>,
+>;
+/// Read half of the connection to Chrome.
+type WsSource = std::pin::Pin<
+    Box<
+        dyn futures_util::Stream<
+                Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>,
+            > + Send,
+    >,
+>;
 
 /// Write half, owned by the writer task. `close` also locks it for the
 /// best-effort close frame; nothing else writes to the socket.
@@ -208,8 +223,9 @@ pub struct Transport {
     writer_handle: tokio::task::JoinHandle<()>,
     lifecycle: LifecycleSink,
     attach_routes: AttachRoutes,
-    /// Duplicated socket for lock-independent shutdown, even under backpressure.
-    shutdown_socket: Arc<std::net::TcpStream>,
+    /// Shuts the connection down without the writer lock, even under
+    /// backpressure.
+    shutdown_socket: Arc<ShutdownHandle>,
     /// Next message ID
     next_id: AtomicU64,
     /// Pending requests waiting for responses

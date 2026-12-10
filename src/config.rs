@@ -155,7 +155,10 @@ pub struct LaunchOptions {
     /// Ephemeral (default) or durable profile.
     pub profile: Profile,
     /// Extra Chrome command-line arguments appended after eoka's, such as
-    /// `--use-fake-ui-for-media-stream` to auto-grant the camera.
+    /// `--use-fake-ui-for-media-stream` to auto-grant the camera. A
+    /// `--remote-debugging-port` here gives the browser a `DevTools` port
+    /// even where eoka would use its pipe (an ephemeral stealth launch on
+    /// Linux or macOS); any local user can drive Chrome through that port.
     pub extra_args: Vec<String>,
     /// Opt-in: rewrite `ChromeDriver` automation markers in a cached private
     /// copy of Chrome. Defaults to false; stock Chrome has none, so it then

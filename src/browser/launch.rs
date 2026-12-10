@@ -6,7 +6,10 @@ mod version_cache;
 use super::discovery::find_chrome;
 #[cfg(unix)]
 use crate::cdp::transport::chrome_version_output;
-use crate::cdp::transport::{launch_chrome_with_profile_dir, stop_child, RuntimeDirectory};
+use crate::cdp::transport::{
+    launch_chrome_with_profile_dir, names_debugging_port, stop_child, DevTools, DevToolsChannel,
+    RuntimeDirectory,
+};
 use crate::stealth::fingerprint::Fingerprint;
 use crate::{BrowserConfig, Error, Result};
 use args::stealth_args;
@@ -71,18 +74,25 @@ impl BrowserProfile {
 
 /// Result of synchronous browser preparation. Until the child is transferred
 /// to `Transport`, dropping this value kills Chrome and reclaims its profile.
-/// `child` is `None` when we attached to an already-running Chrome instead
-/// of spawning one (see `try_attach_existing`).
 pub(super) struct PreparedBrowserLaunch {
-    pub(super) child: Option<Child>,
-    pub(super) ws_url: String,
+    /// `None` once taken.
+    pub(super) chrome: Option<PreparedChrome>,
     pub(super) fingerprint: Fingerprint,
     pub(super) runtime: Option<RuntimeDirectory>,
 }
 
+/// The Chrome a launch talks to.
+pub(super) enum PreparedChrome {
+    /// A Chrome this launch started.
+    Spawned { child: Child, devtools: DevTools },
+    /// A Chrome already running on the durable profile (see
+    /// `try_attach_existing`).
+    Running { ws_url: String },
+}
+
 impl Drop for PreparedBrowserLaunch {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some(PreparedChrome::Spawned { mut child, .. }) = self.chrome.take() {
             if let Err(error) = stop_child(&mut child) {
                 tracing::warn!("Failed to clean up unclaimed Chrome launch: {}", error);
             }
@@ -233,8 +243,7 @@ pub(super) fn prepare_browser_launch(
                 Some(profile.path.as_path()),
             )?;
             return Ok(PreparedBrowserLaunch {
-                child: None,
-                ws_url,
+                chrome: Some(PreparedChrome::Running { ws_url }),
                 fingerprint,
                 runtime: None,
             });
@@ -274,20 +283,40 @@ pub(super) fn prepare_browser_launch(
     }
 
     tracing::info!("Launching Chrome from {:?}", chrome_path);
-    let (child, ws_url) = launch_chrome_with_profile_dir(
+    let (child, devtools) = launch_chrome_with_profile_dir(
         &chrome_path,
         &args,
         &profile.path,
-        config.is_plain(),
+        devtools_channel(config, profile.owned, &args),
         runtime.path(),
         cancelled,
     )?;
     Ok(PreparedBrowserLaunch {
-        child: Some(child),
-        ws_url,
+        chrome: Some(PreparedChrome::Spawned { child, devtools }),
         fingerprint,
         runtime: Some(runtime),
     })
+}
+
+/// An ephemeral stealth launch talks over Chrome's `DevTools` pipe, so no
+/// local process can reach the browser through a port. Plain mode and
+/// durable profiles keep a port, since other processes attach through it,
+/// as does a launch whose `extra_args` name one. Windows has no pipe.
+fn devtools_channel(
+    config: &BrowserConfig,
+    ephemeral_profile: bool,
+    args: &[String],
+) -> DevToolsChannel {
+    let wants_pipe = ephemeral_profile && !config.is_plain() && !names_debugging_port(args);
+    #[cfg(unix)]
+    if wants_pipe {
+        return DevToolsChannel::Pipe;
+    }
+    #[cfg(not(unix))]
+    let _ = wants_pipe;
+    DevToolsChannel::Port {
+        live_session: config.is_plain(),
+    }
 }
 
 fn validate_executable(path: &Path) -> Result<PathBuf> {

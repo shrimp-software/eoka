@@ -323,14 +323,18 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:86
+docs/browser.md:88
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let endpoint = browser.endpoint().expect("a launched browser has one").to_owned();
+let browser = Browser::launch_with(|c| {
+    c.launch.extra_args.push("--remote-debugging-port=0".into());
+})
+.await?;
+let endpoint = browser.endpoint().expect("a launch with a port has one").to_owned();
 // In another process:
 let client = eoka::Browser::connect(endpoint.as_str())
     .stealth(eoka::Stealth::default(), eoka::Viewport::default())
@@ -341,7 +345,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:108
+docs/browser.md:114
 
 ```rust,no_run
 #![allow(unused)]
@@ -371,7 +375,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:173
+docs/browser.md:179
 
 ```rust,no_run
 #![allow(unused)]
@@ -393,13 +397,17 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:227
+docs/browser.md:242
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = Browser::launch_with(|c| {
+    c.launch.extra_args.push("--remote-debugging-port=0".into());
+})
+.await?;
 let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
 println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
 Ok(())
@@ -407,7 +415,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:252
+docs/browser.md:271
 
 ```rust,no_run
 #![allow(unused)]

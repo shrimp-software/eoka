@@ -173,3 +173,20 @@ async fn dropping_an_owned_browser_keeps_durable_cookies() {
     browser.close().await.unwrap();
     assert_eq!(value, "kept", "dropping the owner lost a durable cookie");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires Chrome; verifies a dropped pipe-only owner closes Chrome"]
+async fn dropping_a_pipe_browser_closes_chrome_without_killing_it() {
+    let browser = crate::support::launch(|_| {}).await;
+    let page = browser.new_blank_page().await.unwrap();
+    assert_eq!(page.eval::<i32>("1 + 1").await.unwrap(), 2);
+    drop(page);
+    let started = std::time::Instant::now();
+    drop(browser);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "Chrome did not close on its own within {:?}",
+        started.elapsed()
+    );
+}

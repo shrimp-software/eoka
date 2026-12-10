@@ -16,7 +16,7 @@ pub use geo::Geolocation;
 pub use pool::BrowserPool;
 pub use start::{Connect, Launch};
 
-use launch::{prepare_browser_launch, LaunchCancellation};
+use launch::{prepare_browser_launch, LaunchCancellation, PreparedChrome};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -479,6 +479,11 @@ impl Browser {
     /// Serve a loopback CDP endpoint for other clients (Playwright,
     /// Puppeteer, Browser Use) to drive this browser. Experimental.
     ///
+    /// The proxy reaches Chrome through its `DevTools` port, which a default
+    /// (ephemeral, stealth) launch does not open: launch with
+    /// `--remote-debugging-port=0` in [`LaunchOptions::extra_args`](crate::LaunchOptions::extra_args),
+    /// or this fails with `invalid_argument`.
+    ///
     /// Needs the `cdp-proxy` cargo feature (on by default).
     #[cfg(feature = "cdp-proxy")]
     pub async fn serve_cdp(
@@ -489,7 +494,12 @@ impl Browser {
             .connection
             .transport()
             .browser_endpoint()
-            .ok_or_else(|| Error::invalid_argument("this browser has no DevTools endpoint"))?;
+            .ok_or_else(|| {
+                Error::invalid_argument(
+                    "serve_cdp needs a DevTools port, and this Chrome was launched over its \
+                     DevTools pipe: add \"--remote-debugging-port=0\" to LaunchOptions::extra_args",
+                )
+            })?;
         let adopter = (!self.setup.config.is_plain()).then(|| {
             let connection = self.connection.clone();
             let setups = self.page_setups();
@@ -512,7 +522,11 @@ impl Browser {
 
     /// The browser's `DevTools` WebSocket URL, for another process to
     /// [`connect`](Self::connect) to this Chrome (each client then works in
-    /// its own [`BrowserContext`]). `None` when the connection has no URL.
+    /// its own [`BrowserContext`]). `None` for a Chrome eoka drives over its
+    /// `DevTools` pipe (an ephemeral stealth launch on Linux or macOS):
+    /// launch with `--remote-debugging-port=0` in
+    /// [`LaunchOptions::extra_args`](crate::LaunchOptions::extra_args) to
+    /// share it.
     pub fn endpoint(&self) -> Option<&str> {
         self.connection.transport().browser_endpoint()
     }
@@ -619,7 +633,7 @@ impl Browser {
                     Error::launch(format!("Browser launch worker failed: {error}"))
                 })??;
 
-        let spawned = prepared.child.is_some();
+        let spawned = matches!(prepared.chrome, Some(PreparedChrome::Spawned { .. }));
         if !spawned {
             let config = Arc::make_mut(&mut config);
             config.mode = crate::Mode::Plain;
@@ -627,11 +641,11 @@ impl Browser {
         let geo_align = config
             .stealth()
             .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
-        let transport = match prepared.child.take() {
-            Some(child) => {
+        let transport = match prepared.chrome.take() {
+            Some(PreparedChrome::Spawned { child, devtools }) => {
                 Transport::new_with_runtime_options(
                     child,
-                    &prepared.ws_url,
+                    devtools,
                     config.proxy_credentials(),
                     config.cdp_timeout,
                     !config.is_plain(),
@@ -639,7 +653,8 @@ impl Browser {
                 )
                 .await?
             }
-            None => connect_transport(&prepared.ws_url, &config).await?,
+            Some(PreparedChrome::Running { ws_url }) => connect_transport(&ws_url, &config).await?,
+            None => return Err(Error::launch("Browser launch was already used")),
         };
         let fingerprint = prepared.fingerprint.clone();
         let mut browser =

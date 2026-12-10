@@ -360,6 +360,11 @@ async fn cancellation_cleans_process_and_runtime_before_and_during_websocket_han
             let mut c = BrowserConfig::default();
             c.launch.chrome_path = Some(source.clone());
             c.launch.runtime_dir = Some(runtime.clone());
+            // A port makes eoka wait for the WebSocket URL; without one an
+            // ephemeral stealth launch waits on Chrome's DevTools pipe.
+            if websocket_handoff {
+                c.launch.extra_args.push("--remote-debugging-port=0".into());
+            }
             c
         };
         let launch = tokio::spawn(async move { Browser::launch().config(config).await });

@@ -125,6 +125,11 @@ impl Drop for ChildCleanupGuard {
     }
 }
 
+/// Whether `args` ask for a `DevTools` port themselves.
+pub(crate) fn names_debugging_port(args: &[String]) -> bool {
+    last_debugging_port_switch(args).is_some()
+}
+
 /// The last `--remote-debugging-port` switch in `args`, which Chrome honours.
 fn last_debugging_port_switch(args: &[String]) -> Option<&str> {
     args.iter()
@@ -149,20 +154,43 @@ fn debugging_port_argument(args: &[String], live_session: bool) -> Result<Option
     Ok(Some(format!("--remote-debugging-port={port}")))
 }
 
+/// How eoka talks to a Chrome it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DevToolsChannel {
+    /// A `--remote-debugging-port`, which any local process can reach. With
+    /// `live_session` the port is fixed before launch, so the profile's
+    /// `DevToolsActivePort` names a port that stays usable.
+    Port { live_session: bool },
+    /// Chrome's `DevTools` pipe: no port, only this process can drive it.
+    #[cfg(unix)]
+    Pipe,
+}
+
+/// Where a started Chrome answers `DevTools`.
+pub(crate) enum DevTools {
+    WebSocket(String),
+    #[cfg(unix)]
+    Pipe(super::pipe::ChromePipe),
+}
+
 pub(crate) fn launch_chrome_with_profile_dir(
     path: &Path,
     args: &[String],
     profile_dir: &Path,
-    live_session: bool,
+    channel: DevToolsChannel,
     runtime: &Path,
     cancelled: &AtomicBool,
-) -> Result<(Child, String)> {
+) -> Result<(Child, DevTools)> {
     let mut cmd = Command::new(path);
     cmd.args(args)
         .env("TMPDIR", runtime)
         .env("TMP", runtime)
         .env("TEMP", runtime);
-    let debugging_argument = debugging_port_argument(args, live_session)?;
+    let debugging_argument = match channel {
+        DevToolsChannel::Port { live_session } => debugging_port_argument(args, live_session)?,
+        #[cfg(unix)]
+        DevToolsChannel::Pipe => None,
+    };
     if let Some(argument) = &debugging_argument {
         cmd.arg(argument);
     }
@@ -175,7 +203,7 @@ pub(crate) fn launch_chrome_with_profile_dir(
         .stdout(Stdio::null())
         .stderr(Stdio::piped()); // We need stderr to get the DevTools URL
     #[cfg(unix)]
-    tether_to_owner(&mut cmd);
+    tether_to_owner(&mut cmd, channel == DevToolsChannel::Pipe);
 
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::launch("Browser launch was cancelled"));
@@ -215,8 +243,16 @@ pub(crate) fn launch_chrome_with_profile_dir(
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || drain_chrome_stderr(BufReader::new(stderr), tx));
 
-    let ws_url = match wait_for_chrome_devtools_url(child, &rx, fallback_profile_dir, cancelled) {
-        Ok(url) => url,
+    let devtools = match channel {
+        DevToolsChannel::Port { .. } => {
+            wait_for_chrome_devtools_url(child, &rx, fallback_profile_dir, cancelled)
+                .map(DevTools::WebSocket)
+        }
+        #[cfg(unix)]
+        DevToolsChannel::Pipe => super::pipe::handshake(child, &rx, cancelled).map(DevTools::Pipe),
+    };
+    let devtools = match devtools {
+        Ok(devtools) => devtools,
         Err(error) => {
             return match stop_child(child) {
                 Ok(()) => {
@@ -230,9 +266,13 @@ pub(crate) fn launch_chrome_with_profile_dir(
         }
     };
 
-    tracing::info!("Chrome DevTools URL: {}", ws_url);
+    match &devtools {
+        DevTools::WebSocket(url) => tracing::info!("Chrome DevTools URL: {}", url),
+        #[cfg(unix)]
+        DevTools::Pipe(_) => tracing::info!("Chrome DevTools pipe connected"),
+    }
 
-    Ok((guard.take()?, ws_url))
+    Ok((guard.take()?, devtools))
 }
 
 /// Chrome's `DevTools` pipe switch: Chrome reads protocol messages from fd 3
@@ -245,33 +285,48 @@ const OWNER_TETHER_SWITCH: &str = "--remote-debugging-pipe";
 ///
 /// Chrome's stdin becomes a pipe whose write end only the returned `Child`
 /// holds (`ChildStdin`, close-on-exec), and the child duplicates its read end
-/// onto fd 3 with fd 4 on `/dev/null`. Nothing is ever written: when this
-/// process exits, is killed or drops the `Child`, the kernel closes the write
-/// end, Chrome reads end of file on its `DevTools` pipe and closes the browser
-/// as `Browser.close` would, flushing the profile and releasing its lock.
-/// Without it a `SIGKILL`ed or crashed owner leaves Chrome running, holding
-/// its profile. The WebSocket endpoint is unaffected.
+/// onto fd 3. When this process exits, is killed or drops the write end, the
+/// kernel closes it, Chrome reads end of file on its `DevTools` pipe and
+/// closes the browser as `Browser.close` would, flushing the profile and
+/// releasing its lock. Without it a `SIGKILL`ed or crashed owner leaves
+/// Chrome running, holding its profile.
+///
+/// With `carries_devtools` the pipe is also eoka's only `DevTools` channel:
+/// Chrome's stdout becomes fd 4, its replies, and stdout itself goes to
+/// `/dev/null`. Otherwise nothing is written to fd 3 and fd 4 is
+/// `/dev/null`, and eoka uses a debugging port.
 #[cfg(unix)]
-fn tether_to_owner(cmd: &mut Command) {
+fn tether_to_owner(cmd: &mut Command, carries_devtools: bool) {
     use std::os::unix::process::CommandExt;
 
     cmd.stdin(Stdio::piped()).arg(OWNER_TETHER_SWITCH);
+    if carries_devtools {
+        cmd.stdout(Stdio::piped());
+    }
     // SAFETY: the closure runs between fork and exec, after the standard
     // streams are in place, and only makes async-signal-safe calls (`dup2`,
     // `open`, `close`); it allocates nothing and takes no locks.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             const PIPE_READ: libc::c_int = 3;
             const PIPE_WRITE: libc::c_int = 4;
             if libc::dup2(libc::STDIN_FILENO, PIPE_READ) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if carries_devtools && libc::dup2(libc::STDOUT_FILENO, PIPE_WRITE) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
             if null < 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            if null != PIPE_WRITE {
-                if libc::dup2(null, PIPE_WRITE) < 0 {
+            let null_target = if carries_devtools {
+                libc::STDOUT_FILENO
+            } else {
+                PIPE_WRITE
+            };
+            if null != null_target {
+                if libc::dup2(null, null_target) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 libc::close(null);
@@ -396,7 +451,7 @@ fn drain_chrome_stderr(
     }
     if let Some(sender) = sender {
         let message = if stderr_tail.is_empty() {
-            "Chrome exited before printing DevTools URL and produced no stderr".to_string()
+            "Chrome exited during startup and produced no stderr".to_string()
         } else {
             let stderr = Vec::from(stderr_tail).join("\n");
             let advice = if stderr.contains("Running as root without --no-sandbox") {
@@ -405,7 +460,7 @@ fn drain_chrome_stderr(
             } else {
                 ""
             };
-            format!("Chrome exited before printing DevTools URL. stderr:\n{stderr}{advice}")
+            format!("Chrome exited during startup. stderr:\n{stderr}{advice}")
         };
         let _ = sender.send(Err(message));
     }

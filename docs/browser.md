@@ -76,7 +76,9 @@ and third-party cookies behave as in the default context. Five contexts used
 about two thirds of the memory of five browsers. `browser.watch_downloads`
 covers the default context and `context.watch_downloads` one context.
 
-Several processes can share one Chrome: one launches it and hands
+Several processes can share one Chrome: one launches it with a `DevTools`
+port (`--remote-debugging-port=0` in `extra_args`; see
+[debugging ports](#browser-ownership-and-debugging-ports)) and hands
 `browser.endpoint()` (its `DevTools` WebSocket URL) to the others, and each
 connects in stealth mode and works in its own context (`context.tabs()` lists
 only that context's tabs). A client gives its own
@@ -84,7 +86,11 @@ contexts' popups and shared workers its identity and only resumes everyone
 else's; its contexts close when it disconnects, even if it is killed.
 
 ```rust
-let endpoint = browser.endpoint().expect("a launched browser has one").to_owned();
+let browser = Browser::launch_with(|c| {
+    c.launch.extra_args.push("--remote-debugging-port=0".into());
+})
+.await?;
+let endpoint = browser.endpoint().expect("a launch with a port has one").to_owned();
 // In another process:
 let client = eoka::Browser::connect(endpoint.as_str())
     .stealth(eoka::Stealth::default(), eoka::Viewport::default())
@@ -185,8 +191,15 @@ browser.disconnect().await?;                                // leaves Chrome run
 
 ## Browser ownership and debugging ports
 
-Explicit debugging ports are preserved; `Mode::Plain` launches default to a
-fixed nonzero port, so other tools can attach.
+Chrome serves `DevTools` without authentication, so any local user can drive
+a browser through its debugging port. On Linux and macOS a stealth launch on
+an ephemeral profile therefore opens no port: eoka talks to Chrome over its
+`DevTools` pipe, which only the launching process holds. Durable profiles keep
+a port (a later launch on the same profile reuses the running Chrome through
+it), and `Mode::Plain` launches use a fixed nonzero port, so other tools can
+attach. An explicit `--remote-debugging-port` in `extra_args` is preserved and
+gives any launch a port, for example to share one Chrome between processes
+or for `serve_cdp`. Windows launches always use a port.
 `close()` gives owned browsers up to five seconds to flush state before termination.
 Browsers eoka attached to (`Browser::connect`) are only disconnected, whatever
 their mode.
@@ -224,7 +237,13 @@ cleared before launch instead of refusing the profile.
 
 ## Driving eoka from Playwright, Puppeteer or Browser Use (experimental)
 
+The proxy reaches Chrome through its `DevTools` port, so launch with one:
+
 ```rust
+let browser = Browser::launch_with(|c| {
+    c.launch.extra_args.push("--remote-debugging-port=0".into());
+})
+.await?;
 let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
 println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
 ```

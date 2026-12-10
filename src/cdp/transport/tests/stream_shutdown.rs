@@ -128,7 +128,7 @@ async fn reader_abort_shuts_down_socket_before_first_poll_with_writer_retained()
     let mut peer = server.await.unwrap();
     let transport = Transport::build(
         TransportParts::default(),
-        stream,
+        Wire::WebSocket(Box::new(stream)),
         None,
         Duration::from_secs(1),
         false,

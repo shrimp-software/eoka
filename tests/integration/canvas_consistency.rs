@@ -81,7 +81,11 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
             assert_eq!(output["before"], native["url"], "toDataURL, spoof={spoof}");
             assert_eq!(output["before"], native["blob"], "toBlob, spoof={spoof}");
             if spoof {
-                assert_ne!(native["original"], output["before"]);
+                // Each opaque pixel flips a bit with probability 1/2, so the
+                // 4x1 canvas reads unchanged one run in 16; 13x7 never does.
+                if height > 1 {
+                    assert_ne!(native["original"], output["before"]);
+                }
             } else {
                 assert_eq!(native["original"], output["before"]);
             }

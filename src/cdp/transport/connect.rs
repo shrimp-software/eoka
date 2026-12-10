@@ -11,6 +11,34 @@ pub(super) struct TransportParts {
     pub(super) browser_endpoint: Option<String>,
 }
 
+/// How a transport reaches Chrome.
+pub(super) enum Wire {
+    WebSocket(Box<WsStream>),
+    #[cfg(unix)]
+    Pipe(super::pipe::ChromePipe),
+}
+
+impl Wire {
+    fn split(self) -> Result<(WsSink, WsSource, ShutdownHandle)> {
+        match self {
+            Self::WebSocket(stream) => {
+                let shutdown = super::shutdown::duplicate_socket(&stream)?;
+                let (sink, source) = (*stream).split();
+                Ok((Box::pin(sink), Box::pin(source), shutdown))
+            }
+            #[cfg(unix)]
+            Self::Pipe(pipe) => {
+                let (sink, source, shutdown) = super::pipe::open(pipe)?;
+                Ok((
+                    Box::pin(sink),
+                    Box::pin(source),
+                    ShutdownHandle::Pipe(shutdown),
+                ))
+            }
+        }
+    }
+}
+
 /// Which CDP commands a [`Transport`] refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -53,7 +81,7 @@ impl Transport {
     /// The child guard still kills an owned child if this fails.
     pub(super) fn build(
         parts: TransportParts,
-        stream: WsStream,
+        wire: Wire,
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
         filter_cdp: bool,
@@ -63,11 +91,11 @@ impl Transport {
             runtime,
             browser_endpoint,
         } = parts;
-        let shutdown_socket = duplicate_socket(&stream)?;
+        let (sink, source, shutdown_socket) = wire.split()?;
+        let shutdown_socket = Arc::new(shutdown_socket);
         let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
         tracing::debug!("CDP timeout set to {:?}", cdp_timeout);
 
-        let (sink, source) = stream.split();
         let writer: SharedSink = Arc::new(Mutex::new(sink));
 
         let pending: Arc<PendingMap> = Arc::new(std::sync::Mutex::new(HashMap::new()));
@@ -171,12 +199,20 @@ impl Transport {
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
     ) -> Result<Self> {
-        Self::new_with_runtime_options(child, ws_url, proxy_auth, cdp_timeout, true, None).await
+        Self::new_with_runtime_options(
+            child,
+            DevTools::WebSocket(ws_url.to_owned()),
+            proxy_auth,
+            cdp_timeout,
+            true,
+            None,
+        )
+        .await
     }
 
     pub(crate) async fn new_with_runtime_options(
         child: Child,
-        ws_url: &str,
+        devtools: DevTools,
         proxy_auth: Option<(String, String)>,
         cdp_timeout: Duration,
         filter_cdp: bool,
@@ -187,7 +223,15 @@ impl Transport {
             runtime,
             browser_endpoint: None,
         };
-        Self::open(parts, ws_url, proxy_auth, cdp_timeout, filter_cdp).await
+        match devtools {
+            DevTools::WebSocket(ws_url) => {
+                Self::open(parts, &ws_url, proxy_auth, cdp_timeout, filter_cdp).await
+            }
+            #[cfg(unix)]
+            DevTools::Pipe(pipe) => {
+                Self::build(parts, Wire::Pipe(pipe), proxy_auth, cdp_timeout, filter_cdp)
+            }
+        }
     }
 
     /// Connect to an existing Chrome instance at the given WebSocket URL.
@@ -237,6 +281,12 @@ impl Transport {
     ) -> Result<Self> {
         let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
         parts.browser_endpoint = Some(ws_url.to_owned());
-        Self::build(parts, stream, proxy_auth, cdp_timeout, filter_cdp)
+        Self::build(
+            parts,
+            Wire::WebSocket(Box::new(stream)),
+            proxy_auth,
+            cdp_timeout,
+            filter_cdp,
+        )
     }
 }
