@@ -311,7 +311,10 @@ impl Drop for DownloadWatch {
         let resting = self.resting.take();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if rest_downloads(&transport, resting.as_deref()).await.is_err() {
+                if rest_downloads(&transport, resting.as_deref())
+                    .await
+                    .is_err()
+                {
                     permit.semaphore().close();
                 }
                 drop(permit);
