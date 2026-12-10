@@ -89,7 +89,8 @@ bounded restoration but cannot confirm it to the caller.
 Navigate to an attachment with
 `page.goto(url).expect(Expectation::DownloadStarted)`, which proves the download
 began (its GUID is `receipt.download_guid`); that alone never proves a file
-downloaded. Wait for native
+downloaded. On Windows, Chrome reports a download only while a
+`DownloadWatch` runs, so there the expectation needs one. Wait for native
 completion and verify the regular file under its GUID. Untrusted suggested names
 must not determine filesystem paths. Destination handling, jobs and no-overwrite
 publication live in the sister `eoka-tools` repository. Core regression:

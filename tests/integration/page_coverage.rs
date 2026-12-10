@@ -896,9 +896,13 @@ async fn download_started_is_proven_without_a_download_watch() {
     let browser = support::browser().await;
     // Downloads allowed into a temporary directory with download events
     // off (what a stopped `DownloadWatch` leaves, apart from the directory):
-    // Chrome then sends no `Browser.downloadWillBegin`.
+    // Chrome then sends no `Browser.downloadWillBegin`. Chrome on Windows
+    // then reports no download at all, so there it takes a watch.
     let directory = std::env::temp_dir().join(format!("eoka-download-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
+    #[cfg(windows)]
+    let watch = browser.watch_downloads(&directory).await.unwrap();
+    #[cfg(not(windows))]
     browser
         .execute(&SetDownloadBehavior {
             behavior: "allow",
@@ -934,10 +938,13 @@ async fn download_started_is_proven_without_a_download_watch() {
         .unwrap();
     assert!(clicked.download_guid.is_some());
     assert!(navigated.download_guid.is_some());
+    #[cfg(windows)]
+    watch.stop().await.unwrap();
     browser.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+#[cfg(not(windows))]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetDownloadBehavior<'a> {
@@ -946,6 +953,7 @@ struct SetDownloadBehavior<'a> {
     events_enabled: bool,
 }
 
+#[cfg(not(windows))]
 impl eoka::cdp::Command for SetDownloadBehavior<'_> {
     const METHOD: &'static str = "Browser.setDownloadBehavior";
     type Response = serde_json::Value;
