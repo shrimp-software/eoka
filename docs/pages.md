@@ -127,7 +127,7 @@ let open = page.dialog();  // the dialog open now: kind, message, url, default_p
 ```
 
 Actions that open a dialog end when it opens; see
-[Dialogs](actions.md#dialogs) for what they return and `ActionCall::dialog`.
+[Dialogs](actions.md#dialogs) for what they return.
 
 To accept bad certificates (self-signed, or an `.onion` service redirecting
 `http://` to untrusted `https://`), set `BrowserConfig::ignore_cert_errors`:

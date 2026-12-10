@@ -193,14 +193,12 @@ impl Page {
             }
             Ok(())
         };
-        let answered = std::sync::Mutex::new(None);
         let result = tokio::time::timeout(
             Duration::from_millis(options.timeout_ms.min(MAX_ACTION_TIMEOUT_MS)),
-            self.watch_dialogs(execution, options.dialog.as_ref(), &dispatch, &answered),
+            self.watch_dialogs(execution, &dispatch),
         )
         .await
         .unwrap_or_else(|_| Ok(Err(deadline_error(&dispatch, &seen, target.as_deref()))));
-        receipt.dialog = *answered.lock_unpoisoned();
         let result = result.unwrap_or_else(|dialog| {
             left_open(&mut receipt, &action, &options, &dispatch, &dialog)
         });
@@ -212,45 +210,27 @@ impl Page {
     }
 
     /// Runs `execution` until it ends or a JavaScript dialog opens on this
-    /// page once the action has started sending input. With a `response`,
-    /// each such dialog is answered (its kind recorded in `answered`) and the
-    /// action carries on; without one, `execution` is dropped and the open
-    /// dialog returned as `Err`. A dialog that opens before any input was sent
-    /// is not this action's (one already open when the action starts
-    /// included): it is left open and the action fails at once.
+    /// page. A dialog that opens once the action has started sending input is
+    /// this action's: `execution` is dropped and the dialog returned as `Err`.
+    /// One that opens before (one already open when the action starts
+    /// included) is not: it is left open and the action fails at once.
     async fn watch_dialogs(
         &self,
         execution: impl std::future::Future<Output = Result<()>>,
-        response: Option<&crate::DialogResponse>,
         dispatch: &Dispatch,
-        answered: &std::sync::Mutex<Option<crate::DialogKind>>,
     ) -> std::result::Result<Result<()>, crate::JavaScriptDialog> {
         let transport = self.session().transport();
         let session = self.session().session_id().as_str();
-        let mut execution = std::pin::pin!(execution);
-        loop {
-            let opened = std::pin::pin!(transport.dialog_opened(session));
-            let dialog = match futures_util::future::select(execution.as_mut(), opened).await {
-                Either::Left((result, _)) => return Ok(result),
-                Either::Right((dialog, _)) => dialog,
-            };
-            let ours = dispatch.prepared() || dispatch.state() != DispatchState::NotSent;
-            let Some(response) = response.filter(|_| ours) else {
-                return if ours {
+        let execution = std::pin::pin!(execution);
+        let opened = std::pin::pin!(transport.dialog_opened(session));
+        match futures_util::future::select(execution, opened).await {
+            Either::Left((result, _)) => Ok(result),
+            Either::Right((dialog, _)) => {
+                if dispatch.prepared() || dispatch.state() != DispatchState::NotSent {
                     Err(dialog)
                 } else {
                     Ok(Err(dialog_open(&dialog, false)))
-                };
-            };
-            if let Err(error) = self.handle_dialog(response.clone()).await {
-                return Ok(Err(error));
-            }
-            *answered.lock_unpoisoned() = Some(dialog.kind);
-            let gone = std::pin::pin!(transport.dialog_gone(session));
-            if let Either::Left((result, _)) =
-                futures_util::future::select(execution.as_mut(), gone).await
-            {
-                return Ok(result);
+                }
             }
         }
     }
@@ -917,7 +897,7 @@ fn dialog_open(dialog: &crate::JavaScriptDialog, opened: bool) -> Error {
         ErrorCode::DialogOpen,
         format!(
             "{when} a JavaScript {kind} dialog, which blocks the page until it is answered: \
-             call Page::handle_dialog, or set ActionCall::dialog to answer it during the action"
+             answer it with Page::handle_dialog"
         ),
     )
 }

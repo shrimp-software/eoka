@@ -92,8 +92,7 @@ impl Page {
     }
 
     /// Answer the pending JavaScript dialog (alert, confirm, prompt or
-    /// beforeunload). To answer the dialogs one action opens, use
-    /// [`ActionCall::dialog`] instead.
+    /// beforeunload).
     pub async fn handle_dialog(&self, response: DialogResponse) -> Result<()> {
         match response {
             DialogResponse::Accept => self.session.handle_dialog(true, None).await,
@@ -103,8 +102,7 @@ impl Page {
     }
 }
 
-/// How [`Page::handle_dialog`] or [`ActionCall::dialog`] answers a
-/// JavaScript dialog.
+/// How [`Page::handle_dialog`] answers a JavaScript dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogResponse {
     /// Press OK.

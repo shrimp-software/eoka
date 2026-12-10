@@ -571,9 +571,7 @@ Next release: 0.27.0.
 ### Added
 
 - `Page::dialog()` returns the JavaScript dialog open on the page
-  (`JavaScriptDialog`: `DialogKind`, message, url, default prompt), and
-  `ActionCall::dialog(DialogResponse)` (`ActionOptions::dialog`) answers each
-  dialog the action opens and carries on verifying it.
+  (`JavaScriptDialog`: `DialogKind`, message, url, default prompt).
 - `EOKA_NO_SANDBOX=1` (any value but `0` or `false`) makes
   `LaunchOptions::default()` launch without Chrome's sandbox, the same
   variable eoka-tools' CLI and MCP server read. Root containers can run the

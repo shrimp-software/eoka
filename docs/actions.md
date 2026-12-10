@@ -249,20 +249,16 @@ opens and leaves it open: a click, typing, key press, submit or drag without
 an expectation returns `OutcomeUnknown` with `receipt.dialog` set; anything
 else (an expectation, a fill, a `goto`) fails with `dialog_open`. While a
 dialog is open, actions fail at once with `dialog_open` and send nothing.
-Read it with `page.dialog()` and answer it with `page.handle_dialog(..)`, or
-let `.dialog(..)` answer each dialog the action opens and carry on verifying.
+Read it with `page.dialog()`, answer it with `page.handle_dialog(..)`, then
+wait for the result.
 
 ```rust
-page.locator("#alert").click().await?;
+page.locator("#delete").click().await?;     // opens "Are you sure?"
 if let Some(dialog) = page.dialog() {
     println!("{:?}: {}", dialog.kind, dialog.message);
     page.handle_dialog(DialogResponse::Accept).await?;
 }
-
-page.locator("#delete").click()
-    .dialog(DialogResponse::Accept)              // the "Are you sure?" confirm()
-    .expect(Expectation::text("#status", "Deleted"))
-    .await?;
+page.wait_until(Expectation::text("#status", "Deleted")).await?;
 ```
 
 High-level clicks scroll a clipped target into view through its scroll
