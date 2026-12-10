@@ -11,8 +11,8 @@ const SERVICE_WORKER: &str = "self.addEventListener('install',e=>self.skipWaitin
     self.addEventListener('activate',e=>e.waitUntil(clients.claim()));\
     self.addEventListener('fetch',e=>e.respondWith(new Response('from the worker')));";
 const REGISTER: &str =
-    "<!doctype html><p id=state></p><script>navigator.serviceWorker.register('/sw.js')\
-    .then(()=>navigator.serviceWorker.ready).then(()=>{state.textContent='ready'},e=>{state.textContent=String(e)})</script>";
+    "<!doctype html><link rel=icon href=data:,><p id=state></p><script>navigator.serviceWorker.register('/sw.js')\
+    .then(()=>navigator.serviceWorker.ready).then(()=>{state.textContent='ready'},e=>{state.textContent=e.message.split('): ').pop()})</script>";
 
 /// Echoes the request's cookie, sets one on `/set`, allows CORS from
 /// `cors_origin` on `/api`, and records every request.
@@ -52,7 +52,9 @@ async fn server(seen: Seen) -> support::HttpFixture {
                     )
                 }
                 path if path.starts_with("/api") => text(cookie, vec![]),
-                _ => support::Response::html("<!doctype html><title>site</title>"),
+                _ => support::Response::html(
+                    "<!doctype html><link rel=icon href=data:,><title>site</title>",
+                ),
             }
         }
     })
