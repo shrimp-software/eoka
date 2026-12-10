@@ -56,11 +56,6 @@ pub(super) fn handshake(
         .ok_or_else(|| Error::launch("No DevTools pipe from Chrome"))?
         .into();
     let mut writer = std::fs::File::from(to_chrome);
-    writer.write_all(HANDSHAKE).map_err(|error| {
-        Error::launch(format!(
-            "Failed to write to Chrome's DevTools pipe: {error}"
-        ))
-    })?;
     let mut reader = std::fs::File::from(from_chrome);
     let mut reply = Vec::new();
     let exited = |child: &mut Child, stderr: &StderrLines<_>| {
@@ -78,6 +73,21 @@ pub(super) fn handshake(
             "Failed waiting for Chrome's DevTools pipe: process {status}; {detail}"
         ))
     };
+    if let Err(error) = writer.write_all(HANDSHAKE) {
+        // Chrome closed its end: it is exiting, and its stderr says why.
+        let exit = poll_blocking(
+            Some(Instant::now() + Duration::from_secs(2)),
+            Duration::from_millis(5),
+            || child.try_wait().ok().flatten(),
+        );
+        return Err(if exit.is_some() {
+            exited(child, stderr)
+        } else {
+            Error::launch(format!(
+                "Failed to write to Chrome's DevTools pipe: {error}"
+            ))
+        });
+    }
     let answered = poll_blocking(
         Some(Instant::now() + STARTUP_TIMEOUT),
         Duration::ZERO,
