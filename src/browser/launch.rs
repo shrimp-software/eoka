@@ -204,6 +204,9 @@ pub(super) fn prepare_browser_launch(
     )?;
     let launch = &config.launch;
     let (user_agent, timezone) = config.identity();
+    if let Some(user_agent) = user_agent {
+        crate::stealth::fingerprint::check_user_agent(user_agent)?;
+    }
     validate_sandbox_args(config)?;
     let explicit_chrome = launch
         .chrome_path

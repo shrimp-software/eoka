@@ -11,12 +11,9 @@ use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 mod catalog;
-use catalog::{
-    default_voices_for, platform_version, platform_webgl, CHROME_VERSIONS, US_LAYOUT_ENTRIES,
-};
+use catalog::{default_voices_for, platform_version, platform_webgl};
 
 const PERSISTED_FINGERPRINT_FILE: &str = ".eoka-fingerprint.json";
 
@@ -45,7 +42,9 @@ pub struct SpeechVoice {
 }
 
 /// Typical audio/video hardware for one identity, as produced by a fake
-/// `mediaDevices.enumerateDevices()` when the real list is empty.
+/// `mediaDevices.enumerateDevices()` when the real list is empty. Before a
+/// page holds a capture permission Chrome lists at most one device of each
+/// kind, so a count above zero shows as one device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MediaDevicesSpec {
@@ -68,6 +67,19 @@ impl Default for MediaDevicesSpec {
 }
 
 impl MediaDevicesSpec {
+    /// The device kinds a page sees, in Chrome's order.
+    pub(crate) fn kinds(&self) -> Vec<&'static str> {
+        [
+            ("audioinput", self.audio_inputs),
+            ("videoinput", self.video_inputs),
+            ("audiooutput", self.audio_outputs),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, _)| kind)
+        .collect()
+    }
+
     /// Plausible hardware for a claimed platform. Windows/macOS identities
     /// look like laptops (webcam present); Linux desktops frequently have
     /// none.
@@ -102,18 +114,13 @@ fn ua_for(platform: Platform, chrome_full_version: &str) -> String {
     }
 }
 
-/// Generate a random realistic user agent.
-pub fn random_user_agent() -> String {
-    Fingerprint::random().user_agent
-}
-
 /// Browser fingerprint data — a single coherent identity.
 ///
 /// # Examples
 ///
 /// ```
-/// let fingerprint = eoka::Fingerprint::random();
-/// assert!(fingerprint.user_agent.contains("Chrome/"));
+/// let fingerprint = eoka::Fingerprint::random("156.0.8078.80");
+/// assert!(fingerprint.user_agent.contains("Chrome/156.0.8078.80"));
 /// assert!(!fingerprint.languages.is_empty());
 /// ```
 #[non_exhaustive]
@@ -123,16 +130,15 @@ pub struct Fingerprint {
     pub user_agent: String,
     /// Operating system platform.
     pub platform: Platform,
-    /// Chrome major version, e.g. "140" (drives `Sec-CH-UA` brand versions).
+    /// Chrome major version, e.g. "156" (drives `Sec-CH-UA` brand versions).
+    /// Empty until the Chrome version is known: a launch reads it from the
+    /// browser it starts.
     pub chrome_major: String,
-    /// Chrome full version, e.g. "140.0.7312.86".
+    /// Chrome full version, e.g. "156.0.8078.80". Empty until known, like
+    /// `chrome_major`, and so is `user_agent` when no agent was configured.
     pub chrome_full_version: String,
     /// Client-hint OS version, e.g. "15.0.0".
     pub platform_version: String,
-    /// `navigator.hardwareConcurrency` (logical CPU count).
-    pub hardware_concurrency: u8,
-    /// `navigator.deviceMemory` in gigabytes.
-    pub device_memory: u8,
     /// IANA timezone name.
     pub timezone: String,
     /// `navigator.languages` list.
@@ -179,19 +185,20 @@ impl Fingerprint {
     }
 
     /// Build a fully coherent identity for a platform + Chrome version.
-    fn build(platform: Platform, chrome_major: String, chrome_full_version: String) -> Self {
+    /// CPU count and memory are not part of it: Chrome reports the host's,
+    /// which a page can also measure (worker timing, allocation limits).
+    fn build(platform: Platform, chrome_full_version: Option<&str>) -> Self {
         let (webgl_vendor, webgl_renderer) = platform_webgl(platform);
         let platform_version = platform_version(platform);
+        let full = chrome_full_version.unwrap_or_default();
         Self {
-            user_agent: ua_for(platform, &chrome_full_version),
+            user_agent: chrome_full_version
+                .map(|v| ua_for(platform, v))
+                .unwrap_or_default(),
             platform,
-            chrome_major,
-            chrome_full_version,
+            chrome_major: chrome_major_of(full).to_string(),
+            chrome_full_version: full.to_string(),
             platform_version,
-            hardware_concurrency: *choose(&[4, 8, 10, 12, 16]),
-            // Chrome reports deviceMemory capped at 8 (spec: one of
-            // 0.25..8); 16/32 are impossible values and an instant tell.
-            device_memory: *choose(&[4, 8, 8]),
             timezone: catalog::host_timezone()
                 .unwrap_or_else(|| choose(catalog::FALLBACK_TIMEZONES).to_string()),
             languages: vec!["en-US".to_string(), "en".to_string()],
@@ -203,41 +210,37 @@ impl Fingerprint {
         }
     }
 
-    /// Generate a random, internally consistent fingerprint.
-    pub fn random() -> Self {
+    /// Generate a random Windows or macOS identity for Chrome
+    /// `chrome_full_version`: pass the version of the Chrome it will run on
+    /// ([`Browser::version`](crate::Browser::version)), since a user agent
+    /// older than the engine is a tell.
+    pub fn random(chrome_full_version: &str) -> Self {
         // 30% Mac, 70% Windows (roughly matches desktop traffic).
         let platform = if fastrand::f64() < 0.3 {
             Platform::MacOS
         } else {
             Platform::Windows
         };
-        let (major, full) = *choose(CHROME_VERSIONS);
-        Self::build(platform, major.to_string(), full.to_string())
+        Self::build(platform, Some(chrome_full_version))
     }
 
     /// Resolve a fingerprint for `user_agent`, or, without one, for this
     /// host's own platform. A random Windows/macOS identity on a Linux host
     /// contradicts what a page can measure (fonts, GPU, float behavior of the
-    /// CPU); use [`Fingerprint::random`] to ask for one explicitly.
+    /// CPU); use [`Fingerprint::random`] to ask for one explicitly. Without a
+    /// user agent the Chrome version is unknown: `user_agent`,
+    /// `chrome_major` and `chrome_full_version` stay empty until a launch
+    /// fills them from the browser it starts. A user agent that names no
+    /// desktop Windows, macOS or Linux Chrome gets the host's platform; a
+    /// launch refuses one.
     pub fn resolve(user_agent: Option<&str>, timezone: Option<&str>) -> Self {
         let mut fp = if let Some(ua) = user_agent {
-            let platform = if ua.contains("Macintosh") || ua.contains("Mac OS X") {
-                Platform::MacOS
-            } else if ua.contains("Linux") {
-                Platform::Linux
-            } else {
-                Platform::Windows
-            };
-            let (major, full) = chrome_full_version_of(ua).map_or_else(
-                || *choose(CHROME_VERSIONS),
-                |full| (chrome_major_of(full), full),
-            );
-            let mut fp = Self::build(platform, major.to_string(), full.to_string());
+            let platform = platform_of(ua).unwrap_or_else(native_platform);
+            let mut fp = Self::build(platform, chrome_full_version_of(ua));
             fp.user_agent = ua.to_string();
             fp
         } else {
-            let (major, full) = *choose(CHROME_VERSIONS);
-            Self::build(native_platform(), major.to_string(), full.to_string())
+            Self::build(native_platform(), None)
         };
         if let Some(tz) = timezone {
             fp.timezone = tz.to_string();
@@ -335,12 +338,12 @@ impl Fingerprint {
 
     /// Moves this identity to another Chrome full version, keeping the rest.
     /// Returns whether anything changed.
-    fn follow_chrome_version(&mut self, full_version: &str) -> bool {
-        if full_version == self.chrome_full_version {
+    pub(crate) fn follow_chrome_version(&mut self, full_version: &str) -> bool {
+        if full_version == self.chrome_full_version && !self.user_agent.is_empty() {
             return false;
         }
         let old = format!("Chrome/{}", self.chrome_full_version);
-        if self.user_agent.contains(&old) {
+        if !self.chrome_full_version.is_empty() && self.user_agent.contains(&old) {
             self.user_agent = self
                 .user_agent
                 .replace(&old, &format!("Chrome/{full_version}"));
@@ -381,69 +384,6 @@ impl Fingerprint {
         }
     }
 
-    /// JSON `KeyboardLayoutMap` entries for the claimed platform, or `null`
-    /// where the Keyboard API doesn't exist in stock Chrome (Linux). All
-    /// eoka identities use en-US locales, so the layout is US ANSI.
-    pub fn keyboard_map_json(&self) -> String {
-        match self.platform {
-            Platform::Linux => "null".to_string(),
-            Platform::Windows | Platform::MacOS => {
-                let mut map = serde_json::Map::new();
-                for (code, key) in US_LAYOUT_ENTRIES {
-                    map.insert((*code).to_string(), json!((*key).to_string()));
-                }
-                for letter in b'a'..=b'z' {
-                    let key = (letter as char).to_string();
-                    map.insert(format!("Key{}", key.to_ascii_uppercase()), json!(key));
-                }
-                for digit in 0..10u8 {
-                    map.insert(format!("Digit{digit}"), json!(digit.to_string()));
-                }
-                serde_json::to_string(&map).unwrap_or_else(|_| "null".to_string())
-            }
-        }
-    }
-
-    /// JSON device list for the `mediaDevices.enumerateDevices` fallback,
-    /// built from the spec and noise seed so IDs are stable per identity.
-    pub fn media_devices_json(&self) -> String {
-        let mut seed = u64::from(self.noise_seed) ^ 0x9e37_79b9_7f4a_7c15;
-        let mut device_id = move || {
-            let mut id = String::with_capacity(12);
-            for _ in 0..12 {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                id.push(char::from_digit(((seed >> 28) & 0xf) as u32, 16).unwrap_or('0'));
-            }
-            id
-        };
-
-        // Audio devices share one group; each camera is its own group.
-        let audio_group = device_id();
-        let spec = &self.media_devices;
-        let mut devices = Vec::new();
-        for (kind, count, shared_group) in [
-            ("audioinput", spec.audio_inputs, true),
-            ("audiooutput", spec.audio_outputs, true),
-            ("videoinput", spec.video_inputs, false),
-        ] {
-            for index in 0..count {
-                let id = if index == 0 {
-                    "default".into()
-                } else {
-                    device_id()
-                };
-                let group = if shared_group {
-                    audio_group.clone()
-                } else {
-                    device_id()
-                };
-                devices
-                    .push(json!({ "deviceId": id, "groupId": group, "kind": kind, "label": "" }));
-            }
-        }
-        serde_json::to_string(&devices).unwrap_or_else(|_| "[]".to_string())
-    }
-
     /// `Sec-CH-UA-Platform` value ("macOS" / "Windows").
     pub fn ch_platform(&self) -> &'static str {
         match self.platform {
@@ -455,25 +395,94 @@ impl Fingerprint {
 
     /// Client-hint brand list `(brand, version)` using the major version.
     pub fn ch_brands(&self) -> Vec<(String, String)> {
-        vec![
-            ("Chromium".to_string(), self.chrome_major.clone()),
-            ("Google Chrome".to_string(), self.chrome_major.clone()),
-            ("Not?A_Brand".to_string(), "24".to_string()),
-        ]
+        self.greased_brands(&self.chrome_major, false)
     }
 
     /// Full-version brand list `(brand, full_version)` for
     /// `Sec-CH-UA-Full-Version-List`.
     pub fn ch_full_version_brands(&self) -> Vec<(String, String)> {
-        vec![
-            ("Chromium".to_string(), self.chrome_full_version.clone()),
-            (
-                "Google Chrome".to_string(),
-                self.chrome_full_version.clone(),
-            ),
-            ("Not?A_Brand".to_string(), "24.0.0.0".to_string()),
-        ]
+        self.greased_brands(&self.chrome_full_version, true)
     }
+
+    /// Chrome's brand list for `version`: "Chromium", "Google Chrome" and a
+    /// GREASE brand, whose spelling, version and position Chrome derives
+    /// from its major version (`GenerateBrandVersionList` in Chromium's
+    /// `components/embedder_support/user_agent_utils.cc`). A fixed list is
+    /// right for one major only and wrong in every header after it.
+    fn greased_brands(&self, version: &str, full: bool) -> Vec<(String, String)> {
+        const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+        const VERSIONS: [&str; 3] = ["8", "99", "24"];
+        const ORDERS: [[usize; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let seed: usize = self.chrome_major.parse().unwrap_or(0);
+        let grease_brand = format!(
+            "Not{}A{}Brand",
+            CHARS[seed % CHARS.len()],
+            CHARS[(seed + 1) % CHARS.len()]
+        );
+        let grease_version = VERSIONS[seed % VERSIONS.len()];
+        let grease_version = if full {
+            format!("{grease_version}.0.0.0")
+        } else {
+            grease_version.to_string()
+        };
+        let entries = [
+            (grease_brand, grease_version),
+            ("Chromium".to_string(), version.to_string()),
+            ("Google Chrome".to_string(), version.to_string()),
+        ];
+        let order = ORDERS[seed % ORDERS.len()];
+        let mut brands = vec![(String::new(), String::new()); 3];
+        for (entry, slot) in entries.into_iter().zip(order) {
+            if let Some(place) = brands.get_mut(slot) {
+                *place = entry;
+            }
+        }
+        brands
+    }
+}
+
+/// The platform a desktop Chrome user agent names, if it names one eoka can
+/// claim. Android, iOS and `ChromeOS` agents name none: their Chrome differs
+/// in ways a desktop browser can't fake (touch, screen, client hints).
+fn platform_of(user_agent: &str) -> Option<Platform> {
+    if user_agent.contains("Android")
+        || user_agent.contains("CrOS")
+        || user_agent.contains("iPhone")
+        || user_agent.contains("iPad")
+    {
+        None
+    } else if user_agent.contains("Windows NT") {
+        Some(Platform::Windows)
+    } else if user_agent.contains("Macintosh") {
+        Some(Platform::MacOS)
+    } else if user_agent.contains("X11; Linux") || user_agent.contains("X11; Ubuntu") {
+        Some(Platform::Linux)
+    } else {
+        None
+    }
+}
+
+/// Refuses a configured user agent that a desktop Chrome can't claim: one
+/// that names no Windows, macOS or Linux platform, or no Chrome version.
+pub(crate) fn check_user_agent(user_agent: &str) -> crate::Result<()> {
+    if platform_of(user_agent).is_none() {
+        return Err(crate::Error::invalid_argument(format!(
+            "Stealth::user_agent must name desktop Windows, macOS or Linux Chrome (Android, iOS and ChromeOS agents can't be claimed by a desktop browser): {user_agent}"
+        )));
+    }
+    if chrome_full_version_of(user_agent).is_none() {
+        return Err(crate::Error::invalid_argument(format!(
+            "Stealth::user_agent names no Chrome/<version>: {user_agent}"
+        )));
+    }
+    Ok(())
 }
 
 /// The full Chrome version in a user agent, e.g. `156.0.8078.80`.
@@ -502,6 +511,16 @@ fn is_software_renderer(renderer: &str) -> bool {
 
 fn random_noise_seed() -> u32 {
     fastrand::u32(1..=u32::MAX)
+}
+
+/// `navigator.platform` of Chrome on this host.
+pub(crate) fn host_nav_platform() -> &'static str {
+    match native_platform() {
+        Platform::MacOS => "MacIntel",
+        Platform::Windows => "Win32",
+        Platform::Linux if native_linux_arch() == "aarch64" => "Linux aarch64",
+        Platform::Linux => "Linux x86_64",
+    }
 }
 
 pub(crate) fn native_platform() -> Platform {

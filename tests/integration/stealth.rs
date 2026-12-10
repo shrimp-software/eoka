@@ -358,6 +358,303 @@ async fn patched_apis_keep_native_shape() {
     assert_eq!(v["crossRealmExport"], true);
 }
 
+/// Every member eoka replaces, called the way a lie detector calls it: with
+/// a foreign receiver, with `Error.stackTraceLimit` at 1 and through a page's
+/// own `Error.prepareStackTrace`; plus the shape of each patched prototype
+/// and whether using the patched APIs calls anything a page can hook. The
+/// script is inline in the page, so both browsers report the same frames.
+const BEHAVIOUR_PAGE: &str = r"<!doctype html><title>behaviour</title><script>
+window.behaviour = (async () => {
+  const P = (o, n) => Object.getOwnPropertyDescriptor(o, n);
+  const members = {
+    'Navigator.languages': () => P(Navigator.prototype, 'languages').get.call({}),
+    'Navigator.language': () => P(Navigator.prototype, 'language').get.call({}),
+    'SpeechSynthesis.getVoices': () => SpeechSynthesis.prototype.getVoices.call({}),
+    'SpeechSynthesisVoice.name': () => P(SpeechSynthesisVoice.prototype, 'name').get.call({}),
+    'SpeechSynthesisVoice.default': () => P(SpeechSynthesisVoice.prototype, 'default').get.call({}),
+    'MediaDevices.enumerateDevices': () => MediaDevices.prototype.enumerateDevices.call({}),
+    'MediaDeviceInfo.kind': () => P(MediaDeviceInfo.prototype, 'kind').get.call({}),
+    'MediaDeviceInfo.toJSON': () => MediaDeviceInfo.prototype.toJSON.call({}),
+    'InputDeviceInfo.getCapabilities': () => InputDeviceInfo.prototype.getCapabilities.call({}),
+    'WebGL.getParameter': () => WebGLRenderingContext.prototype.getParameter.call({}, 37446),
+    'WebGL2.getParameter': () => WebGL2RenderingContext.prototype.getParameter.call({}, 37446),
+    'Canvas.toDataURL': () => HTMLCanvasElement.prototype.toDataURL.call({}),
+    'Canvas.toBlob': () => HTMLCanvasElement.prototype.toBlob.call({}, () => {}),
+    'Context.getImageData': () => CanvasRenderingContext2D.prototype.getImageData.call({}, 0, 0, 1, 1),
+    'OffscreenCanvas.convertToBlob': () => OffscreenCanvas.prototype.convertToBlob.call({}),
+    'AudioBuffer.getChannelData': () => AudioBuffer.prototype.getChannelData.call({}, 0),
+    'Function.toString': () => Function.prototype.toString.call({}),
+    'Function.toString.create': () => Object.create(WebGLRenderingContext.prototype.getParameter).toString(),
+  };
+  const outcome = async (fn) => {
+    try {
+      const value = fn();
+      if (value instanceof Promise) {
+        try { await value; return 'resolved'; } catch (e) { return ['rejected', String(e.stack)]; }
+      }
+      return 'returned';
+    } catch (e) {
+      return ['threw', String(e.stack)];
+    }
+  };
+  const out = { plain: {}, limit1: {}, prepared: {}, shapes: {} };
+  for (const [name, fn] of Object.entries(members)) out.plain[name] = await outcome(fn);
+  Error.stackTraceLimit = 1;
+  for (const [name, fn] of Object.entries(members)) out.limit1[name] = await outcome(fn);
+  Error.stackTraceLimit = 10;
+  Error.prepareStackTrace = (error, sites) => sites.map(s => [s.getFunctionName(), s.getLineNumber(), s.isNative()].join(':')).join('|');
+  for (const [name, fn] of Object.entries(members)) out.prepared[name] = await outcome(fn);
+  delete Error.prepareStackTrace;
+
+  for (const proto of [Navigator.prototype, SpeechSynthesis.prototype, SpeechSynthesisVoice.prototype,
+      MediaDevices.prototype, MediaDeviceInfo.prototype, InputDeviceInfo.prototype,
+      WebGLRenderingContext.prototype, HTMLCanvasElement.prototype, CanvasRenderingContext2D.prototype,
+      AudioBuffer.prototype, Function.prototype]) {
+    out.shapes[proto[Symbol.toStringTag] || proto.constructor.name] = Reflect.ownKeys(proto).map(key => {
+      const d = P(proto, key);
+      const fn = d.value || d.get;
+      return [String(key), typeof d.value, typeof d.get, typeof d.set, d.enumerable, d.configurable, d.writable,
+        typeof fn === 'function' ? [fn.name, fn.length, 'prototype' in fn, Function.prototype.toString.call(fn)] : null];
+    });
+  }
+
+  // Use every patched API with real receivers while a page hooks the
+  // builtins an implementation might call: none may be called.
+  const gl = document.createElement('canvas').getContext('webgl');
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 4;
+  const ctx = canvas.getContext('2d');
+  ctx.fillRect(0, 0, 4, 4);
+  const hooked = [
+    [Function.prototype, 'apply'], [Function.prototype, 'call'], [Function.prototype, 'bind'],
+    [Reflect, 'apply'], [Reflect, 'getPrototypeOf'], [Reflect, 'setPrototypeOf'], [Reflect, 'defineProperty'],
+    [Object, 'getOwnPropertyDescriptor'], [Object, 'defineProperty'], [Object, 'create'],
+    [Object, 'getPrototypeOf'], [Object, 'keys'], [Object, 'entries'], [Object.prototype, 'hasOwnProperty'],
+    [WeakMap.prototype, 'get'], [WeakMap.prototype, 'has'], [WeakMap.prototype, 'set'],
+    [WeakSet.prototype, 'has'], [WeakSet.prototype, 'add'],
+    [RegExp.prototype, 'exec'], [RegExp.prototype, 'test'], [String.prototype, 'startsWith'],
+    [Array.prototype, 'map'], [Array.prototype, 'filter'], [Array.prototype, 'slice'], [Array.prototype, 'push'],
+    [Array.prototype, Symbol.iterator], [Array, 'from'], [Promise.prototype, 'then'], [Promise, 'reject'],
+    [Math, 'imul'], [Document.prototype, 'createElement'],
+    [CanvasRenderingContext2D.prototype, 'drawImage'], [CanvasRenderingContext2D.prototype, 'putImageData'],
+    [HTMLCanvasElement.prototype, 'getContext'],
+  ];
+  // The hooks themselves use only `Reflect.apply`, captured first, and
+  // indexed writes, so they call nothing they hook.
+  const apply = Reflect.apply;
+  let calls = [];
+  const saved = [];
+  for (let i = 0; i < hooked.length; i++) {
+    const [owner, key] = hooked[i];
+    const original = owner[key];
+    saved[i] = [owner, key, original];
+    owner[key] = function (...args) { calls[calls.length] = String(key); return apply(original, this, args); };
+  }
+  const exercised = [];
+  const exercise = (fn) => { calls = []; fn(); exercised[exercised.length] = calls; };
+  exercise(() => [navigator.languages, navigator.language]);
+  exercise(() => [gl.getParameter(37445), gl.getParameter(37446), gl.getParameter(gl.MAX_TEXTURE_SIZE)]);
+  exercise(() => [canvas.toDataURL(), ctx.getImageData(1, 1, 2, 2)]);
+  exercise(() => {
+    const voices = speechSynthesis.getVoices();
+    for (let i = 0; i < voices.length; i++) [voices[i].name, voices[i].lang, voices[i].default];
+  });
+  exercise(() => new AudioBuffer({ length: 200, sampleRate: 8000 }).getChannelData(0));
+  exercise(() => [gl.getParameter.toString(), canvas.toDataURL.toString()]);
+  calls = [];
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  for (let i = 0; i < devices.length; i++) {
+    const d = devices[i];
+    [d.kind, d.deviceId, d.label, d.groupId, d.toJSON()];
+  }
+  exercised[exercised.length] = calls;
+  for (let i = 0; i < saved.length; i++) saved[i][0][saved[i][1]] = saved[i][2];
+  out.hookCalls = exercised;
+  return out;
+})();
+</script>";
+
+// Regression: a patched getter or method called with a foreign receiver
+// threw with eoka's Proxy trap on the stack (`at Object.apply
+// (<anonymous>:80:21)`), the standard illegal-invocation lie probe, and the
+// old tests only compared `toString`. Every patch must be indistinguishable
+// from plain Chrome on the same binary: stack text, stack depth under
+// `Error.stackTraceLimit`, the frames a page's `prepareStackTrace` sees,
+// descriptor shapes, and no calls into builtins a page can hook.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn patched_members_behave_like_plain_chrome() {
+    let fixture = HttpFixture::html(BEHAVIOUR_PAGE).await;
+    let read = |browser: eoka::Browser| {
+        let url = fixture.url.clone();
+        async move {
+            let page = browser.new_page(&url).await.unwrap();
+            let v: Value = page.eval("window.behaviour").await.unwrap();
+            browser.close().await.unwrap();
+            v
+        }
+    };
+    let plain = launch(|c| c.mode = eoka::Mode::Plain).await;
+    let version = plain.version().await.unwrap();
+    let version = version.rsplit('/').next().unwrap().to_string();
+    let plain = read(plain).await;
+    // Every patch on: noise, spoofing, and a Windows identity on this Linux
+    // host for the speech voices.
+    let stealth = read(
+        launch(|c| {
+            let stealth = c.stealth_mut().unwrap();
+            stealth.fingerprint_noise = true;
+            stealth.user_agent = Some(format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36"));
+        })
+        .await,
+    )
+    .await;
+    let mut differences = Vec::new();
+    for section in ["plain", "limit1", "prepared", "shapes"] {
+        for (name, native) in plain[section].as_object().unwrap() {
+            let ours = &stealth[section][name];
+            match (native.as_array(), ours.as_array()) {
+                (Some(native), Some(ours)) if section == "shapes" => {
+                    for (index, entry) in native.iter().enumerate() {
+                        if ours.get(index) != Some(entry) {
+                            differences.push(format!(
+                                "{section} {name}[{index}]: {entry} vs {:?}",
+                                ours.get(index)
+                            ));
+                        }
+                    }
+                    if ours.len() != native.len() {
+                        differences.push(format!(
+                            "{section} {name}: {} vs {} members",
+                            native.len(),
+                            ours.len()
+                        ));
+                    }
+                }
+                _ if ours != native => {
+                    differences.push(format!("{section} {name}: {native} vs {ours}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    for calls in stealth["hookCalls"].as_array().unwrap() {
+        assert_eq!(calls, &serde_json::json!([]), "{:#}", stealth["hookCalls"]);
+    }
+}
+
+// Regression: identities drew `deviceMemory` (4 or 8) and the CPU count
+// (4..16) at random, so a 4-core host claimed 16 cores, which worker timing
+// refutes, and Chrome 147+ reports up to 32 GB anyway. They also claimed a
+// fixed `Not?A_Brand` brand, which Chrome derives from its major version.
+// The default identity reports what the host's Chrome reports.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn default_identity_reports_the_hosts_chrome() {
+    const PROBE: &str = r"(async () => {
+  const read = () => {
+    const grease = navigator.userAgentData.brands.find(b => b.brand !== 'Chromium' && b.brand !== 'Google Chrome');
+    return [navigator.hardwareConcurrency, navigator.deviceMemory, grease.brand, grease.version,
+      /Chrome\/([\d.]+)/.exec(navigator.userAgent)[1]];
+  };
+  const source = 'postMessage((' + read + ')())';
+  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+  const fromWorker = await new Promise(resolve => { worker.onmessage = e => resolve(e.data); });
+  worker.terminate();
+  return { page: read(), worker: fromWorker };
+})()";
+    let fixture = blank_fixture().await;
+    let mut seen = Vec::new();
+    for plain in [true, false] {
+        let browser = launch(|c| {
+            if plain {
+                c.mode = eoka::Mode::Plain;
+            }
+        })
+        .await;
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let v: Value = page.eval(PROBE).await.unwrap();
+        browser.close().await.unwrap();
+        assert_eq!(v["page"], v["worker"], "{v}");
+        seen.push(v["page"].clone());
+    }
+    assert_eq!(seen[0], seen[1], "plain vs stealth");
+}
+
+// Voices and media devices are made by eoka where the host has none. They
+// must look like Chrome's own: no own properties, the interface's getters
+// answer, the same objects across calls in a new array each time, and the
+// empty pre-permission values Chrome gives every page.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn made_up_voices_and_devices_look_native() {
+    const PROBE: &str = r"(async () => {
+  const voices = speechSynthesis.getVoices();
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return {
+    voices: voices.map(v => [v.name, v.lang, v.voiceURI, v.localService, v.default,
+      Object.getOwnPropertyNames(v).length, v instanceof SpeechSynthesisVoice, JSON.stringify(v)]),
+    freshArray: speechSynthesis.getVoices() !== voices,
+    sameVoices: speechSynthesis.getVoices()[0] === voices[0],
+    devices: devices.map(d => [d.kind, d.deviceId, d.label, d.groupId, Object.getOwnPropertyNames(d).length,
+      d.constructor.name, Object.prototype.toString.call(d), JSON.stringify(d),
+      d instanceof InputDeviceInfo ? JSON.stringify(d.getCapabilities()) : null]),
+  };
+})()";
+    let fixture = blank_fixture().await;
+    let browser = launch(|c| {
+        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let v: Value = page.eval(PROBE).await.unwrap();
+    browser.close().await.unwrap();
+    eprintln!("{v:#}");
+    let voices = v["voices"].as_array().unwrap();
+    assert!(!voices.is_empty(), "{v}");
+    assert!(
+        voices[0][0].as_str().unwrap().starts_with("Microsoft"),
+        "{v}"
+    );
+    for voice in voices {
+        assert_eq!(voice[5], 0, "own properties: {voice}");
+        assert_eq!(voice[6], true, "{voice}");
+        assert_eq!(voice[7], "{}", "{voice}");
+    }
+    assert_eq!(v["freshArray"], true);
+    assert_eq!(v["sameVoices"], true);
+    let devices = v["devices"].as_array().unwrap();
+    assert!(!devices.is_empty(), "{v}");
+    let mut kinds = Vec::new();
+    for device in devices {
+        let kind = device[0].as_str().unwrap();
+        kinds.push(kind);
+        assert_eq!(device[1], "", "{device}");
+        assert_eq!(device[2], "", "{device}");
+        assert_eq!(device[3], "", "{device}");
+        assert_eq!(device[4], 0, "own properties: {device}");
+        let interface = if kind == "audiooutput" {
+            "MediaDeviceInfo"
+        } else {
+            "InputDeviceInfo"
+        };
+        assert_eq!(device[5], interface, "{device}");
+        assert_eq!(device[6], format!("[object {interface}]"), "{device}");
+        assert_eq!(
+            device[7],
+            format!(r#"{{"deviceId":"","kind":"{kind}","label":"","groupId":""}}"#),
+            "{device}"
+        );
+        if kind != "audiooutput" {
+            assert_eq!(device[8], "{}", "{device}");
+        }
+    }
+    let mut unique = kinds.clone();
+    unique.dedup();
+    assert_eq!(unique, kinds, "at most one device of each kind: {kinds:?}");
+}
+
 // Pages and dedicated workers run one navigator script, so a worker reports
 // the page's identity and its getters keep the native shape.
 #[tokio::test]
@@ -609,8 +906,8 @@ async fn replacements_look_native_from_another_realm() {
     toString: Function.prototype.toString,
     getParameter: WebGLRenderingContext.prototype.getParameter,
     toDataURL: HTMLCanvasElement.prototype.toDataURL,
-    getBattery: Navigator.prototype.getBattery,
-    platform: Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform').get,
+    enumerateDevices: MediaDevices.prototype.enumerateDevices,
+    languages: Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages').get,
   };
   const out = {};
   for (const [key, fn] of Object.entries(members)) out[key] = toString.call(fn);
@@ -634,8 +931,8 @@ async fn replacements_look_native_from_another_realm() {
         "toString",
         "getParameter",
         "toDataURL",
-        "getBattery",
-        "platform",
+        "enumerateDevices",
+        "languages",
     ] {
         assert_eq!(v[key], "function () { [native code] }", "{key}: {v}");
     }
