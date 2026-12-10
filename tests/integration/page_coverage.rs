@@ -908,13 +908,23 @@ async fn download_started_is_proven_without_a_download_watch() {
         .await
         .unwrap();
     let page = browser.new_page(&server.url).await.unwrap();
+    let mut events = page.session().transport().subscribe();
     let clicked = page
         .locator("#dl")
         .click()
         .expect(Expectation::DownloadStarted)
         .timeout(Duration::from_secs(5))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| {
+            let mut seen = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if event.method.contains("ownload") || event.method.contains("Navigat") {
+                    seen.push(format!("{} {}", event.method, event.params["frameId"]));
+                }
+            }
+            let frames = format!("{:?}", page.target_id());
+            panic!("{error}; main frame {frames}; events: {seen:#?}")
+        });
     assert_eq!(clicked.outcome, ActionOutcome::VerifiedComplete);
     let navigated = page
         .goto(format!("{}report.csv", server.url))
