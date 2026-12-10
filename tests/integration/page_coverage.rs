@@ -895,7 +895,7 @@ async fn download_started_is_proven_without_a_download_watch() {
     std::fs::create_dir_all(&directory).unwrap();
     browser
         .execute(&SetDownloadBehavior {
-            behavior: "allow",
+            behavior: "allowAndName",
             download_path: directory.to_str().unwrap(),
             events_enabled: false,
         })
