@@ -170,6 +170,10 @@ pub(super) struct SessionHealth {
     dialogs: HashMap<Arc<str>, crate::JavaScriptDialog>,
     /// Bumped whenever a dialog opens or goes away.
     dialog_changes: tokio::sync::watch::Sender<u64>,
+    /// Navigations that started and have neither committed nor stopped, by
+    /// session and frame id, with their URL. Chrome holds a frame's
+    /// renderer-side commands until its navigation commits or stops.
+    navigations: HashMap<(Arc<str>, String), String>,
 }
 
 pub(super) type Sessions = std::sync::Mutex<SessionHealth>;
@@ -179,6 +183,7 @@ impl SessionHealth {
     fn crash(&mut self, session: &str) {
         self.crashed.insert(Arc::from(session));
         self.dialog_closed(session);
+        self.navigations.retain(|(owner, _), _| &**owner != session);
     }
 
     pub(super) fn is_crashed(&self, session: &str) -> bool {
@@ -204,6 +209,27 @@ impl SessionHealth {
         self.crashed.remove(session);
         self.documents.remove(session);
         self.dialog_closed(session);
+        self.navigations.retain(|(owner, _), _| &**owner != session);
+    }
+
+    pub(super) fn navigation_started(&mut self, session: &str, frame: &str, url: &str) {
+        self.navigations
+            .insert((Arc::from(session), frame.to_owned()), url.to_owned());
+    }
+
+    /// The frame's navigation committed, stopped or failed, or the frame went away.
+    pub(super) fn navigation_ended(&mut self, session: &str, frame: &str) {
+        self.navigations
+            .remove(&(Arc::from(session), frame.to_owned()));
+    }
+
+    /// The URL of a navigation still pending in `session`: in `frame`, or in
+    /// any of its frames when `frame` is `None`.
+    pub(super) fn pending_navigation(&self, session: &str, frame: Option<&str>) -> Option<String> {
+        self.navigations
+            .iter()
+            .find(|((owner, id), _)| &**owner == session && frame.is_none_or(|f| f == id))
+            .map(|(_, url)| url.clone())
     }
 
     pub(super) fn dialog(&self, session: &str) -> Option<crate::JavaScriptDialog> {

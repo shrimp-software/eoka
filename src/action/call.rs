@@ -77,9 +77,13 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 ///   release. If the release fails, later actions on the page fail with
 ///   `input_state` until [`Page::release_all_inputs`](crate::Page::release_all_inputs)
 ///   succeeds.
+/// - A navigation (`goto`) that Chrome has not answered yet is stopped with
+///   `Page.stopLoading`: until it commits, Chrome holds every renderer-side
+///   command of the tab, so it would otherwise keep the tab waiting on a slow
+///   server. [`timeout`](Self::timeout) stops it the same way.
 /// - Watchers (new-tab destination, click effects, event subscriptions) are
 ///   dropped with the future; no background task outlives it except that
-///   bounded release.
+///   bounded release and stop.
 ///
 /// Prefer [`timeout`](Self::timeout) over an outer timeout: it ends the action
 /// the same way, but returns an error with a receipt that says whether input

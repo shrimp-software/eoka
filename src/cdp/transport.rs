@@ -295,6 +295,14 @@ impl Transport {
         self.sessions.lock_unpoisoned().document(session)
     }
 
+    /// The URL of a navigation of `frame` (any frame when `None`) in
+    /// `session` that has neither committed nor stopped yet.
+    pub(crate) fn pending_navigation(&self, session: &str, frame: Option<&str>) -> Option<String> {
+        self.sessions
+            .lock_unpoisoned()
+            .pending_navigation(session, frame)
+    }
+
     /// The JavaScript dialog open on `session`, if any.
     pub(crate) fn dialog(&self, session: &str) -> Option<crate::JavaScriptDialog> {
         self.sessions.lock_unpoisoned().dialog(session)
@@ -427,13 +435,15 @@ impl Transport {
         .await
         .map_err(|_| {
             // Not Transport: the socket is alive, Chrome just did not answer.
-            Error::coded(
-                crate::ErrorCode::Unresponsive,
-                format!(
-                    "CDP command {method} (id={id}) exceeded its {:?} deadline",
-                    self.cmd_timeout
-                ),
-            )
+            let mut message = format!(
+                "CDP command {method} (id={id}) exceeded its {:?} deadline",
+                self.cmd_timeout
+            );
+            if let Some(held) = probed.and_then(|session| self.held_by_navigation(session)) {
+                message.push_str(": ");
+                message.push_str(&held);
+            }
+            Error::coded(crate::ErrorCode::Unresponsive, message)
         })??;
         parse_reply(&result)
     }
@@ -465,18 +475,31 @@ impl Transport {
                 Either::Left((reply, _)) => return reply,
                 Either::Right((Ok(()), _)) => {}
                 Either::Right((Err(_), _)) => {
-                    return Err(Error::coded(
-                        crate::ErrorCode::Unresponsive,
-                        format!(
-                            "CDP command {method} got no answer in {:?} and the page did not \
-                             answer a liveness probe either: a script may be blocking it or a \
-                             JavaScript dialog may be open",
-                            started.elapsed()
+                    let elapsed = started.elapsed();
+                    let message = match self.held_by_navigation(session) {
+                        Some(held) => {
+                            format!("CDP command {method} got no answer in {elapsed:?}: {held}")
+                        }
+                        None => format!(
+                            "CDP command {method} got no answer in {elapsed:?} and the page \
+                             did not answer a liveness probe either: a script may be blocking \
+                             it or a JavaScript dialog may be open"
                         ),
-                    ));
+                    };
+                    return Err(Error::coded(crate::ErrorCode::Unresponsive, message));
                 }
             }
         }
+    }
+
+    /// Why `session` may not answer: one of its navigations has not committed.
+    fn held_by_navigation(&self, session: &str) -> Option<String> {
+        self.pending_navigation(session, None).map(|url| {
+            format!(
+                "Chrome holds the page's commands while its navigation to {url} waits for the \
+                 server; navigate elsewhere or reload to stop it"
+            )
+        })
     }
 
     /// One `Runtime.evaluate` of a constant in `session`, answered by its

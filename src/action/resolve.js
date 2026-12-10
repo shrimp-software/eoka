@@ -21,7 +21,9 @@ function(query, pick, closed) {
         walk(document);
         return out;
     };
-    const squash = s => (s || '').replace(/\s+/g, ' ').trim();
+    // As text_candidates.js: one space per whitespace run, NFC, no
+    // soft hyphens or zero-width spaces.
+    const squash = s => (s || '').normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
     const textOf = el => squash(el.innerText || el.textContent);
     const same = (value, needle, exact) => {
         value = squash(value);

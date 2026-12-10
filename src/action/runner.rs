@@ -258,7 +258,13 @@ impl Page {
             return Ok(None);
         };
         validate_expectation(expect, 0)?;
-        if options.destination != Destination::NewTab && self.check_before_dispatch(expect).await? {
+        // A pending navigation holds the page's commands, and the document
+        // it would check is about to be replaced: a navigation skips the check.
+        let replacing = action.is_navigation() && self.navigation_pending();
+        if options.destination != Destination::NewTab
+            && !replacing
+            && self.check_before_dispatch(expect).await?
+        {
             return Err(Error::coded(
                 ErrorCode::ExpectationAlreadySatisfied,
                 "choose a condition that proves a new result",
@@ -277,6 +283,14 @@ impl Page {
     /// The page's main frame. A crashed renderer cannot answer, but navigation
     /// loads a new one; a page target's main frame id is its target id.
     async fn main_frame(&self, action: &Action) -> Result<MainFrame> {
+        // Chrome answers nothing renderer-side while a navigation is pending,
+        // and a new navigation replaces it.
+        if action.is_navigation() && self.navigation_pending() {
+            return Ok(MainFrame {
+                id: self.target_id().as_str().to_owned(),
+                loader: None,
+            });
+        }
         match self.session().get_frame_tree().await {
             Ok(tree) => Ok(MainFrame {
                 id: tree.frame.id,
@@ -290,6 +304,18 @@ impl Page {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether a navigation of the main frame has started and has neither
+    /// committed nor stopped.
+    fn navigation_pending(&self) -> bool {
+        self.session()
+            .transport()
+            .pending_navigation(
+                self.session().session_id().as_str(),
+                Some(self.target_id().as_str()),
+            )
+            .is_some()
     }
 
     /// Prepares the target and performs the action. `wait_for_target` is how
@@ -786,7 +812,10 @@ async fn verify_properties(
     let mut settled: Option<(Value, tokio::time::Instant)> = None;
     loop {
         if let Some(node) = node {
-            let properties = node.properties().await?;
+            let properties = node
+                .properties()
+                .await
+                .map_err(|error| perform::document_replaced(error, "after dispatch"))?;
             if properties["connected"] != true {
                 return Err(Error::coded(
                     ErrorCode::TargetStale,
@@ -1067,14 +1096,32 @@ fn describe(target: &LocatorSpec, field: &str, actual: &Value) -> String {
     }
 }
 
-/// `text` trimmed, with each run of whitespace as one space.
+/// `text` trimmed, with each run of whitespace as one space and without the
+/// invisible characters text locators ignore (soft hyphen, zero-width space,
+/// word joiner, BOM). The page side reads text in NFC.
 fn squash_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace()
+        .map(|word| word.replace(['\u{AD}', '\u{200B}', '\u{2060}', '\u{FEFF}'], ""))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_compares_without_whitespace_runs_or_invisible_characters() {
+        assert_eq!(
+            squash_whitespace("  Check\u{200B}out\n\u{a0} now "),
+            "Checkout now"
+        );
+        assert_eq!(squash_whitespace("Bestell\u{AD}ung\u{FEFF}"), "Bestellung");
+        assert_eq!(squash_whitespace("a \u{2060} b"), "a b");
+        // Joiners inside emoji sequences are text.
+        assert_eq!(squash_whitespace("👨\u{200D}👩"), "👨\u{200D}👩");
+    }
 
     #[test]
     fn a_verification_timeout_describes_what_the_page_showed() {

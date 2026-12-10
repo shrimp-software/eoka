@@ -26,6 +26,13 @@ page.act(Action::forward()).await?;
 `back` and `forward` fail with `history_unavailable` when there is no entry to
 go to; nothing is dispatched.
 
+Until a navigation commits, Chrome holds every command the page's renderer
+answers (`eval`, locators, `url`), so they wait while a server is slow to
+respond and fail `unresponsive` naming the pending URL. A `goto` that misses its
+deadline, or whose future is dropped, stops its navigation and the old page
+answers again; a new `goto` replaces a navigation still waiting (one a click
+started, say).
+
 `goto(..).headers(..)` clears extra headers to an empty map after navigation, error,
 or cancellation; it does not restore earlier persistent headers. Navigation and
 header changes through handles for the same target are serialized. After

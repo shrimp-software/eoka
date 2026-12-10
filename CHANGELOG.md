@@ -512,6 +512,24 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A navigation that waits on a slow server no longer locks the tab. Chrome
+  holds every renderer-side command until a navigation commits, so after a
+  `goto` timed out (or its future was dropped) every later `eval`, locator and
+  `goto` on that tab failed `unresponsive` until the server answered. Such a
+  `goto` now stops its navigation (`Page.stopLoading`), a new `goto` replaces
+  a navigation still pending (one a click started, say) instead of waiting
+  behind it, and an `unresponsive` error during a pending navigation names its
+  URL instead of suggesting a blocking script. A `goto` deadline now reads
+  "exceeded during navigation", not "during preparation".
+- Text locators and `Expectation::text` match across Unicode normalization
+  (`text:Café` finds `Cafe` plus a combining accent) and ignore soft hyphens
+  and zero-width spaces (`text:Checkout` finds `Check&#x200B;out`).
+- A blank text, label or placeholder query (`text:`, `LocatorSpec::text(" ")`)
+  fails with `invalid_argument` instead of matching every element, so an
+  empty template value can no longer click the first button on the page.
+- Input that navigates the page mid-action (a field that submits on its third
+  character) fails with `target_stale` ("the target's document was replaced")
+  instead of `action_failed` with Chrome's "Cannot find context" text.
 - `watch_downloads` on Windows gives Chrome the download directory without
   the `\\?\` prefix that `canonicalize` adds, which Chrome does not accept.
 - A stealth `Browser::connect` gives popups and shared workers of its

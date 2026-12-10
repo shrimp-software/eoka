@@ -345,9 +345,28 @@ fn session_lifecycle(
         }
         // A new main-frame document, perhaps in a new renderer that reuses
         // the old one's node ids. Read before any reply that follows it.
-        "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
-            if let Some(session) = session {
-                sessions.lock_unpoisoned().new_document(session);
+        "Page.frameNavigated" => {
+            if let (Some(session), Some(frame)) = (session, params["frame"]["id"].as_str()) {
+                let mut sessions = sessions.lock_unpoisoned();
+                sessions.navigation_ended(session, frame);
+                if params["frame"]["parentId"].is_null() {
+                    sessions.new_document(session);
+                }
+            }
+        }
+        // A navigation waits on its server until it commits, and Chrome holds
+        // the frame's renderer-side commands meanwhile.
+        "Page.frameStartedNavigating" => {
+            if let (Some(session), Some(frame)) = (session, params["frameId"].as_str()) {
+                let url = params["url"].as_str().unwrap_or_default();
+                sessions
+                    .lock_unpoisoned()
+                    .navigation_started(session, frame, url);
+            }
+        }
+        "Page.navigatedWithinDocument" | "Page.frameStoppedLoading" | "Page.frameDetached" => {
+            if let (Some(session), Some(frame)) = (session, params["frameId"].as_str()) {
+                sessions.lock_unpoisoned().navigation_ended(session, frame);
             }
         }
         _ => {}

@@ -28,7 +28,7 @@ function() {
     }
     return {connected:this.isConnected,visible,disabled,editable,input,fillMode,receives,x,y,
         rect:[rect.left,rect.top,rect.width,rect.height],value:this.isContentEditable ? this.textContent : this.value,
-        text:this.innerText || this.textContent || '',checked:this.checked === true,
+        text:(this.innerText || this.textContent || '').normalize('NFC'),checked:this.checked === true,
         selected:this.selectedOptions ? Array.from(this.selectedOptions,o=>o.value) : [],
         files:this.files ? Array.from(this.files,f=>({name:f.name,size:f.size})) : [],
         focused,hovered:this.matches(':hover'),type:this.type || '',

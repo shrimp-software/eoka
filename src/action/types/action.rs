@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use super::legacy;
-use super::{validate_role, ActionKind, InputMode, LocatorQuery, LocatorSpec};
+use super::{validate_query, ActionKind, InputMode, LocatorSpec};
 use crate::Result;
 
 /// Native input or document action to perform once. `Debug` prints only the kind
@@ -353,12 +353,8 @@ impl Action {
         if let Self::PressKey { key } = self {
             crate::keyboard::validate_key_combo(key)?;
         }
-        if let Some(LocatorSpec {
-            query: LocatorQuery::Role { role, .. },
-            ..
-        }) = self.target()
-        {
-            validate_role(role)?;
+        if let Some(target) = self.target() {
+            validate_query(&target.query)?;
         }
         Ok(())
     }
