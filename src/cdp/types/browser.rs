@@ -69,6 +69,8 @@ pub(crate) struct TargetInfo {
     pub r#type: String,
     pub title: String,
     pub url: String,
+    #[serde(default)]
+    pub browser_context_id: Option<String>,
 }
 
 pub(crate) type BrowserGetVersion = Empty;

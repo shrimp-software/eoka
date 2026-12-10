@@ -323,7 +323,29 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:92
+docs/browser.md:88
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = Browser::launch_with(|c| {
+    c.launch.extra_args.push("--remote-debugging-port=0".into());
+})
+.await?;
+let endpoint = browser.endpoint().expect("a launch with a port has one").to_owned();
+// In another process:
+let client = eoka::Browser::connect(endpoint.as_str())
+    .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+    .await?;
+let context = client.new_context().await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/browser.md:114
 
 ```rust,no_run
 #![allow(unused)]
@@ -353,7 +375,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:157
+docs/browser.md:179
 
 ```rust,no_run
 #![allow(unused)]
@@ -375,7 +397,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:220
+docs/browser.md:242
 
 ```rust,no_run
 #![allow(unused)]
@@ -393,7 +415,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:249
+docs/browser.md:271
 
 ```rust,no_run
 #![allow(unused)]
