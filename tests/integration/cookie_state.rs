@@ -413,13 +413,16 @@ async fn bulk_import_keeps_host_only_cookies_host_only() {
     .unwrap();
     let mut host_prefixed = cookie("__Host-id", "app.site.test");
     host_prefixed.secure = true;
-    let saved: Vec<_> = page
-        .all_cookies()
-        .await
-        .unwrap()
-        .into_iter()
-        .chain([host_prefixed])
-        .collect();
+    // document.cookie reaches Chrome's cookie store asynchronously.
+    let mut written = page.all_cookies().await.unwrap();
+    for _ in 0..50 {
+        if written.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        written = page.all_cookies().await.unwrap();
+    }
+    let saved: Vec<_> = written.into_iter().chain([host_prefixed]).collect();
     page.clear_all_cookies().await.unwrap();
     page.set_cookies(saved.clone()).await.unwrap();
 
