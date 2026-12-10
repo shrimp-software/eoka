@@ -18,7 +18,7 @@ pub use start::{Connect, Launch};
 
 use launch::{prepare_browser_launch, LaunchCancellation, PreparedChrome};
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::cdp::types::{EmulationSetUserAgentOverride, UserAgentBrandVersion, UserAgentMetadata};
@@ -457,9 +457,6 @@ async fn discard_target(connection: &Connection, target_id: &str) {
 pub struct Browser {
     connection: Connection,
     download_slot: Arc<tokio::sync::Semaphore>,
-    /// Where page-started downloads rest ([`LaunchOptions::download_dir`],
-    /// canonical); `None` leaves Chrome's default.
-    download_dir: Option<PathBuf>,
     /// True when we attached to a Chrome we didn't spawn (see
     /// `try_attach_existing`). `close()` must never send `Browser.close` to
     /// a process we don't own, regardless of `config.mode`.
@@ -553,7 +550,6 @@ impl Browser {
             self.download_slot.clone(),
             None,
             directory,
-            self.download_dir.clone(),
         )
         .await
     }
@@ -626,12 +622,6 @@ impl Browser {
         if let Some(country) = &proxy_country {
             context::country_identity(country)?;
         }
-        let download_dir = config
-            .launch
-            .download_dir
-            .as_deref()
-            .map(crate::download::download_directory)
-            .transpose()?;
         let mut config = Arc::new(config);
         let launch_config = Arc::clone(&config);
         let cancellation = LaunchCancellation::new();
@@ -669,11 +659,6 @@ impl Browser {
         let fingerprint = prepared.fingerprint.clone();
         let mut browser =
             Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
-        if let Some(directory) = download_dir {
-            crate::download::rest_downloads(browser.connection.transport(), None, Some(&directory))
-                .await?;
-            browser.download_dir = Some(directory);
-        }
         if let (true, Some(country)) = (spawned, proxy_country) {
             browser.adopt_country(&country)?;
         } else if geo_align {
@@ -738,7 +723,6 @@ impl Browser {
         Ok(Self {
             connection,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
-            download_dir: None,
             reused,
             setup: SessionSetup::new(config, fingerprint),
             contexts: Arc::default(),

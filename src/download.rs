@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -98,11 +98,9 @@ pub enum DownloadEvent {
 ///
 /// # Drop
 ///
-/// Dropping the watch schedules restoration of the resting download behavior
-/// (the launch's [`download_dir`](crate::LaunchOptions::download_dir) for the
-/// default context, else Chrome's default) on a background task (5s bound).
-/// If that restoration fails, or no Tokio runtime is available, the browser
-/// refuses later watchers.
+/// Dropping the watch schedules restoration of the default download behavior on
+/// a background task (5s bound). If that restoration fails, or no Tokio runtime
+/// is available, the browser refuses later watchers.
 pub struct DownloadWatch {
     transport: Arc<Transport>,
     /// The `browserContextId` whose downloads this watch configures and
@@ -117,9 +115,6 @@ pub struct DownloadWatch {
     /// Targets seen opening in this watch's context, so a download from a
     /// popup that closed before it could be looked up still counts.
     members: HashSet<String>,
-    /// Where the context's downloads rest once the watch ends: the launch's
-    /// download directory, or `None` for Chrome's default.
-    resting: Option<PathBuf>,
     events: broadcast::Receiver<Arc<CdpEvent>>,
     permit: Option<OwnedSemaphorePermit>,
     openers: HashMap<String, String>,
@@ -127,7 +122,7 @@ pub struct DownloadWatch {
 
 /// Windows `canonicalize` returns `\\?\` paths, which Chrome does not
 /// accept as a download directory; give it the plain form.
-fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+fn without_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
     match path
         .to_str()
         .filter(|_| cfg!(windows))
@@ -153,7 +148,6 @@ impl DownloadWatch {
         slot: Arc<Semaphore>,
         context: Option<String>,
         directory: &Path,
-        resting: Option<PathBuf>,
     ) -> Result<Self> {
         let permit = slot.try_acquire_owned().map_err(|_| {
             Error::coded(
@@ -161,7 +155,12 @@ impl DownloadWatch {
                 "download configuration unavailable",
             )
         })?;
-        let directory = download_directory(directory)?;
+        let directory = without_verbatim_prefix(std::fs::canonicalize(directory)?);
+        if !directory.is_dir() {
+            return Err(Error::invalid_argument(
+                "Download directory is not a directory",
+            ));
+        }
         let watch = Self {
             events: transport.subscribe(),
             transport,
@@ -169,7 +168,6 @@ impl DownloadWatch {
             own: HashSet::new(),
             unresolved: None,
             members: HashSet::new(),
-            resting,
             permit: Some(permit),
             openers: HashMap::new(),
         };
@@ -345,16 +343,9 @@ impl DownloadWatch {
         .await
     }
 
-    /// Restore the resting download behavior (the launch's
-    /// [`download_dir`](crate::LaunchOptions::download_dir) for the default
-    /// context, else Chrome's default) and release exclusive ownership.
+    /// Restore default browser download behavior and release exclusive ownership.
     pub async fn stop(mut self) -> Result<()> {
-        let result = rest_downloads(
-            &self.transport,
-            self.context.as_deref(),
-            self.resting.as_deref(),
-        )
-        .await;
+        let result = restore(&self.transport, self.context.as_deref()).await;
         if let Some(permit) = self.permit.take() {
             if result.is_err() {
                 permit.semaphore().close();
@@ -371,37 +362,8 @@ fn frame_tree_has(tree: &Value, frame: &str) -> bool {
             .is_some_and(|children| children.iter().any(|child| frame_tree_has(child, frame)))
 }
 
-/// `path` canonicalized, if it names an existing directory.
-pub(crate) fn download_directory(path: &Path) -> Result<PathBuf> {
-    let directory = std::fs::canonicalize(path).map_err(|error| {
-        Error::invalid_argument(format!(
-            "Download directory {} is not usable: {error}",
-            path.display()
-        ))
-    })?;
-    if !directory.is_dir() {
-        return Err(Error::invalid_argument(format!(
-            "Download directory {} is not a directory",
-            path.display()
-        )));
-    }
-    Ok(without_verbatim_prefix(directory))
-}
-
-/// Save page-started downloads of `context` (the default context when
-/// `None`) in `directory` (from [`download_directory`]), or let Chrome
-/// decide when `directory` is `None`.
-pub(crate) async fn rest_downloads(
-    transport: &Transport,
-    context: Option<&str>,
-    directory: Option<&Path>,
-) -> Result<()> {
-    let mut behavior = match directory {
-        Some(directory) => {
-            json!({"behavior": "allow", "downloadPath": directory, "eventsEnabled": false})
-        }
-        None => json!({"behavior": "default", "eventsEnabled": false}),
-    };
+async fn restore(transport: &Transport, context: Option<&str>) -> Result<()> {
+    let mut behavior = json!({"behavior": "default", "eventsEnabled": false});
     if let Some(context) = context {
         behavior["browserContextId"] = context.into();
     }
@@ -409,7 +371,7 @@ pub(crate) async fn rest_downloads(
         transport,
         "Browser.setDownloadBehavior",
         &behavior,
-        "Download configuration timed out",
+        "Download configuration restoration timed out",
     )
     .await
 }
@@ -437,13 +399,9 @@ impl Drop for DownloadWatch {
         };
         let transport = self.transport.clone();
         let context = self.context.take();
-        let resting = self.resting.take();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if rest_downloads(&transport, context.as_deref(), resting.as_deref())
-                    .await
-                    .is_err()
-                {
+                if restore(&transport, context.as_deref()).await.is_err() {
                     permit.semaphore().close();
                 }
                 drop(permit);
@@ -504,33 +462,23 @@ mod tests {
     async fn subscribes_before_configuration_and_excludes_competing_watchers() {
         let (transport, task) = peer(false).await;
         let slot = Arc::new(Semaphore::new(1));
-        let mut watch = DownloadWatch::begin(
-            transport.clone(),
-            slot.clone(),
-            None,
-            &std::env::temp_dir(),
-            None,
-        )
-        .await
-        .unwrap();
+        let mut watch =
+            DownloadWatch::begin(transport.clone(), slot.clone(), None, &std::env::temp_dir())
+                .await
+                .unwrap();
         let event = watch.next_event().await.unwrap();
         assert!(matches!(event, DownloadEvent::Beginning(begin) if begin.guid == "guid"));
-        assert!(DownloadWatch::begin(
-            transport.clone(),
-            slot.clone(),
-            None,
-            &std::env::temp_dir(),
-            None
-        )
-        .await
-        .is_err());
+        assert!(
+            DownloadWatch::begin(transport.clone(), slot.clone(), None, &std::env::temp_dir())
+                .await
+                .is_err()
+        );
         watch.cancel(&"flood".into()).await.unwrap();
         assert!(watch.next_event().await.is_err());
         watch.stop().await.unwrap();
-        let watch =
-            DownloadWatch::begin(transport, slot.clone(), None, &std::env::temp_dir(), None)
-                .await
-                .unwrap();
+        let watch = DownloadWatch::begin(transport, slot.clone(), None, &std::env::temp_dir())
+            .await
+            .unwrap();
         drop(watch);
         let _permit = tokio::time::timeout(Duration::from_secs(2), slot.acquire())
             .await
@@ -543,20 +491,15 @@ mod tests {
     async fn restoration_failure_closes_slot_and_disconnect_is_reported() {
         let (transport, task) = peer(true).await;
         let slot = Arc::new(Semaphore::new(1));
-        let mut watch = DownloadWatch::begin(
-            transport.clone(),
-            slot.clone(),
-            None,
-            &std::env::temp_dir(),
-            None,
-        )
-        .await
-        .unwrap();
+        let mut watch =
+            DownloadWatch::begin(transport.clone(), slot.clone(), None, &std::env::temp_dir())
+                .await
+                .unwrap();
         watch.next_event().await.unwrap();
         assert!(watch.stop().await.is_err());
         assert!(slot.is_closed());
         let slot = Arc::new(Semaphore::new(1));
-        let mut watch = DownloadWatch::begin(transport, slot, None, &std::env::temp_dir(), None)
+        let mut watch = DownloadWatch::begin(transport, slot, None, &std::env::temp_dir())
             .await
             .unwrap();
         watch.next_event().await.unwrap();

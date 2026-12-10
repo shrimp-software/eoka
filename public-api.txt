@@ -1085,7 +1085,6 @@ pub type eoka::Launch::Output = core::result::Result<eoka::Browser, eoka::Error>
 pub fn eoka::Launch::into_future(self) -> Self::IntoFuture
 #[non_exhaustive] pub struct eoka::LaunchOptions
 pub eoka::LaunchOptions::chrome_path: core::option::Option<std::path::PathBuf>
-pub eoka::LaunchOptions::download_dir: core::option::Option<std::path::PathBuf>
 pub eoka::LaunchOptions::extra_args: alloc::vec::Vec<alloc::string::String>
 pub eoka::LaunchOptions::headless: bool
 pub eoka::LaunchOptions::patch_binary: bool

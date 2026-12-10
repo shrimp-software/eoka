@@ -577,22 +577,6 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:78
-
-```rust,no_run
-#![allow(unused)]
-use eoka::*;
-use std::time::Duration;
-async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
-let browser = Browser::launch_with(|c| {
-    c.launch.download_dir = Some("/srv/agent/downloads".into());
-})
-.await?;
-Ok(())
-}
-fn main() {}
-```
-
 docs/pages.md:15
 
 ```rust,no_run

@@ -501,7 +501,6 @@ impl BrowserContext {
             Arc::clone(&self.download_slot),
             Some(self.id.as_str().to_owned()),
             directory,
-            None,
         )
         .await
     }

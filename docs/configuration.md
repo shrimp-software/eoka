@@ -31,7 +31,7 @@ let browser = Browser::launch_with(|config| {
 | Field | Type | What it sets |
 |---|---|---|
 | `mode` | `Mode` | `Mode::Stealth(Stealth)` (default) or `Mode::Plain` |
-| `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`, `patch_binary`, `download_dir`; ignored when connecting |
+| `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`, `patch_binary`; ignored when connecting |
 | `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
 | `proxy` | `Option<Proxy>` | proxy server and credentials for the whole browser (contexts can have their own; see [Browser](browser.md#proxies-per-context-rotation-and-geo-identity)) |
 | `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |

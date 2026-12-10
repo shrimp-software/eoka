@@ -646,11 +646,6 @@ Next release: 0.27.0.
 
 ### Added
 
-- `LaunchOptions::download_dir` (breaking for struct literals): downloads a
-  page starts on its own are saved in that directory instead of the user's
-  Downloads folder, where any page could write a file of its choosing. A
-  `DownloadWatch` restores this directory when it stops, not Chrome's
-  default.
 - Several processes can share one Chrome, each in its own context:
   `Browser::endpoint()` gives a launched browser's `DevTools` URL to connect
   to, `BrowserContext::tabs` lists one context's tabs, and

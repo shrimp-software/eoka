@@ -166,13 +166,6 @@ pub struct LaunchOptions {
     /// for a Chrome eoka starts, so a durable profile's running Chrome is not
     /// borrowed. See `stealth::ChromePatcher`.
     pub patch_binary: bool,
-    /// Existing directory where downloads a page starts are saved. `None`
-    /// keeps Chrome's own default, the user's Downloads folder, where any
-    /// page can write a file of its choosing. A
-    /// [`DownloadWatch`](crate::DownloadWatch) returns downloads here when
-    /// it stops. Contexts from [`Browser::new_context`](crate::Browser::new_context)
-    /// save no page-started downloads either way.
-    pub download_dir: Option<PathBuf>,
 }
 
 impl Default for LaunchOptions {
@@ -185,7 +178,6 @@ impl Default for LaunchOptions {
             profile: Profile::Ephemeral,
             extra_args: Vec::new(),
             patch_binary: false,
-            download_dir: None,
         }
     }
 }
@@ -206,7 +198,6 @@ impl std::fmt::Debug for LaunchOptions {
             profile,
             extra_args,
             patch_binary,
-            download_dir,
         } = self;
         f.debug_struct("LaunchOptions")
             .field("headless", headless)
@@ -217,7 +208,6 @@ impl std::fmt::Debug for LaunchOptions {
             // Arguments can embed credentials, such as --proxy-server=user:pass@host.
             .field("extra_args", &extra_args.len())
             .field("patch_binary", patch_binary)
-            .field("download_dir", download_dir)
             .finish()
     }
 }
