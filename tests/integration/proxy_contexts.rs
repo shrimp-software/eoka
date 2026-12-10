@@ -28,6 +28,15 @@ struct Seen {
 
 type Log = Arc<Mutex<Vec<Seen>>>;
 
+/// The browser-wide WebRTC policy a launch without `config.proxy` needs
+/// before any context gets its own proxy.
+fn keep_webrtc_behind_proxies(config: &mut eoka::BrowserConfig) {
+    config
+        .launch
+        .extra_args
+        .push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+}
+
 fn basic(user: &str, pass: &str) -> String {
     format!(
         "Basic {}",
@@ -142,6 +151,7 @@ async fn contexts_use_their_own_proxy_credentials_and_identity() {
     .await;
     let tokyo_proxy = site("tokyo", None, Arc::clone(&log)).await;
     let browser = support::browser_with(|c| {
+        keep_webrtc_behind_proxies(c);
         c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
     })
     .await;
@@ -295,7 +305,7 @@ async fn a_proxy_that_cannot_be_located_fails_with_proxy_unavailable() {
         response
     })
     .await;
-    let browser = support::browser().await;
+    let browser = support::browser_with(keep_webrtc_behind_proxies).await;
     let error = browser
         .new_context()
         .proxy(eoka::Proxy::new(proxy_server(&dead)))
@@ -329,7 +339,7 @@ async fn a_pool_rotates_a_blocked_session_onto_another_proxy() {
         proxy_server(&second)
     ))
     .unwrap();
-    let browser = support::browser().await;
+    let browser = support::browser_with(keep_webrtc_behind_proxies).await;
     let context = browser
         .new_context()
         .proxy(pool.sticky("alice").unwrap())
@@ -472,7 +482,7 @@ impl eoka::cdp::Command for GetBrowserContexts {
 #[ignore = "requires Chrome; local proxy only"]
 async fn an_abandoned_context_is_disposed() {
     let silent = HttpFixture::start(|_| std::future::pending()).await;
-    let browser = support::browser().await;
+    let browser = support::browser_with(keep_webrtc_behind_proxies).await;
     let creating = browser
         .new_context()
         .proxy(eoka::Proxy::new(proxy_server(&silent)));
@@ -495,5 +505,26 @@ async fn an_abandoned_context_is_disposed() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(left, 0, "the abandoned context is still open");
+    browser.close().await.unwrap();
+}
+
+/// A context proxy on a launch that lets WebRTC send UDP from the host is
+/// refused before Chrome sees it: STUN would reveal the host's IP.
+#[tokio::test]
+#[ignore = "requires Chrome; local proxy only"]
+async fn a_context_proxy_needs_webrtc_kept_behind_proxies() {
+    let browser = support::browser().await;
+    let Err(error) = browser
+        .new_context()
+        .proxy(eoka::Proxy::new("127.0.0.1:9"))
+        .await
+    else {
+        panic!("a context proxy without the WebRTC policy is refused");
+    };
+    assert_eq!(error.code(), eoka::ErrorCode::InvalidArgument);
+    assert!(
+        error.to_string().contains("webrtc-ip-handling-policy"),
+        "{error}"
+    );
     browser.close().await.unwrap();
 }

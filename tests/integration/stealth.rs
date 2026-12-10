@@ -1320,3 +1320,19 @@ async fn a_stealth_connection_claims_the_running_chrome_platform() {
     drop(browser);
     owner.close().await.unwrap();
 }
+
+// A headless screen had no panel: availHeight equal to height is a
+// server's screen. Stealth pages keep room for the platform's panel.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn the_screen_keeps_room_for_a_panel() {
+    let fixture = blank_fixture().await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let (height, avail): (u32, u32) = page
+        .eval("[screen.height, screen.availHeight]")
+        .await
+        .unwrap();
+    assert!(avail < height, "availHeight {avail} of {height}");
+    browser.close().await.unwrap();
+}

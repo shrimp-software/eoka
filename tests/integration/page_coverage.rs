@@ -865,3 +865,49 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
     assert_eq!(error.code(), eoka::ErrorCode::Timeout);
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; keyboard and wheel fixture"]
+async fn fills_press_keys_and_human_fills_click_and_wheel_into_view() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.style.height='6000px';document.body.innerHTML=`<input id=near><input id=far value=old style='position:absolute;top:3000px;left:100px'>`;window.seen=[];['keydown','keyup','wheel','mousedown'].forEach(t=>addEventListener(t,e=>seen.push({t,key:e.key,x:e.clientX,y:e.clientY}),true))").discard().await.unwrap();
+
+    // Sequential (the default) presses a key per character.
+    page.locator("#near").fill("ab").await.unwrap();
+    let keys: Vec<String> = page
+        .eval("seen.filter(e=>e.t==='keydown').map(e=>e.key)")
+        .await
+        .unwrap();
+    assert_eq!(keys, ["a", "b"]);
+
+    // Human scrolls with the wheel, clicks the field, selects the old text
+    // from the keyboard and types over it.
+    page.eval::<()>("seen=[]").discard().await.unwrap();
+    page.locator("#far")
+        .fill("new")
+        .human()
+        .timeout(Duration::from_secs(30))
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>("far.value").await.unwrap(), "new");
+    let summary: serde_json::Value = page
+        .eval("({wheels:seen.filter(e=>e.t==='wheel').length,keys:seen.filter(e=>e.t==='keydown').map(e=>e.key),presses:seen.filter(e=>e.t==='mousedown').map(e=>[e.x,e.y])})")
+        .await
+        .unwrap();
+    assert!(summary["wheels"].as_u64().unwrap() > 0, "{summary}");
+    let modifier = if cfg!(target_os = "macos") {
+        "Meta"
+    } else {
+        "Control"
+    };
+    assert_eq!(
+        summary["keys"],
+        serde_json::json!([modifier, "a", "n", "e", "w"])
+    );
+    let press = &summary["presses"][0];
+    for coordinate in [&press[0], &press[1]] {
+        let value = coordinate.as_f64().unwrap();
+        assert!((value - value.round()).abs() < f64::EPSILON, "{summary}");
+    }
+}

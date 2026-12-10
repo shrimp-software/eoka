@@ -204,7 +204,7 @@ impl Fingerprint {
             chrome_full_version: full.to_string(),
             platform_version,
             timezone: catalog::host_timezone()
-                .unwrap_or_else(|| choose(catalog::FALLBACK_TIMEZONES).to_string()),
+                .unwrap_or_else(|| catalog::machine_fallback_timezone().to_string()),
             languages: vec!["en-US".to_string(), "en".to_string()],
             webgl_vendor,
             webgl_renderer,
@@ -520,6 +520,17 @@ fn renderer_matches_platform(platform: Platform, renderer: &str) -> bool {
 /// Whether a WebGL renderer string names a CPU rasterizer.
 fn is_software_renderer(renderer: &str) -> bool {
     renderer.contains("SwiftShader") || renderer.contains("llvmpipe")
+}
+
+/// The screen edge a desktop's panel takes, as `(top, bottom)` CSS pixels:
+/// GNOME's top bar, the Windows 11 taskbar, the macOS menu bar. A screen
+/// whose available area equals its size marks a headless or kiosk session.
+pub(crate) fn work_area_insets(platform: Platform) -> (u32, u32) {
+    match platform {
+        Platform::Linux => (32, 0),
+        Platform::Windows => (0, 48),
+        Platform::MacOS => (25, 0),
+    }
 }
 
 fn random_noise_seed() -> u32 {

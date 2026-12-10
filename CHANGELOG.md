@@ -77,6 +77,26 @@ Next release: 0.27.0.
 - `Page::fetch` runs in an eoka isolated world instead of the page's main
   world, so page scripts that wrap `fetch` neither see nor change it, and the
   page's service worker no longer answers it.
+- Input no longer looks synthetic. `InputMode::Sequential` (the default for
+  fill and type) presses a key per character (`keydown`, `keypress`, `keyup`
+  around each input event) instead of inserting text with no key events.
+  `InputMode::Human` fills and typing click the field to focus it and select
+  its old text with Control/Command+A, instead of focusing it from a script.
+  Human clicks, hovers, fills and typing bring an off-screen top-frame target
+  into view with mouse wheel notches before falling back to
+  `scrollIntoView`. Every pointer event lands on whole CSS pixels.
+- Stealth launches close host-revealing gaps. A context proxy is refused
+  on a launch that does not keep WebRTC behind proxies (`config.proxy`, or
+  `--webrtc-ip-handling-policy=disable_non_proxied_udp` in `extra_args`):
+  the policy is browser-wide, and pages sent STUN from the host past the
+  context's proxy. `Timezone::Host`
+  aligns with the proxy's IP behind a `config.proxy` without a country, and
+  on a UTC host picks its US zone from the machine id instead of at random
+  per launch; the host platform's reported GPU is likewise chosen once per
+  machine. Headless screens get a work area with the platform's panel (and
+  the window sits at its top), so `availHeight` no longer equals `height`.
+  `new_page` drops the about:blank entry, so `history.length` is 1. A Linux
+  launch warns once when the host's fonts look like a server's.
 - Stealth patches no longer show up in error stacks. A page that throws
   through a patched method or getter (an illegal invocation, a rejected
   `enumerateDevices`, `toString` on a foreign receiver) saw extra

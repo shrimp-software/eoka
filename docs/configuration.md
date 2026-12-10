@@ -52,17 +52,27 @@ settings exist only in that mode, so a plain session cannot carry them:
   the running Chrome's version on the host's platform, and cores, memory and
   client-hint brands are Chrome's own.
 - `timezone` is a `Timezone`: `Host` (default: the host's own zone, from `TZ`
-  or `/etc/localtime`, when it names a region, else a random US zone),
+  or `/etc/localtime`, when it names a region, else a US zone chosen from the
+  machine id, the same on every launch; behind a `config.proxy` without a
+  country it aligns with the proxy's IP as `GeoAligned` does),
   `Fixed("Europe/Berlin")`, or `GeoAligned`, which aligns the timezone,
   `navigator.languages`, the `Intl` locale and geolocation with the browser's
   apparent public IP through a one-shot lookup before the first real
   navigation (launch or connect). Unless it is `Fixed`, a `config.proxy` with
   a `country` (`Proxy::with_country`) sets the same from that country without
-  the lookup. Behind a proxy or on a UTC server, use one of those.
+  the lookup.
 
 `Mode::Plain` (`BrowserConfig::plain()`) has none of these: no fingerprint,
 evasions or viewport override, and full CDP access. It is the default of
 `Browser::connect` and the mode of any Chrome eoka did not spawn.
+
+A launch with `config.proxy` keeps WebRTC to proxied transports
+(`--webrtc-ip-handling-policy=disable_non_proxied_udp`), since STUN from the
+host would reveal its IP. The policy is browser-wide, so a context proxy on a
+launch without one is refused unless `LaunchOptions::extra_args` sets it
+(`--webrtc-ip-handling-policy=disable_non_proxied_udp`). The screen keeps room for the platform's panel (GNOME's top
+bar, the Windows taskbar, the macOS menu bar), and on the host's own platform
+the reported GPU is chosen once per machine.
 
 Proxy credentials answer only explicit proxy challenges. `X-Client-Data` is
 left as Chrome sends it, like a real install; `--disable-field-trial-config`
@@ -73,6 +83,21 @@ profile deleted on close) or `Profile::Durable { user_data_dir, profile }`,
 kept across launches with its fingerprint identity. `Profile::durable(dir)`
 uses Chrome's default profile; `profile: Some("Profile 1".into())` picks a
 named one.
+
+## Fonts
+
+Pages measure which fonts render, and whether emoji draw as boxes. A
+container or server image usually has a handful of fonts and no colour
+emoji, which no desktop lacks, so a Linux launch warns (once) when the host
+has fewer than 20 font families or no emoji font. On Debian or Ubuntu:
+
+```bash
+apt-get install -y fonts-noto-core fonts-noto-color-emoji fonts-liberation2 \
+  fonts-dejavu-core fonts-ubuntu fonts-crosextra-carlito fonts-crosextra-caladea
+```
+
+On Fedora: `dnf install google-noto-sans-fonts google-noto-color-emoji-fonts
+liberation-fonts dejavu-sans-fonts`.
 
 ## Managed launch and ownership
 
