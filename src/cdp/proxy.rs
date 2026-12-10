@@ -93,6 +93,25 @@ pub enum RuntimeMode {
 pub(crate) type Adopter =
     Arc<dyn Fn(String, bool) -> futures_util::future::BoxFuture<'static, Result<()>> + Send + Sync>;
 
+/// Gives eoka's own session on a tab the device metrics a client set there:
+/// the parameters of its `Emulation.setDeviceMetricsOverride`, or `None` when
+/// it cleared them (eoka's own viewport again). Chrome keeps metrics per
+/// session and re-applies each session's when a cross-site navigation swaps
+/// the frame host, so a different override on eoka's session would replace
+/// the client's viewport while the client's screenshots kept its size.
+pub(crate) type ViewportMirror = Arc<
+    dyn Fn(String, Option<Value>) -> futures_util::future::BoxFuture<'static, Result<()>>
+        + Send
+        + Sync,
+>;
+
+/// What eoka does to the pages a client drives.
+#[derive(Clone)]
+pub(crate) struct PageHooks {
+    pub(crate) adopt: Adopter,
+    pub(crate) viewport: ViewportMirror,
+}
+
 /// Upper bound on holding a client's commands while eoka sets up its page.
 const ADOPT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -135,7 +154,7 @@ struct Shared {
     port: u16,
     log: Option<mpsc::Sender<String>>,
     started: Instant,
-    adopter: Option<Adopter>,
+    pages: Option<PageHooks>,
     /// No adoption, rewriting or emulation, so page-level endpoints are allowed.
     pass_through: bool,
     /// Per-endpoint name for Playwright's `UtilityScript` class, which
@@ -148,7 +167,7 @@ struct Shared {
 pub(crate) async fn serve(
     browser_endpoint: &str,
     options: CdpProxyOptions,
-    adopter: Option<Adopter>,
+    pages: Option<PageHooks>,
 ) -> Result<CdpProxy> {
     let rest = browser_endpoint
         .strip_prefix("ws://")
@@ -177,9 +196,9 @@ pub(crate) async fn serve(
         port: local.port(),
         log,
         started: Instant::now(),
-        adopter: match options.mode {
+        pages: match options.mode {
             ProxyMode::PassThrough => None,
-            ProxyMode::Stealth { .. } => adopter,
+            ProxyMode::Stealth { .. } => pages,
         },
         pass_through: options.mode == ProxyMode::PassThrough,
         utility_alias: identifier_alias(),
@@ -458,6 +477,29 @@ type Held = Arc<std::sync::Mutex<HashMap<String, Vec<Message>>>>;
 /// the target a client `Target.attachToTarget` names.
 type ByCommandId = Arc<std::sync::Mutex<HashMap<u64, String>>>;
 
+/// The target of each client page session eoka set up, by session id.
+type PageTargets = Arc<std::sync::Mutex<HashMap<String, String>>>;
+
+/// Client device-metrics commands on those sessions, by command id: the
+/// target and the metrics (`None` for a clear), mirrored once Chrome accepts
+/// them. See [`ViewportMirror`].
+type MetricsCommands = Arc<std::sync::Mutex<HashMap<u64, (String, Option<Value>)>>>;
+
+/// The target and metrics of a client device-metrics command on a page eoka
+/// set up, if `command` is one.
+fn metrics_command(command: &Value, pages: &PageTargets) -> Option<(u64, String, Option<Value>)> {
+    let metrics = match command["method"].as_str()? {
+        "Emulation.setDeviceMetricsOverride" => Some(command["params"].clone()),
+        "Emulation.clearDeviceMetricsOverride" => None,
+        _ => return None,
+    };
+    let target = pages
+        .lock_unpoisoned()
+        .get(command["sessionId"].as_str()?)?
+        .clone();
+    Some((command["id"].as_u64()?, target, metrics))
+}
+
 /// Chrome-to-client messages queued per connection; a slow client slows the
 /// upstream reader instead of growing the queue.
 const CLIENT_QUEUE: usize = 1024;
@@ -492,6 +534,8 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
     // Client `Target.attachToTarget` ids, to adopt the target its reply names.
     let attaches: ByCommandId = Arc::default();
     let held: Held = Arc::default();
+    let page_targets: PageTargets = Arc::default();
+    let metrics_commands: MetricsCommands = Arc::default();
     let mut writers = JoinSet::new();
     let log_shared = Arc::clone(shared);
     writers.spawn(async move {
@@ -521,6 +565,8 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
         let held = Arc::clone(&held);
         let to_upstream = to_upstream.clone();
         let emulator = emulator.clone();
+        let page_targets = Arc::clone(&page_targets);
+        let metrics_commands = Arc::clone(&metrics_commands);
         readers.spawn(async move {
             while let Some(Ok(message)) = client_rx.next().await {
                 let close = message.is_close();
@@ -533,6 +579,12 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                             }
                         }
                         log_command(&shared, connection, &value, &methods);
+                        if let Some((id, target, metrics)) = metrics_command(&value, &page_targets)
+                        {
+                            metrics_commands
+                                .lock_unpoisoned()
+                                .insert(id, (target, metrics));
+                        }
                         if value["method"] == "Target.attachToTarget" {
                             if let (Some(id), Some(target)) =
                                 (value["id"].as_u64(), value["params"]["targetId"].as_str())
@@ -581,15 +633,41 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                                     params["targetInfo"]["targetId"].as_str(),
                                 ) {
                                     let fresh = params["waitingForDebugger"] == true;
-                                    adopt(&shared, &held, &to_upstream, session, target, fresh);
+                                    adopt(
+                                        &shared,
+                                        &held,
+                                        &page_targets,
+                                        &to_upstream,
+                                        session,
+                                        target,
+                                        fresh,
+                                    );
                                 }
+                            }
+                        } else if value["method"] == "Target.detachedFromTarget" {
+                            if let Some(session) = value["params"]["sessionId"].as_str() {
+                                page_targets.lock_unpoisoned().remove(session);
                             }
                         } else if let Some(id) = value["id"].as_u64() {
                             let target = attaches.lock_unpoisoned().remove(&id);
                             if let (Some(target), Some(session)) =
                                 (target, value["result"]["sessionId"].as_str())
                             {
-                                adopt(&shared, &held, &to_upstream, session, &target, false);
+                                adopt(
+                                    &shared,
+                                    &held,
+                                    &page_targets,
+                                    &to_upstream,
+                                    session,
+                                    &target,
+                                    false,
+                                );
+                            }
+                            let metrics = metrics_commands.lock_unpoisoned().remove(&id);
+                            if let (Some((target, metrics)), None) = (metrics, value.get("error")) {
+                                // Before the reply, so the client's next
+                                // command sees one viewport on both sessions.
+                                mirror_viewport(&shared, target, metrics).await;
                             }
                         }
                         log_upstream(&shared, connection, &value, &methods);
@@ -637,14 +715,18 @@ fn hold(held: &Held, session: &str, message: Message) -> Option<Message> {
 fn adopt(
     shared: &Arc<Shared>,
     held: &Held,
+    page_targets: &PageTargets,
     to_upstream: &mpsc::UnboundedSender<Message>,
     session: &str,
     target: &str,
     fresh: bool,
 ) {
-    let Some(adopter) = shared.adopter.clone() else {
+    let Some(adopter) = shared.pages.as_ref().map(|pages| Arc::clone(&pages.adopt)) else {
         return;
     };
+    page_targets
+        .lock_unpoisoned()
+        .insert(session.to_owned(), target.to_owned());
     {
         let mut held = held.lock_unpoisoned();
         if held.contains_key(session) {
@@ -679,6 +761,21 @@ fn adopt(
             let _ = to_upstream.send(message);
         }
     });
+}
+
+/// Run the [`ViewportMirror`] for a client's accepted device-metrics command.
+async fn mirror_viewport(shared: &Shared, target: String, metrics: Option<Value>) {
+    let Some(mirror) = shared
+        .pages
+        .as_ref()
+        .map(|pages| Arc::clone(&pages.viewport))
+    else {
+        return;
+    };
+    if let Err(error) = mirror(target, metrics).await {
+        tracing::debug!("CDP proxy could not mirror a client viewport: {error}");
+        shared.log(serde_json::json!({"kind":"viewport-error","error":error.to_string()}));
+    }
 }
 
 /// A short identifier that looks like minified code: a letter, then letters
@@ -786,6 +883,26 @@ mod tests {
         assert!(hold(&held, "A", Message::text("1")).is_none());
         assert!(hold(&held, "B", Message::text("2")).is_some());
         assert_eq!(held.lock_unpoisoned()["A"], [Message::text("1")]);
+    }
+
+    #[test]
+    fn mirrors_metrics_commands_only_on_pages_eoka_set_up() {
+        let pages: PageTargets = Arc::default();
+        pages.lock_unpoisoned().insert("S1".into(), "T1".into());
+        let set = serde_json::json!({"id":3,"method":"Emulation.setDeviceMetricsOverride","sessionId":"S1","params":{"width":700}});
+        assert_eq!(
+            metrics_command(&set, &pages),
+            Some((3, "T1".into(), Some(serde_json::json!({"width":700}))))
+        );
+        let clear = serde_json::json!({"id":4,"method":"Emulation.clearDeviceMetricsOverride","sessionId":"S1"});
+        assert_eq!(
+            metrics_command(&clear, &pages),
+            Some((4, "T1".into(), None))
+        );
+        let other = serde_json::json!({"id":5,"method":"Emulation.clearDeviceMetricsOverride","sessionId":"S2"});
+        assert_eq!(metrics_command(&other, &pages), None);
+        let unrelated = serde_json::json!({"id":6,"method":"Page.reload","sessionId":"S1"});
+        assert_eq!(metrics_command(&unrelated, &pages), None);
     }
 
     #[test]
@@ -909,7 +1026,10 @@ mod tests {
         let proxy = serve(
             &format!("ws://127.0.0.1:{port}/devtools/browser/abc"),
             CdpProxyOptions::default(),
-            Some(adopter),
+            Some(PageHooks {
+                adopt: adopter,
+                viewport: Arc::new(|_, _| Box::pin(async { Ok(()) })),
+            }),
         )
         .await
         .unwrap();
