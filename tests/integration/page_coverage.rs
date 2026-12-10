@@ -875,34 +875,24 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
 #[ignore = "requires Chrome; download fixture"]
 async fn download_started_is_proven_without_a_download_watch() {
     let server = support::HttpFixture::start(|request| async move {
-        if request.target == "/report.csv" {
-            support::Response {
-                status: "200 OK",
-                headers: vec![
-                    ("Content-Type".into(), "text/csv".into()),
-                    (
-                        "Content-Disposition".into(),
-                        "attachment; filename=\"report.csv\"".into(),
-                    ),
-                ],
-                body: b"id\n1\n".to_vec(),
-                body_gate: None,
-            }
+        if request.target == "/report" {
+            let mut response = support::Response::html("contents");
+            response.headers.push((
+                "Content-Disposition".into(),
+                "attachment; filename=f.txt".into(),
+            ));
+            response
         } else {
-            support::Response::html("<a id=dl href=/report.csv>Download</a>")
+            support::Response::html("<a id=dl href=/report>Download</a>")
         }
     })
     .await;
     let browser = support::browser().await;
     // Downloads allowed into a temporary directory with download events
     // off (what a stopped `DownloadWatch` leaves, apart from the directory):
-    // Chrome then sends no `Browser.downloadWillBegin`. Chrome on Windows
-    // then reports no download at all, so there it takes a watch.
+    // Chrome then sends no `Browser.downloadWillBegin`.
     let directory = std::env::temp_dir().join(format!("eoka-download-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
-    #[cfg(windows)]
-    let watch = browser.watch_downloads(&directory).await.unwrap();
-    #[cfg(not(windows))]
     browser
         .execute(&SetDownloadBehavior {
             behavior: "allow",
@@ -931,20 +921,17 @@ async fn download_started_is_proven_without_a_download_watch() {
         });
     assert_eq!(clicked.outcome, ActionOutcome::VerifiedComplete);
     let navigated = page
-        .goto(format!("{}report.csv", server.url))
+        .goto(format!("{}report", server.url))
         .expect(Expectation::DownloadStarted)
         .timeout(Duration::from_secs(5))
         .await
         .unwrap();
     assert!(clicked.download_guid.is_some());
     assert!(navigated.download_guid.is_some());
-    #[cfg(windows)]
-    watch.stop().await.unwrap();
     browser.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&directory);
 }
 
-#[cfg(not(windows))]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetDownloadBehavior<'a> {
@@ -953,7 +940,6 @@ struct SetDownloadBehavior<'a> {
     events_enabled: bool,
 }
 
-#[cfg(not(windows))]
 impl eoka::cdp::Command for SetDownloadBehavior<'_> {
     const METHOD: &'static str = "Browser.setDownloadBehavior";
     type Response = serde_json::Value;
