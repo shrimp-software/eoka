@@ -224,33 +224,3 @@ fn a_windows_install_names_its_version_by_directory() {
     );
     std::fs::remove_dir_all(install).unwrap();
 }
-
-#[test]
-fn energy_saver_writes_and_takes_back_only_its_own_setting() {
-    let on = energy_saver_local_state(None, true).unwrap();
-    let on: serde_json::Value = serde_json::from_slice(&on).unwrap();
-    assert_eq!(on["performance_tuning"]["battery_saver_mode"]["state"], 3);
-
-    // Other Local State keys survive both directions.
-    let existing = br#"{"browser":{"enabled_labs_experiments":[]},"performance_tuning":{"battery_saver_mode":{"state":1}}}"#;
-    let on = energy_saver_local_state(Some(existing), true).unwrap();
-    let on: serde_json::Value = serde_json::from_slice(&on).unwrap();
-    assert_eq!(on["performance_tuning"]["battery_saver_mode"]["state"], 3);
-    assert!(on["browser"]["enabled_labs_experiments"].is_array());
-    let off = energy_saver_local_state(Some(&serde_json::to_vec(&on).unwrap()), false).unwrap();
-    let off: serde_json::Value = serde_json::from_slice(&off).unwrap();
-    assert!(off["performance_tuning"]["battery_saver_mode"]
-        .get("state")
-        .is_none());
-    assert!(off["browser"]["enabled_labs_experiments"].is_array());
-
-    // Nothing to write: off with no file, a user's own setting, or already on.
-    assert!(energy_saver_local_state(None, false).is_none());
-    assert!(energy_saver_local_state(Some(existing), false).is_none());
-    assert!(energy_saver_local_state(
-        Some(br#"{"performance_tuning":{"battery_saver_mode":{"state":3}}}"#),
-        true
-    )
-    .is_none());
-    assert!(energy_saver_local_state(Some(b"not json"), true).is_none());
-}

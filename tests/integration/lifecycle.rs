@@ -155,39 +155,3 @@ async fn back_forward_cache_keeps_one_page() {
     assert_eq!(restored_a, Some(false), "two steps back loads afresh");
     browser.close().await.unwrap();
 }
-
-/// Frames a second the page's `requestAnimationFrame` sees over 1.5 s,
-/// after half a second for the first frames to settle.
-async fn animation_frame_rate(energy_saver: bool) -> f64 {
-    let browser = support::launch(|config| config.launch.energy_saver = energy_saver).await;
-    let page = browser
-        .new_page("data:text/html,<title>frames</title>")
-        .await
-        .unwrap();
-    let rate: f64 = page
-        .eval(
-            "new Promise(done => { let frames = 0, start = null; const begin = performance.now();
-              const tick = now => {
-                if (start === null) { if (now - begin >= 500) start = now; }
-                else { frames++; if (now - start >= 1500) return done(frames * 1000 / (now - start)); }
-                requestAnimationFrame(tick);
-              };
-              requestAnimationFrame(tick); })",
-        )
-        .json(64)
-        .await
-        .unwrap();
-    browser.close().await.unwrap();
-    rate
-}
-
-// Energy Saver caps rendering at 30 fps, and only when asked for. Slow
-// runners render fewer frames either way, so only the cap is asserted.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn energy_saver_caps_the_frame_rate_only_when_enabled() {
-    let saver = animation_frame_rate(true).await;
-    assert!(saver <= 33.0, "energy saver ran at {saver} fps");
-    let normal = animation_frame_rate(false).await;
-    assert!(normal >= 40.0, "a default launch ran at {normal} fps");
-}

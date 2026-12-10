@@ -31,7 +31,7 @@ let browser = Browser::launch_with(|config| {
 | Field | Type | What it sets |
 |---|---|---|
 | `mode` | `Mode` | `Mode::Stealth(Stealth)` (default) or `Mode::Plain` |
-| `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`, `patch_binary`, `energy_saver`; ignored when connecting |
+| `launch` | `LaunchOptions` | how a launch starts Chrome: `headless`, `chrome_path`, `runtime_dir`, `sandbox`, `profile`, `extra_args`, `patch_binary`; ignored when connecting |
 | `viewport` | `Viewport` | `width`, `height`, `device_scale_factor` |
 | `proxy` | `Option<Proxy>` | proxy server and credentials for the whole browser (contexts can have their own; see [Browser](browser.md#proxies-per-context-rotation-and-geo-identity)) |
 | `cdp_timeout` | `Duration` | CDP command and connection timeout (a page that also ignores a liveness probe fails sooner, with `unresponsive`) |
@@ -89,16 +89,6 @@ its companion libraries/resources; the source installation is not modified. On
 Linux copies are cached, verified and published atomically under
 `~/.cache/eoka/patched-chrome`; elsewhere they live in the launch's runtime
 directory.
-
-`launch.energy_saver` (default false) turns on Chrome's Energy Saver, which
-caps rendering at 30 frames a second and roughly halves the CPU an animated
-page burns between actions. Pages can measure the frame rate through
-`requestAnimationFrame` (30 fps reads as a laptop on battery), so leave it off
-where stealth matters most.
-
-```rust
-let browser = eoka::Browser::launch_with(|config| config.launch.energy_saver = true).await?;
-```
 
 `launch.runtime_dir` selects an absolute writable parent directory. Each owned launch
 creates a unique child there (0700 on Unix) containing its ephemeral profile,

@@ -261,7 +261,6 @@ pub(super) fn prepare_browser_launch(
         (!profile.owned).then_some(profile.path.as_path()),
     )?;
 
-    set_energy_saver(&profile.path, launch.energy_saver)?;
     let mut args = stealth_args(config, &fingerprint);
     args.push(format!("--user-data-dir={}", profile.path.display()));
     // An eoka-owned profile has no tabs to restore and every page is opened
@@ -286,62 +285,6 @@ pub(super) fn prepare_browser_launch(
         fingerprint,
         runtime: Some(runtime),
     })
-}
-
-/// Chrome's `BatterySaverModeState::kEnabled`: Energy Saver always on.
-const ENERGY_SAVER_ALWAYS_ON: u64 = 3;
-
-/// Turn Chrome's Energy Saver on in `Local State` before launch, or, when
-/// not asked for, take back an earlier launch's always-on setting.
-fn set_energy_saver(user_data_dir: &Path, enabled: bool) -> Result<()> {
-    let path = user_data_dir.join("Local State");
-    let existing = match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let Some(updated) = energy_saver_local_state(existing.as_deref(), enabled) else {
-        return Ok(());
-    };
-    crate::util::write_private(&path, &updated)?;
-    Ok(())
-}
-
-/// The new `Local State` contents, or `None` when nothing changes. A file
-/// Chrome cannot parse is left alone (Chrome replaces it).
-fn energy_saver_local_state(existing: Option<&[u8]>, enabled: bool) -> Option<Vec<u8>> {
-    let mut state = match existing {
-        Some(bytes) => serde_json::from_slice::<serde_json::Value>(bytes).ok()?,
-        None if enabled => serde_json::json!({}),
-        None => return None,
-    };
-    let current = state
-        .pointer("/performance_tuning/battery_saver_mode/state")
-        .and_then(serde_json::Value::as_u64);
-    if enabled {
-        if current == Some(ENERGY_SAVER_ALWAYS_ON) {
-            return None;
-        }
-        let tuning = state
-            .as_object_mut()?
-            .entry("performance_tuning")
-            .or_insert_with(|| serde_json::json!({}));
-        let mode = tuning
-            .as_object_mut()?
-            .entry("battery_saver_mode")
-            .or_insert_with(|| serde_json::json!({}));
-        mode.as_object_mut()?
-            .insert("state".into(), ENERGY_SAVER_ALWAYS_ON.into());
-    } else {
-        if current != Some(ENERGY_SAVER_ALWAYS_ON) {
-            return None;
-        }
-        state
-            .pointer_mut("/performance_tuning/battery_saver_mode")?
-            .as_object_mut()?
-            .remove("state");
-    }
-    serde_json::to_vec(&state).ok()
 }
 
 fn validate_executable(path: &Path) -> Result<PathBuf> {
