@@ -849,6 +849,9 @@ async fn verify_properties(
 }
 
 /// Waits for a download to begin in one of `frames` and returns its GUID.
+/// `Browser.downloadWillBegin` stops once download events are turned off
+/// (a stopped [`crate::DownloadWatch`] does that); Chrome always sends the
+/// page's own `Page.downloadWillBegin`.
 async fn await_download(
     events: &mut Events,
     frames: &[String],
@@ -858,7 +861,8 @@ async fn await_download(
             Error::transport_io("Download event stream lost", std::io::Error::other(error))
         })? {
             CdpEvent { method, params, .. }
-                if method == "Browser.downloadWillBegin"
+                if (method == "Browser.downloadWillBegin"
+                    || method == "Page.downloadWillBegin")
                     && params["frameId"]
                         .as_str()
                         .is_some_and(|id| frames.iter().any(|f| f == id)) =>

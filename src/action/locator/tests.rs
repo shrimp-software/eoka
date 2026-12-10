@@ -82,6 +82,7 @@ fn only_node_and_backend_node_queries_are_pinned() {
         query,
         frame_id: None,
         index: None,
+        within: None,
     };
     let backend = spec(LocatorQuery::BackendNode { id: 7.into() });
     assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
@@ -181,6 +182,7 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
         },
         frame_id: None,
         index: None,
+        within: None,
     };
     let start = std::time::Instant::now();
     let error = page
@@ -271,6 +273,7 @@ async fn pinned_frame_element_works(page: &Page) {
                 },
                 frame_id: None,
                 index: None,
+                within: None,
             },
             value: "clicked".into(),
             matching: TextMatch::Exact,

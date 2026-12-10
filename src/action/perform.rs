@@ -954,6 +954,7 @@ mod tests {
                 query,
                 frame_id: None,
                 index: None,
+                within: None,
             },
         }
     }

@@ -70,7 +70,24 @@ error type rather than constructing one. A `DispatchObserver` refuses a command 
 returning any boxed error, which the action reports as a `transport` error whose
 `source()` is that error.
 
-`ActionOptions::destination` selects the current page, a correlated new child tab, or either. Receipts retain origin and destination target IDs. Only a uniquely matching observed destination is accepted. `Locator::state` reads connected/visible/enabled state without converting backend references to CSS. Target discovery is shared for the transport lifetime, so stopping downloads does not disable popup observation.
+A click that opens a new tab or popup window is verified there: with
+`.destination(Destination::NewTab)` the expectation must hold in the new
+page, and the receipt names it. (The default, `CurrentOrNew`, accepts the
+current page or one new child page; only a unique match counts.)
+
+```rust
+let receipt = page.locator("text:Open report").click()
+    .destination(Destination::NewTab)
+    .expect(Expectation::visible("#report"))
+    .await?;
+if let Some(id) = &receipt.destination_target_id {
+    let popup = browser.attach_page(id).await?;
+    println!("{}", popup.title().await?);
+}
+```
+
+`Locator::state` reads connected/visible/enabled state without converting
+backend references to CSS.
 
 The action types (`Action`, `ActionOptions`, `ActionReceipt`, `ActionOutcome`,
 `DispatchState`, `Destination`, `Expectation`, `InputMode`, `LocatorQuery`,
@@ -131,6 +148,20 @@ page.locator("role:button:save")                  // <button>Save draft</button>
     .await?;
 page.locator(LocatorSpec::role("link")).count().await?;        // every exposed link
 page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-label(ledby)
+```
+
+To search inside one element, scope a locator to it. The scope is strict
+like any locator; the match is among its descendants (through its shadow
+roots) in its frame. A scope written out reads `css:.row [match 2] >>
+role:button:Cancel`; in JSON it is the `within` field, itself a locator.
+
+```rust
+for row in page.locator(".product").all().await? {   // each row's own link and price
+    let name = row.locator("a").element().await?.text().await?;
+    let price = row.locator(".price").element().await?.text().await?;
+    println!("{name}: {price}");
+}
+page.locator("tr.order").nth(2).locator("role:button:Cancel").click().await?;
 ```
 
 Locators, finders and expectations see into shadow roots and frames: CSS,

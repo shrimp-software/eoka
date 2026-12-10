@@ -182,6 +182,9 @@ pub(super) fn reads_as_css(selector: &str) -> bool {
 /// are spelled out.
 impl fmt::Display for LocatorSpec {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(scope) = &self.within {
+            write!(formatter, "{scope} >> ")?;
+        }
         match &self.query {
             LocatorQuery::Css { selector } => write!(formatter, "css:{selector}")?,
             LocatorQuery::Text { text, matching } => {
@@ -262,6 +265,10 @@ pub(super) struct LocatorObject {
     #[serde(default)]
     /// Explicit zero-based match index; absence requires a unique match.
     index: Option<usize>,
+    #[serde(default)]
+    /// Search only inside the one element this locator matches (its
+    /// descendants, through shadow roots), in that element's frame.
+    within: Option<Box<LocatorSpec>>,
 }
 
 /// Hand-written rather than `untagged` so a malformed object reports its
@@ -299,10 +306,12 @@ impl TryFrom<LocatorInput> for LocatorSpec {
                 query,
                 frame_id,
                 index,
+                within,
             }) => Ok(Self {
                 query,
                 frame_id,
                 index,
+                within,
             }),
         }
     }
@@ -502,5 +511,24 @@ mod tests {
                 matching: TextMatch::Exact,
             }
         );
+    }
+
+    #[test]
+    fn a_scope_serializes_nested_and_displays_first() {
+        let spec = LocatorSpec::css("a").within(LocatorSpec::css(".row").nth(2));
+        assert_eq!(spec.to_string(), "css:.row [match 2] >> css:a");
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(json["within"]["index"], 2);
+        assert_eq!(serde_json::from_value::<LocatorSpec>(json).unwrap(), spec);
+        let unscoped = serde_json::to_value(LocatorSpec::css("a")).unwrap();
+        assert!(unscoped.get("within").is_none());
+        let from_shorthand: LocatorSpec = serde_json::from_value(
+            serde_json::json!({"query":{"kind":"css","selector":"a"},"within":"css:.row"}),
+        )
+        .unwrap();
+        assert_eq!(from_shorthand, LocatorSpec::css("a").within("css:.row"));
+        let framed = LocatorSpec::css("a").within(".row").in_frame("F");
+        assert_eq!(framed.frame_id, None);
+        assert_eq!(framed.within.unwrap().frame_id.unwrap().as_str(), "F");
     }
 }

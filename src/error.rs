@@ -48,7 +48,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// }
 /// # Ok(()) }
 /// ```
-#[derive(Debug, Clone)]
+///
+/// `{:?}`, which `fn main() -> eoka::Result<()>` prints, is the `Display`
+/// text and the code; `{:#?}` shows the whole structure, receipt included.
+#[derive(Clone)]
 pub struct Error {
     message: String,
     detail: Detail,
@@ -219,6 +222,27 @@ impl fmt::Display for Error {
                 ErrorCode::ChromeNotFound => f.write_str("Chrome not found"),
                 code => write!(f, "{code}: {message}"),
             },
+        }
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if f.alternate() {
+            return f
+                .debug_struct("Error")
+                .field("message", &self.message)
+                .field("detail", &self.detail)
+                .field("source", &self.source)
+                .field("input_sent", &self.input_sent)
+                .finish();
+        }
+        let text = self.to_string();
+        let code = self.code().as_str();
+        if text.contains(code) {
+            f.write_str(&text)
+        } else {
+            write!(f, "{text} [{code}]")
         }
     }
 }
