@@ -119,8 +119,12 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         args.push("--disable-dev-shm-usage".into());
     }
 
-    // User agent
-    args.push(format!("--user-agent={}", fingerprint.user_agent));
+    // User agent. It is empty when the Chrome version could not be read;
+    // every page then gets it through `Emulation.setUserAgentOverride` once
+    // the running browser reports its version.
+    if !fingerprint.user_agent.is_empty() {
+        args.push(format!("--user-agent={}", fingerprint.user_agent));
+    }
 
     // Headless mode
     if launch.headless {
@@ -300,7 +304,7 @@ mod tests {
     #[test]
     fn stealth_args_disable_field_trials() {
         let config = BrowserConfig::default();
-        let fp = Fingerprint::random();
+        let fp = Fingerprint::random("156.0.8078.80");
         let args = stealth_args(&config, &fp);
         assert!(args.iter().any(|arg| arg == "--disable-field-trial-config"));
     }
@@ -309,7 +313,7 @@ mod tests {
     // user's list switch used to drop eoka's entries.
     #[test]
     fn stealth_args_merge_user_list_switches() {
-        let fp = Fingerprint::random();
+        let fp = Fingerprint::random("156.0.8078.80");
         let mut config = BrowserConfig::default();
         config.launch.extra_args = vec![
             "--disable-features=Translate,AutomationControlled".into(),
@@ -355,7 +359,7 @@ mod tests {
             "--disable-features=Translate".into(),
             "--disable-features=Translate<Trial,Other".into(),
         ];
-        let args = stealth_args(&config, &Fingerprint::random());
+        let args = stealth_args(&config, &Fingerprint::random("156.0.8078.80"));
         let matching = |prefix: &str| -> Vec<&String> {
             args.iter().filter(|a| a.starts_with(prefix)).collect()
         };
@@ -373,7 +377,10 @@ mod tests {
     // features (`site-per-process` is a switch), which changed nothing.
     #[test]
     fn stealth_args_do_not_carry_noop_isolation_features() {
-        let args = stealth_args(&BrowserConfig::default(), &Fingerprint::random());
+        let args = stealth_args(
+            &BrowserConfig::default(),
+            &Fingerprint::random("156.0.8078.80"),
+        );
         assert!(!args
             .iter()
             .any(|a| a.contains("site-per-process") || a.contains("IsolateOrigins")));
@@ -383,7 +390,7 @@ mod tests {
     // IP); only proxied sessions are restricted.
     #[test]
     fn stealth_args_keep_webrtc_behind_a_proxy() {
-        let fp = Fingerprint::random();
+        let fp = Fingerprint::random("156.0.8078.80");
         let policy = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
         let direct = stealth_args(&BrowserConfig::default(), &fp);
         assert!(!direct
@@ -405,7 +412,7 @@ mod tests {
     #[test]
     fn stealth_args_pin_desktop_pointer_and_hover() {
         let config = BrowserConfig::default();
-        let fp = Fingerprint::random();
+        let fp = Fingerprint::random("156.0.8078.80");
         let args = stealth_args(&config, &fp);
         assert!(args.iter().any(|arg| {
             arg == "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2"

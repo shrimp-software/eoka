@@ -165,9 +165,15 @@ cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
 text match case-insensitively as substrings; set `matching: TextMatch::Exact`
 for a whole, case-sensitive match (`"exact": true` in JSON).
 
-`page.locator(LocatorSpec::text(text)).nth(i)` only sees the
-interactive matches when any element like a button or link matches, so static
-matches are then unreachable; `Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
+A text locator matches the innermost rendered element whose text matches,
+never an ancestor that only contains it and never an element that is not
+rendered (`display:none`, `visibility:hidden`), so a hidden duplicate does not
+make it ambiguous. When the nearest control around that element (a link, a
+button, an `[onclick]` element other than `<body>`) shows exactly the same
+text, the match is the control: `text:Save` on `<a><span>Save</span></a>` is
+the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
+controls when any match is one, so static matches are then unreachable;
+`Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
 locators and `Expectation::text` read each run of whitespace (line breaks,

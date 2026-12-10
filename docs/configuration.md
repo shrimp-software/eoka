@@ -47,7 +47,10 @@ settings exist only in that mode, so a plain session cannot carry them:
   platform is reported as is, so its name agrees with its limits and pixels.
 - `fingerprint_noise` (default false) adds per-identity canvas and audio
   noise; detectors such as CreepJS catch it, so it is opt-in.
-- `user_agent` pins the identity's user agent.
+- `user_agent` pins the identity's user agent, which must be desktop
+  Chrome's; the identity claims its platform. Without it the identity claims
+  the running Chrome's version on the host's platform, and cores, memory and
+  client-hint brands are Chrome's own.
 - `timezone` is a `Timezone`: `Host` (default: the host's own zone, from `TZ`
   or `/etc/localtime`, when it names a region, else a random US zone),
   `Fixed("Europe/Berlin")`, or `GeoAligned`, which aligns the timezone,

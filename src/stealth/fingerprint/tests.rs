@@ -2,38 +2,10 @@ use super::catalog::*;
 use super::*;
 
 #[test]
-fn test_random_user_agent_format() {
-    for _ in 0..20 {
-        let ua = random_user_agent();
-        assert!(ua.starts_with("Mozilla/5.0"));
-        assert!(ua.contains("Chrome/"));
-        assert!(ua.contains("Safari/537.36"));
-    }
-}
-
-#[test]
-fn test_device_memory_never_exceeds_chrome_cap() {
-    // Regression: 16/32 are impossible values — Chrome's spec buckets end
-    // at 8, and an out-of-range report is an instant bot tell.
-    for _ in 0..200 {
-        let fp = Fingerprint::random();
-        assert!(
-            fp.device_memory <= 8,
-            "device_memory {} exceeds Chrome's cap of 8",
-            fp.device_memory
-        );
-        assert!([0.25_f64, 0.5, 1.0, 2.0, 4.0, 8.0].contains(&f64::from(fp.device_memory)));
-    }
-}
-
-#[test]
 fn test_fingerprint_random_is_consistent() {
     for _ in 0..50 {
-        let fp = Fingerprint::random();
-        assert!(!fp.user_agent.is_empty());
-        assert!([4, 8, 10, 12, 16].contains(&fp.hardware_concurrency));
-        // Chrome caps the reported value at 8 (spec bucket maximum).
-        assert!([4, 8].contains(&fp.device_memory));
+        let fp = Fingerprint::random("156.0.8078.80");
+        assert!(fp.user_agent.contains("Chrome/156.0.0.0"));
         match fp.platform {
             Platform::MacOS => {
                 assert!(fp.user_agent.contains("Macintosh"));
@@ -51,7 +23,7 @@ fn test_fingerprint_random_is_consistent() {
                 unreachable!("random profiles currently target macOS or Windows")
             }
         }
-        assert!(fp.user_agent.contains(&fp.chrome_full_version));
+        assert_eq!(fp.chrome_full_version, "156.0.8078.80");
         assert!(fp.chrome_full_version.starts_with(&fp.chrome_major));
     }
 }
@@ -67,7 +39,7 @@ fn test_resolve_respects_pinned_ua() {
 }
 
 // Coherence matrix: whatever the claimed platform, every platform-derived
-// surface must agree: architecture, voices, devices, keyboard.
+// surface must agree: architecture, voices, devices.
 #[test]
 fn test_platform_surfaces_are_coherent() {
     let cases = [
@@ -102,31 +74,8 @@ fn test_platform_surfaces_are_coherent() {
                 );
             }
 
-            // Keyboard: Linux has no Keyboard API in stock Chrome; Win/macOS
-            // get a complete US layout.
-            let keyboard = fp.keyboard_map_json();
-            if expected_voice.is_empty() {
-                assert_eq!(keyboard, "null");
-            } else {
-                let map: serde_json::Map<String, serde_json::Value> =
-                    serde_json::from_str(&keyboard).expect("keyboard map must be valid JSON");
-                assert_eq!(map.get("KeyA").and_then(|v| v.as_str()), Some("a"));
-                assert_eq!(map.get("Digit1").and_then(|v| v.as_str()), Some("1"));
-                assert_eq!(map.get("Minus").and_then(|v| v.as_str()), Some("-"));
-                assert_eq!(map.len(), 26 + 10 + 12);
-            }
-
-            let devices: serde_json::Value =
-                serde_json::from_str(&fp.media_devices_json()).expect("valid device JSON");
-            let array = devices.as_array().unwrap();
-            let expected_len = (fp.media_devices.audio_inputs
-                + fp.media_devices.audio_outputs
-                + fp.media_devices.video_inputs) as usize;
-            assert_eq!(array.len(), expected_len);
-            for device in array {
-                assert_eq!(device["label"], "");
-                assert!(device["kind"].is_string());
-            }
+            let kinds = fp.media_devices.kinds();
+            assert!(kinds.contains(&"audioinput") && kinds.contains(&"audiooutput"));
         }
     }
 }
@@ -134,7 +83,7 @@ fn test_platform_surfaces_are_coherent() {
 #[test]
 fn test_native_chrome_user_agent_uses_supplied_version() {
     let ua = Fingerprint::native_chrome_user_agent("150.0.7871.182").unwrap();
-    assert!(ua.contains("Chrome/150.0.7871.182"));
+    assert!(ua.contains("Chrome/150.0.0.0"), "{ua}");
     assert!(Fingerprint::native_chrome_user_agent("not-a-version").is_none());
 }
 
@@ -156,8 +105,6 @@ fn test_profile_identity_is_stable_across_launches() {
     let second =
         Fingerprint::resolve_for_profile(None, Some("America/Los_Angeles"), Some(&dir)).unwrap();
     assert_eq!(first.user_agent, second.user_agent);
-    assert_eq!(first.hardware_concurrency, second.hardware_concurrency);
-    assert_eq!(first.device_memory, second.device_memory);
     assert_eq!(first.webgl_renderer, second.webgl_renderer);
     assert_eq!(first.noise_seed, second.noise_seed);
     std::fs::remove_dir_all(dir).unwrap();
@@ -179,7 +126,7 @@ fn test_profile_identity_rejects_conflicting_user_agent() {
 #[test]
 fn test_random_is_internally_coherent_over_samples() {
     for _ in 0..200 {
-        let fp = Fingerprint::random();
+        let fp = Fingerprint::random("156.0.8078.80");
         match fp.platform {
             Platform::MacOS => {
                 assert!(
@@ -208,12 +155,13 @@ fn test_random_is_internally_coherent_over_samples() {
                 unreachable!("random profiles currently target macOS or Windows")
             }
         }
-        // The UA always advertises the full Chrome version, and the full
-        // version always begins with the major.
+        // Like Chrome's reduced user agent, the UA names only the major
+        // version; the full version is for client hints.
         assert!(
-            fp.user_agent.contains(&fp.chrome_full_version),
-            "UA missing full version {}: {}",
-            fp.chrome_full_version,
+            fp.user_agent
+                .contains(&format!("Chrome/{}.0.0.0 ", fp.chrome_major)),
+            "UA is not reduced to major {}: {}",
+            fp.chrome_major,
             fp.user_agent
         );
         assert!(
@@ -273,42 +221,6 @@ fn test_resolve_applies_timezone() {
 }
 
 #[test]
-fn test_resolve_ua_without_chrome_token_falls_back() {
-    // A UA with no "Chrome/" token must still yield a plausible Chrome
-    // full version via the fallback branch.
-    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36";
-    let fp = Fingerprint::resolve(Some(ua), None);
-    assert!(
-        !fp.chrome_full_version.is_empty(),
-        "fallback should populate chrome_full_version"
-    );
-    assert!(
-        fp.chrome_full_version.starts_with(&fp.chrome_major),
-        "fallback full version {} must start with major {}",
-        fp.chrome_full_version,
-        fp.chrome_major
-    );
-}
-
-#[test]
-fn test_ch_brands_shape() {
-    let fp = Fingerprint::resolve(
-        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
-        None,
-    );
-    let brands = fp.ch_brands();
-    assert_eq!(brands.len(), 3);
-    assert!(
-        brands.contains(&("Google Chrome".to_string(), "140".to_string())),
-        "ch_brands must include Google Chrome with major version: {brands:?}"
-    );
-    assert!(
-        brands.iter().any(|(b, _)| b == "Not?A_Brand"),
-        "ch_brands must include a GREASE Not?A_Brand entry: {brands:?}"
-    );
-}
-
-#[test]
 fn test_ch_full_version_brands_shape() {
     let fp = Fingerprint::resolve(
         Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
@@ -321,8 +233,10 @@ fn test_ch_full_version_brands_shape() {
         "ch_full_version_brands must include Google Chrome with full version: {brands:?}"
     );
     assert!(
-        brands.iter().any(|(b, _)| b == "Not?A_Brand"),
-        "ch_full_version_brands must include a GREASE Not?A_Brand entry: {brands:?}"
+        brands
+            .iter()
+            .any(|(b, v)| b.starts_with("Not") && b.ends_with("Brand") && v.ends_with(".0.0.0")),
+        "ch_full_version_brands must include a GREASE entry: {brands:?}"
     );
 }
 
@@ -352,7 +266,7 @@ fn test_webgl_vendor_matches_renderer() {
     );
     for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
         for _ in 0..50 {
-            let fp = Fingerprint::build(platform, "140".into(), "140.0.7312.86".into());
+            let fp = Fingerprint::build(platform, Some("140.0.7312.86"));
             let vendor = fp
                 .webgl_vendor
                 .strip_prefix("Google Inc. (")
@@ -373,7 +287,7 @@ fn test_webgl_vendor_matches_renderer() {
 #[test]
 fn test_identity_from_0_19_still_loads() {
     let dir = temp_profile();
-    let stored = Fingerprint::random();
+    let stored = Fingerprint::random("156.0.8078.80");
     let mut old = serde_json::to_value(&stored).unwrap();
     let fields = old.as_object_mut().unwrap();
     fields.insert("screen_width".into(), 1920.into());
@@ -418,21 +332,28 @@ fn test_persisted_software_renderer_is_replaced_once() {
 #[test]
 fn test_profile_identity_follows_detected_chrome_update() {
     let dir = temp_profile();
-    let old = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.8059.39 Safari/537.36";
-    let new = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.80 Safari/537.36";
-    let first = Fingerprint::resolve_for_launch(None, Some(old), None, Some(&dir)).unwrap();
-    let second = Fingerprint::resolve_for_launch(None, Some(new), None, Some(&dir)).unwrap();
-    assert_eq!(second.user_agent, new);
+    let first =
+        Fingerprint::resolve_for_launch(None, Some("155.0.8059.39"), None, Some(&dir)).unwrap();
+    let second =
+        Fingerprint::resolve_for_launch(None, Some("156.0.8078.80"), None, Some(&dir)).unwrap();
+    assert!(
+        second.user_agent.contains("Chrome/156.0.0.0"),
+        "{}",
+        second.user_agent
+    );
     assert_eq!(second.chrome_major, "156");
     assert_eq!(second.chrome_full_version, "156.0.8078.80");
     assert_eq!(second.noise_seed, first.noise_seed);
     assert_eq!(second.webgl_renderer, first.webgl_renderer);
-    assert_eq!(second.hardware_concurrency, first.hardware_concurrency);
     // The update is stored, not recomputed on every launch.
     let third = Fingerprint::resolve_for_profile(None, None, Some(&dir)).unwrap();
     assert_eq!(third.chrome_full_version, "156.0.8078.80");
     // An explicitly configured agent must still agree with the stored one.
-    assert!(Fingerprint::resolve_for_launch(Some(old), Some(new), None, Some(&dir)).is_err());
+    let other = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
+    assert!(
+        Fingerprint::resolve_for_launch(Some(other), Some("156.0.8078.80"), None, Some(&dir))
+            .is_err()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -442,7 +363,7 @@ fn test_mac_identities_claim_only_apple_silicon() {
         assert!(renderer.starts_with("ANGLE (Apple,"), "{renderer}");
     }
     for _ in 0..50 {
-        let fp = Fingerprint::build(Platform::MacOS, "156".into(), "156.0.8078.80".into());
+        let fp = Fingerprint::build(Platform::MacOS, Some("156.0.8078.80"));
         assert_eq!(fp.ch_architecture(), "arm");
         assert_eq!(fp.webgl_vendor, "Google Inc. (Apple)");
     }
@@ -493,20 +414,98 @@ fn test_persisted_identity_is_owner_only() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// Chrome derives the GREASE brand's spelling, version and the brand order
+// from its major version. Real headers: Chrome 120 sent
+// `"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"` and
+// Chrome 124 `"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"`;
+// Chrome for Testing 156 reports `Not:A-Brand` 8 first.
 #[test]
-fn media_devices_json_is_pinned_for_a_fixed_seed() {
-    // Injected into pages: the device IDs and their order must not drift.
-    let mut fp = Fingerprint::random();
-    fp.noise_seed = 0x1234_5678;
-    fp.media_devices = MediaDevicesSpec {
-        audio_inputs: 2,
-        audio_outputs: 3,
-        video_inputs: 2,
+fn brands_follow_chromes_grease_for_each_major() {
+    let brands = |version: &str| {
+        Fingerprint::random(version)
+            .ch_brands()
+            .into_iter()
+            .map(|(brand, version)| format!("{brand}/{version}"))
+            .collect::<Vec<_>>()
     };
     assert_eq!(
-        fp.media_devices_json(),
-        r#"[{"deviceId":"default","groupId":"3f169aa1d12f","kind":"audioinput","label":""},{"deviceId":"d4c85bebeda7","groupId":"3f169aa1d12f","kind":"audioinput","label":""},{"deviceId":"default","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"e855c1ece5c4","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"8736b341467c","groupId":"3f169aa1d12f","kind":"audiooutput","label":""},{"deviceId":"default","groupId":"ab73e40a5b89","kind":"videoinput","label":""},{"deviceId":"d28ac68a10f8","groupId":"f03ea508a9d4","kind":"videoinput","label":""}]"#
+        brands("120.0.6099.109"),
+        ["Not_A Brand/8", "Chromium/120", "Google Chrome/120"]
     );
+    assert_eq!(
+        brands("124.0.6367.60"),
+        ["Chromium/124", "Google Chrome/124", "Not-A.Brand/99"]
+    );
+    assert_eq!(brands("156.0.8078.80")[0], "Not:A-Brand/8");
+    let full = Fingerprint::random("124.0.6367.60").ch_full_version_brands();
+    assert_eq!(full[2], ("Not-A.Brand".to_string(), "99.0.0.0".to_string()));
+    assert_eq!(
+        full[0],
+        ("Chromium".to_string(), "124.0.6367.60".to_string())
+    );
+}
+
+// An Android agent named desktop Linux and a ChromeOS one Windows: a launch
+// now refuses agents a desktop Chrome can't claim.
+#[test]
+fn only_desktop_chrome_agents_can_be_claimed() {
+    for ua in [
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/156.0 Mobile/15E148 Safari/604.1",
+    ] {
+        assert!(check_user_agent(ua).is_err(), "{ua}");
+        assert_eq!(Fingerprint::resolve(Some(ua), None).platform, native_platform(), "{ua}");
+    }
+    for (ua, platform) in [
+        ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36", Platform::Windows),
+        ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36", Platform::MacOS),
+        ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36", Platform::Linux),
+    ] {
+        assert!(check_user_agent(ua).is_ok(), "{ua}");
+        assert_eq!(Fingerprint::resolve(Some(ua), None).platform, platform);
+    }
+    // A desktop platform but no Chrome version.
+    assert!(check_user_agent(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+    )
+    .is_err());
+}
+
+// Without a user agent the Chrome version is unknown until a browser reports
+// it; no version is made up (a catalog of old releases claimed Chrome 133-150
+// on a 156 engine).
+// Regression: the UA carried Chrome's full version (Chrome/156.0.8078.80),
+// but Chrome reduces its own to Chrome/156.0.0.0, even with eoka's
+// --user-agent on plain launches, so plain and stealth agreed on a UA no
+// real Chrome sends. A stored identity is moved to the reduced form.
+#[test]
+fn user_agents_carry_only_the_major_version() {
+    let mut stored = Fingerprint::random("156.0.8078.80");
+    stored.user_agent = stored.user_agent.replace("156.0.0.0", "156.0.8078.80");
+    assert!(stored.follow_chrome_version("156.0.8078.80"));
+    assert!(stored.user_agent.contains("Chrome/156.0.0.0 "));
+    assert!(!stored.follow_chrome_version("156.0.8078.80"));
+    assert_eq!(stored.chrome_full_version, "156.0.8078.80");
+    assert!(stored
+        .ch_full_version_brands()
+        .iter()
+        .any(|(_, version)| version == "156.0.8078.80"));
+}
+
+#[test]
+fn an_unknown_chrome_version_stays_unknown_until_followed() {
+    let mut fp = Fingerprint::resolve(None, None);
+    assert_eq!(fp.user_agent, "");
+    assert_eq!(fp.chrome_full_version, "");
+    assert!(fp.follow_chrome_version("158.0.8100.4"));
+    assert!(
+        fp.user_agent.contains("Chrome/158.0.0.0"),
+        "{}",
+        fp.user_agent
+    );
+    assert_eq!(fp.chrome_major, "158");
+    assert!(!fp.follow_chrome_version("158.0.8100.4"));
 }
 
 #[test]
@@ -536,7 +535,7 @@ fn default_timezone_is_the_host_zone_or_a_us_zone() {
     // Every identity speaks en-US, so a fallback zone outside the US (the old
     // pool had Tokyo and Moscow) disagrees with the languages and the IP.
     for _ in 0..50 {
-        let zone = Fingerprint::random().timezone;
+        let zone = Fingerprint::random("156.0.8078.80").timezone;
         match host_timezone() {
             Some(host) => assert_eq!(zone, host),
             None => assert!(FALLBACK_TIMEZONES.contains(&zone.as_str()), "{zone}"),
@@ -551,9 +550,5 @@ fn an_identity_without_a_user_agent_claims_the_host_platform() {
     for _ in 0..20 {
         let fp = Fingerprint::resolve(None, None);
         assert_eq!(fp.platform, native_platform());
-        assert_eq!(
-            fp.user_agent,
-            ua_for(native_platform(), &fp.chrome_full_version)
-        );
     }
 }
