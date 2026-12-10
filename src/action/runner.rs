@@ -842,9 +842,9 @@ async fn verify_properties(
 }
 
 /// Waits for a download to begin in one of `frames` and returns its GUID.
-/// `Browser.downloadWillBegin` arrives only while a [`crate::DownloadWatch`]
-/// enables download events; Chrome always sends the page's own
-/// `Page.downloadWillBegin`.
+/// `Browser.downloadWillBegin` stops once download events are turned off
+/// (a stopped [`crate::DownloadWatch`] does that); Chrome always sends the
+/// page's own `Page.downloadWillBegin`.
 async fn await_download(
     events: &mut Events,
     frames: &[String],

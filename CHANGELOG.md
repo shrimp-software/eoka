@@ -513,9 +513,10 @@ Next release: 0.27.0.
 ### Fixed
 
 - `.expect(Expectation::DownloadStarted)` on a click or `goto` timed out
-  unless a `DownloadWatch` was active: it waited only for
-  `Browser.downloadWillBegin`, which Chrome sends only while download events
-  are enabled. It now also takes the page's own `Page.downloadWillBegin`.
+  once a `DownloadWatch` had stopped: it waited only for
+  `Browser.downloadWillBegin`, which Chrome stops sending when download
+  events are turned off. It now also takes the page's own
+  `Page.downloadWillBegin`.
 - `{:?}` of an `Error`, which `fn main() -> eoka::Result<()>` prints, is its
   message and code instead of a derived dump of the receipt that started
   `Error { message: "", ...`; `{:#?}` keeps the whole structure.

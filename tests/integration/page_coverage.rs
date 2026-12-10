@@ -874,44 +874,77 @@ async fn text_locators_and_expectations_read_whitespace_runs_as_one_space() {
 #[tokio::test]
 #[ignore = "requires Chrome; download fixture"]
 async fn download_started_is_proven_without_a_download_watch() {
-    let server = support::HttpFixture::start(|request| async move {
-        if request.target == "/report.csv" {
-            support::Response {
-                status: "200 OK",
-                headers: vec![
-                    ("Content-Type".into(), "text/csv".into()),
-                    (
-                        "Content-Disposition".into(),
-                        "attachment; filename=\"report.csv\"".into(),
-                    ),
-                ],
-                body: b"id\n1\n".to_vec(),
-                body_gate: None,
+    // The body never arrives and each download is cancelled once it has
+    // begun, so nothing lands in the default Downloads folder.
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let server = support::HttpFixture::start(move |request| {
+        let gate = gate.clone();
+        async move {
+            if request.target == "/report.csv" {
+                support::Response {
+                    status: "200 OK",
+                    headers: vec![
+                        ("Content-Type".into(), "text/csv".into()),
+                        (
+                            "Content-Disposition".into(),
+                            "attachment; filename=\"report.csv\"".into(),
+                        ),
+                    ],
+                    body: b"id\n1\n".to_vec(),
+                    body_gate: Some(gate),
+                }
+            } else {
+                support::Response::html("<a id=dl href=/report.csv>Download</a>")
             }
-        } else {
-            support::Response::html("<a id=dl href=/report.csv>Download</a>")
         }
     })
     .await;
     let browser = support::browser().await;
-    // A context's downloads are not saved, so nothing lands in ~/Downloads.
-    let context = browser.new_context().await.unwrap();
-    let page = context.new_page(&server.url).await.unwrap();
-    let receipt = page
+    // A stopped watch restores Chrome's default, which sends no
+    // `Browser.downloadWillBegin` (nor does a context's, on some platforms).
+    let directory = std::env::temp_dir().join(format!("eoka-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let page = browser.new_page(&server.url).await.unwrap();
+    browser
+        .watch_downloads(&directory)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    let clicked = page
         .locator("#dl")
         .click()
         .expect(Expectation::DownloadStarted)
         .timeout(Duration::from_secs(5))
         .await
         .unwrap();
-    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
-    assert!(receipt.download_guid.is_some());
-    let receipt = page
+    assert_eq!(clicked.outcome, ActionOutcome::VerifiedComplete);
+    let navigated = page
         .goto(format!("{}report.csv", server.url))
         .expect(Expectation::DownloadStarted)
         .timeout(Duration::from_secs(5))
         .await
         .unwrap();
-    assert!(receipt.download_guid.is_some());
+    for receipt in [clicked, navigated] {
+        let guid = receipt.download_guid.unwrap();
+        browser
+            .execute(&CancelDownload {
+                guid: guid.as_str(),
+            })
+            .await
+            .unwrap();
+    }
     browser.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[derive(serde::Serialize)]
+struct CancelDownload<'a> {
+    guid: &'a str,
+}
+
+impl eoka::cdp::Command for CancelDownload<'_> {
+    const METHOD: &'static str = "Browser.cancelDownload";
+    type Response = serde_json::Value;
 }
