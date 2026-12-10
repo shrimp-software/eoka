@@ -445,8 +445,9 @@ impl Session {
     }
 }
 
-/// The child setup of a browser context by `browserContextId` (`None`: the
-/// browser's own), for the shared workers and popups its pages start.
+/// The child setup of one of this browser's contexts by `browserContextId`
+/// (`None`: not one of its contexts), for the shared workers and popups its
+/// pages start.
 pub(crate) type ContextChildSetups = Arc<dyn Fn(&str) -> Option<Arc<ChildSetup>> + Send + Sync>;
 
 /// Popups the browser-level listener gave an identity when they opened, by
@@ -574,12 +575,26 @@ pub(super) async fn child_listener(
 /// it would otherwise report the host's languages, timezone and CPU count.
 /// Other pages are resumed at once (eoka sets up the pages it opens); the
 /// extra session stays idle and ends with the page.
+///
+/// Targets in a context another client created are only resumed: that
+/// client gives them their identity, and Chrome starts a target once every
+/// client holding it has resumed it.
 pub(crate) async fn set_up_shared_workers(
     transport: &Arc<Transport>,
     setup: Arc<ChildSetup>,
     contexts: ContextChildSetups,
     popups: PopupTargets,
 ) -> Result<()> {
+    let default_context = transport
+        .send::<_, serde_json::Value>("Target.getBrowserContexts", &serde_json::json!({}))
+        .await?["defaultBrowserContextId"]
+        .as_str()
+        .map(str::to_owned);
+    let owner = TargetOwner {
+        browser: setup,
+        default_context,
+        contexts,
+    };
     // Subscribe first: attach events can arrive before the reply.
     let events = transport.subscribe_attachments();
     transport
@@ -588,11 +603,36 @@ pub(crate) async fn set_up_shared_workers(
     tokio::spawn(shared_worker_listener(
         events,
         Arc::downgrade(transport),
-        setup,
-        contexts,
+        owner,
         popups,
     ));
     Ok(())
+}
+
+/// Which of this browser's identities a new target gets, by its context.
+struct TargetOwner {
+    browser: Arc<ChildSetup>,
+    /// Chrome's default context (`None` when Chrome does not name it: then
+    /// every context but this browser's own gets the browser's identity).
+    default_context: Option<String>,
+    contexts: ContextChildSetups,
+}
+
+impl TargetOwner {
+    /// The setup for the target `info` describes, or `None` when it is in
+    /// a context another client created.
+    fn setup_for(&self, info: &serde_json::Value) -> Option<Arc<ChildSetup>> {
+        let Some(context) = info["browserContextId"].as_str() else {
+            return Some(Arc::clone(&self.browser));
+        };
+        if let Some(setup) = (self.contexts)(context) {
+            return Some(setup);
+        }
+        match &self.default_context {
+            Some(default) if default != context => None,
+            _ => Some(Arc::clone(&self.browser)),
+        }
+    }
 }
 
 fn shared_worker_attach(enabled: bool) -> serde_json::Value {
@@ -611,19 +651,11 @@ fn shared_worker_attach(enabled: bool) -> serde_json::Value {
 async fn shared_worker_listener(
     mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
     transport: Weak<Transport>,
-    setup: Arc<ChildSetup>,
-    contexts: ContextChildSetups,
+    owner: TargetOwner,
     popups: PopupTargets,
 ) {
     use crate::cdp::CdpEvent;
     let parents: Parents = Arc::default();
-    // A target's context's child setup, else the browser's.
-    let identity = |info: &serde_json::Value| {
-        info["browserContextId"]
-            .as_str()
-            .and_then(|context| contexts(context))
-            .unwrap_or_else(|| Arc::clone(&setup))
-    };
     loop {
         match events.recv().await.as_deref() {
             Some(CdpEvent {
@@ -640,13 +672,16 @@ async fn shared_worker_listener(
                     break;
                 };
                 // A worker of a context with its own identity gets that one.
-                tokio::spawn(set_up_child(
-                    transport,
-                    child,
-                    ChildKind::Worker,
-                    identity(&params["targetInfo"]),
-                    Arc::clone(&parents),
-                ));
+                match owner.setup_for(&params["targetInfo"]) {
+                    Some(setup) => tokio::spawn(set_up_child(
+                        transport,
+                        child,
+                        ChildKind::Worker,
+                        setup,
+                        Arc::clone(&parents),
+                    )),
+                    None => tokio::spawn(resume(transport, child)),
+                };
             }
             Some(CdpEvent {
                 method,
@@ -660,25 +695,20 @@ async fn shared_worker_listener(
                     break;
                 };
                 let info = &params["targetInfo"];
-                if info["openerId"]
+                let popup = info["openerId"]
                     .as_str()
-                    .is_some_and(|opener| !opener.is_empty())
-                {
-                    if let Some(target) = info["targetId"].as_str() {
-                        popups.lock_unpoisoned().insert(target.to_owned());
+                    .is_some_and(|opener| !opener.is_empty());
+                match owner.setup_for(info) {
+                    Some(setup) if popup => {
+                        if let Some(target) = info["targetId"].as_str() {
+                            popups.lock_unpoisoned().insert(target.to_owned());
+                        }
+                        tokio::spawn(set_up_popup(transport, page, setup));
                     }
-                    tokio::spawn(set_up_popup(transport, page, identity(info)));
-                    continue;
+                    _ => {
+                        tokio::spawn(resume(transport, page));
+                    }
                 }
-                tokio::spawn(async move {
-                    let _ = transport
-                        .send_to_session_str::<_, serde_json::Value>(
-                            &page,
-                            "Runtime.runIfWaitingForDebugger",
-                            &serde_json::json!({}),
-                        )
-                        .await;
-                });
             }
             Some(CdpEvent {
                 method,
@@ -693,6 +723,18 @@ async fn shared_worker_listener(
             None => break,
         }
     }
+}
+
+/// Let a paused target run. It starts once every client holding it has
+/// resumed it, so another client's target still waits for its own setup.
+async fn resume(transport: Arc<Transport>, session: String) {
+    let _ = transport
+        .send_to_session_str::<_, serde_json::Value>(
+            &session,
+            "Runtime.runIfWaitingForDebugger",
+            &serde_json::json!({}),
+        )
+        .await;
 }
 
 /// Give a paused popup its context's identity the way an iframe gets it, and

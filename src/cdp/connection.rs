@@ -205,7 +205,9 @@ impl Connection {
         proxy_server: Option<&str>,
         proxy_bypass: Option<&str>,
     ) -> Result<String> {
-        let mut params = serde_json::json!({});
+        // A context outlives no connection: one a killed client created
+        // would otherwise stay open in a shared Chrome.
+        let mut params = serde_json::json!({ "disposeOnDetach": true });
         if let Some(server) = proxy_server {
             params["proxyServer"] = server.into();
         }

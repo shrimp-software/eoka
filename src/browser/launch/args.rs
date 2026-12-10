@@ -51,7 +51,10 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         // RenderDocument gives every same-site navigation a new frame host
         // and document agents; without it a navigation costs ~30% less
         // Chrome CPU (`examples/bench.rs`). Nothing a page can observe.
-        "--disable-features=AutomationControlled,RenderDocument".into(),
+        // WebUIOmniboxPopup preloads the address bar's dropdown as a WebUI
+        // renderer in every window, ~24 MiB per page eoka opens (each gets
+        // its own window); without it the dropdown is drawn natively.
+        "--disable-features=AutomationControlled,RenderDocument,WebUIOmniboxPopup".into(),
         // CDPScreenshotNewSurface captures on a separate surface: faster, and the
         // page sees no viewport resize while it happens.
         // NetworkServiceInProcess2 runs the network service in the browser
@@ -331,7 +334,7 @@ mod tests {
         };
         assert_eq!(
             only("--disable-features"),
-            "--disable-features=AutomationControlled,RenderDocument,Translate"
+            "--disable-features=AutomationControlled,RenderDocument,WebUIOmniboxPopup,Translate"
         );
         assert_eq!(
             only("--enable-features"),
@@ -369,7 +372,7 @@ mod tests {
         );
         assert_eq!(
             matching("--disable-features="),
-            ["--disable-features=AutomationControlled,RenderDocument,Translate<Trial,Other"]
+            ["--disable-features=AutomationControlled,RenderDocument,WebUIOmniboxPopup,Translate<Trial,Other"]
         );
     }
 

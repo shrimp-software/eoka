@@ -73,7 +73,9 @@ several URLs, join several `fetch` futures.
 For native files, `browser.watch_downloads(&staging_directory)` exclusively configures
 `allowAndName` and subscribes before the caller triggers input. `DownloadWatch`
 exposes beginning/progress events, cancellation, popup ancestry, and explicit
-`stop()` cleanup. Only owned browsers are supported. Target discovery is enabled
+`stop()` cleanup. Only owned browsers are supported; on a connected browser use
+`context.watch_downloads(&dir)`, which configures and reports only that
+context's downloads (Chrome tells every client about every download). Target discovery is enabled
 for the watch and stays enabled afterwards; `stop()` restores only the download
 behavior. This assumes no competing owner of the browser's download settings. Event loss/disconnection fails:
 `next_event()` returns a `transport` error within about a second of the browser

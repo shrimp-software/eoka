@@ -6,7 +6,12 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
 
 /// A native download beginning in a browser frame.
@@ -98,15 +103,50 @@ pub enum DownloadEvent {
 /// is available, the browser refuses later watchers.
 pub struct DownloadWatch {
     transport: Arc<Transport>,
+    /// The `browserContextId` whose downloads this watch configures and
+    /// reports (`None`: the default context; every download is reported).
+    context: Option<String>,
+    /// Downloads of this watch's context, by GUID. Chrome tells every
+    /// client of a browser about every download.
+    own: HashSet<String>,
+    /// A download that began, kept until its context is known, so a
+    /// dropped `next_event` loses nothing.
+    unresolved: Option<DownloadBeginning>,
+    /// Targets seen opening in this watch's context, so a download from a
+    /// popup that closed before it could be looked up still counts.
+    members: HashSet<String>,
     events: broadcast::Receiver<Arc<CdpEvent>>,
     permit: Option<OwnedSemaphorePermit>,
     openers: HashMap<String, String>,
+}
+
+/// Windows `canonicalize` returns `\\?\` paths, which Chrome does not
+/// accept as a download directory; give it the plain form.
+fn without_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path
+        .to_str()
+        .filter(|_| cfg!(windows))
+        .and_then(plain_windows_path)
+    {
+        Some(plain) => plain.into(),
+        None => path,
+    }
+}
+
+fn plain_windows_path(text: &str) -> Option<String> {
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    text.strip_prefix(r"\\?\")
+        .filter(|local| local.chars().nth(1) == Some(':'))
+        .map(str::to_owned)
 }
 
 impl DownloadWatch {
     pub(crate) async fn begin(
         transport: Arc<Transport>,
         slot: Arc<Semaphore>,
+        context: Option<String>,
         directory: &Path,
     ) -> Result<Self> {
         let permit = slot.try_acquire_owned().map_err(|_| {
@@ -115,7 +155,7 @@ impl DownloadWatch {
                 "download configuration unavailable",
             )
         })?;
-        let directory = std::fs::canonicalize(directory)?;
+        let directory = without_verbatim_prefix(std::fs::canonicalize(directory)?);
         if !directory.is_dir() {
             return Err(Error::invalid_argument(
                 "Download directory is not a directory",
@@ -124,18 +164,23 @@ impl DownloadWatch {
         let watch = Self {
             events: transport.subscribe(),
             transport,
+            context,
+            own: HashSet::new(),
+            unresolved: None,
+            members: HashSet::new(),
             permit: Some(permit),
             openers: HashMap::new(),
         };
         watch.transport.ensure_target_discovery().await?;
+        let mut behavior = json!({
+            "behavior": "allowAndName", "downloadPath": directory, "eventsEnabled": true,
+        });
+        if let Some(context) = &watch.context {
+            behavior["browserContextId"] = context.as_str().into();
+        }
         watch
             .transport
-            .send::<_, Value>(
-                "Browser.setDownloadBehavior",
-                &json!({
-                    "behavior": "allowAndName", "downloadPath": directory, "eventsEnabled": true,
-                }),
-            )
+            .send::<_, Value>("Browser.setDownloadBehavior", &behavior)
             .await?;
         Ok(watch)
     }
@@ -152,6 +197,14 @@ impl DownloadWatch {
     /// `tokio::time::timeout`) loses no event; the next call sees it.
     pub async fn next_event(&mut self) -> Result<DownloadEvent> {
         loop {
+            if let Some(begin) = self.unresolved.clone() {
+                let own = self.owns_frame(begin.frame_id.as_str()).await?;
+                self.unresolved = None;
+                if own {
+                    self.own.insert(begin.guid.as_str().to_owned());
+                    return Ok(DownloadEvent::Beginning(begin));
+                }
+            }
             if self.transport.is_closed() {
                 return Err(Error::transport("Download event transport disconnected"));
             }
@@ -166,6 +219,14 @@ impl DownloadWatch {
             let CdpEvent { method, params, .. } = &*message;
             match method.as_str() {
                 "Target.targetCreated" | "Target.targetInfoChanged" => {
+                    if let (Some(context), Some(target)) = (
+                        self.context.as_deref(),
+                        params["targetInfo"]["targetId"].as_str(),
+                    ) {
+                        if params["targetInfo"]["browserContextId"] == context {
+                            self.members.insert(target.to_owned());
+                        }
+                    }
                     if let (Some(target), Some(opener)) = (
                         params["targetInfo"]["targetId"].as_str(),
                         params["targetInfo"]["openerId"].as_str(),
@@ -179,18 +240,70 @@ impl DownloadWatch {
                     }
                 }
                 "Browser.downloadWillBegin" => {
-                    return Ok(DownloadEvent::Beginning(DownloadBeginning::deserialize(
-                        params,
-                    )?))
+                    let begin = DownloadBeginning::deserialize(params)?;
+                    if self.context.is_none() {
+                        return Ok(DownloadEvent::Beginning(begin));
+                    }
+                    self.unresolved = Some(begin);
                 }
                 "Browser.downloadProgress" => {
-                    return Ok(DownloadEvent::Progress(DownloadProgress::deserialize(
-                        params,
-                    )?))
+                    let progress = DownloadProgress::deserialize(params)?;
+                    if self.context.is_none() || self.own.contains(progress.guid.as_str()) {
+                        return Ok(DownloadEvent::Progress(progress));
+                    }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Whether `frame` is in this watch's context: a target seen opening
+    /// there, or a page or out-of-process iframe that names it; any other
+    /// frame is looked up in the frame trees of the context's pages.
+    async fn owns_frame(&self, frame: &str) -> Result<bool> {
+        let Some(context) = self.context.as_deref() else {
+            return Ok(true);
+        };
+        if self.members.contains(frame) {
+            return Ok(true);
+        }
+        if let Ok(info) = self.transport.target_info(frame).await {
+            return Ok(info["targetInfo"]["browserContextId"] == context);
+        }
+        let targets = self
+            .transport
+            .send::<_, Value>("Target.getTargets", &json!({}))
+            .await?;
+        let pages = targets["targetInfos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|info| info["type"] == "page" && info["browserContextId"] == context)
+            .filter_map(|info| info["targetId"].as_str());
+        for page in pages {
+            let attached = self
+                .transport
+                .send::<_, Value>(
+                    "Target.attachToTarget",
+                    &json!({"targetId": page, "flatten": true}),
+                )
+                .await?;
+            let Some(session) = attached["sessionId"].as_str() else {
+                continue;
+            };
+            let tree = self
+                .transport
+                .send_to_session_str::<_, Value>(session, "Page.getFrameTree", &json!({}))
+                .await;
+            let _ = self
+                .transport
+                .send::<_, Value>("Target.detachFromTarget", &json!({"sessionId": session}))
+                .await;
+            if tree.is_ok_and(|tree| frame_tree_has(&tree["frameTree"], frame)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// [`next_event`](Self::next_event) with a deadline: `Ok(None)` when no
@@ -232,7 +345,7 @@ impl DownloadWatch {
 
     /// Restore default browser download behavior and release exclusive ownership.
     pub async fn stop(mut self) -> Result<()> {
-        let result = restore(&self.transport).await;
+        let result = restore(&self.transport, self.context.as_deref()).await;
         if let Some(permit) = self.permit.take() {
             if result.is_err() {
                 permit.semaphore().close();
@@ -242,11 +355,22 @@ impl DownloadWatch {
     }
 }
 
-async fn restore(transport: &Transport) -> Result<()> {
+fn frame_tree_has(tree: &Value, frame: &str) -> bool {
+    tree["frame"]["id"] == frame
+        || tree["childFrames"]
+            .as_array()
+            .is_some_and(|children| children.iter().any(|child| frame_tree_has(child, frame)))
+}
+
+async fn restore(transport: &Transport, context: Option<&str>) -> Result<()> {
+    let mut behavior = json!({"behavior": "default", "eventsEnabled": false});
+    if let Some(context) = context {
+        behavior["browserContextId"] = context.into();
+    }
     send_bounded(
         transport,
         "Browser.setDownloadBehavior",
-        &json!({"behavior": "default", "eventsEnabled": false}),
+        &behavior,
         "Download configuration restoration timed out",
     )
     .await
@@ -274,9 +398,10 @@ impl Drop for DownloadWatch {
             return;
         };
         let transport = self.transport.clone();
+        let context = self.context.take();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if restore(&transport).await.is_err() {
+                if restore(&transport, context.as_deref()).await.is_err() {
                     permit.semaphore().close();
                 }
                 drop(permit);
@@ -290,9 +415,24 @@ impl Drop for DownloadWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::cdp::test_peer::{self, send_json};
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
+
+    #[test]
+    fn download_directories_lose_the_windows_verbatim_prefix() {
+        assert_eq!(
+            plain_windows_path(r"\\?\C:\Users\a\dl").as_deref(),
+            Some(r"C:\Users\a\dl")
+        );
+        assert_eq!(
+            plain_windows_path(r"\\?\UNC\host\share\dl").as_deref(),
+            Some(r"\\host\share\dl")
+        );
+        assert_eq!(plain_windows_path(r"\\?\Volume{x}\dl"), None);
+        assert_eq!(plain_windows_path("/tmp/dl"), None);
+    }
 
     async fn peer(reject_restore: bool) -> (Arc<Transport>, tokio::task::JoinHandle<()>) {
         let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(2), true).await;
@@ -323,20 +463,20 @@ mod tests {
         let (transport, task) = peer(false).await;
         let slot = Arc::new(Semaphore::new(1));
         let mut watch =
-            DownloadWatch::begin(transport.clone(), slot.clone(), &std::env::temp_dir())
+            DownloadWatch::begin(transport.clone(), slot.clone(), None, &std::env::temp_dir())
                 .await
                 .unwrap();
         let event = watch.next_event().await.unwrap();
         assert!(matches!(event, DownloadEvent::Beginning(begin) if begin.guid == "guid"));
         assert!(
-            DownloadWatch::begin(transport.clone(), slot.clone(), &std::env::temp_dir())
+            DownloadWatch::begin(transport.clone(), slot.clone(), None, &std::env::temp_dir())
                 .await
                 .is_err()
         );
         watch.cancel(&"flood".into()).await.unwrap();
         assert!(watch.next_event().await.is_err());
         watch.stop().await.unwrap();
-        let watch = DownloadWatch::begin(transport, slot.clone(), &std::env::temp_dir())
+        let watch = DownloadWatch::begin(transport, slot.clone(), None, &std::env::temp_dir())
             .await
             .unwrap();
         drop(watch);
@@ -352,14 +492,14 @@ mod tests {
         let (transport, task) = peer(true).await;
         let slot = Arc::new(Semaphore::new(1));
         let mut watch =
-            DownloadWatch::begin(transport.clone(), slot.clone(), &std::env::temp_dir())
+            DownloadWatch::begin(transport.clone(), slot.clone(), None, &std::env::temp_dir())
                 .await
                 .unwrap();
         watch.next_event().await.unwrap();
         assert!(watch.stop().await.is_err());
         assert!(slot.is_closed());
         let slot = Arc::new(Semaphore::new(1));
-        let mut watch = DownloadWatch::begin(transport, slot, &std::env::temp_dir())
+        let mut watch = DownloadWatch::begin(transport, slot, None, &std::env::temp_dir())
             .await
             .unwrap();
         watch.next_event().await.unwrap();
