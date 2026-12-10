@@ -12,15 +12,18 @@ use super::{target_wait::wait_flag, Expectation, TargetWait};
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum InputMode {
-    /// Deliver one native input event per Unicode scalar.
+    /// Press a key per Unicode scalar at machine speed: `keydown`,
+    /// `keypress` and `keyup` around each input event, as from a keyboard
+    /// (US layout codes where one exists).
     #[default]
     Sequential,
     /// Insert the whole string in one native input event.
     Bulk,
-    /// Type like a person: a `keydown`/`keyup` pair per character (US layout
-    /// codes where one exists) at irregular intervals averaging about 240ms,
-    /// so text past roughly 100 characters needs more than the 30s default
-    /// `timeout_ms`.
+    /// Type like a person: click the field to focus it (select its old text
+    /// with the keyboard), then a `keydown`/`keyup` pair per character (US
+    /// layout codes where one exists) at irregular intervals averaging about
+    /// 240ms, so text past roughly 100 characters needs more than the 30s
+    /// default `timeout_ms`.
     Human,
 }
 

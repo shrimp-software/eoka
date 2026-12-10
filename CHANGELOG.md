@@ -74,6 +74,15 @@ Next release: 0.27.0.
 
 ### Changed
 
+- Input no longer looks synthetic. `InputMode::Sequential` (the default for
+  fill and type) presses a key per character (`keydown`, `keypress`, `keyup`
+  around each input event) instead of inserting text with no key events.
+  `InputMode::Human` fills and typing click the field to focus it and select
+  its old text with Control/Command+A, instead of focusing it from a script.
+  Human clicks, hovers, fills and typing bring an off-screen top-frame target
+  into view with mouse wheel notches before falling back to
+  `scrollIntoView`. Every pointer event lands on whole CSS pixels.
+
 - Stealth patches no longer show up in error stacks. A page that throws
   through a patched method or getter (an illegal invocation, a rejected
   `enumerateDevices`, `toString` on a foreign receiver) saw extra
