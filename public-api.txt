@@ -574,7 +574,6 @@ pub eoka::Timezone::Host
 pub struct eoka::ActionCall
 impl eoka::ActionCall
 pub fn eoka::ActionCall::destination(self, eoka::Destination) -> Self
-pub fn eoka::ActionCall::dialog(self, eoka::DialogResponse) -> Self
 pub fn eoka::ActionCall::expect(self, eoka::Expectation) -> Self
 pub fn eoka::ActionCall::headers<K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>>(self, impl core::iter::traits::collect::IntoIterator<Item = (K, V)>) -> Self
 pub fn eoka::ActionCall::human(self) -> Self
@@ -600,7 +599,6 @@ impl core::fmt::Debug for eoka::ActionDefaults
 pub fn eoka::ActionDefaults::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct eoka::ActionOptions
 pub eoka::ActionOptions::destination: eoka::Destination
-pub eoka::ActionOptions::dialog: core::option::Option<eoka::DialogResponse>
 pub eoka::ActionOptions::expect: core::option::Option<eoka::Expectation>
 pub eoka::ActionOptions::missing_target_ms: u64
 pub eoka::ActionOptions::observer: core::option::Option<alloc::rcs::arc::Arc<dyn eoka::DispatchObserver>>
