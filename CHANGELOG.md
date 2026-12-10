@@ -32,6 +32,9 @@ Next release: 0.27.0.
 
 ### Performance
 
+- Each page eoka opens costs ~24 MiB less: launches disable Chrome's
+  `WebUIOmniboxPopup`, which kept the address bar's dropdown preloaded as a
+  WebUI renderer in every window (eoka gives every page its own window).
 - `role:` and `label:` locators map each `<label>` to its control in one pass
   instead of reading `el.labels`, which Chrome answers by walking the whole
   document per element the first time and again after any DOM change
