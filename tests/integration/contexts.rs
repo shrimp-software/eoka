@@ -193,7 +193,7 @@ async fn clients_of_one_chrome_set_up_only_their_own_contexts() {
         } else {
             support::Response::html(
                 "<button id=open onclick=\"window.open('popup')\">open</button><a id=file href=file>file</a>\
-                 <iframe src=frame></iframe>",
+                 <a id=popfile href=file target=_blank>popup file</a><iframe src=frame></iframe>",
             )
         }
     })
@@ -248,15 +248,17 @@ async fn clients_of_one_chrome_set_up_only_their_own_contexts() {
     std::fs::create_dir_all(&staging).unwrap();
     let mut berlin_downloads = berlin.watch_downloads(&staging).await.unwrap();
     let mut tokyo_downloads = tokyo.watch_downloads(&staging).await.unwrap();
-    // One from a page, one from a same-process iframe (no target of its own).
+    // From a page, from a popup that closes once its download starts, and
+    // from a same-process iframe (no target of its own).
     berlin_page.locator("#file").click().await.unwrap();
+    berlin_page.locator("#popfile").click().await.unwrap();
     let _: bool = tokyo_page
         .eval("frames[0].document.querySelector('a').click(), true")
         .await
         .unwrap();
-    for (watch, other) in [
-        (&mut berlin_downloads, "Tokyo"),
-        (&mut tokyo_downloads, "Berlin"),
+    for (watch, other, expected) in [
+        (&mut berlin_downloads, "Tokyo", 2),
+        (&mut tokyo_downloads, "Berlin", 1),
     ] {
         let mut began = 0;
         while let Some(event) = watch
@@ -269,7 +271,7 @@ async fn clients_of_one_chrome_set_up_only_their_own_contexts() {
             }
         }
         assert_eq!(
-            began, 1,
+            began, expected,
             "a context saw {other}'s download or missed its own"
         );
     }

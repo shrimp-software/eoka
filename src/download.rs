@@ -112,6 +112,9 @@ pub struct DownloadWatch {
     /// A download that began, kept until its context is known, so a
     /// dropped `next_event` loses nothing.
     unresolved: Option<DownloadBeginning>,
+    /// Targets seen opening in this watch's context, so a download from a
+    /// popup that closed before it could be looked up still counts.
+    members: HashSet<String>,
     events: broadcast::Receiver<Arc<CdpEvent>>,
     permit: Option<OwnedSemaphorePermit>,
     openers: HashMap<String, String>,
@@ -142,6 +145,7 @@ impl DownloadWatch {
             context,
             own: HashSet::new(),
             unresolved: None,
+            members: HashSet::new(),
             permit: Some(permit),
             openers: HashMap::new(),
         };
@@ -193,6 +197,14 @@ impl DownloadWatch {
             let CdpEvent { method, params, .. } = &*message;
             match method.as_str() {
                 "Target.targetCreated" | "Target.targetInfoChanged" => {
+                    if let (Some(context), Some(target)) = (
+                        self.context.as_deref(),
+                        params["targetInfo"]["targetId"].as_str(),
+                    ) {
+                        if params["targetInfo"]["browserContextId"] == context {
+                            self.members.insert(target.to_owned());
+                        }
+                    }
                     if let (Some(target), Some(opener)) = (
                         params["targetInfo"]["targetId"].as_str(),
                         params["targetInfo"]["openerId"].as_str(),
@@ -223,13 +235,16 @@ impl DownloadWatch {
         }
     }
 
-    /// Whether `frame` is in this watch's context: a page or an
-    /// out-of-process iframe names its context; any other frame is looked
-    /// up in the frame trees of the context's pages.
+    /// Whether `frame` is in this watch's context: a target seen opening
+    /// there, or a page or out-of-process iframe that names it; any other
+    /// frame is looked up in the frame trees of the context's pages.
     async fn owns_frame(&self, frame: &str) -> Result<bool> {
         let Some(context) = self.context.as_deref() else {
             return Ok(true);
         };
+        if self.members.contains(frame) {
+            return Ok(true);
+        }
         if let Ok(info) = self.transport.target_info(frame).await {
             return Ok(info["targetInfo"]["browserContextId"] == context);
         }
