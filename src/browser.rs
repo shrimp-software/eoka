@@ -447,9 +447,11 @@ async fn discard_target(connection: &Connection, target_id: &str) {
 /// Prefer [`close`](Self::close) (or [`disconnect`](Self::disconnect) for a
 /// Chrome eoka did not start): it sends `Browser.close`, waits up to 5s for
 /// the process to exit and reports cleanup errors. Dropping a `Browser` that
-/// owns its Chrome kills that process at once (synchronously, waiting for it to
-/// exit) and removes its ephemeral profile directory; failures are only
-/// logged, and native recordings get no `Browser.close`-time cleanup. Dropping
+/// owns its Chrome blocks the current thread while Chrome closes: on Linux and
+/// macOS it closes Chrome's `DevTools` pipe, which shuts Chrome down cleanly
+/// (flushing a durable profile), and kills it after 5s; on Windows it kills
+/// it at once. It then removes the ephemeral profile directory. Failures are
+/// only logged, and native recordings get no `Browser.close`-time cleanup. Dropping
 /// a `Browser` connected to someone else's Chrome leaves that Chrome running;
 /// the `DevTools` socket closes once the last [`Page`] of it is dropped too.
 pub struct Browser {
