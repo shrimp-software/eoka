@@ -5,8 +5,9 @@ on:
     branches: [main, master]
     # labeled/unlabeled re-evaluate the downstream-breaking escape hatch.
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  # Pull requests run the fast checks (under a minute); the merge queue adds
-  # the browser suites, downstream eoka-tools and macOS/Windows unit tests.
+  # Pull requests and the merge queue run the same jobs: a PR that reaches
+  # the queue has already passed the browser suites on Linux, macOS and
+  # Windows and downstream eoka-tools, so the queue only checks the merge.
   merge_group:
   # Merged commits are checked too; Publish runs only after this succeeds.
   push:
@@ -176,7 +177,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS and Windows run every test, browser ones included, in
-        # browser-platforms (merge queue and main).
+        # browser-platforms.
         os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,7 +188,7 @@ jobs:
   browser-build:
     name: Browser build
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -277,7 +278,7 @@ jobs:
   browser-platforms:
     name: Browser (${{ matrix.target.os }} ${{ matrix.shard }}/3)
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.target.os }}
     timeout-minutes: 25
     strategy:
@@ -362,7 +363,7 @@ jobs:
   downstream:
     name: Downstream eoka-tools
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Where CI OK tolerates a red downstream, it must not fail the run either:
@@ -407,6 +408,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           # The merge queue ref is gh-readonly-queue/<base>/pr-<number>-<sha>.
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          PR_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'downstream-breaking') }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
@@ -421,6 +423,8 @@ jobs:
             if gh api "repos/$REPO/issues/$pr/labels" --jq '.[].name' | grep -qx downstream-breaking; then
               allow=true
             fi
+          elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BREAKING" = true ]; then
+            allow=true
           fi
           ALLOW_DOWNSTREAM=$allow
           failed=$(jq -r --arg allow "$ALLOW_DOWNSTREAM" 'to_entries

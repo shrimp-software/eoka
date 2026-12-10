@@ -47,13 +47,13 @@ scripts resolve to their ELF executable; keep that regression.
 
 ### CI, features, API snapshot and releases
 
-Pull requests run the fast checks (fmt, clippy, Linux unit tests, semver,
-public-API snapshot, examples, no-default-features, rustdoc, MSRV,
-cargo-deny). The merge queue and pushes to main add the browser suites
-(nextest, four shards, one retry reported as FLAKY), downstream eoka-tools
-and macOS/Windows unit tests; a `downstream-breaking` label lets the queue
-merge with downstream red. CI pins Chrome for Testing in
-`.github/chrome-version`.
+Pull requests, the merge queue and pushes to main run the same jobs: fast
+checks (fmt, clippy, Linux unit tests, semver, public-API snapshot, examples,
+no-default-features, rustdoc, MSRV, cargo-deny), the browser suites (nextest,
+four Linux shards and three each on macOS and Windows, one retry reported as
+FLAKY) and downstream eoka-tools. Wait for CI OK on the PR before queueing; a
+`downstream-breaking` label lets a PR merge with downstream red. CI pins
+Chrome for Testing in `.github/chrome-version`.
 
 `patcher`, `cdp-proxy` and `recording` are default features; gate new code of
 those subsystems with `#[cfg(feature = "...")]`. Without `recording`,
