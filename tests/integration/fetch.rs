@@ -176,7 +176,7 @@ async fn browser_fetch_sends_from_the_referrers_origin() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
-async fn fetch_bypasses_service_workers_and_page_scripts() {
+async fn fetch_bypasses_service_workers() {
     let seen = Seen::default();
     let server = server(seen.clone()).await;
     let browser = support::browser().await;
@@ -198,12 +198,22 @@ async fn fetch_bypasses_service_workers_and_page_scripts() {
         .unwrap();
     assert_eq!(direct.body, "");
     assert_eq!(requests_to(&seen, "/api").len(), 1);
+    browser.close().await.unwrap();
+}
 
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn page_fetch_is_out_of_page_scripts_reach() {
+    let seen = Seen::default();
+    let server = server(seen.clone()).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
     page.eval::<()>("window.fetch = () => { throw new Error('page saw it') }")
         .discard()
         .await
         .unwrap();
     let from_page = page.fetch(&FetchRequest::get("/api")).await.unwrap();
     assert_eq!(from_page.status, 200, "page scripts' fetch is not used");
+    assert_eq!(requests_to(&seen, "/api").len(), 1);
     browser.close().await.unwrap();
 }
