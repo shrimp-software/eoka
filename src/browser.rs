@@ -367,6 +367,33 @@ impl PageSetups {
     }
 }
 
+impl PageSetups {
+    /// Give eoka's session on a client's page the metrics the client set, or
+    /// eoka's own viewport when it cleared them; see
+    /// [`crate::cdp::proxy::ViewportMirror`].
+    #[cfg(feature = "cdp-proxy")]
+    async fn mirror_viewport(
+        self,
+        connection: Connection,
+        target_id: String,
+        metrics: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let metrics = if let Some(metrics) = metrics {
+            metrics
+        } else {
+            let info = connection.transport().target_info(&target_id).await?;
+            let viewport = self.for_target(&info["targetInfo"]).0.config.viewport;
+            serde_json::json!({
+                "width": viewport.width,
+                "height": viewport.height,
+                "deviceScaleFactor": viewport.device_scale_factor,
+                "mobile": false,
+            })
+        };
+        connection.mirror_viewport(&target_id, metrics).await
+    }
+}
+
 /// Connect to an existing `DevTools` endpoint with `config`'s proxy
 /// credentials, CDP timeout and command filter. Without these credentials,
 /// [`SessionSetup::apply`] would enable auth interception that nothing
@@ -500,16 +527,26 @@ impl Browser {
                      DevTools pipe: add \"--remote-debugging-port=0\" to LaunchOptions::extra_args",
                 )
             })?;
-        let adopter = (!self.setup.config.is_plain()).then(|| {
-            let connection = self.connection.clone();
-            let setups = self.page_setups();
-            let adopt: crate::cdp::proxy::Adopter =
+        let pages = (!self.setup.config.is_plain()).then(|| {
+            let (connection, setups) = (self.connection.clone(), self.page_setups());
+            let adopt: crate::cdp::proxy::Adopter = {
+                let (connection, setups) = (connection.clone(), setups.clone());
                 Arc::new(move |target_id: String, fresh: bool| {
                     Box::pin(setups.clone().adopt(connection.clone(), target_id, fresh))
-                });
-            adopt
+                })
+            };
+            let viewport: crate::cdp::proxy::ViewportMirror = Arc::new(
+                move |target_id: String, metrics: Option<serde_json::Value>| {
+                    Box::pin(
+                        setups
+                            .clone()
+                            .mirror_viewport(connection.clone(), target_id, metrics),
+                    )
+                },
+            );
+            crate::cdp::proxy::PageHooks { adopt, viewport }
         });
-        crate::cdp::proxy::serve(endpoint, options, adopter).await
+        crate::cdp::proxy::serve(endpoint, options, pages).await
     }
 
     /// Whether the connection to Chrome is still open. `false` once Chrome

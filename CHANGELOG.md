@@ -610,6 +610,13 @@ Next release: 0.27.0.
   whitespace as one space, so `text:Sign In` finds `Sign&nbsp;In` and
   `<p>Saved<br>just now</p>` has the text `Saved just now`.
 
+- CDP proxy: a viewport a client sets (Playwright's `set_viewport_size`,
+  Puppeteer's `setViewport`) no longer reverts to eoka's after a cross-site
+  navigation while screenshots stayed cropped to the client's size. Chrome
+  keeps metrics per session and re-applies each session's when a navigation
+  swaps the frame host, and eoka's own session on the page kept its
+  configured viewport; it now takes the client's metrics, and eoka's own
+  again when the client clears them.
 - CDP proxy (`RuntimeMode::Emulate`): Playwright's `page.evaluate()` on a new
   blank tab no longer hangs. The emulated `Runtime.executionContextCreated`
   could reach the client before its own `Page.getFrameTree` reply, and
