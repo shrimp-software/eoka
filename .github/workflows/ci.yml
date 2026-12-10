@@ -5,8 +5,9 @@ on:
     branches: [main, master]
     # labeled/unlabeled re-evaluate the downstream-breaking escape hatch.
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  # Pull requests run the fast checks (under a minute); the merge queue adds
-  # the browser suites, downstream eoka-tools and macOS/Windows unit tests.
+  # Pull requests and the merge queue run the same jobs: a PR that reaches
+  # the queue has already passed the browser suites on Linux, macOS and
+  # Windows and downstream eoka-tools, so the queue only checks the merge.
   merge_group:
   # Merged commits are checked too; Publish runs only after this succeeds.
   push:
@@ -176,7 +177,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS and Windows run every test, browser ones included, in
-        # browser-platforms (merge queue and main).
+        # browser-platforms.
         os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,7 +188,7 @@ jobs:
   browser-build:
     name: Browser build
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -275,15 +276,18 @@ jobs:
   # Every test, the browser suite included, on macOS and Windows against
   # the pinned Chrome for Testing for that platform.
   browser-platforms:
-    name: Browser (${{ matrix.os }})
+    name: Browser (${{ matrix.target.os }} ${{ matrix.shard }}/3)
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
+      # One serial run took ~10 minutes of tests after a 40s build; three
+      # shards bring a red queue entry back in about four.
       matrix:
-        include:
+        shard: [1, 2, 3]
+        target:
           - os: macos-15
             platform: mac-arm64
             chrome: chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
@@ -309,11 +313,11 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/eoka-chrome
-          key: chrome-for-testing-${{ matrix.platform }}-${{ env.CHROME_VERSION }}
+          key: chrome-for-testing-${{ matrix.target.platform }}-${{ env.CHROME_VERSION }}
       - name: Install Chrome for Testing
         env:
-          PLATFORM: ${{ matrix.platform }}
-          CHROME: ${{ matrix.chrome }}
+          PLATFORM: ${{ matrix.target.platform }}
+          CHROME: ${{ matrix.target.chrome }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/eoka-chrome"
@@ -344,13 +348,13 @@ jobs:
           { echo "TMP=$dir"; echo "TEMP=$dir"; } >> "$GITHUB_ENV"
       - name: Run every test
         env:
-          FILTER: ${{ matrix.filter || 'all()' }}
-        run: cargo nextest run --profile ci --all-features --locked --run-ignored all -E "$FILTER"
+          FILTER: ${{ matrix.target.filter || 'all()' }}
+        run: cargo nextest run --profile ci --all-features --locked --run-ignored all -E "$FILTER" --partition "hash:${{ matrix.shard }}/3"
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-${{ matrix.os }}
+          name: browser-${{ matrix.target.os }}-${{ matrix.shard }}
           path: target/nextest/ci/junit.xml
           retention-days: 14
           if-no-files-found: ignore
@@ -359,7 +363,7 @@ jobs:
   downstream:
     name: Downstream eoka-tools
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Where CI OK tolerates a red downstream, it must not fail the run either:
@@ -404,6 +408,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           # The merge queue ref is gh-readonly-queue/<base>/pr-<number>-<sha>.
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          PR_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'downstream-breaking') }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
@@ -418,6 +423,8 @@ jobs:
             if gh api "repos/$REPO/issues/$pr/labels" --jq '.[].name' | grep -qx downstream-breaking; then
               allow=true
             fi
+          elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BREAKING" = true ]; then
+            allow=true
           fi
           ALLOW_DOWNSTREAM=$allow
           failed=$(jq -r --arg allow "$ALLOW_DOWNSTREAM" 'to_entries
