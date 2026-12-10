@@ -375,13 +375,17 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:211
+docs/browser.md:220
 
 ```rust,no_run
 #![allow(unused)]
 use eoka::*;
 use std::time::Duration;
 async fn snippet(browser: eoka::Browser) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let browser = Browser::launch_with(|c| {
+    c.launch.extra_args.push("--remote-debugging-port=0".into());
+})
+.await?;
 let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
 println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
 Ok(())
@@ -389,7 +393,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:236
+docs/browser.md:249
 
 ```rust,no_run
 #![allow(unused)]

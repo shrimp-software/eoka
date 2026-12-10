@@ -2,19 +2,41 @@
 
 use super::*;
 
-/// Shuts down the shared TCP connection without acquiring the WebSocket writer.
-/// Each guard must shut down independently of other retained socket owners.
-pub(super) struct SocketShutdownGuard(pub(super) Arc<std::net::TcpStream>);
+/// Ends the connection to Chrome from outside the reader and writer.
+pub(super) enum ShutdownHandle {
+    /// A duplicate of the WebSocket's TCP socket.
+    Socket(std::net::TcpStream),
+    /// Closes the `DevTools` pipe, which also makes Chrome close itself.
+    #[cfg(unix)]
+    Pipe(super::pipe::PipeShutdown),
+}
 
-impl Drop for SocketShutdownGuard {
-    fn drop(&mut self) {
-        // Shutdown affects every duplicated descriptor, including the socket
-        // retained by SplitSink. Repeated shutdown after EOF is harmless.
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+impl ShutdownHandle {
+    /// Repeated shutdown is harmless.
+    pub(super) fn shutdown(&self) {
+        match self {
+            // Shutdown affects every duplicated descriptor, including the
+            // socket retained by the sink.
+            Self::Socket(socket) => {
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            }
+            #[cfg(unix)]
+            Self::Pipe(pipe) => pipe.shutdown(),
+        }
     }
 }
 
-pub(super) fn duplicate_socket(stream: &WsStream) -> Result<Arc<std::net::TcpStream>> {
+/// Shuts down the shared connection without acquiring the writer. Each guard
+/// must shut down independently of other retained owners.
+pub(super) struct SocketShutdownGuard(pub(super) Arc<ShutdownHandle>);
+
+impl Drop for SocketShutdownGuard {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+pub(super) fn duplicate_socket(stream: &WsStream) -> Result<ShutdownHandle> {
     let MaybeTlsStream::Plain(socket) = stream.get_ref() else {
         return Err(Error::transport(
             "CDP transport requires a plain ws:// socket",
@@ -33,7 +55,7 @@ pub(super) fn duplicate_socket(stream: &WsStream) -> Result<Arc<std::net::TcpStr
     let socket = socket
         .map(std::net::TcpStream::from)
         .map_err(|error| Error::transport(format!("Failed to duplicate CDP socket: {error}")))?;
-    Ok(Arc::new(socket))
+    Ok(ShutdownHandle::Socket(socket))
 }
 
 impl Transport {
@@ -155,7 +177,7 @@ fn cleanup_parts(child: &mut Option<Child>, runtime: &mut Option<RuntimeDirector
 impl Drop for Transport {
     fn drop(&mut self) {
         self.mark_closed();
-        let _ = self.shutdown_socket.shutdown(std::net::Shutdown::Both);
+        self.shutdown_socket.shutdown();
         self.stop_tasks("CDP transport dropped");
 
         if let Err(error) = self.cleanup_owned() {

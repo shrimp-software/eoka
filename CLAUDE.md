@@ -147,7 +147,10 @@ changing it:
 `Mode::Plain` (also the default of `Browser::connect`) does not filter.
 Identity settings live in `Stealth`, so a plain config cannot carry them.
 
-**Transport.** One writer task owns the socket, with a priority lane for
+**Transport.** An ephemeral stealth launch on Unix talks over Chrome's
+`DevTools` pipe (`transport/pipe.rs`, NUL-framed JSON on fds 3/4), so no
+local process can reach it; durable profiles, plain mode, Windows and an
+explicit `--remote-debugging-port` use the WebSocket. One writer task owns the socket, with a priority lane for
 pongs and automatic Fetch replies. Events are broadcast as `Arc<CdpEvent>`; a
 lagging subscriber must recover (rescan targets, re-read the frame tree), not
 fail a dispatched action. Pending commands fail with `target_crashed` on
@@ -202,8 +205,8 @@ eoka-owned profiles, unthrottled background tabs (tabs driven side by side),
 `--disable-dev-shm-usage` only when `/dev/shm` is under 512 MiB. Never
 `--disable-ipc-flooding-protection` or `--disable-popup-blocking`: detectors
 flag both. User feature/blink flags in `extra_args` merge into eoka's. On Unix
-Chrome's fd 3 is a pipe only its owning `Child` holds, so Chrome exits with
-its owner. `chrome --version` runs once per executable (cached by path, size
+Chrome's fd 3 is a pipe only its owner holds (`ChildStdin`, or the pipe
+transport's writer), so Chrome exits with its owner. `chrome --version` runs once per executable (cached by path, size
 and mtime); Windows reads the version directory instead. Measured and not
 worth it: `--in-process-gpu`, `--no-zygote`, `--process-per-site`, V8 heap
 flags, tile limits, memory-pressure purges.

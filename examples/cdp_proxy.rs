@@ -32,11 +32,14 @@ async fn main() -> Result<()> {
         .position(|a| a == "--chrome")
         .and_then(|i| args.get(i + 1))
         .map(Into::into);
-    config.launch.extra_args = args
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| *a == "--chrome-arg")
-        .filter_map(|(i, _)| args.get(i + 1).cloned())
+    // The proxy reaches Chrome through a DevTools port.
+    config.launch.extra_args = std::iter::once("--remote-debugging-port=0".to_owned())
+        .chain(
+            args.iter()
+                .enumerate()
+                .filter(|(_, a)| *a == "--chrome-arg")
+                .filter_map(|(i, _)| args.get(i + 1).cloned()),
+        )
         .collect();
     let browser = Browser::launch().config(config).await?;
     let runtime = if args.iter().any(|a| a == "--forward-runtime") {

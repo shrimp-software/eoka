@@ -624,6 +624,16 @@ Next release: 0.27.0.
   or was recorded on another host (a container restarted under a new
   hostname) is cleared before launch instead of refusing the profile.
 
+### Security
+
+- A stealth launch on an ephemeral profile opens no `DevTools` port on Linux
+  and macOS: eoka talks to Chrome over its `DevTools` pipe, which only the
+  launching process holds. Before, Chrome listened on a loopback port where
+  any local user could drive the browser and read its cookies. Durable
+  profiles, `Mode::Plain` and Windows keep a port, and an explicit
+  `--remote-debugging-port` in `extra_args` still gives any launch one.
+  `Browser::serve_cdp` needs that port and says so when it is missing.
+
 ### Added
 
 - `LaunchOptions::download_dir` (breaking for struct literals): downloads a

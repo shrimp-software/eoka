@@ -104,7 +104,7 @@ async fn automatic_reply_socket_backpressure_cannot_strand_native_completion() {
             .unwrap();
     let transport = Transport::build(
         TransportParts::default(),
-        stream,
+        Wire::WebSocket(Box::new(stream)),
         None,
         Duration::from_secs(1),
         false,
