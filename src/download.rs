@@ -120,6 +120,28 @@ pub struct DownloadWatch {
     openers: HashMap<String, String>,
 }
 
+/// Windows `canonicalize` returns `\\?\` paths, which Chrome does not
+/// accept as a download directory; give it the plain form.
+fn without_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path
+        .to_str()
+        .filter(|_| cfg!(windows))
+        .and_then(plain_windows_path)
+    {
+        Some(plain) => plain.into(),
+        None => path,
+    }
+}
+
+fn plain_windows_path(text: &str) -> Option<String> {
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    text.strip_prefix(r"\\?\")
+        .filter(|local| local.chars().nth(1) == Some(':'))
+        .map(str::to_owned)
+}
+
 impl DownloadWatch {
     pub(crate) async fn begin(
         transport: Arc<Transport>,
@@ -133,7 +155,7 @@ impl DownloadWatch {
                 "download configuration unavailable",
             )
         })?;
-        let directory = std::fs::canonicalize(directory)?;
+        let directory = without_verbatim_prefix(std::fs::canonicalize(directory)?);
         if !directory.is_dir() {
             return Err(Error::invalid_argument(
                 "Download directory is not a directory",
@@ -393,9 +415,24 @@ impl Drop for DownloadWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::cdp::test_peer::{self, send_json};
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
+
+    #[test]
+    fn download_directories_lose_the_windows_verbatim_prefix() {
+        assert_eq!(
+            plain_windows_path(r"\\?\C:\Users\a\dl").as_deref(),
+            Some(r"C:\Users\a\dl")
+        );
+        assert_eq!(
+            plain_windows_path(r"\\?\UNC\host\share\dl").as_deref(),
+            Some(r"\\host\share\dl")
+        );
+        assert_eq!(plain_windows_path(r"\\?\Volume{x}\dl"), None);
+        assert_eq!(plain_windows_path("/tmp/dl"), None);
+    }
 
     async fn peer(reject_restore: bool) -> (Arc<Transport>, tokio::task::JoinHandle<()>) {
         let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(2), true).await;

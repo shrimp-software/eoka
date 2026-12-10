@@ -468,6 +468,8 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `watch_downloads` on Windows gives Chrome the download directory without
+  the `\\?\` prefix that `canonicalize` adds, which Chrome does not accept.
 - A stealth `Browser::connect` gives popups and shared workers of its
   contexts their identity, as a launch does. A browser only resumes targets
   in contexts another client created (that client sets them up), and a
