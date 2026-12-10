@@ -123,7 +123,8 @@ fn ua_for(platform: Platform, chrome_full_version: &str) -> String {
 ///
 /// ```
 /// let fingerprint = eoka::Fingerprint::random("156.0.8078.80");
-/// assert!(fingerprint.user_agent.contains("Chrome/156.0.8078.80"));
+/// assert!(fingerprint.user_agent.contains("Chrome/156.0.0.0"));
+/// assert_eq!(fingerprint.chrome_full_version, "156.0.8078.80");
 /// assert!(!fingerprint.languages.is_empty());
 /// ```
 #[non_exhaustive]
