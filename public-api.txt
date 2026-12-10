@@ -662,6 +662,7 @@ pub async fn eoka::Browser::close(self) -> eoka::Result<()>
 pub async fn eoka::Browser::close_tab(&self, &eoka::TargetId) -> eoka::Result<()>
 pub fn eoka::Browser::connect(impl core::convert::Into<eoka::Endpoint>) -> eoka::Connect
 pub async fn eoka::Browser::disconnect(self) -> eoka::Result<()>
+pub fn eoka::Browser::endpoint(&self) -> core::option::Option<&str>
 pub async fn eoka::Browser::execute<C: eoka::cdp::Command + core::marker::Sync>(&self, &C) -> eoka::Result<<C as eoka::cdp::Command>::Response>
 pub fn eoka::Browser::is_connected(&self) -> bool
 pub fn eoka::Browser::launch() -> eoka::Launch
@@ -700,6 +701,7 @@ pub async fn eoka::BrowserContext::new_blank_page(&self) -> eoka::Result<eoka::P
 pub async fn eoka::BrowserContext::new_page(&self, &str) -> eoka::Result<eoka::Page>
 pub fn eoka::BrowserContext::proxy(&self) -> core::option::Option<&eoka::Proxy>
 pub fn eoka::BrowserContext::timezone(&self) -> core::option::Option<&str>
+pub async fn eoka::BrowserContext::watch_downloads(&self, &std::path::Path) -> eoka::Result<eoka::DownloadWatch>
 impl core::fmt::Debug for eoka::BrowserContext
 pub fn eoka::BrowserContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::ops::drop::Drop for eoka::BrowserContext

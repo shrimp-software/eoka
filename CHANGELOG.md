@@ -465,6 +465,12 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A stealth `Browser::connect` gives popups and shared workers of its
+  contexts their identity, as a launch does. A browser only resumes targets
+  in contexts another client created (that client sets them up), and a
+  context is disposed when the connection that created it closes, so a
+  killed client leaves none behind.
+
 - An action whose input opens a JavaScript dialog (`alert`, `confirm`,
   `prompt`, `beforeunload`) no longer hangs until its deadline and fails
   `unresponsive`. It ends as soon as the dialog opens and leaves it open: a
@@ -576,6 +582,12 @@ Next release: 0.27.0.
   hostname) is cleared before launch instead of refusing the profile.
 
 ### Added
+
+- Several processes can share one Chrome, each in its own context:
+  `Browser::endpoint()` gives a launched browser's `DevTools` URL to connect
+  to, and `BrowserContext::watch_downloads` watches one context's downloads,
+  also on a connected browser (only that context's downloads are reported:
+  Chrome tells every client about every download).
 
 - `Page::dialog()` returns the JavaScript dialog open on the page
   (`JavaScriptDialog`: `DialogKind`, message, url, default prompt).

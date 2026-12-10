@@ -2,6 +2,7 @@
 //! one Chrome, each optionally with its own proxy and geo identity.
 
 use std::future::{Future, IntoFuture};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -196,21 +197,28 @@ impl<'a> NewContext<'a> {
             )
             .await?
             .into();
-        // Disposed if this future is dropped before the context is handed
-        // over (a caller's timeout during the geo lookup).
-        let mut pending = PendingContext {
-            connection,
-            id: Some(id.as_str().to_owned()),
-        };
         let route = match &self.proxy {
             Some(proxy) => ProxyRoute::Own(proxy.credentials()),
             None => ProxyRoute::Browser(browser.setup.config.proxy_credentials()),
         };
         let base = browser.setup.for_context(route.clone(), None);
+        let worker_setups = Arc::clone(&browser.contexts);
+        // Registered at once, so the browser resumes the geo lookup's page.
+        worker_setups
+            .lock_unpoisoned()
+            .insert(id.as_str().to_owned(), base.clone());
+        // Disposed if this future is dropped before the context is handed
+        // over (a caller's timeout during the geo lookup).
+        let mut pending = PendingContext {
+            connection,
+            setups: &browser.contexts,
+            id: Some(id.as_str().to_owned()),
+        };
         let identity = match self.identity(&base, &id).await {
             Ok(identity) => identity,
             Err(error) => {
                 pending.id = None;
+                worker_setups.lock_unpoisoned().remove(id.as_str());
                 if let Err(dispose) = connection.dispose_browser_context(id.as_str()).await {
                     tracing::debug!("Failed to dispose context {id} after setup failed: {dispose}");
                 }
@@ -222,7 +230,6 @@ impl<'a> NewContext<'a> {
             Some(identity) => browser.setup.for_context(route, Some(identity)),
             None => base,
         };
-        let worker_setups = Arc::clone(&browser.contexts);
         worker_setups
             .lock_unpoisoned()
             .insert(id.as_str().to_owned(), setup.clone());
@@ -232,6 +239,7 @@ impl<'a> NewContext<'a> {
             setup,
             proxy: self.proxy,
             worker_setups,
+            download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             disposed: AtomicBool::new(false),
         })
     }
@@ -312,6 +320,7 @@ impl<'a> NewContext<'a> {
 /// disposes of the context in the background.
 struct PendingContext<'c> {
     connection: &'c Connection,
+    setups: &'c ContextSetups,
     id: Option<String>,
 }
 
@@ -320,6 +329,7 @@ impl Drop for PendingContext<'_> {
         let Some(id) = self.id.take() else {
             return;
         };
+        self.setups.lock_unpoisoned().remove(&id);
         if self.connection.transport().is_closed() {
             return;
         }
@@ -377,10 +387,9 @@ fn unknown_country(country: &str) -> Error {
 ///
 /// [`close`](Self::close) disposes of the context and closes its pages;
 /// dropping it without closing disposes of it in the background.
-/// [`Browser::watch_downloads`] covers only the default context.
+/// Its downloads are watched with [`watch_downloads`](Self::watch_downloads).
 ///
 /// [`Browser::new_context`]: crate::Browser::new_context
-/// [`Browser::watch_downloads`]: crate::Browser::watch_downloads
 ///
 /// # Examples
 ///
@@ -409,6 +418,7 @@ pub struct BrowserContext {
     /// The browser's per-context setups; this context's entry is removed
     /// when it is disposed.
     worker_setups: ContextSetups,
+    download_slot: Arc<tokio::sync::Semaphore>,
     disposed: AtomicBool,
 }
 
@@ -459,6 +469,22 @@ impl BrowserContext {
     /// Create a page in this context without navigation (at about:blank).
     pub async fn new_blank_page(&self) -> Result<Page> {
         open_blank_page(&self.connection, &self.setup, Some(self.id.as_str())).await
+    }
+
+    /// Reserve this context's download settings and subscribe before
+    /// triggering a download, as [`Browser::watch_downloads`] does for the
+    /// default context. Works on a connected browser too: the settings are
+    /// the context's own. The directory must already exist.
+    ///
+    /// [`Browser::watch_downloads`]: crate::Browser::watch_downloads
+    pub async fn watch_downloads(&self, directory: &Path) -> Result<crate::DownloadWatch> {
+        crate::DownloadWatch::begin(
+            self.connection.transport().clone(),
+            Arc::clone(&self.download_slot),
+            Some(self.id.as_str().to_owned()),
+            directory,
+        )
+        .await
     }
 
     /// Dispose of the context: its pages close and its storage is discarded.
