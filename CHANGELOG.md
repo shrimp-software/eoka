@@ -48,6 +48,13 @@ Next release: 0.27.0.
   only `Target.attachedToTarget`/`detachedFromTarget` events on their own
   unbounded route instead of every event of the browser, so they no longer
   wake per event or lag (and re-attach) under an event flood.
+- Launches disable Chrome's `RenderDocument` feature, which gave every
+  same-site navigation a new frame host and re-attached its document agents.
+  A navigation costs ~30% less Chrome CPU (28 vs 41 ms) and a
+  goto + fill + verified click ~25% less (58 vs 78 ms; one tab does 19 instead
+  of 15 tasks/s, four tabs 39 instead of 32). Pages cannot observe it; CreepJS
+  still reports 0% headless, 0% stealth and no lies. `examples/bench.rs`
+  prints Chrome CPU per task.
 - Chrome keeps one page per tab in its back/forward cache instead of six
   (`BackForwardCacheSize`). Each cached page held its renderer process, so a
   tab that browsed 8 script-heavy sites held 1,011 MiB; it now holds 521 MiB.

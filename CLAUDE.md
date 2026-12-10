@@ -379,6 +379,8 @@ the broadcast channel, so they never wake for other events and never lag.
 
 ### Launch Flags
 `CDPScreenshotNewSurface` is enabled (faster capture, no page-visible resize).
+`RenderDocument` is disabled: a navigation reuses its frame host and costs
+~30% less Chrome CPU (a page cannot tell).
 `NetworkServiceInProcess2` runs the network service in the browser process
 (~15 MiB and one process less per browser). `BackForwardCacheSize` keeps one
 page per tab (Chrome keeps six, each with its renderer: a tab that browsed 8
