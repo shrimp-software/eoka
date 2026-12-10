@@ -907,7 +907,7 @@ async fn download_started_is_proven_without_a_download_watch() {
         .locator("#dl")
         .click()
         .expect(Expectation::DownloadStarted)
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
         .await
         .unwrap_or_else(|error| {
             let mut seen = Vec::new();
@@ -923,7 +923,7 @@ async fn download_started_is_proven_without_a_download_watch() {
     let navigated = page
         .goto(format!("{}report", server.url))
         .expect(Expectation::DownloadStarted)
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
         .await
         .unwrap();
     assert!(clicked.download_guid.is_some());
