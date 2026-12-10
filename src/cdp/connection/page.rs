@@ -83,6 +83,56 @@ impl ViewportState {
     }
 }
 
+/// Apply `metrics` (`Emulation.setDeviceMetricsOverride` parameters, as a
+/// CDP-proxy client sent them) on the session that set this tab's viewport,
+/// if any, and record them for its screenshots.
+#[cfg(feature = "cdp-proxy")]
+pub(super) async fn mirror_metrics(
+    state: &Arc<tokio::sync::Mutex<ViewportState>>,
+    metrics: serde_json::Value,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    let mut viewport = tokio::time::timeout(timeout, Arc::clone(state).lock_owned())
+        .await
+        .map_err(|_| Error::timeout("Viewport is awaiting native command completion"))?;
+    let Some((transport, session_id)) = viewport.controller.as_ref().and_then(|controller| {
+        let transport = controller.transport.upgrade().filter(|t| !t.is_closed())?;
+        Some((transport, Arc::clone(&controller.session_id)))
+    }) else {
+        return Ok(());
+    };
+    let task = tokio::spawn(async move {
+        complete_command(
+            transport,
+            &session_id,
+            "Emulation.setDeviceMetricsOverride",
+            &metrics,
+        )
+        .await?;
+        let dimension = |name: &str| {
+            metrics[name]
+                .as_i64()
+                .and_then(|value| i32::try_from(value).ok())
+                .filter(|value| *value > 0)
+        };
+        // Zero width or height means the window's own size.
+        viewport.metrics = match (dimension("width"), dimension("height")) {
+            (Some(width), Some(height)) => Some(EmulationSetDeviceMetricsOverride {
+                width,
+                height,
+                device_scale_factor: metrics["deviceScaleFactor"].as_f64().unwrap_or(0.0),
+                mobile: metrics["mobile"].as_bool().unwrap_or(false),
+            }),
+            _ => None,
+        };
+        Ok(())
+    });
+    tokio::time::timeout(timeout, task)
+        .await
+        .map_err(|_| Error::timeout("Viewport mirror exceeded its deadline"))?
+        .map_err(|error| Error::transport(format!("Viewport mirror task failed: {error}")))?
+}
+
 async fn complete_command<C: serde::Serialize>(
     transport: Arc<crate::cdp::Transport>,
     session_id: &Arc<str>,

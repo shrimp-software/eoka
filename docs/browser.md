@@ -248,8 +248,10 @@ let proxy = browser.serve_cdp(eoka::cdp::CdpProxyOptions::default()).await?;
 println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(cdp_url=...)
 ```
 
-Pages the client opens get eoka's fingerprint and evasions, and keep them after
-the client disconnects. The default `RuntimeMode::Emulate` keeps
+Pages the client opens get eoka's fingerprint, evasions and viewport, and keep
+them after the client disconnects. A viewport the client sets (Playwright's
+`set_viewport_size`) replaces eoka's on that page, and clearing it restores
+eoka's. The default `RuntimeMode::Emulate` keeps
 `Runtime.enable` off Chrome and synthesizes the execution-context events those
 clients need; console and page-error events are not delivered. Set
 `options.mode = ProxyMode::Stealth { runtime: RuntimeMode::Forward }` to get
