@@ -261,8 +261,18 @@ async fn clients_of_one_chrome_set_up_only_their_own_contexts() {
         (&mut tokyo_downloads, "Berlin", 1),
     ] {
         let mut began = 0;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while began < expected && Instant::now() < deadline {
+            if let Some(eoka::DownloadEvent::Beginning(_)) = watch
+                .next_event_timeout(Duration::from_secs(1))
+                .await
+                .unwrap()
+            {
+                began += 1;
+            }
+        }
         while let Some(event) = watch
-            .next_event_timeout(Duration::from_secs(2))
+            .next_event_timeout(Duration::from_secs(1))
             .await
             .unwrap()
         {
