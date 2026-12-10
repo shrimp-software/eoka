@@ -36,6 +36,7 @@ pub(crate) fn stop_child(child: &mut Child) -> std::io::Result<()> {
 
 /// How long an owner that drops Chrome without `Browser.close` waits for it
 /// to close itself before killing it.
+#[cfg(unix)]
 const GRACEFUL_EXIT: Duration = Duration::from_secs(5);
 
 /// Close an owned Chrome as `Browser.close` would, then reap it.
