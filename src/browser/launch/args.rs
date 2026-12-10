@@ -37,6 +37,25 @@ fn screen_for_window(width: u32, height: u32, (top, bottom): (u32, u32)) -> (u32
         .unwrap_or((width, needed))
 }
 
+/// The WebRTC IP handling policy that keeps WebRTC to proxied transports.
+pub(crate) const WEBRTC_PROXIED_ONLY: &str = "disable_non_proxied_udp";
+
+/// Whether this launch keeps WebRTC behind proxies: it has a proxy (eoka
+/// adds the policy), or its `extra_args` set the policy itself.
+pub(crate) fn webrtc_proxied_only(config: &BrowserConfig) -> bool {
+    let flag = "--webrtc-ip-handling-policy=";
+    let chosen = config
+        .launch
+        .extra_args
+        .iter()
+        .rev()
+        .find_map(|arg| arg.strip_prefix(flag));
+    match chosen {
+        Some(policy) => policy == WEBRTC_PROXIED_ONLY,
+        None => config.proxy.is_some(),
+    }
+}
+
 /// Back/forward cache bound: one page per tab (Chrome's default is six).
 const BACK_FORWARD_CACHE: &str = "BackForwardCacheSize:cache_size/1/foreground_cache_size/1";
 
@@ -159,15 +178,11 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         args.push(format!("--profile-directory={profile_dir}"));
     }
 
-    // WebRTC sends UDP straight from the host, and STUN then reveals the real
-    // public IP behind any proxy. The policy is browser-wide, and a context
-    // can get its own proxy at any time (`new_context().proxy(..)`), so every
-    // stealth launch keeps WebRTC to proxied transports, as uBlock Origin's
-    // WebRTC setting does. A later `--webrtc-ip-handling-policy` in
-    // `extra_args` overrides it.
-    args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+    // Proxy. WebRTC sends UDP straight from the host (STUN reveals the real
+    // public IP); with a proxy, keep it to proxied transports only.
     if let Some(ref proxy) = config.proxy {
         args.push(format!("--proxy-server={}", proxy.server));
+        args.push(format!("--webrtc-ip-handling-policy={WEBRTC_PROXIED_ONLY}"));
     }
 
     // Extra user-supplied args (e.g. --use-fake-ui-for-media-stream)
@@ -401,21 +416,32 @@ mod tests {
             .any(|a| a.contains("site-per-process") || a.contains("IsolateOrigins")));
     }
 
-    // Regression: WebRTC UDP bypassed a proxy (STUN leaks the host IP),
-    // including a context's own proxy on a browser launched without one.
+    // Regression: WebRTC UDP bypassed a configured proxy (STUN leaks the host
+    // IP); only proxied sessions are restricted.
     #[test]
-    fn stealth_args_keep_webrtc_behind_any_proxy() {
+    fn stealth_args_keep_webrtc_behind_a_proxy() {
         let fp = Fingerprint::random("156.0.8078.80");
         let policy = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
-        for config in [
-            BrowserConfig::default(),
-            BrowserConfig {
-                proxy: Some(crate::Proxy::new("http://127.0.0.1:8080")),
-                ..BrowserConfig::default()
-            },
-        ] {
-            assert!(stealth_args(&config, &fp).iter().any(|a| a == policy));
-        }
+        let direct = stealth_args(&BrowserConfig::default(), &fp);
+        assert!(!direct
+            .iter()
+            .any(|a| a.starts_with("--webrtc-ip-handling-policy")));
+        assert!(!webrtc_proxied_only(&BrowserConfig::default()));
+        let proxied = BrowserConfig {
+            proxy: Some(crate::Proxy::new("http://127.0.0.1:8080")),
+            ..BrowserConfig::default()
+        };
+        assert!(stealth_args(&proxied, &fp).iter().any(|a| a == policy));
+        assert!(webrtc_proxied_only(&proxied));
+        let mut opted_in = BrowserConfig::default();
+        opted_in.launch.extra_args.push(policy.into());
+        assert!(webrtc_proxied_only(&opted_in));
+        let mut opted_out = proxied;
+        opted_out
+            .launch
+            .extra_args
+            .push("--webrtc-ip-handling-policy=default".into());
+        assert!(!webrtc_proxied_only(&opted_out));
     }
 
     // Regression: Xvfb/headless has no pointing device, so Blink reports

@@ -111,7 +111,17 @@ credentials, and then reports a timezone, `Intl` locale, `navigator.languages`,
 `Accept-Language` and geolocation that match where that proxy exits. Bring
 your own proxies; `ProxyPool` hands them out.
 
+Chrome's WebRTC IP policy is browser-wide, and without it a page sends UDP
+from the host, past the context's proxy. A launch without its own
+`config.proxy` therefore opts in once, or `new_context().proxy(..)` is
+refused:
+
 ```rust
+let browser = eoka::Browser::launch_with(|config| {
+    config.launch.extra_args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+})
+.await?;
+
 // One proxy per line (any form Proxy::parse takes), optionally its country.
 let pool = eoka::ProxyPool::parse(
     "http://user:pass@203.0.113.7:8080 DE

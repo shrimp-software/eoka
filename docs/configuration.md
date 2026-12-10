@@ -66,13 +66,11 @@ settings exist only in that mode, so a plain session cannot carry them:
 evasions or viewport override, and full CDP access. It is the default of
 `Browser::connect` and the mode of any Chrome eoka did not spawn.
 
-Every stealth launch keeps WebRTC to proxied transports
-(`--webrtc-ip-handling-policy=disable_non_proxied_udp`, as uBlock Origin's
-WebRTC setting does): the policy is browser-wide, and STUN from the host
-would reveal its IP behind any proxy, a context's own included. Without a
-proxy, pages then gather no ICE candidates; put
-`--webrtc-ip-handling-policy=default` in `LaunchOptions::extra_args` for
-direct WebRTC. The screen keeps room for the platform's panel (GNOME's top
+A launch with `config.proxy` keeps WebRTC to proxied transports
+(`--webrtc-ip-handling-policy=disable_non_proxied_udp`), since STUN from the
+host would reveal its IP. The policy is browser-wide, so a context proxy on a
+launch without one is refused unless `LaunchOptions::extra_args` sets it
+(`--webrtc-ip-handling-policy=disable_non_proxied_udp`). The screen keeps room for the platform's panel (GNOME's top
 bar, the Windows taskbar, the macOS menu bar), and on the host's own platform
 the reported GPU is chosen once per machine.
 

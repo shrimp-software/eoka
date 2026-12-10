@@ -40,7 +40,11 @@ pub(super) struct Identity {
 ///
 /// ```no_run
 /// # #[tokio::main] async fn main() -> eoka::Result<()> {
-/// let browser = eoka::Browser::launch().await?;
+/// // WebRTC stays behind proxies browser-wide, as context proxies need.
+/// let browser = eoka::Browser::launch_with(|config| {
+///     config.launch.extra_args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+/// })
+/// .await?;
 /// let pool = eoka::ProxyPool::parse(
 ///     "http://user:pass@203.0.113.7:8080 DE\nhttp://user:pass@198.51.100.4:8080 JP",
 /// )?;
@@ -181,6 +185,17 @@ impl<'a> NewContext<'a> {
         if let Some(proxy) = &self.proxy {
             if proxy.server.trim().is_empty() {
                 return invalid("Context proxy server is empty");
+            }
+            // WebRTC's IP policy is browser-wide: without it, a page in this
+            // context sends UDP from the host, and STUN or any peer learns
+            // the host's IP behind the context's proxy. A Chrome eoka did not
+            // launch keeps its own flags, which eoka cannot see.
+            if !self.browser.reused
+                && !super::launch::webrtc_proxied_only(&self.browser.setup.config)
+            {
+                return invalid(
+                    "A context proxy needs WebRTC kept behind proxies, or pages leak the host IP over UDP: launch with `config.proxy`, or add `--webrtc-ip-handling-policy=disable_non_proxied_udp` to `LaunchOptions::extra_args`",
+                );
             }
         }
         Ok(())

@@ -13,6 +13,7 @@ use crate::cdp::transport::{
 use crate::stealth::fingerprint::Fingerprint;
 use crate::{BrowserConfig, Error, Result};
 use args::stealth_args;
+pub(crate) use args::webrtc_proxied_only;
 use std::{
     path::{Path, PathBuf},
     process::Child,

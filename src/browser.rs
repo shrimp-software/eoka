@@ -895,7 +895,11 @@ impl Browser {
     ///
     /// ```no_run
     /// # #[tokio::main] async fn main() -> eoka::Result<()> {
-    /// let browser = eoka::Browser::launch().await?;
+    /// // WebRTC stays behind proxies browser-wide, as context proxies need.
+    /// let browser = eoka::Browser::launch_with(|config| {
+    ///     config.launch.extra_args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+    /// })
+    /// .await?;
     /// let proxy = eoka::Proxy::parse("http://user:pass@198.51.100.4:8080")?.with_country("JP");
     /// let tokyo = browser.new_context().proxy(proxy).await?;
     /// assert_eq!(tokyo.timezone(), Some("Asia/Tokyo"));

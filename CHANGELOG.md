@@ -82,9 +82,11 @@ Next release: 0.27.0.
   Human clicks, hovers, fills and typing bring an off-screen top-frame target
   into view with mouse wheel notches before falling back to
   `scrollIntoView`. Every pointer event lands on whole CSS pixels.
-- Stealth launches close host-revealing gaps. WebRTC is kept to proxied
-  transports on every stealth launch (`disable_non_proxied_udp`): a
-  context's own proxy left STUN going out from the host. `Timezone::Host`
+- Stealth launches close host-revealing gaps. A context proxy is refused
+  on a launch that does not keep WebRTC behind proxies (`config.proxy`, or
+  `--webrtc-ip-handling-policy=disable_non_proxied_udp` in `extra_args`):
+  the policy is browser-wide, and pages sent STUN from the host past the
+  context's proxy. `Timezone::Host`
   aligns with the proxy's IP behind a `config.proxy` without a country, and
   on a UTC host picks its US zone from the machine id instead of at random
   per launch; the host platform's reported GPU is likewise chosen once per
