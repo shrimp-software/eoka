@@ -58,21 +58,6 @@ pub(super) fn handshake(
     let mut writer = std::fs::File::from(to_chrome);
     let mut reader = std::fs::File::from(from_chrome);
     let mut reply = Vec::new();
-    let exited = |child: &mut Child, stderr: &StderrLines<_>| {
-        let status = child
-            .try_wait()
-            .ok()
-            .flatten()
-            .map_or_else(|| "still running".to_string(), |status| status.to_string());
-        let detail = stderr
-            .recv_timeout(Duration::from_millis(250))
-            .ok()
-            .and_then(std::result::Result::err)
-            .unwrap_or_else(|| "Chrome closed its DevTools pipe".to_string());
-        Error::launch(format!(
-            "Failed waiting for Chrome's DevTools pipe: process {status}; {detail}"
-        ))
-    };
     if let Err(error) = writer.write_all(HANDSHAKE) {
         // Chrome closed its end: it is exiting, and its stderr says why.
         let exit = poll_blocking(
@@ -133,23 +118,45 @@ pub(super) fn handshake(
         )))
     });
     answered?;
-    // Chrome sends nothing unasked before eoka subscribes to anything, so the
-    // reply is the whole read.
-    let reply_ok = reply
-        .split(|byte| *byte == 0)
-        .next()
-        .and_then(|frame| serde_json::from_slice::<serde_json::Value>(frame).ok())
-        .is_some_and(|reply| reply["id"] == 0 && reply.get("result").is_some());
-    if !reply_ok {
-        return Err(Error::launch(format!(
-            "Chrome's first DevTools reply was not a version: {}",
-            String::from_utf8_lossy(&reply)
-        )));
-    }
+    check_version_reply(&reply)?;
     Ok(ChromePipe {
         to_chrome: writer.into(),
         from_chrome: reader.into(),
     })
+}
+
+/// The launch error for a Chrome that closed its pipe, with its stderr.
+fn exited(child: &mut Child, stderr: &StderrLines<std::result::Result<String, String>>) -> Error {
+    let status = child
+        .try_wait()
+        .ok()
+        .flatten()
+        .map_or_else(|| "still running".to_string(), |status| status.to_string());
+    let detail = stderr
+        .recv_timeout(Duration::from_millis(250))
+        .ok()
+        .and_then(std::result::Result::err)
+        .unwrap_or_else(|| "Chrome closed its DevTools pipe".to_string());
+    Error::launch(format!(
+        "Failed waiting for Chrome's DevTools pipe: process {status}; {detail}"
+    ))
+}
+
+/// Chrome sends nothing unasked before eoka subscribes to anything, so the
+/// first frame read is the handshake's answer.
+fn check_version_reply(reply: &[u8]) -> Result<()> {
+    let answered = reply
+        .split(|byte| *byte == 0)
+        .next()
+        .and_then(|frame| serde_json::from_slice::<serde_json::Value>(frame).ok())
+        .is_some_and(|reply| reply["id"] == 0 && reply.get("result").is_some());
+    if answered {
+        return Ok(());
+    }
+    Err(Error::launch(format!(
+        "Chrome's first DevTools reply was not a version: {}",
+        String::from_utf8_lossy(reply)
+    )))
 }
 
 /// The write end, shared with [`PipeShutdown`] so shutting down closes it.
