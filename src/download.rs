@@ -264,7 +264,23 @@ pub(crate) fn download_directory(path: &Path) -> Result<PathBuf> {
             path.display()
         )));
     }
-    Ok(directory)
+    Ok(without_verbatim_prefix(directory))
+}
+
+/// Windows canonical paths start with `\\?\`, which Chrome's download
+/// path does not accept; the same path without it does.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if let Some(local) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(local);
+        }
+    }
+    path
 }
 
 /// Save page-started downloads of the default context in `directory`
