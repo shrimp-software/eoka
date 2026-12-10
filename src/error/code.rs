@@ -78,8 +78,7 @@ pub enum ErrorCode {
     Unresponsive,
     /// A JavaScript dialog (alert, confirm, prompt, beforeunload) is open on
     /// the page, so it runs no script until the dialog is answered: read it
-    /// with `Page::dialog` and answer it with `Page::handle_dialog`, or let
-    /// `ActionCall::dialog` answer the dialogs an action opens.
+    /// with `Page::dialog` and answer it with `Page::handle_dialog`.
     DialogOpen,
     /// More than one element matched a strict locator.
     AmbiguousTarget,

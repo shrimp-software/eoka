@@ -193,7 +193,8 @@ not the broadcast channel. Add an evasion as a script in
 check it with `cargo run --example rebrowser_test` and `detection_test`.
 
 **Launch flags.** A flag stays only if its switch exists in Chrome and a check
-shows its effect. Notable: `CDPScreenshotNewSurface`,
+shows its effect. Notable: `CDPScreenshotNewSurface`, `RenderDocument`
+disabled (a navigation reuses its frame host, ~30% less Chrome CPU),
 `NetworkServiceInProcess2` (one process and ~15 MiB less),
 `BackForwardCacheSize` of one page per tab, `--no-startup-window` for
 eoka-owned profiles, unthrottled background tabs (tabs driven side by side),

@@ -742,15 +742,20 @@ async fn run_workers(
     #[expect(clippy::cast_precision_loss, reason = "task counts are small")]
     let throughput = latencies.len() as f64 / elapsed.as_secs_f64();
     let tasks = latencies.len();
+    #[expect(clippy::cast_precision_loss, reason = "task counts are small")]
+    let cpu_per_task = cpu
+        .filter(|_| tasks > 0)
+        .map(|seconds| round(seconds * 1000.0 / tasks as f64));
     let stats = summarize(latencies);
     println!(
-        "  {:<9} x{workers:<3} {:>7.1} tasks/s   p50 {:>7.1} ms   p95 {:>7.1} ms   errors {errors}   setup {:>7.1} ms   cpu chrome {:>5.1}s eoka {:>4.1}s   pss {:>7.1} MiB",
+        "  {:<9} x{workers:<3} {:>7.1} tasks/s   p50 {:>7.1} ms   p95 {:>7.1} ms   errors {errors}   setup {:>7.1} ms   cpu chrome {:>5.1}s ({:>5.1} ms/task) eoka {:>4.1}s   pss {:>7.1} MiB",
         format!("{isolation:?}"),
         throughput,
         stats["p50"].as_f64().unwrap_or_default(),
         stats["p95"].as_f64().unwrap_or_default(),
         ms(setup),
         cpu.unwrap_or_default(),
+        cpu_per_task.unwrap_or_default(),
         own_cpu.unwrap_or_default(),
         pss.unwrap_or_default(),
     );
@@ -763,6 +768,7 @@ async fn run_workers(
         "task_ms": stats,
         "setup_ms": round(ms(setup)),
         "chrome_cpu_seconds": cpu,
+        "chrome_cpu_ms_per_task": cpu_per_task,
         "eoka_cpu_seconds": own_cpu,
         "pss_mib": pss,
     }))

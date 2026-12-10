@@ -107,22 +107,18 @@ docs/actions.md:255
 use eoka::*;
 use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
-page.locator("#alert").click().await?;
+page.locator("#delete").click().await?;     // opens "Are you sure?"
 if let Some(dialog) = page.dialog() {
     println!("{:?}: {}", dialog.kind, dialog.message);
     page.handle_dialog(DialogResponse::Accept).await?;
 }
-
-page.locator("#delete").click()
-    .dialog(DialogResponse::Accept)              // the "Are you sure?" confirm()
-    .expect(Expectation::text("#status", "Deleted"))
-    .await?;
+page.wait_until(Expectation::text("#status", "Deleted")).await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:275
+docs/actions.md:271
 
 ```rust,no_run
 #![allow(unused)]
@@ -140,7 +136,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:307
+docs/actions.md:303
 
 ```rust,no_run
 #![allow(unused)]
@@ -171,7 +167,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:344
+docs/actions.md:340
 
 ```rust,no_run
 #![allow(unused)]
@@ -198,7 +194,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:377
+docs/actions.md:373
 
 ```rust,no_run
 #![allow(unused)]
@@ -227,7 +223,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:405
+docs/actions.md:401
 
 ```rust,no_run
 #![allow(unused)]
@@ -246,7 +242,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:427
+docs/actions.md:423
 
 ```rust,no_run
 #![allow(unused)]

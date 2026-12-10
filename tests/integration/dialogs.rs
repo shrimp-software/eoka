@@ -80,38 +80,29 @@ async fn a_click_that_opens_a_dialog_returns_and_leaves_it_open() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; local dialog fixture"]
-async fn an_action_answers_the_dialogs_it_opens_when_told_how() {
+async fn answering_the_dialog_an_action_opened_lets_the_page_go_on() {
     let (_server, _browser, page) = page().await;
 
-    let receipt = page
-        .locator("#confirm")
-        .click()
-        .dialog(DialogResponse::Accept)
-        .expect(Expectation::text("#out", "yes"))
-        .await
-        .unwrap();
-    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    let receipt = page.locator("#confirm").click().await.unwrap();
     assert_eq!(receipt.dialog, Some(DialogKind::Confirm));
-    assert_eq!(page.dialog(), None);
-
-    let receipt = page
-        .locator("#prompt")
-        .click()
-        .dialog(DialogResponse::Prompt("eoka".into()))
-        .expect(Expectation::text("#out", "eoka"))
+    page.handle_dialog(DialogResponse::Accept).await.unwrap();
+    page.wait_until(Expectation::text("#out", "yes"))
         .await
         .unwrap();
+    assert_eq!(page.dialog(), None);
+
+    let receipt = page.locator("#prompt").click().await.unwrap();
     assert_eq!(receipt.dialog, Some(DialogKind::Prompt));
-
-    // Answering also works without an expectation, and a plain alert.
-    let receipt = page
-        .locator("#alert")
-        .click()
-        .dialog(DialogResponse::Dismiss)
+    assert_eq!(
+        page.dialog().and_then(|d| d.default_prompt).as_deref(),
+        Some("anon")
+    );
+    page.handle_dialog(DialogResponse::Prompt("eoka".into()))
         .await
         .unwrap();
-    assert_eq!(receipt.dialog, Some(DialogKind::Alert));
-    assert_eq!(page.dialog(), None);
+    page.wait_until(Expectation::text("#out", "eoka"))
+        .await
+        .unwrap();
 
     // A click that opens nothing reports no dialog.
     let receipt = page.locator("#out").click().await.unwrap();
@@ -133,10 +124,9 @@ async fn a_key_press_that_opens_a_dialog_releases_its_key_once_answered() {
 
     // The held key is released after the answer, and the next action runs.
     page.handle_dialog(DialogResponse::Accept).await.unwrap();
-    page.locator("#confirm")
+    page.locator("#guard")
         .click()
-        .dialog(DialogResponse::Dismiss)
-        .expect(Expectation::text("#out", "no"))
+        .expect(Expectation::text("#out", "guarded"))
         .await
         .unwrap();
 }
@@ -167,11 +157,10 @@ async fn a_navigation_stopped_by_beforeunload_fails_with_the_dialog_open() {
     page.handle_dialog(DialogResponse::Dismiss).await.unwrap();
     assert_eq!(page.dialog(), None);
 
-    // Answered during the action, the navigation goes through.
-    page.goto(format!("{}?next", server.url))
-        .dialog(DialogResponse::Accept)
-        .await
-        .unwrap();
+    // Accepted, the navigation goes through.
+    let error = page.goto(format!("{}?next", server.url)).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::DialogOpen, "{error}");
+    page.handle_dialog(DialogResponse::Accept).await.unwrap();
     page.wait_until(Expectation::text("#out", "pending"))
         .await
         .unwrap();
