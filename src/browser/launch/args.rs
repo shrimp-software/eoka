@@ -310,8 +310,9 @@ mod tests {
         let args = stealth_args(&config, &fingerprint);
         assert!(args.contains(&"--window-size=1920,1167".to_string()));
         let (top, bottom) = work_area_insets(fingerprint.platform);
+        let (width, height) = screen_for_window(1920, 1167, (top, bottom));
         let screen =
-            format!("--screen-info={{1920x1200 workAreaTop={top} workAreaBottom={bottom}}}");
+            format!("--screen-info={{{width}x{height} workAreaTop={top} workAreaBottom={bottom}}}");
         assert!(args.contains(&screen), "{args:?}");
         assert!(args.contains(&format!("--window-position=0,{top}")));
 
