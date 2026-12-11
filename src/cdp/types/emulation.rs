@@ -65,6 +65,7 @@ pub(crate) struct UserAgentMetadata {
     pub mobile: bool,
     pub bitness: String,
     pub wow64: bool,
+    pub form_factors: Vec<String>,
 }
 
 /// Emulation.setUserAgentOverride — override the User-Agent / Accept-Language

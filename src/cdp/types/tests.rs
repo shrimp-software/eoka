@@ -102,6 +102,7 @@ fn test_ua_override_includes_camel_case_fields_when_set() {
             mobile: false,
             bitness: "64".to_string(),
             wow64: false,
+            form_factors: vec!["Desktop".to_string()],
         }),
     };
     let value = serde_json::to_value(&cmd).unwrap();
@@ -124,6 +125,7 @@ fn test_ua_metadata_camel_case_keys() {
         mobile: true,
         bitness: "64".to_string(),
         wow64: false,
+        form_factors: vec!["Mobile".to_string()],
     };
     let value = serde_json::to_value(&meta).unwrap();
     let obj = value.as_object().unwrap();
@@ -132,6 +134,7 @@ fn test_ua_metadata_camel_case_keys() {
     assert!(obj.contains_key("mobile"));
     assert!(obj.contains_key("bitness"));
     assert!(obj.contains_key("wow64"));
+    assert_eq!(obj.get("formFactors"), Some(&json!(["Mobile"])));
     assert_eq!(obj.get("mobile"), Some(&json!(true)));
 }
 
