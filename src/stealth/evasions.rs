@@ -83,6 +83,27 @@ pub(crate) fn build_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -
     assemble(&scripts, fp)
 }
 
+/// The evasion script for an eoka Chromium build, which takes the identity
+/// as launch switches: only the opt-in noise is left as script. Empty when
+/// nothing is left.
+pub(crate) fn build_native_evasion_script(stealth: &Stealth, fp: &Fingerprint) -> String {
+    if !stealth.fingerprint_noise {
+        return String::new();
+    }
+    assemble(
+        &[NATIVE_TOSTRING_EVASION, CANVAS_EVASION, AUDIO_EVASION],
+        fp,
+    )
+}
+
+/// [`build_native_evasion_script`] for a dedicated worker.
+pub(crate) fn build_native_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -> String {
+    if !stealth.fingerprint_noise {
+        return String::new();
+    }
+    assemble(&[NATIVE_TOSTRING_EVASION, CANVAS_EVASION], fp)
+}
+
 /// Join `scripts` into one IIFE and fill every placeholder from `fp`. The
 /// `sourceURL` names the script so the prelude can tell its own stack frames
 /// from the page's (all other evaluated scripts are `<anonymous>`); it is

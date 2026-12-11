@@ -12,8 +12,8 @@ use crate::cdp::transport::{
 };
 use crate::stealth::fingerprint::Fingerprint;
 use crate::{BrowserConfig, Error, Result};
-use args::stealth_args;
 pub(crate) use args::webrtc_proxied_only;
+use args::{identity_switches, is_eoka_chromium, stealth_args};
 use std::{
     path::{Path, PathBuf},
     process::Child,
@@ -80,6 +80,9 @@ pub(super) struct PreparedBrowserLaunch {
     pub(super) chrome: Option<PreparedChrome>,
     pub(super) fingerprint: Fingerprint,
     pub(super) runtime: Option<RuntimeDirectory>,
+    /// The spawned Chrome is an eoka Chromium build with the identity
+    /// switches, so pages need no evasion script for them.
+    pub(super) native_identity: bool,
 }
 
 /// The Chrome a launch talks to.
@@ -247,6 +250,7 @@ pub(super) fn prepare_browser_launch(
                 chrome: Some(PreparedChrome::Running { ws_url }),
                 fingerprint,
                 runtime: None,
+                native_identity: false,
             });
         }
     }
@@ -278,6 +282,11 @@ pub(super) fn prepare_browser_launch(
         warn_on_missing_fonts();
     }
     let mut args = stealth_args(config, &fingerprint);
+    let native_stealth = config.stealth().filter(|_| is_eoka_chromium(&chrome_path));
+    if let Some(stealth) = native_stealth {
+        args.extend(identity_switches(stealth, &fingerprint));
+    }
+    let native_identity = native_stealth.is_some();
     args.push(format!("--user-data-dir={}", profile.path.display()));
     // An eoka-owned profile has no tabs to restore and every page is opened
     // through CDP, so skip the startup window: Chrome then answers DevTools
@@ -299,6 +308,7 @@ pub(super) fn prepare_browser_launch(
         chrome: Some(PreparedChrome::Spawned { child, devtools }),
         fingerprint,
         runtime: Some(runtime),
+        native_identity,
     })
 }
 
