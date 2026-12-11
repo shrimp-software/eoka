@@ -90,6 +90,10 @@ pub(crate) fn build_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -
 /// from the page's (all other evaluated scripts are `<anonymous>`); it is
 /// derived from the identity's seed and never reaches a page's stack.
 fn assemble(scripts: &[&str], fp: &Fingerprint) -> String {
+    let hook = std::env::var("EOKA_DD_HOOK").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let mut scripts = scripts.to_vec();
+    scripts.push(&hook);
+    let scripts = &scripts[..];
     let name = u64::from(fp.noise_seed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     fill_placeholders(
         &format!(
