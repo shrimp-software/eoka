@@ -59,7 +59,6 @@ pub(crate) fn webrtc_proxied_only(config: &BrowserConfig) -> bool {
 /// Back/forward cache bound: one page per tab (Chrome's default is six).
 const BACK_FORWARD_CACHE: &str = "BackForwardCacheSize:cache_size/1/foreground_cache_size/1";
 
-/// Chrome flags for a stealth launch with this config and fingerprint.
 /// The file beside an eoka Chromium executable that marks it: such a build
 /// takes the identity as switches and needs no injected script for it.
 pub(crate) const EOKA_CHROMIUM_MARKER: &str = "eoka-chromium";
@@ -98,9 +97,14 @@ pub(super) fn identity_switches(
     if !kinds.is_empty() {
         args.push(format!("--eoka-media-devices={}", kinds.join(",")));
     }
+    let (top, bottom) = work_area_insets(fingerprint.platform);
+    if top > 0 || bottom > 0 {
+        args.push(format!("--eoka-work-area={top},{bottom}"));
+    }
     args
 }
 
+/// Chrome flags for a stealth launch with this config and fingerprint.
 pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) -> Vec<String> {
     let launch = &config.launch;
     let (window_width, window_height) =
@@ -392,6 +396,8 @@ mod tests {
             args.iter().any(|a| a.starts_with("--eoka-webgl-renderer=")),
             stealth.fingerprint_spoofing
         );
+        let (top, bottom) = work_area_insets(fp.platform);
+        assert!(args.contains(&format!("--eoka-work-area={top},{bottom}")));
     }
 
     #[test]

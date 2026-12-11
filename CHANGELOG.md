@@ -708,7 +708,8 @@ Next release: 0.27.0.
 - Stealth launches recognise an eoka-patched Chromium (an `eoka-chromium`
   file beside the executable). Its identity then travels as `--eoka-*`
   command-line switches that the browser applies in C++ (worker
-  `navigator.platform`, WebGL GPU name, speech voices, media devices), and
+  `navigator.platform`, WebGL GPU name, speech voices, media devices, the
+  screen work area), and
   eoka injects no evasion script; opt-in fingerprint noise still runs as
   script. Stock Chrome is unchanged.
 - `Browser::fetch` and `BrowserContext::fetch` send a request through
