@@ -535,6 +535,11 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- Stealth client hints match a real desktop Chrome: `formFactors` is
+  `["Desktop"]` (it was empty, which no desktop Chrome reports), and a macOS
+  identity on a Mac reports the Mac's own release as `platformVersion` (it
+  was a random 13-15 release on any macOS, e.g. 14.4.1 on macOS 27). Found
+  against DataDome, which reads both.
 - `.expect(Expectation::DownloadStarted)` on a click or `goto` timed out
   once a `DownloadWatch` had stopped: it waited only for
   `Browser.downloadWillBegin`, which Chrome stops sending when download
