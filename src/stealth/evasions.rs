@@ -44,6 +44,7 @@ pub(crate) const MEDIA_DEVICES_EVASION: &str = include_str!("evasions/scripts/me
 /// A desktop panel's share of the screen (`__EOKA_WORK_AREA__`, JSON
 /// `[top, bottom]`), so the available area is smaller than the screen.
 pub(crate) const SCREEN_EVASION: &str = include_str!("evasions/scripts/screen.js");
+pub(crate) const KEYBOARD_EXP_EVASION: &str = include_str!("evasions/scripts/keyboard_exp.js");
 
 /// Build the complete evasion script for the given config and fingerprint.
 pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
@@ -53,6 +54,7 @@ pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
         SPEECH_EVASION,
         MEDIA_DEVICES_EVASION,
         SCREEN_EVASION,
+        KEYBOARD_EXP_EVASION,
     ];
 
     if stealth.fingerprint_spoofing {
