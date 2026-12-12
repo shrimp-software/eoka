@@ -86,6 +86,40 @@ async fn test_select_dropdown() {
     browser.close().await.expect("Failed to close browser");
 }
 
+// A select that picks nothing says why: the options it has, or that the
+// element is not a select at all.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_without_a_match_lists_the_options_or_names_the_wrong_element() {
+    let browser = Browser::launch().await.unwrap();
+    let page = browser
+        .new_page(
+            "data:text/html,<select id=s><option value=r>Red<option value=g disabled>Green<option value=b>Blue Sky</select><input id=i>",
+        )
+        .await
+        .unwrap();
+    let missing = page
+        .locator("#s")
+        .select_by_label(["Purple"])
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), eoka::ErrorCode::TargetUnavailable);
+    assert!(
+        missing
+            .to_string()
+            .ends_with("label \"Purple\"; options: Red, Blue Sky"),
+        "{missing}"
+    );
+    let by_value = page.locator("#s").select(["x"]).await.unwrap_err();
+    assert!(
+        by_value.to_string().contains("the value \"x\""),
+        "{by_value}"
+    );
+    let input = page.locator("#i").select(["x"]).await.unwrap_err();
+    assert_eq!(input.code(), eoka::ErrorCode::UnsupportedInput, "{input}");
+    browser.close().await.unwrap();
+}
+
 // A person's pick fires trusted `input` and `change`; a script assignment
 // fires untrusted ones. Disabled options are skipped, as the popup does.
 #[tokio::test]

@@ -34,7 +34,8 @@ pub struct SessionCookie {
     pub secure: bool,
     /// Whether the cookie is inaccessible to JavaScript.
     pub http_only: bool,
-    /// `SameSite` policy ("Strict", "Lax", "None"), if set.
+    /// `SameSite` policy ("Strict", "Lax", "None", in any case), if set.
+    /// `Page::set_cookies` refuses "None" without `secure`, which Chrome drops.
     pub same_site: Option<String>,
     /// Expiry as a Unix timestamp in seconds, or `None` for a session cookie.
     pub expires: Option<f64>,
