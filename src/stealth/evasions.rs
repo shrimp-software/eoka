@@ -62,6 +62,22 @@ pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
         scripts.extend([CANVAS_EVASION, AUDIO_EVASION]);
     }
 
+    let skip = std::env::var("EOKA_EXP_SKIP").unwrap_or_default();
+    if skip == "all" {
+        return String::new();
+    }
+    let named = [
+        ("speech", SPEECH_EVASION),
+        ("media", MEDIA_DEVICES_EVASION),
+        ("screen", SCREEN_EVASION),
+        ("webgl", WEBGL_EVASION),
+        ("navprops", NAVIGATOR_PROPS_EVASION),
+    ];
+    scripts.retain(|s| {
+        !named
+            .iter()
+            .any(|(n, src)| std::ptr::eq(*s, *src) && skip.split(',').any(|k| k == *n))
+    });
     assemble(&scripts, fp)
 }
 
@@ -69,6 +85,9 @@ pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
 /// `WorkerNavigator` values and (when enabled) the WebGL identity and canvas
 /// noise on `OffscreenCanvas`.
 pub(crate) fn build_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -> String {
+    if std::env::var("EOKA_EXP_SKIP").is_ok_and(|s| s == "all") {
+        return String::new();
+    }
     let mut scripts = vec![
         NATIVE_TOSTRING_EVASION,
         NAVIGATOR_PROPS_EVASION,
