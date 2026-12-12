@@ -68,6 +68,9 @@ pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride
             mobile: false,
             bitness: "64".to_string(),
             wow64: false,
+            // eoka claims desktop identities only; Chrome on a desktop
+            // reports `["Desktop"]`, and an empty list is a tell.
+            form_factors: vec!["Desktop".to_string()],
         }),
     }
 }
