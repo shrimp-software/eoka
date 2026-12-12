@@ -115,15 +115,10 @@ pub(super) async fn prepare(
         let props = node.properties().await?;
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
-        if editable
-            && props["input"] == true
-            && (props["fillMode"].is_null()
-                || (matches!(action, Action::Type { .. }) && props["fillMode"] != "text"))
-        {
-            return Err(Error::coded(
-                ErrorCode::UnsupportedInput,
-                "target does not support this input action; use fill for native date/time controls",
-            ));
+        if editable {
+            if let Some(why) = unsupported_text_input(action, &props) {
+                return Err(Error::coded(ErrorCode::UnsupportedInput, why));
+            }
         }
         // A human fill or typing clicks its field, so it prepares like a click.
         let pointer = matches!(
@@ -185,6 +180,29 @@ pub(super) async fn prepare(
         dispatch.note("input dispatch");
         return Ok(Some(node));
     }
+}
+
+/// Why a fill or `type_text` can never work on this control, which no wait
+/// changes: a `<select>`, a checkbox or a non-text `<input>`.
+fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str> {
+    let kind = props["type"].as_str().unwrap_or_default();
+    if kind.starts_with("select") {
+        return Some("a <select> is not typed into; use select or select_by_label");
+    }
+    if props["input"] != true {
+        return None;
+    }
+    if props["fillMode"] == "native" && matches!(action, Action::Type { .. }) {
+        return Some("type_text cannot enter a native date, time or range control; use fill");
+    }
+    if !props["fillMode"].is_null() {
+        return None;
+    }
+    Some(match kind {
+        "checkbox" | "radio" => "a checkbox or radio button is set by clicking it, not by typing",
+        "file" => "a file input takes files; use upload",
+        _ => "target does not support this input action",
+    })
 }
 
 /// Whether `action` moves at a person's pace.

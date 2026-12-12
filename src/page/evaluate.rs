@@ -2,7 +2,7 @@ use std::{future::Future, future::IntoFuture, marker::PhantomData, pin::Pin};
 
 use super::Page;
 use crate::cdp::RuntimeEvaluateResult;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 use crate::{FrameId, LocatorSpec};
 
 const MAX_FUNCTION_BYTES: usize = 1_048_576;
@@ -39,7 +39,17 @@ fn evaluated_value(remote: crate::cdp::types::RemoteObject) -> Result<serde_json
     ) {
         (Some(value), _, _) => Ok(value),
         (None, "object", Some("null")) => Ok(serde_json::Value::Null),
-        _ => Err(Error::cdp_msg("No value returned from evaluate")),
+        _ if remote.unserializable_value.as_deref() == Some("-0") => Ok(serde_json::json!(0)),
+        (None, kind, _) => Err(Error::coded(
+            ErrorCode::Serialization,
+            match remote.unserializable_value {
+                Some(value) => format!("the result is {value}, which JSON cannot represent"),
+                None if kind == "undefined" => {
+                    "the result is undefined; return a value, or discard the result".to_owned()
+                }
+                None => format!("the result is a {kind}, which JSON cannot represent"),
+            },
+        )),
     }
 }
 
@@ -183,9 +193,10 @@ impl<'a, T> Eval<'a, T> {
         self
     }
 
-    /// Reject non-JSON values before CDP can coerce them: `undefined`,
-    /// non-finite or unsafe numbers, class instances, cycles, holes and symbol
-    /// keys. The UTF-8 JSON result must fit `maximum_bytes`, checked inside the
+    /// Reject non-JSON values before CDP can coerce them: an `undefined`
+    /// result, non-finite or unsafe numbers, class instances, cycles, holes
+    /// and symbol keys. As in `JSON.stringify`, an `undefined` property is
+    /// left out and an `undefined` array element becomes `null`. The UTF-8 JSON result must fit `maximum_bytes`, checked inside the
     /// browser; a larger one fails with `result_too_large`. [`Page::eval_fn`]
     /// already decodes this way with a 1 MiB limit; this sets the limit.
     pub fn json(mut self, maximum_bytes: usize) -> Self {
@@ -393,7 +404,31 @@ mod tests {
             serde_json::from_value(evaluated_value(remote).unwrap()).unwrap();
         assert_eq!(decoded, None);
         let remote = serde_json::from_value(serde_json::json!({"type":"undefined"})).unwrap();
-        assert!(evaluated_value(remote).is_err());
+        let error = evaluated_value(remote).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Serialization);
+        assert!(error.message().contains("undefined"), "{error}");
+        for (unserializable, kind) in [
+            ("NaN", "number"),
+            ("-Infinity", "number"),
+            ("10n", "bigint"),
+        ] {
+            let remote = serde_json::from_value(
+                serde_json::json!({"type": kind, "unserializableValue": unserializable}),
+            )
+            .unwrap();
+            let error = evaluated_value(remote).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::Serialization, "{unserializable}");
+            assert!(error.message().contains(unserializable), "{error}");
+        }
+        let remote =
+            serde_json::from_value(serde_json::json!({"type":"number","unserializableValue":"-0"}))
+                .unwrap();
+        assert_eq!(evaluated_value(remote).unwrap(), serde_json::json!(0));
+        let remote = serde_json::from_value(serde_json::json!({"type":"function"})).unwrap();
+        assert!(evaluated_value(remote)
+            .unwrap_err()
+            .message()
+            .contains("function"));
         for value in [
             serde_json::json!(0),
             serde_json::json!(false),

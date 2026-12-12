@@ -535,6 +535,24 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `fill` and `type_text` on a `<select>`, a checkbox, a radio button or a
+  file input fail at once with `unsupported_input` and say what to use
+  (`select`, a click, `upload`); a `<select>` waited out the whole action
+  deadline as "readonly or not editable".
+- `goto` refuses a URL without a scheme (`/next`, `example.com/a`,
+  `127.0.0.1:8080/`) with `invalid_argument` before anything is sent; Chrome
+  refused it mid-action, reported as `action_failed`.
+- `Page::eval` of `NaN`, `Infinity`, a `BigInt` or `undefined` fails with
+  `serialization` naming the value (it was `cdp_error` "No value returned
+  from evaluate"); `-0` decodes as `0`. Strict JSON evaluation
+  (`Eval::json`, `eval_fn`) leaves out `undefined` properties and turns
+  `undefined` array elements into `null`, as `JSON.stringify` does, instead
+  of refusing the whole result.
+- `fetch` reported a body exactly `max_bytes` long as truncated.
+- `Proxy::parse` reads `host:port:user:pass` whose password holds `@`; it
+  took everything before the `@` as credentials and failed on the port.
+- The one-line locator `id:` without a value is refused (it matched elements
+  with an empty `id`), and `id: name` ignores the spaces around the name.
 - Stealth: `Accept-Language` comes from Chrome itself (`--accept-lang` at
   launch), so it is the last request header as in a real browser. The
   per-page CDP override put it right after `User-Agent` on every request; it

@@ -464,7 +464,17 @@ impl Proxy {
             return Err(invalid("unsupported scheme"));
         }
         let rest = rest.trim_end_matches('/');
-        let (credentials, address) = match rest.rsplit_once('@') {
+        // In `host:port:user:pass` an `@` may be part of the password, so
+        // `user:pass@host:port` is read only when a port follows the `@`.
+        let has_port = |address: &str| {
+            address
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+        };
+        let (credentials, address) = match rest
+            .rsplit_once('@')
+            .filter(|(_, address)| line.contains("://") || has_port(address))
+        {
             Some((userinfo, address)) => {
                 let (user, pass) = userinfo
                     .split_once(':')
@@ -603,6 +613,12 @@ mod tests {
         let listed = Proxy::parse("10.0.0.1:3128:user:pa:ss").unwrap();
         assert_eq!(listed.server, "http://10.0.0.1:3128");
         assert_eq!(listed.password.as_deref(), Some("pa:ss"));
+        let at_sign = Proxy::parse("10.0.0.1:3128:user:p@ss").unwrap();
+        assert_eq!(at_sign.server, "http://10.0.0.1:3128");
+        assert_eq!(at_sign.password.as_deref(), Some("p@ss"));
+        let schemeless = Proxy::parse("user:pass@10.0.0.1:3128").unwrap();
+        assert_eq!(schemeless.server, "http://10.0.0.1:3128");
+        assert_eq!(schemeless.username.as_deref(), Some("user"));
         assert_eq!(
             Proxy::parse("socks5://[::1]:1080").unwrap().server,
             "socks5://[::1]:1080"

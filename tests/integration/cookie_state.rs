@@ -528,6 +528,13 @@ async fn fetch_sends_cookies_and_bounds_the_body() {
     assert_eq!(short.body, "sid");
     assert!(short.truncated);
 
+    // A body exactly at the limit is whole, not truncated.
+    let mut exact = eoka::FetchRequest::get("/echo");
+    exact.max_bytes = "sid=abc123".len();
+    let exact = page.fetch(&exact).await.unwrap();
+    assert_eq!(exact.body, "sid=abc123");
+    assert!(!exact.truncated);
+
     let image = page
         .fetch(&eoka::FetchRequest::get("/image"))
         .await

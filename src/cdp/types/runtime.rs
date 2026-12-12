@@ -33,6 +33,10 @@ pub(crate) struct RemoteObject {
     pub subtype: Option<String>,
     #[serde(default)]
     pub value: Option<serde_json::Value>,
+    /// `NaN`, `Infinity`, `-Infinity`, `-0` or a `BigInt` such as `10n`,
+    /// which JSON has no value for.
+    #[serde(default)]
+    pub unserializable_value: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
 }

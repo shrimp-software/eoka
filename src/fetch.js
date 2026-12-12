@@ -39,7 +39,7 @@ async function (request) {
                 const kept = value.subarray(0, remaining);
                 buffer.set(kept, result.bytesRead);
                 result.bytesRead += kept.byteLength;
-                if (result.bytesRead === request.maxBytes) {
+                if (value.byteLength > remaining) {
                     result.truncated = true;
                     controller.abort();
                     break;
