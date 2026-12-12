@@ -341,3 +341,16 @@ fn goto_refuses_a_url_chrome_cannot_hold_and_headers_chrome_rejects() {
     fine.insert("X-Trace_ID".to_string(), String::new());
     crate::action::validate_headers(&fine).unwrap();
 }
+
+#[test]
+fn a_blank_contains_expectation_is_refused() {
+    for expectation in [
+        Expectation::url_contains(" "),
+        Expectation::text_contains("css:h1", ""),
+        Expectation::all([Expectation::url_contains("")]),
+    ] {
+        let error = crate::action::runner::validate_expectation(&expectation, 0).unwrap_err();
+        assert_eq!(error.code(), crate::ErrorCode::InvalidExpectation);
+    }
+    crate::action::runner::validate_expectation(&Expectation::url(""), 0).unwrap();
+}

@@ -997,7 +997,7 @@ fn action_code(source: &Error) -> ErrorCode {
     }
 }
 
-fn validate_expectation(expectation: &Expectation, depth: usize) -> Result<()> {
+pub(crate) fn validate_expectation(expectation: &Expectation, depth: usize) -> Result<()> {
     if depth > 8 {
         return Err(Error::coded(
             ErrorCode::InvalidExpectation,
@@ -1016,6 +1016,18 @@ fn validate_expectation(expectation: &Expectation, depth: usize) -> Result<()> {
                 validate_expectation(condition, depth + 1)?;
             }
         }
+        Expectation::Url {
+            value,
+            matching: crate::action::TextMatch::Contains,
+        }
+        | Expectation::Text {
+            value,
+            matching: crate::action::TextMatch::Contains,
+            ..
+        } if value.trim().is_empty() => return Err(Error::coded(
+            ErrorCode::InvalidExpectation,
+            "a contains expectation needs non-blank text; blank text is contained in everything",
+        )),
         Expectation::DownloadStarted if depth > 0 => {
             return Err(Error::coded(
                 ErrorCode::InvalidExpectation,

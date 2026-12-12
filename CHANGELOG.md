@@ -569,6 +569,9 @@ Next release: 0.27.0.
 - `Browser::close_tab`, `activate_tab` and `attach_page` for a tab that was
   closed (or an id that never named one) failed as a retryable `cdp_error`;
   they fail as `target_closed` naming the id.
+- A `url_contains` or `text_contains` expectation with blank text held at
+  once (everything contains ""), so it proved nothing; it is refused as
+  `invalid_expectation`.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
 - `Page::set_cookies` dropped a cookie silently when its `same_site` was not
   spelled `Strict`/`Lax`/`None` exactly (`"lax"` stored no policy) or was
