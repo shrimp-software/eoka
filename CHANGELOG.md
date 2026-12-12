@@ -544,10 +544,7 @@ Next release: 0.27.0.
   refused it mid-action, reported as `action_failed`.
 - `Page::eval` of `NaN`, `Infinity`, a `BigInt` or `undefined` fails with
   `serialization` naming the value (it was `cdp_error` "No value returned
-  from evaluate"); `-0` decodes as `0`. Strict JSON evaluation
-  (`Eval::json`, `eval_fn`) leaves out `undefined` properties and turns
-  `undefined` array elements into `null`, as `JSON.stringify` does, instead
-  of refusing the whole result.
+  from evaluate"); `-0` decodes as `0`.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
 - `Proxy::parse` reads `host:port:user:pass` whose password holds `@`; it
   took everything before the `@` as credentials and failed on the port.

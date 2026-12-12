@@ -193,10 +193,9 @@ impl<'a, T> Eval<'a, T> {
         self
     }
 
-    /// Reject non-JSON values before CDP can coerce them: an `undefined`
-    /// result, non-finite or unsafe numbers, class instances, cycles, holes
-    /// and symbol keys. As in `JSON.stringify`, an `undefined` property is
-    /// left out and an `undefined` array element becomes `null`. The UTF-8 JSON result must fit `maximum_bytes`, checked inside the
+    /// Reject non-JSON values before CDP can coerce them: `undefined`,
+    /// non-finite or unsafe numbers, class instances, cycles, holes and symbol
+    /// keys. The UTF-8 JSON result must fit `maximum_bytes`, checked inside the
     /// browser; a larger one fails with `result_too_large`. [`Page::eval_fn`]
     /// already decodes this way with a 1 MiB limit; this sets the limit.
     pub fn json(mut self, maximum_bytes: usize) -> Self {

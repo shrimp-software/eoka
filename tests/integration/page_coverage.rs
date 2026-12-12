@@ -1011,14 +1011,6 @@ async fn fills_press_keys_and_human_fills_click_and_wheel_into_view() {
 async fn evaluation_results_follow_json_and_name_what_json_cannot_hold() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    // Strict JSON leaves out undefined properties and nulls undefined
-    // elements, as JSON.stringify does; an undefined result is still refused.
-    let value: serde_json::Value = page
-        .eval("({a: undefined, b: 1, c: [undefined, 2]})")
-        .json(1024)
-        .await
-        .unwrap();
-    assert_eq!(value, serde_json::json!({"b": 1, "c": [null, 2]}));
     assert!(page
         .eval::<serde_json::Value>("undefined")
         .json(1024)

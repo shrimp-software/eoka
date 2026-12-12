@@ -23,12 +23,10 @@ async (expression, maximumBytes) => {
         if (Array.isArray(value)) {
             for (let index = 0; index < value.length; index++) {
                 if (!Object.hasOwn(value, index)) throw new TypeError("Evaluation result contains an array hole");
-                normalized.push(value[index] === undefined ? null : normalize(value[index]));
+                normalized.push(normalize(value[index]));
             }
         } else {
-            for (const key of Object.keys(value)) {
-                if (value[key] !== undefined) normalized[key] = normalize(value[key]);
-            }
+            for (const key of Object.keys(value)) normalized[key] = normalize(value[key]);
         }
         ancestors.delete(value);
         return normalized;
