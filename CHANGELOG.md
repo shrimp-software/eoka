@@ -551,6 +551,10 @@ Next release: 0.27.0.
 - A `javascript_error` message listed the stack frames of the evaluated
   source and eoka's own wrappers (`at eval (eval at <anonymous> ...)`); it
   keeps only frames in the page's scripts.
+- `select` that matched no option said only "select label must match exactly
+  one enabled option"; it names the label or value it looked for and lists
+  the enabled options, and says when two options share the label. On an
+  element that is not a `<select>` it fails with `unsupported_input`.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
 - `Page::set_cookies` dropped a cookie silently when its `same_site` was not
   spelled `Strict`/`Lax`/`None` exactly (`"lax"` stored no policy) or was
