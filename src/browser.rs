@@ -129,34 +129,41 @@ fn child_setup(
             geolocation_params(geolocation),
         ));
     }
-    frame.extend([
-        // Init scripts are only injected on a session with Page enabled.
-        ("Page.enable", serde_json::json!({})),
-        (
-            "Page.addScriptToEvaluateOnNewDocument",
-            // The iframe's first document may already exist when it is
-            // attached; runImmediately covers it, later ones run at start.
-            serde_json::json!({ "source": &*setup.evasion_script, "runImmediately": true }),
-        ),
-    ]);
+    if !setup.evasion_script.is_empty() {
+        frame.extend([
+            // Init scripts are only injected on a session with Page enabled.
+            ("Page.enable", serde_json::json!({})),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                // The iframe's first document may already exist when it is
+                // attached; runImmediately covers it, later ones run at start.
+                serde_json::json!({ "source": &*setup.evasion_script, "runImmediately": true }),
+            ),
+        ]);
+    }
     if setup.proxy_auth.is_some() {
         frame.push((
             "Fetch.enable",
             serde_json::json!({ "handleAuthRequests": true }),
         ));
     }
-    let worker_script = crate::stealth::evasions::build_worker_evasion_script(stealth, fp);
+    let worker_script = if setup.native_identity {
+        crate::stealth::evasions::build_native_worker_evasion_script(stealth, fp)
+    } else {
+        crate::stealth::evasions::build_worker_evasion_script(stealth, fp)
+    };
+    let mut worker = vec![("Network.setUserAgentOverride", user_agent)];
+    if !worker_script.is_empty() {
+        worker.push((
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": worker_script }),
+        ));
+    }
     crate::cdp::connection::ChildSetup {
         frame,
         own_proxy: setup.own_proxy,
         proxy_auth: setup.proxy_auth.clone(),
-        worker: vec![
-            ("Network.setUserAgentOverride", user_agent),
-            (
-                "Runtime.evaluate",
-                serde_json::json!({ "expression": worker_script }),
-            ),
-        ],
+        worker,
     }
 }
 
@@ -176,6 +183,9 @@ pub(crate) struct SessionSetup {
     /// Coordinates `navigator.geolocation` reports; `None` leaves Chrome's.
     geolocation: Option<geo::Geolocation>,
     evasion_script: Arc<str>,
+    /// Chrome is an eoka Chromium build that takes the identity as launch
+    /// switches, so only opt-in noise is left as script.
+    native_identity: bool,
     /// The page's identity for its out-of-process iframes and workers; `None`
     /// without a fingerprint.
     children: Option<Arc<crate::cdp::connection::ChildSetup>>,
@@ -183,9 +193,19 @@ pub(crate) struct SessionSetup {
 
 impl SessionSetup {
     /// The browser's own setup for `fingerprint` (none without one).
-    fn new(config: Arc<BrowserConfig>, fingerprint: Option<Fingerprint>) -> Self {
+    fn new(
+        config: Arc<BrowserConfig>,
+        fingerprint: Option<Fingerprint>,
+        native_identity: bool,
+    ) -> Self {
         let proxy_auth = config.proxy_credentials();
-        Self::build(config, fingerprint, ProxyRoute::Browser(proxy_auth), None)
+        Self::build(
+            config,
+            fingerprint,
+            ProxyRoute::Browser(proxy_auth),
+            None,
+            native_identity,
+        )
     }
 
     /// Build the evasion script and child setup for `fingerprint` (none
@@ -195,6 +215,7 @@ impl SessionSetup {
         fingerprint: Option<Fingerprint>,
         route: ProxyRoute,
         geolocation: Option<geo::Geolocation>,
+        native_identity: bool,
     ) -> Self {
         let (own_proxy, proxy_auth) = match route {
             ProxyRoute::Browser(auth) => (false, auth),
@@ -202,7 +223,13 @@ impl SessionSetup {
         };
         let evasion_script: Arc<str> = config.stealth().zip(fingerprint.as_ref()).map_or_else(
             || Arc::from(""),
-            |(stealth, fp)| build_evasion_script_for(stealth, fp).into(),
+            |(stealth, fp)| {
+                if native_identity {
+                    crate::stealth::evasions::build_native_evasion_script(stealth, fp).into()
+                } else {
+                    build_evasion_script_for(stealth, fp).into()
+                }
+            },
         );
         let mut setup = Self {
             config,
@@ -211,6 +238,7 @@ impl SessionSetup {
             proxy_auth,
             geolocation,
             evasion_script,
+            native_identity,
             children: None,
         };
         setup.children = setup
@@ -230,7 +258,13 @@ impl SessionSetup {
             fp.languages = identity.languages;
             geolocation = identity.geolocation;
         }
-        Self::build(Arc::clone(&self.config), fingerprint, route, geolocation)
+        Self::build(
+            Arc::clone(&self.config),
+            fingerprint,
+            route,
+            geolocation,
+            self.native_identity,
+        )
     }
 
     /// Set up a session with evasion scripts, viewport emulation and proxy
@@ -307,7 +341,7 @@ impl SessionSetup {
                     session.set_up_children(Arc::clone(children)).await?;
                 }
             }
-            if !preset {
+            if !preset && !self.evasion_script.is_empty() {
                 session
                     .add_script_to_evaluate_on_new_document(&self.evasion_script)
                     .await?;
@@ -713,8 +747,14 @@ impl Browser {
             None => return Err(Error::launch("Browser launch was already used")),
         };
         let fingerprint = prepared.fingerprint.clone();
-        let mut browser =
-            Self::from_transport(transport, config, Some(fingerprint), !spawned).await?;
+        let mut browser = Self::from_transport(
+            transport,
+            config,
+            Some(fingerprint),
+            !spawned,
+            prepared.native_identity,
+        )
+        .await?;
         if let (true, Some(country)) = (spawned, proxy_country) {
             browser.adopt_country(&country)?;
         } else if geo_align {
@@ -757,6 +797,7 @@ impl Browser {
         config: Arc<BrowserConfig>,
         fingerprint: Option<Fingerprint>,
         reused: bool,
+        native_identity: bool,
     ) -> Result<Self> {
         let connection = Connection::new(transport);
         let version = connection.version().await?;
@@ -780,7 +821,7 @@ impl Browser {
             connection,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reused,
-            setup: SessionSetup::new(config, fingerprint),
+            setup: SessionSetup::new(config, fingerprint, native_identity),
             contexts: Arc::default(),
             popups: Arc::default(),
             shells: shells::Shells::default(),
@@ -800,6 +841,7 @@ impl Browser {
                 Some(fp),
                 route,
                 identity.geolocation,
+                self.setup.native_identity,
             );
         }
         Ok(())
@@ -833,6 +875,7 @@ impl Browser {
                         Some(fp),
                         route,
                         geolocation,
+                        self.setup.native_identity,
                     );
                 }
                 tracing::info!(
@@ -886,7 +929,7 @@ impl Browser {
         let geo_align = config
             .stealth()
             .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
-        let mut browser = Self::from_transport(transport, config, fingerprint, true).await?;
+        let mut browser = Self::from_transport(transport, config, fingerprint, true, false).await?;
         if geo_align {
             browser.align_geo().await;
         }

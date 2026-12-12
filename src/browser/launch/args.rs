@@ -59,6 +59,51 @@ pub(crate) fn webrtc_proxied_only(config: &BrowserConfig) -> bool {
 /// Back/forward cache bound: one page per tab (Chrome's default is six).
 const BACK_FORWARD_CACHE: &str = "BackForwardCacheSize:cache_size/1/foreground_cache_size/1";
 
+/// The file beside an eoka Chromium executable that marks it: such a build
+/// takes the identity as switches and needs no injected script for it.
+pub(crate) const EOKA_CHROMIUM_MARKER: &str = "eoka-chromium";
+
+/// Whether `chrome` is an eoka Chromium build (see [`EOKA_CHROMIUM_MARKER`]).
+pub(crate) fn is_eoka_chromium(chrome: &std::path::Path) -> bool {
+    chrome
+        .parent()
+        .is_some_and(|dir| dir.join(EOKA_CHROMIUM_MARKER).is_file())
+}
+
+/// The identity switches an eoka Chromium build reads in place of the
+/// evasion scripts (`chromium/patches` in the eoka-chromium tree). Each is
+/// passed only when the matching script would have changed something.
+pub(super) fn identity_switches(
+    stealth: &crate::Stealth,
+    fingerprint: &Fingerprint,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if fingerprint.nav_platform() != crate::stealth::fingerprint::host_nav_platform() {
+        args.push(format!("--eoka-platform={}", fingerprint.nav_platform()));
+    }
+    if stealth.fingerprint_spoofing {
+        args.push(format!("--eoka-webgl-vendor={}", fingerprint.webgl_vendor));
+        args.push(format!(
+            "--eoka-webgl-renderer={}",
+            fingerprint.webgl_renderer
+        ));
+    }
+    if !fingerprint.voices.is_empty() {
+        if let Ok(voices) = serde_json::to_string(&fingerprint.voices) {
+            args.push(format!("--eoka-voices={voices}"));
+        }
+    }
+    let kinds = fingerprint.media_devices.kinds();
+    if !kinds.is_empty() {
+        args.push(format!("--eoka-media-devices={}", kinds.join(",")));
+    }
+    let (top, bottom) = work_area_insets(fingerprint.platform);
+    if top > 0 || bottom > 0 {
+        args.push(format!("--eoka-work-area={top},{bottom}"));
+    }
+    args
+}
+
 /// Chrome flags for a stealth launch with this config and fingerprint.
 pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) -> Vec<String> {
     let launch = &config.launch;
@@ -330,6 +375,41 @@ mod tests {
         let flag = "--enable-unsafe-swiftshader".to_string();
         assert!(stealth_args(&BrowserConfig::visible(), &fingerprint).contains(&flag));
         assert!(!stealth_args(&BrowserConfig::default(), &fingerprint).contains(&flag));
+    }
+
+    #[test]
+    fn identity_switches_carry_only_what_differs_from_chromium() {
+        let stealth = crate::Stealth::default();
+        let mut fp = Fingerprint::random("156.0.8078.80");
+        fp.voices.clear();
+        fp.media_devices.audio_inputs = 0;
+        fp.media_devices.audio_outputs = 0;
+        fp.media_devices.video_inputs = 0;
+        let args = identity_switches(&stealth, &fp);
+        assert!(args.iter().all(|a| !a.starts_with("--eoka-voices")));
+        assert!(args.iter().all(|a| !a.starts_with("--eoka-media-devices")));
+        assert_eq!(
+            args.iter().any(|a| a.starts_with("--eoka-platform=")),
+            fp.nav_platform() != crate::stealth::fingerprint::host_nav_platform()
+        );
+        assert_eq!(
+            args.iter().any(|a| a.starts_with("--eoka-webgl-renderer=")),
+            stealth.fingerprint_spoofing
+        );
+        let (top, bottom) = work_area_insets(fp.platform);
+        assert!(args.contains(&format!("--eoka-work-area={top},{bottom}")));
+    }
+
+    #[test]
+    fn eoka_chromium_is_marked_by_a_file_beside_it() {
+        let dir = std::env::temp_dir().join(format!("eoka-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let chrome = dir.join("chrome");
+        std::fs::write(&chrome, b"").unwrap();
+        assert!(!is_eoka_chromium(&chrome));
+        std::fs::write(dir.join(EOKA_CHROMIUM_MARKER), b"1\n").unwrap();
+        assert!(is_eoka_chromium(&chrome));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
