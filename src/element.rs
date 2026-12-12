@@ -303,10 +303,14 @@ impl Element {
             .await
     }
 
-    /// Get the value of an input element
+    /// Get the value of a form control, or the text of a contenteditable
+    /// editor, as [`Expectation::value`](crate::Expectation::value) reads it
     pub async fn value(&self) -> Result<String> {
-        self.eval_str("function(){return this.value || ''}", &[])
-            .await
+        self.eval_str(
+            "function(){return this.isContentEditable ? this.textContent : this.value ?? ''}",
+            &[],
+        )
+        .await
     }
 
     /// Get computed CSS property value

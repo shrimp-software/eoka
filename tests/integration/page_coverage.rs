@@ -1037,7 +1037,7 @@ async fn evaluation_results_follow_json_and_name_what_json_cannot_hold() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; ARIA state fixture"]
-async fn checked_and_enabled_read_aria_states_and_disabled_fieldsets() {
+async fn element_reads_agree_with_expectations_on_aria_states_and_editors() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval(
@@ -1066,6 +1066,15 @@ async fn checked_and_enabled_read_aria_states_and_disabled_fieldsets() {
         .is_checked()
         .await
         .unwrap());
+    page.eval(
+        "document.body.insertAdjacentHTML('beforeend', '<div id=editor contenteditable></div>')",
+    )
+    .discard()
+    .await
+    .unwrap();
+    page.locator("#editor").fill("typed").await.unwrap();
+    let editor = page.locator("#editor").element().await.unwrap();
+    assert_eq!(editor.value().await.unwrap(), "typed");
     for id in ["#inside", "#aria"] {
         let element = page.locator(id).element().await.unwrap();
         assert!(!element.is_enabled().await.unwrap(), "{id}");
