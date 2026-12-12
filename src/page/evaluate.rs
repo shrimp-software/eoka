@@ -12,6 +12,7 @@ const MAX_FUNCTION_BYTES: usize = 1_048_576;
 enum JsonEvaluation {
     Value { value: serde_json::Value },
     TooLarge,
+    NotJson { reason: String },
 }
 
 impl JsonEvaluation {
@@ -27,6 +28,10 @@ impl JsonEvaluation {
         match self {
             Self::Value { value } => Ok(serde_json::from_value(value)?),
             Self::TooLarge => Err(Error::too_large(maximum_bytes)),
+            Self::NotJson { reason } => Err(Error::coded(
+                ErrorCode::Serialization,
+                format!("{reason}, which JSON cannot represent; return plain objects, arrays, strings, finite numbers, booleans or null"),
+            )),
         }
     }
 }

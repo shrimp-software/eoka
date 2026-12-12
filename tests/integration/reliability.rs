@@ -25,11 +25,18 @@ async fn function_results_reject_lossy_values_and_enforce_utf8_limits() {
     ] {
         let function = format!("()=>{{window.calls=(window.calls||0)+1;return {result}}}");
         page.eval("window.calls=0").discard().await.unwrap();
+        let error = page
+            .eval_fn::<serde_json::Value>(&function, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code(),
+            eoka::ErrorCode::Serialization,
+            "{result}: {error}"
+        );
         assert!(
-            page.eval_fn::<serde_json::Value>(&function, &[])
-                .await
-                .is_err(),
-            "{result}"
+            !error.message().contains("at normalize"),
+            "{result}: {error}"
         );
         assert_eq!(page.eval::<u32>("window.calls").await.unwrap(), 1);
     }
