@@ -556,6 +556,9 @@ Next release: 0.27.0.
   one enabled option"; it names the label or value it looked for and lists
   the enabled options, and says when two options share the label. On an
   element that is not a `<select>` it fails with `unsupported_input`.
+- `focus` on an element that cannot take focus (a `<p>` without a
+  `tabindex`) waited out the action deadline and failed as `action_timeout`;
+  it fails at once with `unsupported_input`.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
 - `Page::set_cookies` dropped a cookie silently when its `same_site` was not
   spelled `Strict`/`Lax`/`None` exactly (`"lax"` stored no policy) or was
