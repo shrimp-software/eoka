@@ -540,8 +540,9 @@ Next release: 0.27.0.
   (`select`, a click, `upload`); a `<select>` waited out the whole action
   deadline as "readonly or not editable".
 - `goto` refuses a URL without a scheme (`/next`, `example.com/a`,
-  `127.0.0.1:8080/`) with `invalid_argument` before anything is sent; Chrome
-  refused it mid-action, reported as `action_failed`.
+  `127.0.0.1:8080/`, `localhost:8080/`) with `invalid_argument` before
+  anything is sent; Chrome refused it mid-action, reported as
+  `action_failed` (or, for `localhost:`, `navigation_aborted`).
 - `Page::eval` of `NaN`, `Infinity`, a `BigInt` or `undefined` fails with
   `serialization` naming the value (it was `cdp_error` "No value returned
   from evaluate"); `-0` decodes as `0`. A strict JSON result (`Eval::json`,

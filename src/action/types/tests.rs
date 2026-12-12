@@ -309,6 +309,7 @@ fn goto_refuses_a_url_without_a_scheme_before_dispatch() {
         "page.html",
         "example.com/a",
         "127.0.0.1:8080/x",
+        "localhost:8080/x",
         "",
     ] {
         let error = Action::navigate(url).validate().unwrap_err();
