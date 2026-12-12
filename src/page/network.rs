@@ -224,7 +224,7 @@ impl Page {
             fingerprint.languages = languages;
         }
         self.session
-            .set_user_agent_full(crate::browser::ua_override_for(&fingerprint))
+            .set_user_agent_full(crate::browser::ua_override_for(&fingerprint, None))
             .await
     }
 

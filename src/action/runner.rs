@@ -575,10 +575,15 @@ impl Page {
     ) -> Result<Observed> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => {
-                let holds = self
-                    .eval("document.readyState === 'interactive' || document.readyState === 'complete'")
-                    .no_await()
-                    .await?;
+                // In the isolated world: a page that wraps the `readyState`
+                // getter would otherwise see eoka poll it after every action.
+                let holds = crate::action::call_in_top_world(
+                    self,
+                    "() => document.readyState === 'interactive' || document.readyState === 'complete'",
+                    &[],
+                )
+                .await?
+                    == Value::Bool(true);
                 return Ok(Observed::new(holds, "the document was still loading"));
             }
             // Callers validate first, so `conditions` is never empty.

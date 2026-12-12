@@ -43,8 +43,15 @@ pub struct TabInfo {
     pub url: String,
 }
 
-/// Build the `Emulation.setUserAgentOverride` payload from the resolved fingerprint.
-pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride {
+/// Build the `Emulation.setUserAgentOverride` payload from the resolved
+/// fingerprint. `native_languages` are the languages Chrome already sends
+/// itself (`--accept-lang`); when they are the fingerprint's, the payload
+/// leaves `Accept-Language` to Chrome, which keeps the header last as a real
+/// browser does (the override moves it right after `User-Agent`).
+pub(crate) fn ua_override_for(
+    fp: &Fingerprint,
+    native_languages: Option<&[String]>,
+) -> EmulationSetUserAgentOverride {
     let to_brands = |v: Vec<(String, String)>| -> Vec<UserAgentBrandVersion> {
         v.into_iter()
             .map(|(brand, version)| UserAgentBrandVersion { brand, version })
@@ -56,7 +63,8 @@ pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride
         // Chrome adds the quality values itself (`en-US,en` is sent as
         // `en-US,en;q=0.9`); passing them here would double them. The header
         // must match `navigator.languages` (filled from the same list).
-        accept_language: Some(fp.languages.join(",")),
+        accept_language: (native_languages != Some(fp.languages.as_slice()))
+            .then(|| fp.languages.join(",")),
         platform: Some(fp.nav_platform().to_string()),
         user_agent_metadata: Some(UserAgentMetadata {
             brands: to_brands(fp.ch_brands()),
@@ -73,6 +81,16 @@ pub(crate) fn ua_override_for(fp: &Fingerprint) -> EmulationSetUserAgentOverride
             form_factors: vec!["Desktop".to_string()],
         }),
     }
+}
+
+/// The country of the configured proxy when it decides the identity's
+/// timezone and languages (stealth without a fixed timezone).
+fn proxy_country(config: &BrowserConfig) -> Option<String> {
+    config
+        .stealth()
+        .filter(|stealth| stealth.timezone.fixed().is_none())
+        .and(config.proxy.as_ref())
+        .and_then(|proxy| proxy.country.clone())
 }
 
 /// Proxy credentials a session answers challenges with (`None`: none).
@@ -112,7 +130,7 @@ fn child_setup(
     stealth: &crate::Stealth,
     fp: &Fingerprint,
 ) -> crate::cdp::connection::ChildSetup {
-    let user_agent = serde_json::json!(ua_override_for(fp));
+    let user_agent = serde_json::json!(ua_override_for(fp, setup.native_languages.as_deref()));
     let mut frame = vec![
         ("Emulation.setUserAgentOverride", user_agent.clone()),
         (
@@ -189,6 +207,9 @@ pub(crate) struct SessionSetup {
     /// Chrome is an eoka Chromium build that takes the identity as launch
     /// switches, so only opt-in noise is left as script.
     native_identity: bool,
+    /// The languages Chrome sends by itself (`--accept-lang` of a launch);
+    /// `None` when unknown (a connected or reused Chrome).
+    native_languages: Option<Arc<[String]>>,
     /// The page's identity for its out-of-process iframes and workers; `None`
     /// without a fingerprint.
     children: Option<Arc<crate::cdp::connection::ChildSetup>>,
@@ -200,6 +221,7 @@ impl SessionSetup {
         config: Arc<BrowserConfig>,
         fingerprint: Option<Fingerprint>,
         native_identity: bool,
+        native_languages: Option<Arc<[String]>>,
     ) -> Self {
         let proxy_auth = config.proxy_credentials();
         Self::build(
@@ -207,7 +229,7 @@ impl SessionSetup {
             fingerprint,
             ProxyRoute::Browser(proxy_auth),
             None,
-            native_identity,
+            (native_identity, native_languages),
         )
     }
 
@@ -218,7 +240,7 @@ impl SessionSetup {
         fingerprint: Option<Fingerprint>,
         route: ProxyRoute,
         geolocation: Option<geo::Geolocation>,
-        native_identity: bool,
+        (native_identity, native_languages): (bool, Option<Arc<[String]>>),
     ) -> Self {
         let (own_proxy, proxy_auth) = match route {
             ProxyRoute::Browser(auth) => (false, auth),
@@ -242,6 +264,7 @@ impl SessionSetup {
             geolocation,
             evasion_script,
             native_identity,
+            native_languages,
             children: None,
         };
         setup.children = setup
@@ -266,7 +289,7 @@ impl SessionSetup {
             fingerprint,
             route,
             geolocation,
-            self.native_identity,
+            (self.native_identity, self.native_languages.clone()),
         )
     }
 
@@ -313,7 +336,9 @@ impl SessionSetup {
                 )
                 .await?;
             if let (Some(fp), Some(children)) = (&self.fingerprint, &self.children) {
-                session.set_user_agent_full(ua_override_for(fp)).await?;
+                session
+                    .set_user_agent_full(ua_override_for(fp, self.native_languages.as_deref()))
+                    .await?;
                 session
                     .held_input()
                     .lock()
@@ -702,11 +727,7 @@ impl Browser {
     async fn launch_configured(config: BrowserConfig) -> Result<Self> {
         // A proxy with a known country gives the identity its timezone and
         // languages without the geo lookup.
-        let proxy_country = config
-            .stealth()
-            .filter(|stealth| stealth.timezone.fixed().is_none())
-            .and(config.proxy.as_ref())
-            .and_then(|proxy| proxy.country.clone());
+        let proxy_country = proxy_country(&config);
         if let Some(country) = &proxy_country {
             context::country_identity(country)?;
         }
@@ -755,7 +776,10 @@ impl Browser {
             config,
             Some(fingerprint),
             !spawned,
-            prepared.native_identity,
+            (
+                prepared.native_identity,
+                prepared.accept_languages.take().map(Arc::from),
+            ),
         )
         .await?;
         if let (true, Some(country)) = (spawned, proxy_country) {
@@ -800,7 +824,7 @@ impl Browser {
         config: Arc<BrowserConfig>,
         fingerprint: Option<Fingerprint>,
         reused: bool,
-        native_identity: bool,
+        (native_identity, native_languages): (bool, Option<Arc<[String]>>),
     ) -> Result<Self> {
         let connection = Connection::new(transport);
         let version = connection.version().await?;
@@ -824,7 +848,7 @@ impl Browser {
             connection,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reused,
-            setup: SessionSetup::new(config, fingerprint, native_identity),
+            setup: SessionSetup::new(config, fingerprint, native_identity, native_languages),
             contexts: Arc::default(),
             popups: Arc::default(),
             shells: shells::Shells::default(),
@@ -844,7 +868,10 @@ impl Browser {
                 Some(fp),
                 route,
                 identity.geolocation,
-                self.setup.native_identity,
+                (
+                    self.setup.native_identity,
+                    self.setup.native_languages.clone(),
+                ),
             );
         }
         Ok(())
@@ -878,7 +905,10 @@ impl Browser {
                         Some(fp),
                         route,
                         geolocation,
-                        self.setup.native_identity,
+                        (
+                            self.setup.native_identity,
+                            self.setup.native_languages.clone(),
+                        ),
                     );
                 }
                 tracing::info!(
@@ -932,7 +962,8 @@ impl Browser {
         let geo_align = config
             .stealth()
             .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
-        let mut browser = Self::from_transport(transport, config, fingerprint, true, false).await?;
+        let mut browser =
+            Self::from_transport(transport, config, fingerprint, true, (false, None)).await?;
         if geo_align {
             browser.align_geo().await;
         }
@@ -1161,9 +1192,26 @@ mod tests {
         // en-US,en;q=0.9), so the override carries the bare list. Sending
         // q-values here produced a doubled `en;q=0.9;q=0.9` header.
         let fp = Fingerprint::random("156.0.8078.80");
-        let override_payload = ua_override_for(&fp);
+        let override_payload = ua_override_for(&fp, None);
         let accept_language = override_payload.accept_language.unwrap();
         assert_eq!(accept_language, fp.languages.join(","));
         assert!(!accept_language.contains(";q="), "{accept_language}");
+    }
+
+    // Chrome sends the overridden header right after User-Agent; its own
+    // `--accept-lang` header comes last, as a real browser's does. So the
+    // override names languages only when they differ from the launch's.
+    #[test]
+    fn accept_language_is_left_to_chrome_when_it_already_sends_it() {
+        let fp = Fingerprint::random("156.0.8078.80");
+        assert_eq!(
+            ua_override_for(&fp, Some(&fp.languages)).accept_language,
+            None
+        );
+        let other = vec!["de-DE".to_string(), "de".to_string()];
+        assert_eq!(
+            ua_override_for(&fp, Some(&other)).accept_language,
+            Some(fp.languages.join(","))
+        );
     }
 }

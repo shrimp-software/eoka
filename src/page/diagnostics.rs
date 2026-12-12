@@ -151,20 +151,27 @@ impl ScreenshotOptions {
 impl Page {
     /// Get page title
     pub async fn title(&self) -> Result<String> {
-        // Don't await promises (awaitPromise=false) so heavy SPAs don't block
-        self.eval("document.title || ''").no_await().await
+        self.read_document("() => document.title || ''").await
     }
 
     /// Get page HTML content
     pub async fn content(&self) -> Result<String> {
-        self.eval("document.documentElement.outerHTML")
-            .no_await()
+        self.read_document("() => document.documentElement?.outerHTML ?? ''")
             .await
     }
 
     /// Get page text content (body innerText)
     pub async fn text(&self) -> Result<String> {
-        self.eval("document.body?.innerText || ''").no_await().await
+        self.read_document("() => document.body?.innerText || ''")
+            .await
+    }
+
+    /// A string read from the top document in eoka's isolated world, so a
+    /// page that wraps `document` getters never sees eoka read them (a
+    /// main-world read shows up there with an `<anonymous>` caller).
+    async fn read_document(&self, function: &str) -> Result<String> {
+        let value = crate::action::call_in_top_world(self, function, &[]).await?;
+        Ok(serde_json::from_value(value)?)
     }
 
     /// Take a screenshot: PNG of the visible viewport unless the returned

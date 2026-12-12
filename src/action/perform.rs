@@ -394,14 +394,9 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
 /// Inserted text is lost without an editable focus, so reporting that as success
 /// would be false. A focused frame may hold the editable element, so it is allowed.
 async fn require_editable_focus(page: &Page) -> Result<()> {
-    let result: Value = page
-        .session()
-        .send(
-            "Runtime.evaluate",
-            &json!({"expression": include_str!("editable_focus.js"), "returnByValue": true}),
-        )
-        .await?;
-    if result["result"]["value"] != true {
+    // In the isolated world, so a page never sees eoka read its focus.
+    let focus = format!("() => {}", include_str!("editable_focus.js").trim());
+    if crate::action::call_in_top_world(page, &focus, &[]).await? != Value::Bool(true) {
         return Err(Error::input_state(
             "No editable element has focus; focus one, or type into a locator",
         ));

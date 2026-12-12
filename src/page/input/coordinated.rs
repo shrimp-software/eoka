@@ -267,6 +267,21 @@ fn native_key_code(virtual_key: Option<i32>) -> Option<i32> {
     }
 }
 
+/// `KeyboardEvent.location` a keyboard reports for the key with `code`:
+/// `ShiftLeft` is location 1 and `ShiftRight` 2 on real hardware, so a
+/// dispatched Shift at location 0 is a combination no keyboard produces.
+fn key_location(code: &str) -> Option<i32> {
+    if code.starts_with("Numpad") {
+        Some(3)
+    } else if code.ends_with("Left") && !code.starts_with("Arrow") {
+        Some(1)
+    } else if code.ends_with("Right") && !code.starts_with("Arrow") {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 /// The editing command macOS runs for a shortcut. Chrome interprets
 /// shortcuts such as Cmd+A only for native keyboard input, so on macOS a
 /// dispatched key carries the command itself, as Cocoa's key bindings would
@@ -327,6 +342,7 @@ pub(super) fn char_key_events(
     let modifiers = held_modifiers | if shift { SHIFT } else { 0 };
     let text = (modifiers & (ALT | CTRL | META) == 0).then_some(typed);
     let commands = editing_commands(&code, modifiers);
+    let location = key_location(&code);
     let down = crate::cdp::InputDispatchKeyEventFull {
         r#type: KeyEventType::KeyDown,
         modifiers: Some(modifiers),
@@ -336,6 +352,7 @@ pub(super) fn char_key_events(
         code: Some(code),
         windows_virtual_key_code: Some(virtual_key),
         native_virtual_key_code: native_key_code(Some(virtual_key)),
+        location,
         commands,
     };
     let up = crate::cdp::InputDispatchKeyEventFull {
@@ -509,6 +526,7 @@ pub(super) fn key_event(
         unmodified_text,
         windows_virtual_key_code: held_key.virtual_key_code,
         native_virtual_key_code: native_key_code(held_key.virtual_key_code),
+        location: key_location(&held_key.code),
         commands: if matches!(event_type, KeyEventType::KeyDown | KeyEventType::RawKeyDown) {
             editing_commands(&held_key.code, modifiers)
         } else {
@@ -664,5 +682,23 @@ mod tests {
         let (down, up) = char_key_events('a', META);
         assert_eq!(down.commands, expect("selectAll"));
         assert!(up.commands.is_empty());
+    }
+
+    #[test]
+    fn modifier_and_keypad_keys_carry_their_keyboard_location() {
+        let location = |name: &str| {
+            let (_, key) = held_key_from_combo(name);
+            key_event(&key, crate::cdp::KeyEventType::KeyDown, 0).location
+        };
+        // What X11 hardware input reports: ShiftLeft is 1, letters 0.
+        assert_eq!(location("Shift"), Some(1));
+        assert_eq!(location("Control"), Some(1));
+        assert_eq!(location("a"), None);
+        assert_eq!(location("ArrowLeft"), None);
+        assert_eq!(location("Enter"), None);
+        assert_eq!(key_location("ShiftRight"), Some(2));
+        assert_eq!(key_location("Numpad1"), Some(3));
+        let (down, up) = char_key_events('A', 0);
+        assert_eq!((down.location, up.location), (None, None));
     }
 }

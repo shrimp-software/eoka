@@ -270,7 +270,8 @@ mod tests {
                     "Target.attachToTarget" => {
                         json!({"id":command["id"],"result":{"sessionId":"origin-session"}})
                     }
-                    "Runtime.evaluate" => {
+                    // The readiness check's first command, in its isolated world.
+                    "Page.createIsolatedWorld" | "Runtime.callFunctionOn" => {
                         json!({"method":"Target.targetDestroyed","params":{"targetId":"origin"}})
                     }
                     method => panic!("unexpected command: {method}"),
