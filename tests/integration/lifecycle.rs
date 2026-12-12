@@ -163,6 +163,14 @@ async fn tab_commands_for_a_closed_tab_are_target_closed() {
     let page = browser.new_page("about:blank").await.unwrap();
     let id = page.target_id().clone();
     browser.close_tab(&id).await.unwrap();
+    // Chrome answers closeTarget before the target is gone.
+    for _ in 0..100 {
+        let tabs = browser.tabs().await.unwrap();
+        if tabs.iter().all(|tab| tab.id != id) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let closed = browser.close_tab(&id).await.unwrap_err();
     assert_eq!(closed.code(), eoka::ErrorCode::TargetClosed, "{closed}");
     let activate = browser.activate_tab(&id).await.unwrap_err();
