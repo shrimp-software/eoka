@@ -1190,6 +1190,22 @@ impl Drop for Browser {
     }
 }
 
+/// A tab command for a target Chrome does not know is `target_closed`: the
+/// tab was closed or the id never named one. Chrome said so only in text.
+fn no_such_tab(error: crate::Error, target_id: &TargetId) -> crate::Error {
+    if !crate::error::classify::is(&error, crate::error::classify::CdpFailure::SessionGone) {
+        return error;
+    }
+    // The code that makes it `target_closed`; Chrome's own was "invalid params".
+    crate::Error::cdp_parts(
+        None,
+        Some(crate::error::SESSION_NOT_FOUND),
+        format!(
+            "no tab {target_id}: it was closed or never existed; Browser::tabs lists the open ones"
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1225,20 +1241,4 @@ mod tests {
             Some(fp.languages.join(","))
         );
     }
-}
-
-/// A tab command for a target Chrome does not know is `target_closed`: the
-/// tab was closed or the id never named one. Chrome said so only in text.
-fn no_such_tab(error: crate::Error, target_id: &TargetId) -> crate::Error {
-    if !crate::error::classify::is(&error, crate::error::classify::CdpFailure::SessionGone) {
-        return error;
-    }
-    // The code that makes it `target_closed`; Chrome's own was "invalid params".
-    crate::Error::cdp_parts(
-        None,
-        Some(crate::error::SESSION_NOT_FOUND),
-        format!(
-            "no tab {target_id}: it was closed or never existed; Browser::tabs lists the open ones"
-        ),
-    )
 }
