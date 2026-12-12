@@ -291,3 +291,30 @@ fn text_match_keeps_the_bool_wire_flags() {
     let part = serde_json::to_value(Expectation::url_contains("/done")).unwrap();
     assert_eq!(part["contains"], true);
 }
+
+#[test]
+fn goto_refuses_a_url_without_a_scheme_before_dispatch() {
+    for url in [
+        "https://example.com/a?x=1",
+        "about:blank",
+        "data:text/html,<p>x",
+        "file:///tmp/a.html",
+        "chrome://version",
+        "  https://example.com",
+    ] {
+        assert!(Action::navigate(url).validate().is_ok(), "{url}");
+    }
+    for url in [
+        "/next",
+        "page.html",
+        "example.com/a",
+        "127.0.0.1:8080/x",
+        "localhost:8080/x",
+        "",
+    ] {
+        let error = Action::navigate(url).validate().unwrap_err();
+        assert_eq!(error.code(), crate::ErrorCode::InvalidArgument, "{url}");
+    }
+    let error = Action::navigate("/a?token=secret").validate().unwrap_err();
+    assert!(!error.message().contains("secret"), "{error}");
+}

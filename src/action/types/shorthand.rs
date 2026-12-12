@@ -66,8 +66,9 @@ pub(super) fn parse(source: &str) -> Result<LocatorSpec, Error> {
                 matching: TextMatch::Contains,
             }
         }
+        "id" if rest.trim().is_empty() => return Err(invalid()),
         "id" => LocatorQuery::Css {
-            selector: format!("[id={}]", css_string(rest)),
+            selector: format!("[id={}]", css_string(rest.trim())),
         },
         _ => return Err(invalid()),
     };
@@ -378,6 +379,12 @@ mod tests {
             }
         );
         assert_eq!(
+            parse("id: login "),
+            LocatorQuery::Css {
+                selector: r#"[id="login"]"#.into()
+            }
+        );
+        assert_eq!(
             parse(r#"id:a"b"#),
             LocatorQuery::Css {
                 selector: r#"[id="a\"b"]"#.into()
@@ -387,7 +394,16 @@ mod tests {
 
     #[test]
     fn a_string_without_a_known_prefix_is_refused_with_the_forms() {
-        for source in ["#save", "Save", "", "xpath://a", "css:", "role:"] {
+        for source in [
+            "#save",
+            "Save",
+            "",
+            "xpath://a",
+            "css:",
+            "role:",
+            "id:",
+            "id:  ",
+        ] {
             let error = source.parse::<LocatorSpec>().unwrap_err();
             assert_eq!(error.code(), ErrorCode::InvalidArgument, "{source}");
             assert!(error.message().contains("css:<selector>"), "{source}");

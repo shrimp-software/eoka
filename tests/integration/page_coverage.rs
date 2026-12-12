@@ -132,27 +132,42 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval(
-        "document.body.innerHTML='<input id=checkbox type=checkbox><input id=date type=date>'",
+        "document.body.innerHTML='<input id=checkbox type=checkbox><input id=date type=date><select id=pick><option>a</option></select><input id=file type=file>'",
     )
     .discard()
     .await
     .unwrap();
-    for action in [
-        Action::Fill {
-            target: LocatorSpec::css("#checkbox"),
-            value: "true".into(),
-            input_mode: Default::default(),
-        },
-        Action::Type {
-            target: Some(LocatorSpec::css("#date")),
-            text: "2026-10-12".into(),
-            input_mode: Default::default(),
-        },
+    let fill = |id: &str| Action::Fill {
+        target: LocatorSpec::css(id),
+        value: "a".into(),
+        input_mode: Default::default(),
+    };
+    for (action, hint) in [
+        (fill("#checkbox"), "clicking"),
+        (
+            Action::Type {
+                target: Some(LocatorSpec::css("#date")),
+                text: "2026-10-12".into(),
+                input_mode: Default::default(),
+            },
+            "use fill",
+        ),
+        (fill("#pick"), "select_by_label"),
+        (fill("#file"), "upload"),
     ] {
-        let error = page.act(action).options(options()).await.unwrap_err();
+        // A control that can never take text fails at once, not at the deadline.
+        let started = std::time::Instant::now();
+        let error = page
+            .act(action)
+            .options(ActionOptions::default().with_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5), "{error}");
         assert!(
-            matches!(error.receipt(), Some(receipt) if error.code() == "unsupported_input" && receipt.dispatch==DispatchState::NotSent)
+            matches!(error.receipt(), Some(receipt) if error.code() == "unsupported_input" && receipt.dispatch==DispatchState::NotSent),
+            "{error}"
         );
+        assert!(error.to_string().contains(hint), "{error}");
     }
     browser.close().await.unwrap();
 }
@@ -989,4 +1004,33 @@ async fn fills_press_keys_and_human_fills_click_and_wheel_into_view() {
         let value = coordinate.as_f64().unwrap();
         assert!((value - value.round()).abs() < f64::EPSILON, "{summary}");
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; evaluation results"]
+async fn evaluation_results_follow_json_and_name_what_json_cannot_hold() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    assert!(page
+        .eval::<serde_json::Value>("undefined")
+        .json(1024)
+        .await
+        .is_err());
+    // Lenient values JSON cannot hold fail as serialization, naming the value.
+    for (source, named) in [
+        ("NaN", "NaN"),
+        ("1/0", "Infinity"),
+        ("10n", "10n"),
+        ("undefined", "undefined"),
+    ] {
+        let error = page.eval::<serde_json::Value>(source).await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            eoka::ErrorCode::Serialization,
+            "{source}: {error}"
+        );
+        assert!(error.to_string().contains(named), "{source}: {error}");
+    }
+    assert_eq!(page.eval::<f64>("-0").await.unwrap(), 0.0);
+    browser.close().await.unwrap();
 }

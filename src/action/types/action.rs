@@ -353,6 +353,9 @@ impl Action {
         if let Self::PressKey { key } = self {
             crate::keyboard::validate_key_combo(key)?;
         }
+        if let Self::Navigate { url, .. } = self {
+            validate_navigation_url(url)?;
+        }
         if let Some(target) = self.target() {
             validate_query(&target.query)?;
         }
@@ -377,6 +380,29 @@ impl Action {
         }
         Ok(())
     }
+}
+
+/// Chrome refuses a relative or schemeless URL (`/next`, `example.com/a`,
+/// `127.0.0.1:8080/`) only after the action is under way; refuse it first.
+/// `localhost:8080/` parses with the scheme `localhost`, which Chrome hands
+/// to the OS as an external protocol and aborts.
+fn validate_navigation_url(url: &str) -> Result<()> {
+    let scheme = url.trim().split_once(':').map(|(scheme, _)| scheme);
+    let valid = scheme.is_some_and(|scheme| {
+        let mut chars = scheme.chars();
+        chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'))
+            && !scheme.eq_ignore_ascii_case("localhost")
+    });
+    if valid {
+        return Ok(());
+    }
+    Err(crate::Error::invalid_argument(format!(
+        "goto needs an absolute URL with a scheme, such as https://example.com/next; {:?} has none",
+        crate::util::without_query(url)
+    )))
 }
 
 impl std::fmt::Debug for Action {

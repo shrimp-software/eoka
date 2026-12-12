@@ -329,3 +329,17 @@ fn debug_is_the_message_and_code_and_alternate_is_the_structure() {
     );
     assert!(format!("{action:#?}").contains("receipt"));
 }
+
+#[test]
+fn javascript_errors_keep_only_stack_frames_in_page_scripts() {
+    let error = Error::javascript_exception(&serde_json::json!({
+        "text": "Uncaught",
+        "lineNumber": 0,
+        "columnNumber": 0,
+        "exception": {"type": "object", "description": "Error: page boom\n    at boom (https://site.test/app.js:1:31)\n    at eval (eval at <anonymous> (:2:34), <anonymous>:1:8)\n    at <anonymous>:48:2"},
+    }));
+    assert_eq!(
+        error.to_string(),
+        "JavaScript error: Error: page boom\n    at boom (https://site.test/app.js:1:31) at 1:1"
+    );
+}

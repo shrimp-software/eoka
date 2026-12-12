@@ -23,6 +23,9 @@ const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')retu
 /// The values of enabled options matching `t` by value (with `byValue`),
 /// else by exact trimmed label.
 const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}";
+/// The labels of a select's enabled options (at most 20), or null for an
+/// element that is not a select.
+const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
 /// Whether a select can take every value in `v`, each an enabled option.
 const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change` events.
@@ -121,15 +124,10 @@ pub(super) async fn prepare(
         let props = node.properties().await?;
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
-        if editable
-            && props["input"] == true
-            && (props["fillMode"].is_null()
-                || (matches!(action, Action::Type { .. }) && props["fillMode"] != "text"))
-        {
-            return Err(Error::coded(
-                ErrorCode::UnsupportedInput,
-                "target does not support this input action; use fill for native date/time controls",
-            ));
+        if editable {
+            if let Some(why) = unsupported_text_input(action, &props) {
+                return Err(Error::coded(ErrorCode::UnsupportedInput, why));
+            }
         }
         // A human fill or typing clicks its field, so it prepares like a click.
         let pointer = matches!(
@@ -191,6 +189,29 @@ pub(super) async fn prepare(
         dispatch.note("input dispatch");
         return Ok(Some(node));
     }
+}
+
+/// Why a fill or `type_text` can never work on this control, which no wait
+/// changes: a `<select>`, a checkbox or a non-text `<input>`.
+fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str> {
+    let kind = props["type"].as_str().unwrap_or_default();
+    if kind.starts_with("select") {
+        return Some("a <select> is not typed into; use select or select_by_label");
+    }
+    if props["input"] != true {
+        return None;
+    }
+    if props["fillMode"] == "native" && matches!(action, Action::Type { .. }) {
+        return Some("type_text cannot enter a native date, time or range control; use fill");
+    }
+    if !props["fillMode"].is_null() {
+        return None;
+    }
+    Some(match kind {
+        "checkbox" | "radio" => "a checkbox or radio button is set by clicking it, not by typing",
+        "file" => "a file input takes files; use upload",
+        _ => "target does not support this input action",
+    })
 }
 
 /// Whether `action` moves at a person's pace.
@@ -633,11 +654,8 @@ async fn select_values(
                     .await?;
                 match found.as_array().map(Vec::as_slice) {
                     Some([Value::String(value)]) => values.push(value.clone()),
-                    _ => {
-                        return Err(Error::coded(
-                            ErrorCode::TargetUnavailable,
-                            "select label must match exactly one enabled option",
-                        ))
+                    found => {
+                        return Err(no_option(node, entry, by, found.map_or(0, <[_]>::len)).await)
                     }
                 }
             }
@@ -646,6 +664,9 @@ async fn select_values(
     };
     let valid = node.call(SELECT_VALID, vec![json!(values)]).await?;
     if valid != true {
+        if let [value] = values.as_slice() {
+            return Err(no_option(node, value, by, 0).await);
+        }
         return Err(Error::coded(
             ErrorCode::TargetUnavailable,
             "requested select options are unavailable",
@@ -669,6 +690,40 @@ async fn select_values(
         field: Evidence::Selected,
         expected: json!(expected),
     })
+}
+
+/// Why `entry` picked no single option: the element is not a select, the
+/// label is ambiguous, or no enabled option has it (the labels are listed).
+async fn no_option(node: &Node, entry: &str, by: OptionMatch, matched: usize) -> Error {
+    let labels = match node.call(SELECT_LABELS, vec![]).await {
+        Ok(labels) => labels,
+        Err(error) => return error,
+    };
+    let Some(labels) = labels.as_array() else {
+        return Error::coded(
+            ErrorCode::UnsupportedInput,
+            "select needs a <select> element; click custom drop-downs open and click the option",
+        );
+    };
+    if matched > 1 {
+        return Error::coded(
+            ErrorCode::TargetUnavailable,
+            format!("{matched} enabled options have the label {entry:?}; select by value"),
+        );
+    }
+    let labels: Vec<&str> = labels.iter().filter_map(Value::as_str).collect();
+    Error::coded(
+        ErrorCode::TargetUnavailable,
+        format!(
+            "no enabled option has the {} {entry:?}; options: {}",
+            match by {
+                OptionMatch::Value => "value",
+                OptionMatch::Label => "label",
+                OptionMatch::ValueOrLabel => "label or value",
+            },
+            labels.join(", ")
+        ),
+    )
 }
 
 /// Pick `value` in a drop-down as a person does: click it open, arrow to the
