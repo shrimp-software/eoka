@@ -226,7 +226,8 @@ impl Expectation {
         }
     }
 
-    /// The checkbox or radio `target` is checked (`true`) or unchecked.
+    /// The checkbox or radio `target`, or an element with `aria-checked`, is
+    /// checked (`true`) or unchecked.
     pub fn checked(target: impl Into<LocatorSpec>, checked: bool) -> Self {
         Self::Checked {
             target: target.into(),

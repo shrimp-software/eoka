@@ -572,6 +572,7 @@ Next release: 0.27.0.
 - A `url_contains` or `text_contains` expectation with blank text held at
   once (everything contains ""), so it proved nothing; it is refused as
   `invalid_expectation`.
+- `Expectation::checked` and `Element::is_checked` read `aria-checked` on custom checkboxes and switches; a click on one never verified. `Element::is_enabled` counts a disabled fieldset, `aria-disabled` and `inert`, as `Expectation::enabled` already did.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
 - `Page::set_cookies` dropped a cookie silently when its `same_site` was not
   spelled `Strict`/`Lax`/`None` exactly (`"lax"` stored no policy) or was

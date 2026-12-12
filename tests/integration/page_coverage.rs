@@ -1034,3 +1034,40 @@ async fn evaluation_results_follow_json_and_name_what_json_cannot_hold() {
     assert_eq!(page.eval::<f64>("-0").await.unwrap(), 0.0);
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; ARIA state fixture"]
+async fn checked_and_enabled_read_aria_states_and_disabled_fieldsets() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval(
+        r#"document.body.innerHTML = `
+            <div role=checkbox id=box aria-checked=false tabindex=0
+                 onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')">Remember me</div>
+            <fieldset disabled><button id=inside>Inside</button></fieldset>
+            <div role=button id=aria aria-disabled=true>Busy</div>`"#,
+    )
+    .discard()
+    .await
+    .unwrap();
+    let receipt = page
+        .locator("#box")
+        .click()
+        .expect(Expectation::checked("#box", true))
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert!(page
+        .locator("#box")
+        .element()
+        .await
+        .unwrap()
+        .is_checked()
+        .await
+        .unwrap());
+    for id in ["#inside", "#aria"] {
+        let element = page.locator(id).element().await.unwrap();
+        assert!(!element.is_enabled().await.unwrap(), "{id}");
+    }
+}
