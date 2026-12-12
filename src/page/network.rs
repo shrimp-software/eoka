@@ -241,6 +241,7 @@ impl Page {
     /// navigation's temporary headers ([`ActionCall::headers`](crate::ActionCall::headers))
     /// on its original CDP session, which recovers the target.
     pub async fn set_extra_headers(&self, headers: HashMap<String, String>) -> Result<()> {
+        crate::action::validate_headers(&headers)?;
         if headers.is_empty() {
             self.session.clear_extra_headers().await
         } else {

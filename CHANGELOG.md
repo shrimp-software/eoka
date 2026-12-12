@@ -559,6 +559,13 @@ Next release: 0.27.0.
 - `focus` on an element that cannot take focus (a `<p>` without a
   `tabindex`) waited out the action deadline and failed as `action_timeout`;
   it fails at once with `unsupported_input`.
+- `goto` refuses a `javascript:` URL, which ran script in the current page
+  (an `alert` left the tab blocked) and reported `navigation_aborted`, and a
+  URL over Chrome's 2 MiB limit, which aborted. Both are `invalid_argument`.
+- `Page::set_extra_headers`, navigation headers and `Page::set_user_agent`
+  refuse a header name that is not an HTTP token or a value with a line
+  break as `invalid_argument`; Chrome's refusal came back as a retryable
+  `cdp_error`.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
 - `Page::set_cookies` dropped a cookie silently when its `same_site` was not
   spelled `Strict`/`Lax`/`None` exactly (`"lax"` stored no policy) or was

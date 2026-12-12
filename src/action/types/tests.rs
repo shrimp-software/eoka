@@ -310,6 +310,8 @@ fn goto_refuses_a_url_without_a_scheme_before_dispatch() {
         "example.com/a",
         "127.0.0.1:8080/x",
         "localhost:8080/x",
+        "javascript:alert(1)",
+        " JavaScript:void(0)",
         "",
     ] {
         let error = Action::navigate(url).validate().unwrap_err();
@@ -317,4 +319,25 @@ fn goto_refuses_a_url_without_a_scheme_before_dispatch() {
     }
     let error = Action::navigate("/a?token=secret").validate().unwrap_err();
     assert!(!error.message().contains("secret"), "{error}");
+}
+
+#[test]
+fn goto_refuses_a_url_chrome_cannot_hold_and_headers_chrome_rejects() {
+    let long = format!("data:text/html,{}", "a".repeat(2 * 1024 * 1024));
+    let error = Action::navigate(long).validate().unwrap_err();
+    assert_eq!(error.code(), crate::ErrorCode::InvalidArgument);
+    for (name, value) in [
+        ("bad name", "x"),
+        ("", "x"),
+        ("X-A", "a\nb"),
+        ("X-B", "a\rb"),
+    ] {
+        let mut headers = std::collections::HashMap::new();
+        headers.insert(name.to_string(), value.to_string());
+        let error = crate::action::validate_headers(&headers).unwrap_err();
+        assert_eq!(error.code(), crate::ErrorCode::InvalidArgument, "{name:?}");
+    }
+    let mut fine = std::collections::HashMap::new();
+    fine.insert("X-Trace_ID".to_string(), String::new());
+    crate::action::validate_headers(&fine).unwrap();
 }
