@@ -129,3 +129,39 @@ async fn test_press_key() {
 
     browser.close().await.expect("Failed to close browser");
 }
+
+/// A real mouse reports about every 8ms, faster than frames, so Chrome
+/// coalesces some moves into one `pointermove`. Moves sent one frame apart
+/// never coalesce.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn human_pointer_moves_arrive_faster_than_frames() {
+    // `getCoalescedEvents` needs a secure context: a localhost page, not data:.
+    let fixture = crate::support::HttpFixture::start(|_| async {
+        crate::support::Response::html(
+            "<div id=far style='position:absolute;left:700px;top:500px;width:40px;height:40px'></div>\
+             <script>window.coalesced=[];addEventListener('pointermove',e=>coalesced.push(e.getCoalescedEvents().length))</script>",
+        )
+    })
+    .await;
+    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let page = browser
+        .new_page(&fixture.url)
+        .await
+        .expect("Failed to create page");
+
+    page.locator("#far")
+        .hover()
+        .human()
+        .await
+        .expect("Failed to hover");
+
+    let coalesced: Vec<u32> = page
+        .eval("window.coalesced")
+        .await
+        .expect("Failed to evaluate");
+    assert!(coalesced.len() > 5, "{coalesced:?}");
+    assert!(coalesced.iter().any(|&n| n > 1), "{coalesced:?}");
+
+    browser.close().await.expect("Failed to close browser");
+}
