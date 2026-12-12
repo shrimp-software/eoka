@@ -104,6 +104,13 @@ impl Page {
         let mut page_url = None;
         let mut cdp_cookies = Vec::new();
         for c in cookies {
+            let same_site = c.same_site.as_deref().map(same_site).transpose()?;
+            if same_site == Some("None") && !c.secure {
+                return Err(Error::invalid_argument(format!(
+                    "cookie {:?} has SameSite=None without secure; Chrome drops such a cookie, so set secure = true",
+                    c.name
+                )));
+            }
             let (url, domain) = if c.domain.is_empty() {
                 if page_url.is_none() {
                     page_url = Some(self.cookie_url().await?.ok_or_else(|| {
@@ -124,7 +131,7 @@ impl Page {
                 path: (!c.path.is_empty()).then_some(c.path),
                 secure: Some(c.secure),
                 http_only: Some(c.http_only),
-                same_site: c.same_site,
+                same_site: same_site.map(str::to_owned),
                 expires: c.expires,
                 partition_key: c
                     .partition_key
@@ -265,4 +272,16 @@ impl Page {
     ) -> Result<crate::network::RequestCapture> {
         crate::network::RequestCapture::start(self, options).await
     }
+}
+
+/// Chrome's spelling of a `SameSite` value; it ignores any other spelling.
+fn same_site(value: &str) -> Result<&'static str> {
+    ["Strict", "Lax", "None"]
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(value.trim()))
+        .ok_or_else(|| {
+            Error::invalid_argument(format!(
+                "same_site must be Strict, Lax or None, not {value:?}"
+            ))
+        })
 }

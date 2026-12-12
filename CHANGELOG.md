@@ -549,6 +549,10 @@ Next release: 0.27.0.
   with `serialization` naming it; it was `javascript_error` carrying eoka's
   own stack trace.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
+- `Page::set_cookies` dropped a cookie silently when its `same_site` was not
+  spelled `Strict`/`Lax`/`None` exactly (`"lax"` stored no policy) or was
+  `None` without `secure` (Chrome refuses it). The case is now normalized; an
+  unknown value or an insecure `None` fails with `invalid_argument`.
 - `Proxy::parse` reads `host:port:user:pass` whose password holds `@`; it
   took everything before the `@` as credentials and failed on the port.
 - The one-line locator `id:` without a value is refused (it matched elements

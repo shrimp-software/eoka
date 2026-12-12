@@ -542,3 +542,27 @@ async fn fetch_sends_cookies_and_bounds_the_body() {
     assert_eq!(image.body_omitted.as_deref(), Some("binary"));
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn same_site_is_read_in_any_case_and_an_insecure_none_is_refused() {
+    let server = support::HttpFixture::html(PAGE).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let mut lax = SessionCookie::new("lax", "1", "");
+    lax.same_site = Some("lax".into());
+    page.set_cookies([lax]).await.unwrap();
+    let stored = page.cookies().await.unwrap();
+    assert_eq!(stored[0].same_site.as_deref(), Some("Lax"));
+
+    let mut none = SessionCookie::new("none", "1", "");
+    none.same_site = Some("None".into());
+    let error = page.set_cookies([none]).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::InvalidArgument, "{error}");
+    let mut odd = SessionCookie::new("odd", "1", "");
+    odd.same_site = Some("no_restriction".into());
+    let error = page.set_cookies([odd]).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::InvalidArgument, "{error}");
+    assert_eq!(names(&page).await, ["lax"]);
+    browser.close().await.unwrap();
+}
