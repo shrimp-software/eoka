@@ -28,6 +28,14 @@ impl DragInput {
         held_mouse_move(&self.session, &mut self.state, x, y).await
     }
 
+    /// Follow a paced path, see [`super::paced_moves`].
+    pub(crate) async fn follow(
+        &mut self,
+        pacer: crate::stealth::human::profile::Pacer,
+    ) -> Result<()> {
+        super::paced_moves(&self.session, &mut self.state, super::Sink::Direct, pacer).await
+    }
+
     pub(crate) async fn press(&mut self, x: f64, y: f64) -> Result<()> {
         held_mouse_down(&self.session, &mut self.state, x, y, MouseButton::Left).await
     }

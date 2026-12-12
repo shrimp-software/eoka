@@ -161,11 +161,14 @@ impl ActionInput {
                 path.pop();
             }
         }
-        let mut pacer = profile::Pacer::new(path).from(self.state.pointer);
-        while let Some((px, py)) = pacer.next().await {
-            self.move_to(dispatch, px, py).await?;
-        }
-        Ok(())
+        let pacer = profile::Pacer::new(path).from(self.state.pointer);
+        super::paced_moves(
+            &self.session,
+            &mut self.state,
+            Sink::Tracked(dispatch),
+            pacer,
+        )
+        .await
     }
 
     pub(crate) async fn click(
