@@ -284,22 +284,33 @@ impl Element {
             .await
     }
 
-    /// Check if the element is enabled (not disabled)
+    /// Check if the element is enabled: not `:disabled` (a disabled fieldset
+    /// counts), not under `aria-disabled="true"` and not inert
     pub async fn is_enabled(&self) -> Result<bool> {
-        self.eval_bool("function(){return !this.disabled}", true)
+        self.eval_bool(
+            "function(){return !(this.matches(':disabled') || this.closest('[aria-disabled=\"true\"],[inert]'))}",
+            true,
+        )
             .await
     }
 
-    /// Check if a checkbox/radio is checked
+    /// Check if a checkbox or radio, or an element with `aria-checked`, is checked
     pub async fn is_checked(&self) -> Result<bool> {
-        self.eval_bool("function(){return this.checked === true}", false)
+        self.eval_bool(
+            "function(){return typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true'}",
+            false,
+        )
             .await
     }
 
-    /// Get the value of an input element
+    /// Get the value of a form control, or the text of a contenteditable
+    /// editor, as [`Expectation::value`](crate::Expectation::value) reads it
     pub async fn value(&self) -> Result<String> {
-        self.eval_str("function(){return this.value || ''}", &[])
-            .await
+        self.eval_str(
+            "function(){return this.isContentEditable ? this.textContent : this.value ?? ''}",
+            &[],
+        )
+        .await
     }
 
     /// Get computed CSS property value
