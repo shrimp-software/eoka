@@ -29,6 +29,72 @@ pub(crate) async fn held_mouse_move(
     Ok(())
 }
 
+/// Moves a path may have on the wire at once.
+const MOVES_IN_FLIGHT: usize = 8;
+
+/// Send a paced pointer path without waiting for each move's reply. Chrome
+/// answers a move only once it has drawn a frame, so a move sent after the
+/// last one's reply goes out at 60 Hz and every `pointermove` carries one
+/// coalesced event; a real mouse reports about every 8ms, faster than frames.
+/// Moves go out in order on the one CDP socket. `state` follows each
+/// answered move, so a failure leaves the pointer where Chrome last put it.
+pub(crate) async fn paced_moves(
+    session: &Session,
+    state: &mut HeldInputState,
+    sink: Sink<'_>,
+    mut pacer: crate::stealth::human::profile::Pacer,
+) -> Result<()> {
+    use futures_util::stream::{FuturesOrdered, StreamExt};
+    let buttons = state.mouse_button_mask();
+    let send = |(x, y): (f64, f64)| async move {
+        sink.send(
+            session,
+            "Input.dispatchMouseEvent",
+            mouse_event(MouseEventType::MouseMoved, x, y, None, None, buttons),
+            true,
+        )
+        .await
+        .map(|()| (x, y))
+    };
+    let mut in_flight = FuturesOrdered::new();
+    let answered = |state: &mut HeldInputState, (x, y): (f64, f64)| {
+        state.pointer = Some((x, y));
+        for position in state.mouse_buttons.values_mut() {
+            *position = (x, y);
+        }
+    };
+    loop {
+        let next = {
+            let mut pace = std::pin::pin!(pacer.next());
+            loop {
+                if in_flight.is_empty() {
+                    break pace.await;
+                }
+                match futures_util::future::select(pace.as_mut(), in_flight.next()).await {
+                    futures_util::future::Either::Left((point, _)) => break point,
+                    futures_util::future::Either::Right((reply, _)) => {
+                        if let Some(reply) = reply {
+                            answered(state, reply?);
+                        }
+                    }
+                }
+            }
+        };
+        let Some(point) = next else { break };
+        while in_flight.len() >= MOVES_IN_FLIGHT {
+            if let Some(reply) = in_flight.next().await {
+                answered(state, reply?);
+            }
+        }
+        // The next pace polls it at once, so it is written at its due time.
+        in_flight.push_back(send(point));
+    }
+    while let Some(reply) = in_flight.next().await {
+        answered(state, reply?);
+    }
+    Ok(())
+}
+
 pub(crate) async fn held_mouse_down(
     session: &Session,
     state: &mut HeldInputState,

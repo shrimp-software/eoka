@@ -637,12 +637,23 @@ async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
         .options(eoka::ActionOptions::default())
         .await
         .unwrap();
-        let clicked: String = page
-            .eval("document.body.dataset.clicked || ''")
-            .frame(Frame::Id(inner.info.id.clone()))
-            .await
-            .unwrap();
-        assert!(!clicked.is_empty(), "isolated={isolated}");
+        // A plain click proves dispatch only; the out-of-process frame may
+        // run its handler after the click returns.
+        let clicked = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let clicked: String = page
+                    .eval("document.body.dataset.clicked || ''")
+                    .frame(Frame::Id(inner.info.id.clone()))
+                    .await
+                    .unwrap();
+                if !clicked.is_empty() {
+                    break clicked;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(clicked.is_ok(), "isolated={isolated}");
         drop(inner);
     }
 }

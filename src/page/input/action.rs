@@ -151,21 +151,23 @@ impl ActionInput {
         let mut path = HUMAN_SPEED.motion(start, (x, y), target, Some(viewport));
         if stop_short {
             // The caller's own move ends the path; no point before it may
-            // round onto its pixel, or that move would have zero movement.
-            let end = (x.round(), y.round());
+            // land in its pixel, or that move would have zero movement.
             path.pop();
             while path
                 .last()
-                .is_some_and(|((px, py), _)| (px.round(), py.round()) == end)
+                .is_some_and(|&(point, _)| profile::same_pixel(point, (x, y)))
             {
                 path.pop();
             }
         }
-        let mut pacer = profile::Pacer::new(path).from(self.state.pointer);
-        while let Some((px, py)) = pacer.next().await {
-            self.move_to(dispatch, px, py).await?;
-        }
-        Ok(())
+        let pacer = profile::Pacer::new(path).from(self.state.pointer);
+        super::paced_moves(
+            &self.session,
+            &mut self.state,
+            Sink::Tracked(dispatch),
+            pacer,
+        )
+        .await
     }
 
     pub(crate) async fn click(

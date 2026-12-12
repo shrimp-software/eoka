@@ -27,6 +27,12 @@ const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.o
 const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change` events.
 const SELECT_VALUES: &str = "function(v){for(const o of this.options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
+/// For a drop-down (`<select>` without `multiple` or a list `size`) whose
+/// current option is enabled: how many enabled options its popup moves from
+/// the current one to the option valued `v` (negative: up). `null` otherwise.
+const SELECT_POPUP_STEPS: &str = "function(v){if(this.multiple||this.size>1)return null;const options=Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const from=options.indexOf(this.options[this.selectedIndex]);const to=options.findIndex(o=>o.value===v);return from<0||to<0?null:to-from}";
+/// Whether the target's popup is open.
+const POPUP_OPEN: &str = "function(){return this.matches(':open')}";
 /// Focus the target and select all of its content, so typing replaces it.
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Whether the target is a file input that accepts `n` files.
@@ -514,7 +520,7 @@ pub(super) async fn perform(
             Ok(Verification::Explicit)
         }
         Action::Select { values, by, .. } => {
-            select_values(required()?, dispatch, values, *by).await
+            select_values(page, required()?, input, dispatch, values, *by).await
         }
         Action::Upload { files, .. } => upload(required()?, dispatch, files).await,
         Action::PressKey { key } => {
@@ -607,7 +613,9 @@ pub(super) async fn perform(
 /// Select the options `entries` name, matched as `by` says, and verify the
 /// control's selected values.
 async fn select_values(
+    page: &Page,
     node: &Node,
+    input: &mut ActionInput,
     dispatch: &Dispatch,
     entries: &[String],
     by: OptionMatch,
@@ -650,11 +658,57 @@ async fn select_values(
     if existing == expected {
         return Ok(Verification::Noop);
     }
-    mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
+    let picked = match values.as_slice() {
+        [value] => pick_from_popup(page, node, input, dispatch, value).await?,
+        _ => false,
+    };
+    if !picked {
+        mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
+    }
     Ok(Verification::Properties {
         field: Evidence::Selected,
         expected: json!(expected),
     })
+}
+
+/// Pick `value` in a drop-down as a person does: click it open, arrow to the
+/// option and press Enter, so the page gets one trusted `input` and `change`.
+/// A script assignment fires untrusted ones (`isTrusted` false), which no
+/// person's choice produces. Returns false, having sent nothing, where the
+/// popup cannot be driven: lists and multiple selects (no popup), a select
+/// with no enabled current option, and macOS, whose popup is a native menu
+/// that dispatched keys never reach. Returns false too if the popup did not
+/// open, or Enter committed another option; the caller then assigns it.
+async fn pick_from_popup(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    value: &str,
+) -> Result<bool> {
+    if cfg!(target_os = "macos") {
+        return Ok(false);
+    }
+    let Some(steps) = node
+        .call(SELECT_POPUP_STEPS, vec![json!(value)])
+        .await?
+        .as_i64()
+    else {
+        return Ok(false);
+    };
+    let (_, (x, y)) = aimed_point(page, node, true, false).await?;
+    input.move_to(dispatch, x, y).await?;
+    input.click(dispatch, x, y, 1, false).await?;
+    if node.call(POPUP_OPEN, vec![]).await? != true {
+        return Ok(false);
+    }
+    let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
+    for _ in 0..steps.unsigned_abs() {
+        input.key(dispatch, key).await?;
+    }
+    input.key(dispatch, "Enter").await?;
+    let selected = node.properties().await?["selected"].clone();
+    Ok(selected == json!([value]))
 }
 
 async fn fill(

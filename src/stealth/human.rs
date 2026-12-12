@@ -18,8 +18,8 @@ use profile::{approach_start, bezier_curve, pause, random_f64_range, random_rang
 use crate::cdp::Session;
 use crate::error::Result;
 use crate::page::{
-    coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
-    coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, MouseButton,
+    coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_up,
+    coordinated_mouse_wheel, coordinated_type_char, paced_moves, MouseButton, Sink,
 };
 
 /// Where wheel events land: the real pointer, or the viewport centre.
@@ -97,16 +97,14 @@ impl<'a> Human<'a> {
     /// from the last dispatched pointer position.
     pub async fn move_to(&self, target_x: f64, target_y: f64) -> Result<()> {
         let start = self.pointer_point(approach_start).await;
-        let mut pacer = profile::Pacer::new(self.speed.motion(
+        let pacer = profile::Pacer::new(self.speed.motion(
             start,
             (target_x, target_y),
             None,
             Some(self.viewport().await),
         ));
-        while let Some((x, y)) = pacer.next().await {
-            self.mouse_move(x, y).await?;
-        }
-        Ok(())
+        let mut state = self.session.held_input().lock().await;
+        paced_moves(self.session, &mut state, Sink::Direct, pacer).await
     }
 
     /// Move mouse to target and click
@@ -124,10 +122,6 @@ impl<'a> Human<'a> {
         profile::after_click().await;
 
         Ok(())
-    }
-
-    async fn mouse_move(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_move(self.session, x, y).await
     }
 
     async fn mouse_down(&self, x: f64, y: f64) -> Result<()> {

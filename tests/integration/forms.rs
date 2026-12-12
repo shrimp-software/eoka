@@ -86,6 +86,37 @@ async fn test_select_dropdown() {
     browser.close().await.expect("Failed to close browser");
 }
 
+// A person's pick fires trusted `input` and `change`; a script assignment
+// fires untrusted ones. Disabled options are skipped, as the popup does.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_fires_the_trusted_events_of_a_person_picking() {
+    let browser = Browser::launch().await.unwrap();
+    let page = browser
+        .new_page(
+            "data:text/html,<select id=s><option value=a>A<option value=b disabled>B<option value=c>C<option value=d>D</select>\
+             <script>window.events=[];for(const t of ['input','change'])s.addEventListener(t,e=>events.push([t,e.isTrusted,s.value]))</script>",
+        )
+        .await
+        .unwrap();
+    page.locator("#s").select(["d"]).await.unwrap();
+    page.locator("#s").select(["c"]).await.unwrap();
+    let events: serde_json::Value = page.eval("events").await.unwrap();
+    // macOS draws the popup as a native menu that dispatched keys never
+    // reach, so there the value is assigned by script.
+    let trusted = !cfg!(target_os = "macos");
+    assert_eq!(
+        events,
+        serde_json::json!([
+            ["input", trusted, "d"],
+            ["change", trusted, "d"],
+            ["input", trusted, "c"],
+            ["change", trusted, "c"]
+        ])
+    );
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_select_invalid_option() {
