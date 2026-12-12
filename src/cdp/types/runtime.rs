@@ -56,13 +56,24 @@ pub(crate) struct ExceptionDetails {
 
 impl ExceptionDetails {
     /// Format the browser's exception description without including evaluated source.
+    ///
+    /// Frames in `<anonymous>` code belong to evaluated source (the caller's
+    /// and eoka's own wrappers), whose positions mean nothing to the caller,
+    /// so only frames in the page's scripts are kept.
     pub(crate) fn message(&self) -> String {
         let description = self
             .exception
             .as_ref()
             .and_then(|e| e.description.as_deref())
             .unwrap_or(&self.text);
-        let description: String = description.chars().take(8192).collect();
+        let description: String = description
+            .lines()
+            .filter(|line| !(line.trim_start().starts_with("at ") && line.contains("<anonymous>")))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(8192)
+            .collect();
         format!(
             "JavaScript error: {description} at {}:{}",
             self.line_number.saturating_add(1),

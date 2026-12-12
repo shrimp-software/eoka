@@ -548,6 +548,9 @@ Next release: 0.27.0.
   `eval_fn`) holding `undefined`, a cycle, a class instance or a hole fails
   with `serialization` naming it; it was `javascript_error` carrying eoka's
   own stack trace.
+- A `javascript_error` message listed the stack frames of the evaluated
+  source and eoka's own wrappers (`at eval (eval at <anonymous> ...)`); it
+  keeps only frames in the page's scripts.
 - `fetch` reported a body exactly `max_bytes` long as truncated.
 - `Page::set_cookies` dropped a cookie silently when its `same_site` was not
   spelled `Strict`/`Lax`/`None` exactly (`"lax"` stored no policy) or was
