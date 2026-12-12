@@ -1114,7 +1114,12 @@ impl Browser {
     /// The page gets the identity of the [`BrowserContext`] it belongs to.
     pub async fn attach_page(&self, target_id: &TargetId) -> Result<Page> {
         let id = target_id.as_str();
-        let info = self.connection.transport().target_info(id).await?;
+        let info = self
+            .connection
+            .transport()
+            .target_info(id)
+            .await
+            .map_err(|error| no_such_tab(error, target_id))?;
         let (setup, preset) = self.page_setups().for_target(&info["targetInfo"]);
         let session = self.connection.attach_to_target(id).await?;
         setup.apply_to(&session, false, preset).await?;
@@ -1123,12 +1128,18 @@ impl Browser {
 
     /// Activate (focus) a tab by target ID
     pub async fn activate_tab(&self, target_id: &TargetId) -> Result<()> {
-        self.connection.activate_target(target_id.as_str()).await
+        self.connection
+            .activate_target(target_id.as_str())
+            .await
+            .map_err(|error| no_such_tab(error, target_id))
     }
 
     /// Close a specific tab by target ID
     pub async fn close_tab(&self, target_id: &TargetId) -> Result<()> {
-        self.connection.close_target(target_id.as_str()).await?;
+        self.connection
+            .close_target(target_id.as_str())
+            .await
+            .map_err(|error| no_such_tab(error, target_id))?;
         Ok(())
     }
 
@@ -1214,4 +1225,20 @@ mod tests {
             Some(fp.languages.join(","))
         );
     }
+}
+
+/// A tab command for a target Chrome does not know is `target_closed`: the
+/// tab was closed or the id never named one. Chrome said so only in text.
+fn no_such_tab(error: crate::Error, target_id: &TargetId) -> crate::Error {
+    if !crate::error::classify::is(&error, crate::error::classify::CdpFailure::SessionGone) {
+        return error;
+    }
+    // The code that makes it `target_closed`; Chrome's own was "invalid params".
+    crate::Error::cdp_parts(
+        None,
+        Some(crate::error::SESSION_NOT_FOUND),
+        format!(
+            "no tab {target_id}: it was closed or never existed; Browser::tabs lists the open ones"
+        ),
+    )
 }
