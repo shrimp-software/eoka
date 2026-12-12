@@ -129,3 +129,41 @@ async fn test_press_key() {
 
     browser.close().await.expect("Failed to close browser");
 }
+
+/// A real mouse reports about every 8ms, faster than a 60 Hz frame. Moves
+/// sent one frame apart (waiting for each reply) arrive at the frame rate.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn human_pointer_moves_arrive_faster_than_frames() {
+    // `getCoalescedEvents` needs a secure context: a localhost page, not data:.
+    let fixture = crate::support::HttpFixture::start(|_| async {
+        crate::support::Response::html(
+            "<div id=far style='position:absolute;left:700px;top:500px;width:40px;height:40px'></div>\
+             <script>window.moves=[];addEventListener('pointermove',e=>{for(const c of e.getCoalescedEvents())moves.push(c.timeStamp)})</script>",
+        )
+    })
+    .await;
+    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let page = browser
+        .new_page(&fixture.url)
+        .await
+        .expect("Failed to create page");
+
+    page.locator("#far")
+        .hover()
+        .human()
+        .await
+        .expect("Failed to hover");
+
+    // Every move Chrome received, coalesced or not, with its own time.
+    let moves: Vec<f64> = page.eval("window.moves").await.expect("Failed to evaluate");
+    assert!(moves.len() > 20, "{} moves", moves.len());
+    let span = moves[moves.len() - 1] - moves[0];
+    let per_second = (moves.len() - 1) as f64 / span * 1000.0;
+    assert!(
+        per_second > 80.0,
+        "{per_second:.0} moves/s over {span:.0}ms"
+    );
+
+    browser.close().await.expect("Failed to close browser");
+}

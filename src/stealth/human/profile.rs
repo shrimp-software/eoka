@@ -343,8 +343,7 @@ impl Pacer {
             let last = self.motion.len() == 0;
             let late = tokio::time::Instant::now()
                 > due + Duration::from_secs_f64(MOVE_TICK.mean / 1000.0);
-            let pixel = |p: Point| (p.0.round(), p.1.round());
-            let repeat = self.sent.is_some_and(|sent| pixel(sent) == pixel(point));
+            let repeat = self.sent.is_some_and(|sent| same_pixel(sent, point));
             if (late || repeat) && !last {
                 continue;
             }
@@ -408,37 +407,41 @@ fn random_bool(probability: f64) -> bool {
     fastrand::f64() < probability
 }
 
+/// Whether Chrome may report `a` and `b` as the same pixel. Chrome versions
+/// differ on fractional mouse coordinates (156 rounds, 158 truncates), so a
+/// position is the same as another when either way agrees.
+pub(crate) fn same_pixel(a: Point, b: Point) -> bool {
+    (a.0.floor(), a.1.floor()) == (b.0.floor(), b.1.floor())
+        || (a.0.round(), a.1.round()) == (b.0.round(), b.1.round())
+}
+
 /// Whole-pixel positions with the ticks to wait before each, dropping ticks
-/// where the rounded position does not change; the last position is `end`
-/// exactly.
+/// where the pixel does not change; the last position is `end` exactly.
 fn quantize(start: Point, end: Point, raw: &[Point]) -> Vec<(Point, u32)> {
-    // Chrome reports mouse coordinates truncated to whole pixels, so two
-    // positions are the same move when they floor to the same pixel.
     let key = |p: Point| (p.0.floor(), p.1.floor());
     let mut out: Vec<(Point, u32)> = Vec::new();
     let mut last = key(start);
     let mut wait = 0;
     for (i, &point) in raw.iter().enumerate() {
         wait += 1;
-        let is_end = i + 1 == raw.len();
-        let pixel = key(point);
-        if is_end {
-            // The end may be fractional; a whole pixel just before it in the
-            // same pixel would be a move without movement.
-            if pixel == last {
-                if let Some(previous) = out.pop() {
-                    wait += previous.1;
-                    if out.is_empty() && key(start) == pixel {
-                        break;
-                    }
-                } else {
+        if i + 1 == raw.len() {
+            // The end may be fractional; a whole pixel just before it that
+            // Chrome reports as the same pixel would be a move without
+            // movement.
+            while let Some(&(previous, ticks)) = out.last() {
+                if !same_pixel(end, previous) {
                     break;
                 }
+                out.pop();
+                wait += ticks;
+            }
+            if out.is_empty() && same_pixel(end, start) {
+                break;
             }
             out.push((end, wait));
-        } else if pixel != last {
-            out.push((pixel, wait));
-            last = pixel;
+        } else if key(point) != last {
+            last = key(point);
+            out.push((last, wait));
             wait = 0;
         }
     }
@@ -710,6 +713,48 @@ mod tests {
         assert_eq!(*sent.last().unwrap(), end);
         assert!(sent.len() < ticks as usize);
         assert!(sent.windows(2).all(|w| w[0] != w[1]));
+    }
+
+    // A late point skipped on the way back from an overshoot must not let
+    // a fractional end land in the pixel already sent: Chrome would report
+    // a move without movement.
+    #[tokio::test(start_paused = true)]
+    async fn a_pacer_never_sends_the_end_into_the_pixel_it_already_sent() {
+        let motion = vec![
+            ((622.0, 517.0), 1),
+            ((623.0, 517.0), 1),
+            ((622.7, 517.0), 1),
+        ];
+        let mut pacer = Pacer::new(motion);
+        assert_eq!(pacer.next().await, Some((622.0, 517.0)));
+        tokio::time::advance(Duration::from_millis(40)).await;
+        assert_eq!(pacer.next().await, None);
+    }
+
+    // Chrome 156 rounds a fractional end and 158 truncates it; in neither
+    // may it report the end in the pixel of the move before.
+    #[test]
+    fn a_fractional_end_never_shares_the_pixel_of_the_move_before() {
+        for _ in 0..2000 {
+            let start = (random_f64_range(0.0, 50.0), random_f64_range(0.0, 50.0));
+            let end = (
+                random_f64_range(600.0, 650.0),
+                random_f64_range(500.0, 530.0),
+            );
+            let motion =
+                HumanSpeed::Normal.motion(start, end, Some((40.0, 30.0)), Some((800.0, 600.0)));
+            assert_eq!(motion.last().unwrap().0, end);
+            for pair in motion.windows(2) {
+                assert!(!same_pixel(pair[0].0, pair[1].0), "{pair:?}");
+            }
+        }
+        // 629 then 628.7: different floors, one rounded pixel.
+        let path = quantize(
+            (0.0, 0.0),
+            (628.7, 519.4),
+            &[(629.0, 519.0), (628.7, 519.4)],
+        );
+        assert_eq!(path, vec![((628.7, 519.4), 2)]);
     }
 
     // The point past the target stays inside the viewport.

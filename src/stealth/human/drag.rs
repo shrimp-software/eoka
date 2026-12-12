@@ -50,6 +50,14 @@ impl DragRelease<'_> {
             .await
     }
 
+    pub(super) async fn follow(&mut self, pacer: super::profile::Pacer) -> Result<()> {
+        self.input
+            .as_mut()
+            .expect("owned drag input")
+            .follow(pacer)
+            .await
+    }
+
     pub(super) async fn press(&mut self) -> Result<()> {
         self.armed = true;
         self.input
@@ -156,10 +164,8 @@ impl Human<'_> {
             y,
             armed: false,
         };
-        let mut pacer = super::profile::Pacer::new(self.speed.motion(start, (x, y), None, None));
-        while let Some((px, py)) = pacer.next().await {
-            release.move_to(px, py).await?;
-        }
+        let pacer = super::profile::Pacer::new(self.speed.motion(start, (x, y), None, None));
+        release.follow(pacer).await?;
         release.x = x;
         release.y = y;
         Ok(release)

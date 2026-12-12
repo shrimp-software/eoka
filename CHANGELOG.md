@@ -557,6 +557,17 @@ Next release: 0.27.0.
   took everything before the `@` as credentials and failed on the port.
 - The one-line locator `id:` without a value is refused (it matched elements
   with an empty `id`), and `id: name` ignores the spaces around the name.
+- Stealth: `select` of one value picks it from the open popup with the
+  keyboard (not on macOS, whose native menu dispatched keys can't reach), so
+  the page gets trusted `input` and `change` events. It fired synthetic,
+  untrusted ones.
+- Human pointer paths go out on schedule, about every 8ms, without waiting
+  for Chrome to answer each move. Chrome answers a move only after drawing a
+  frame, so moves ran at 60 Hz and `getCoalescedEvents()` was always 1; a
+  real mouse reports faster than frames and some moves coalesce.
+- Human pointer paths never end with a move into the pixel the move before
+  reached. Chrome 156 rounds a fractional position and 158 truncates it, so
+  a fractional end could be reported as a `mousemove` without movement.
 - Stealth: `Accept-Language` comes from Chrome itself (`--accept-lang` at
   launch), so it is the last request header as in a real browser. The
   per-page CDP override put it right after `User-Agent` on every request; it
