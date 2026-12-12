@@ -151,12 +151,13 @@ impl ActionInput {
         let mut path = HUMAN_SPEED.motion(start, (x, y), target, Some(viewport));
         if stop_short {
             // The caller's own move ends the path; no point before it may
-            // round onto its pixel, or that move would have zero movement.
-            let end = (x.round(), y.round());
+            // land in its pixel (Chrome truncates), or that move would have
+            // zero movement.
+            let end = (x.floor(), y.floor());
             path.pop();
             while path
                 .last()
-                .is_some_and(|((px, py), _)| (px.round(), py.round()) == end)
+                .is_some_and(|((px, py), _)| (px.floor(), py.floor()) == end)
             {
                 path.pop();
             }

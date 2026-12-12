@@ -343,7 +343,8 @@ impl Pacer {
             let last = self.motion.len() == 0;
             let late = tokio::time::Instant::now()
                 > due + Duration::from_secs_f64(MOVE_TICK.mean / 1000.0);
-            let pixel = |p: Point| (p.0.round(), p.1.round());
+            // Chrome truncates to whole pixels, as `quantize` keys them.
+            let pixel = |p: Point| (p.0.floor(), p.1.floor());
             let repeat = self.sent.is_some_and(|sent| pixel(sent) == pixel(point));
             if (late || repeat) && !last {
                 continue;
@@ -710,6 +711,22 @@ mod tests {
         assert_eq!(*sent.last().unwrap(), end);
         assert!(sent.len() < ticks as usize);
         assert!(sent.windows(2).all(|w| w[0] != w[1]));
+    }
+
+    // A late point skipped on the way back from an overshoot must not let
+    // a fractional end land in the pixel already sent: Chrome would report
+    // a move without movement.
+    #[tokio::test(start_paused = true)]
+    async fn a_pacer_never_sends_the_end_into_the_pixel_it_already_sent() {
+        let motion = vec![
+            ((622.0, 517.0), 1),
+            ((623.0, 517.0), 1),
+            ((622.7, 517.0), 1),
+        ];
+        let mut pacer = Pacer::new(motion);
+        assert_eq!(pacer.next().await, Some((622.0, 517.0)));
+        tokio::time::advance(Duration::from_millis(40)).await;
+        assert_eq!(pacer.next().await, None);
     }
 
     // The point past the target stays inside the viewport.
