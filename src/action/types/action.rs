@@ -353,8 +353,9 @@ impl Action {
         if let Self::PressKey { key } = self {
             crate::keyboard::validate_key_combo(key)?;
         }
-        if let Self::Navigate { url, .. } = self {
+        if let Self::Navigate { url, headers, .. } = self {
             validate_navigation_url(url)?;
+            validate_headers(headers)?;
         }
         if let Some(target) = self.target() {
             validate_query(&target.query)?;
@@ -396,13 +397,49 @@ fn validate_navigation_url(url: &str) -> Result<()> {
             && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'))
             && !scheme.eq_ignore_ascii_case("localhost")
     });
-    if valid {
-        return Ok(());
+    if !valid {
+        return Err(crate::Error::invalid_argument(format!(
+            "goto needs an absolute URL with a scheme, such as https://example.com/next; {:?} has none",
+            crate::util::without_query(url)
+        )));
     }
-    Err(crate::Error::invalid_argument(format!(
-        "goto needs an absolute URL with a scheme, such as https://example.com/next; {:?} has none",
-        crate::util::without_query(url)
-    )))
+    if scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript")) {
+        return Err(crate::Error::invalid_argument(
+            "goto refuses javascript: URLs, which run script in the current page instead of navigating; use Page::eval",
+        ));
+    }
+    if url.len() > MAX_URL_BYTES {
+        return Err(crate::Error::invalid_argument(format!(
+            "the URL is {} bytes; Chrome navigates to at most {MAX_URL_BYTES} (2 MiB)",
+            url.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Chrome's `url::kMaxURLChars`: a longer URL aborts the navigation.
+const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
+
+/// Refuse header names and values Chrome rejects (a name that is not an
+/// HTTP token, a value with a line break or NUL) before anything is sent.
+pub(crate) fn validate_headers(headers: &HashMap<String, String>) -> Result<()> {
+    for (name, value) in headers {
+        let token = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        if !token {
+            return Err(crate::Error::invalid_argument(format!(
+                "invalid header name {name:?}: use letters, digits and !#$%&'*+-.^_`|~ only"
+            )));
+        }
+        if value.contains(['\r', '\n', '\0']) {
+            return Err(crate::Error::invalid_argument(format!(
+                "invalid value for header {name}: it contains a line break or NUL"
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl std::fmt::Debug for Action {

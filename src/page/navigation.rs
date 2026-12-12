@@ -64,6 +64,11 @@ impl Page {
 
     /// Override the User-Agent string for this page.
     pub async fn set_user_agent(&self, user_agent: &str) -> Result<()> {
+        if user_agent.chars().any(char::is_control) {
+            return Err(crate::Error::invalid_argument(
+                "the user agent contains a control character such as a line break",
+            ));
+        }
         self.session.set_user_agent(user_agent).await
     }
 

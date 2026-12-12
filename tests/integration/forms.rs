@@ -330,3 +330,22 @@ async fn test_select_multiple() {
 
     browser.close().await.expect("Failed to close browser");
 }
+
+// focus() is synchronous: an element that cannot take focus fails at once
+// rather than waiting out the action deadline in verification.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn focus_on_an_element_that_cannot_take_focus_fails_at_once() {
+    let browser = Browser::launch().await.unwrap();
+    let page = browser
+        .new_page("data:text/html,<p id=p>text</p><p id=t tabindex=0>tab</p><input id=i>")
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = page.locator("#p").focus().await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::UnsupportedInput, "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    page.locator("#t").focus().await.unwrap();
+    page.locator("#i").focus().await.unwrap();
+    browser.close().await.unwrap();
+}

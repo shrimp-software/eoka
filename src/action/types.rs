@@ -13,6 +13,7 @@ mod target_wait;
 mod tests;
 mod text_match;
 
+pub(crate) use action::validate_headers;
 pub use action::{Action, ClickCount, OptionMatch, Pace};
 pub use expectation::Expectation;
 pub(crate) use locator_spec::validate_query;

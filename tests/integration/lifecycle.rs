@@ -155,3 +155,29 @@ async fn back_forward_cache_keeps_one_page() {
     assert_eq!(restored_a, Some(false), "two steps back loads afresh");
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn tab_commands_for_a_closed_tab_are_target_closed() {
+    let browser = Browser::launch().await.unwrap();
+    let page = browser.new_page("about:blank").await.unwrap();
+    let id = page.target_id().clone();
+    browser.close_tab(&id).await.unwrap();
+    // Chrome answers closeTarget before the target is gone.
+    for _ in 0..100 {
+        let tabs = browser.tabs().await.unwrap();
+        if tabs.iter().all(|tab| tab.id != id) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let closed = browser.close_tab(&id).await.unwrap_err();
+    assert_eq!(closed.code(), eoka::ErrorCode::TargetClosed, "{closed}");
+    let activate = browser.activate_tab(&id).await.unwrap_err();
+    assert_eq!(activate.code(), eoka::ErrorCode::TargetClosed, "{activate}");
+    let Err(attach) = browser.attach_page(&id).await else {
+        panic!("a closed tab cannot be attached");
+    };
+    assert_eq!(attach.code(), eoka::ErrorCode::TargetClosed, "{attach}");
+    browser.close().await.unwrap();
+}

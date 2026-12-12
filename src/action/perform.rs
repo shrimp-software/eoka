@@ -13,6 +13,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 const FOCUS: &str = "function(){this.focus()}";
+/// Focus the element and report whether focus landed on it or, for a host
+/// that delegates focus, inside it. `focus()` is synchronous, so false means
+/// the element cannot take focus at all.
+const FOCUS_CHECKED: &str = "function(){this.focus();let focused=this.isConnected;for(let node=this,root=this.getRootNode();focused;node=root.host,root=node.getRootNode()){focused=root.activeElement===node;if(!(root instanceof ShadowRoot))break}return focused||!!(this.shadowRoot&&this.shadowRoot.activeElement)}";
 const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
 /// Assign `value` and dispatch bubbling `input` and `change` events.
@@ -562,7 +566,12 @@ pub(super) async fn perform(
             Ok(Verification::Explicit)
         }
         Action::Focus { .. } => {
-            mutation(required()?, dispatch, FOCUS, vec![], false).await?;
+            if mutation(required()?, dispatch, FOCUS_CHECKED, vec![], false).await? != true {
+                return Err(Error::coded(
+                    ErrorCode::UnsupportedInput,
+                    "the target cannot take focus; focus a form control, link or element with a tabindex",
+                ));
+            }
             Ok(property(Evidence::Focused, json!(true)))
         }
         Action::Hover { pace, .. } => {
