@@ -535,6 +535,17 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- Stealth: `Accept-Language` comes from Chrome itself (`--accept-lang` at
+  launch), so it is the last request header as in a real browser. The
+  per-page CDP override put it right after `User-Agent` on every request; it
+  is now sent only for a context whose languages differ from the launch's.
+- Stealth: dispatched Shift, Control, Alt and Meta keys report
+  `KeyboardEvent.location` 1 (left), as hardware keyboards do; they reported
+  0, which no keyboard produces for `ShiftLeft`. Keypad keys report 3.
+- Stealth: the readiness check after each action, the editable-focus check
+  of `type_text`, and `Page::title`, `content` and `text` read the page in
+  eoka's isolated world. A page that wrapped the `document.readyState` or
+  `innerText` getters saw eoka read them from an `<anonymous>` caller.
 - Stealth client hints match a real desktop Chrome: `formFactors` is
   `["Desktop"]` (it was empty, which no desktop Chrome reports), and a macOS
   identity on a Mac reports the Mac's own release as `platformVersion` (it

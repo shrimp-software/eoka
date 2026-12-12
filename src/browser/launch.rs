@@ -83,6 +83,9 @@ pub(super) struct PreparedBrowserLaunch {
     /// The spawned Chrome is an eoka Chromium build with the identity
     /// switches, so pages need no evasion script for them.
     pub(super) native_identity: bool,
+    /// The languages the spawned Chrome sends by itself (`--accept-lang`);
+    /// `None` when eoka did not start it with them.
+    pub(super) accept_languages: Option<Vec<String>>,
 }
 
 /// The Chrome a launch talks to.
@@ -251,6 +254,7 @@ pub(super) fn prepare_browser_launch(
                 fingerprint,
                 runtime: None,
                 native_identity: false,
+                accept_languages: None,
             });
         }
     }
@@ -282,6 +286,7 @@ pub(super) fn prepare_browser_launch(
         warn_on_missing_fonts();
     }
     let mut args = stealth_args(config, &fingerprint);
+    let accept_languages = args::accept_languages(config, &fingerprint);
     let native_stealth = config.stealth().filter(|_| is_eoka_chromium(&chrome_path));
     if let Some(stealth) = native_stealth {
         args.extend(identity_switches(stealth, &fingerprint));
@@ -309,6 +314,7 @@ pub(super) fn prepare_browser_launch(
         fingerprint,
         runtime: Some(runtime),
         native_identity,
+        accept_languages,
     })
 }
 

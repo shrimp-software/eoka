@@ -104,6 +104,34 @@ pub(super) fn identity_switches(
     args
 }
 
+/// The languages a stealth launch gives Chrome itself (`--accept-lang`), so
+/// `Accept-Language` comes from Chrome's own network stack, last in the
+/// header order as a real browser sends it. The per-page CDP override puts
+/// it right after `User-Agent`, an order no browser produces. A proxy with a
+/// known country gets that country's languages, as the identity will.
+/// `None` for plain launches and when `extra_args` set the switch.
+pub(super) fn accept_languages(
+    config: &BrowserConfig,
+    fingerprint: &Fingerprint,
+) -> Option<Vec<String>> {
+    config.stealth()?;
+    if config
+        .launch
+        .extra_args
+        .iter()
+        .any(|arg| arg.starts_with("--accept-lang"))
+    {
+        return None;
+    }
+    let country = super::super::proxy_country(config)
+        .and_then(|country| super::super::context::country_identity(&country).ok());
+    let languages = country.map_or_else(
+        || fingerprint.languages.clone(),
+        |identity| identity.languages,
+    );
+    (!languages.is_empty()).then_some(languages)
+}
+
 /// Chrome flags for a stealth launch with this config and fingerprint.
 pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) -> Vec<String> {
     let launch = &config.launch;
@@ -190,6 +218,10 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
     // normal /dev/shm is faster than the temporary-file fallback.
     if small_dev_shm() {
         args.push("--disable-dev-shm-usage".into());
+    }
+
+    if let Some(languages) = accept_languages(config, fingerprint) {
+        args.push(format!("--accept-lang={}", languages.join(",")));
     }
 
     // User agent. It is empty when the Chrome version could not be read;
@@ -481,6 +513,29 @@ mod tests {
         assert_eq!(
             matching("--disable-features="),
             ["--disable-features=AutomationControlled,RenderDocument,WebUIOmniboxPopup,Translate<Trial,Other"]
+        );
+    }
+
+    // Accept-Language set per page through CDP lands right after User-Agent;
+    // Chrome's own (`--accept-lang`) comes last, as a real browser's does.
+    #[test]
+    fn stealth_args_let_chrome_send_accept_language() {
+        let fp = Fingerprint::random("156.0.8078.80");
+        let flag = format!("--accept-lang={}", fp.languages.join(","));
+        assert!(stealth_args(&BrowserConfig::default(), &fp).contains(&flag));
+        assert_eq!(accept_languages(&BrowserConfig::plain(), &fp), None);
+        let mut own = BrowserConfig::default();
+        own.launch.extra_args.push("--accept-lang=fr-FR".into());
+        assert_eq!(accept_languages(&own, &fp), None);
+        let german = BrowserConfig {
+            proxy: Some(crate::Proxy::new("http://127.0.0.1:8080").with_country("DE")),
+            ..BrowserConfig::default()
+        };
+        assert_eq!(
+            accept_languages(&german, &fp)
+                .and_then(|l| l.first().cloned())
+                .as_deref(),
+            Some("de-DE")
         );
     }
 
