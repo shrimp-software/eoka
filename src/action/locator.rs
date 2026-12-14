@@ -445,6 +445,21 @@ impl Node {
         call_value(&result).map(Some)
     }
 
+    /// Whether the node lives in an out-of-process (cross-site) frame of `page`.
+    pub(super) fn out_of_process(&self, page: &Page) -> bool {
+        self.session.session_id() != page.session().session_id()
+    }
+
+    /// Whether trusted pointer input has reached the node since
+    /// [`Self::arm_hover`]; `false` when nothing armed it.
+    pub(super) async fn pointer_arrived(&self) -> Result<bool> {
+        let Some(observer) = &self.hover_observer else {
+            return Ok(false);
+        };
+        let result: Value = self.session.send("Runtime.callFunctionOn", &json!({"objectId":observer,"functionDeclaration":"function(){return this.seen}","returnByValue":true})).await?;
+        Ok(result["result"]["value"] == true)
+    }
+
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
         let result: Value = self
             .session
