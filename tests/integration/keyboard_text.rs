@@ -8,7 +8,7 @@ async fn human_fill(page: &Page, selector: &str, value: &str) {
     page.act(Action::Fill {
         target: LocatorSpec::css(selector),
         value: value.into(),
-        input_mode: InputMode::Human,
+        input_mode: Some(InputMode::Human),
     })
     .options(page.action_options())
     .strict()
@@ -308,7 +308,7 @@ async fn human_typing_sends_full_key_events_on_every_path() {
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "ab".into(),
-        input_mode: InputMode::Human,
+        input_mode: Some(InputMode::Human),
     })
     .options(eoka::ActionOptions::expecting(value("#field", "ab")))
     .strict()
@@ -374,7 +374,7 @@ async fn human_capitals_press_shift_around_the_key() {
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "Ab".into(),
-        input_mode: InputMode::Human,
+        input_mode: Some(InputMode::Human),
     })
     .options(eoka::ActionOptions::expecting(value("#field", "Ab")))
     .strict()

@@ -47,9 +47,10 @@ pub enum Action {
         target: LocatorSpec,
         /// Value the control must hold afterwards.
         value: String,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the text is delivered.
-        input_mode: InputMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the text is delivered; `None` takes the page's default (see
+        /// [`InputMode`]).
+        input_mode: Option<InputMode>,
     },
     /// Type text without clearing, and verify an explicit condition.
     Type {
@@ -58,9 +59,10 @@ pub enum Action {
         target: Option<LocatorSpec>,
         /// Text to type.
         text: String,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the text is delivered.
-        input_mode: InputMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the text is delivered; `None` takes the page's default (see
+        /// [`InputMode`]).
+        input_mode: Option<InputMode>,
     },
     /// Select options and verify the control's selected values.
     Select {
@@ -230,7 +232,7 @@ impl Action {
         Self::Fill {
             target: target.into(),
             value: value.into(),
-            input_mode: InputMode::default(),
+            input_mode: None,
         }
     }
 
@@ -239,7 +241,7 @@ impl Action {
         Self::Type {
             target: Some(target.into()),
             text: text.into(),
-            input_mode: InputMode::default(),
+            input_mode: None,
         }
     }
 
@@ -248,7 +250,7 @@ impl Action {
         Self::Type {
             target: None,
             text: text.into(),
-            input_mode: InputMode::default(),
+            input_mode: None,
         }
     }
 
@@ -381,11 +383,22 @@ impl Action {
         Ok(())
     }
 
-    /// Give a click or hover that names no pace the page's default:
-    /// [`Pace::Human`] on a stealth page, else [`Pace::Native`].
+    /// Give input that names no pace the page's default: a person's on a
+    /// stealth page ([`Pace::Human`], [`InputMode::Human`]), else machine
+    /// speed ([`Pace::Native`], [`InputMode::Sequential`]).
     pub(crate) fn default_pace(&mut self, stealth: bool) {
-        if let Self::Click { pace, .. } | Self::Hover { pace, .. } = self {
-            pace.get_or_insert(if stealth { Pace::Human } else { Pace::Native });
+        match self {
+            Self::Click { pace, .. } | Self::Hover { pace, .. } => {
+                pace.get_or_insert(if stealth { Pace::Human } else { Pace::Native });
+            }
+            Self::Fill { input_mode, .. } | Self::Type { input_mode, .. } => {
+                input_mode.get_or_insert(if stealth {
+                    InputMode::Human
+                } else {
+                    InputMode::Sequential
+                });
+            }
+            _ => {}
         }
     }
 
@@ -396,7 +409,7 @@ impl Action {
         match self {
             Self::Click { pace, .. } | Self::Hover { pace, .. } => *pace = Some(Pace::Human),
             Self::Fill { input_mode, .. } | Self::Type { input_mode, .. } => {
-                *input_mode = InputMode::Human;
+                *input_mode = Some(InputMode::Human);
             }
             other => {
                 return Err(crate::Error::invalid_argument(format!(

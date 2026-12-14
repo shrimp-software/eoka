@@ -753,7 +753,8 @@ async fn fill_and_focus_reach_controls_inside_closed_shadow_roots() {
     let receipt = page
         .locator("#deep")
         .fill("inside")
-        .options(options())
+        // Room for a stealth page's human typing.
+        .options(options().with_timeout(Duration::from_secs(10)))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -786,7 +787,8 @@ async fn fill_and_type_insert_one_line_break_for_crlf() {
     let receipt = page
         .locator("#t")
         .fill("one\r\ntwo\rthree")
-        .options(options())
+        // Room for a stealth page's human typing.
+        .options(options().with_timeout(Duration::from_secs(10)))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);

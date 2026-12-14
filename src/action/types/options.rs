@@ -8,14 +8,13 @@ use super::{target_wait::wait_flag, Expectation, TargetWait};
 
 /// Text event delivery, independent of pointer pacing.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum InputMode {
     /// Press a key per Unicode scalar at machine speed: `keydown`,
     /// `keypress` and `keyup` around each input event, as from a keyboard
     /// (US layout codes where one exists).
-    #[default]
     Sequential,
     /// Insert the whole string in one native input event.
     Bulk,

@@ -199,7 +199,7 @@ fn only_pointer_and_text_actions_have_a_human_form() {
     assert!(matches!(
         fill,
         Action::Fill {
-            input_mode: InputMode::Human,
+            input_mode: Some(InputMode::Human),
             ..
         }
     ));

@@ -696,7 +696,7 @@ mod tests {
             Action::Fill {
                 target: LocatorSpec::css("#pw"),
                 value: "value-secret".into(),
-                input_mode: crate::InputMode::default(),
+                input_mode: None,
             },
             Action::Navigate {
                 url: "https://x.test/?t=url-secret".into(),

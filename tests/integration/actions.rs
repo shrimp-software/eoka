@@ -241,7 +241,14 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     .unwrap();
     task.abort();
     let _ = task.await;
-    page.locator("#field").fill("next").await.unwrap();
+    // Machine-speed keys: a human fill would click the field.
+    page.act(Action::Fill {
+        target: LocatorSpec::css("#field"),
+        value: "next".into(),
+        input_mode: Some(eoka::InputMode::Sequential),
+    })
+    .await
+    .unwrap();
     assert_eq!(page.eval::<u32>("window.up").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
@@ -354,7 +361,14 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending)
     );
-    page.locator("#field").fill("next").await.unwrap();
+    // Machine-speed keys: a human fill would click the field.
+    page.act(Action::Fill {
+        target: LocatorSpec::css("#field"),
+        value: "next".into(),
+        input_mode: Some(eoka::InputMode::Sequential),
+    })
+    .await
+    .unwrap();
     assert_eq!(page.eval::<u32>("window.inputEvents").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
@@ -403,7 +417,7 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
             .act(Action::Type {
                 target: Some(LocatorSpec::css("#field")),
                 text: text.into(),
-                input_mode: eoka::InputMode::Human,
+                input_mode: Some(eoka::InputMode::Human),
             })
             .options(options)
             .strict()
@@ -431,7 +445,7 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "ab".into(),
-        input_mode: eoka::InputMode::Human,
+        input_mode: Some(eoka::InputMode::Human),
     })
     .options(options)
     .strict()
