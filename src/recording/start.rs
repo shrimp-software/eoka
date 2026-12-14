@@ -1,13 +1,15 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::handle::owned;
 use super::state::{Lifecycle, Phase};
 use super::{error, NativeRecording, NativeRecordingOptions, RecordingSlot, RecordingState};
 use crate::cdp::types::{RuntimeEvaluate, RuntimeEvaluateResult, ScreenRecordingResult};
-use crate::util::LockExt;
+use crate::util::{deadline_after, LockExt};
 use crate::{Error, Page};
 
 fn classify_start(error: Error) -> Error {
@@ -18,6 +20,47 @@ fn classify_start(error: Error) -> Error {
         Some(RecordingStartFailure::AlreadyActive) => error::already_active(),
         Some(RecordingStartFailure::Precondition) => error::precondition(message()),
         None => error,
+    }
+}
+
+/// How long a start waits for a loading top-level document to finish.
+const LOAD_WAIT: Duration = Duration::from_secs(10);
+
+/// Waits until the top-level document has loaded, so a recording started
+/// right after a navigation (which returns once the DOM is ready) does not fail.
+async fn wait_for_load(state: &RecordingState) -> Result<(), Error> {
+    let deadline = deadline_after(Instant::now(), LOAD_WAIT);
+    loop {
+        let ready: RuntimeEvaluateResult = state
+            .command(
+                "Runtime.evaluate",
+                &RuntimeEvaluate {
+                    await_promise: false,
+                    context_id: None,
+                    expression:
+                        "({ready:document.readyState==='complete',top:window===window.top})",
+                    object_group: None,
+                    return_by_value: true,
+                },
+            )
+            .await?;
+        let value = ready
+            .result
+            .value
+            .filter(|_| ready.exception_details.is_none());
+        match value {
+            Some(value) if value["top"] == true && value["ready"] == true => {
+                return state.check_operable();
+            }
+            Some(value) if value["top"] == true && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            _ => {
+                return Err(error::precondition(
+                    "document must be complete and top-level".into(),
+                ))
+            }
+        }
     }
 }
 
@@ -36,6 +79,7 @@ async fn abandon(
 
 impl Page {
     /// Start Chrome's native MP4 recorder on a ready, active top-level target.
+    /// A document that is still loading gets up to 10 seconds to finish first.
     /// Options are validated before dispatch. This never falls back to screencast
     /// frames or an external encoder. A cancelled start still owns its cleanup.
     pub async fn start_recording(
@@ -72,34 +116,7 @@ impl Page {
                     "start was cancelled before native dispatch".into(),
                 ));
             }
-            let ready: Result<RuntimeEvaluateResult, _> = state
-                .command(
-                    "Runtime.evaluate",
-                    &RuntimeEvaluate {
-                        await_promise: false,
-                        context_id: None,
-                        expression:
-                            "({ready:document.readyState==='complete',top:window===window.top})",
-                        object_group: None,
-                        return_by_value: true,
-                    },
-                )
-                .await;
-            let preflight = ready.and_then(|ready| {
-                if ready.exception_details.is_some()
-                    || ready
-                        .result
-                        .value
-                        .as_ref()
-                        .is_none_or(|value| value["ready"] != true || value["top"] != true)
-                {
-                    Err(error::precondition(
-                        "document must be complete and top-level".into(),
-                    ))
-                } else {
-                    state.check_operable()
-                }
-            });
+            let preflight = wait_for_load(&state).await;
             if let Err(error) = preflight {
                 state.finish_locked(&mut lifecycle, &slot);
                 return Err(error);

@@ -535,6 +535,10 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `Page::start_recording` right after `new_page` or `goto` failed with
+  `recording_invalid_state` ("document must be complete") while images or
+  other subresources were still loading; it now waits up to 10 seconds for
+  the load.
 - `Page::capture_state` on a page with an opaque origin (`about:blank`, a
   `data:` URL) failed with `SecurityError`; it now captures empty storage.
 
