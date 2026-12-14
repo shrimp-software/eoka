@@ -16,6 +16,8 @@ Next release: 0.27.0.
   feature table. `ActionCall` and `Page::act` document cancellation (what a
   dropped future leaves behind), and `Browser`, `Page`, `BrowserContext`,
   `BrowserPool` and `RequestCapture` document what Drop does.
+- `examples/export.rs` signs in once, saves the session with
+  `BrowserState`, then exports every page of a list to CSV.
 - `examples/bestbuy_cart.rs` (a third-party site, with sleeps) is replaced by
   `examples/cart.rs`, the same flow against a local fixture with every step
   proven by an expectation; `examples/basic.rs` uses a `data:` URL instead of

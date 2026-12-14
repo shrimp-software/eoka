@@ -25,7 +25,7 @@ const NEXT: &str = "document.querySelector('li.next a')?.href ?? null";
 async fn sign_in(page: &Page, base: &str) -> eoka::Result<()> {
     let user = std::env::var("EXPORT_USERNAME").unwrap_or_else(|_| "demo".into());
     let password = std::env::var("EXPORT_PASSWORD").unwrap_or_else(|_| "demo".into());
-    page.goto(&format!("{base}/login")).await?;
+    page.goto(format!("{base}/login")).await?;
     page.locator("#username").fill(&user).await?;
     page.locator("#password").fill(&password).await?;
     page.locator("input[type=submit]")
