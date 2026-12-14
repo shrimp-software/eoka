@@ -250,7 +250,12 @@ impl HumanSpeed {
     /// does too, but never leaves less than a 20–50ms gap (a fast typist
     /// releases sooner), so short intervals do not pile gaps onto one floor.
     pub(crate) fn keystroke(self) -> (Duration, Duration) {
-        let interval = KEY_INTERVAL.scaled(self.factor()).sample();
+        // EXPERIMENT (temporary, not for merge): scale typing cadence.
+        let factor = std::env::var("EOKA_EXP_TYPING_FACTOR")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(1.0);
+        let interval = KEY_INTERVAL.scaled(self.factor() * factor).sample();
         let floor = random_f64_range(20.0, 50.0);
         let hold = KEY_HOLD.sample().min(interval - floor).max(25.0);
         let gap = (interval - hold).max(10.0);
