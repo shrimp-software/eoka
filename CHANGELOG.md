@@ -535,6 +535,12 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A tab whose renderer crashed no longer gets stuck once Chrome disposes of
+  the dead renderer process (an `Inspector.detached` "Render process gone.",
+  which another tab embedding the crashed tab's site brings about). Before,
+  eoka dropped the tab's crashed state: reads failed with `target_closed` and
+  every `goto` hung 10s and failed `unresponsive`, so the tab could never
+  recover. It now stays `target_crashed` and `goto`/`reload` recover it.
 - An action that times out because its target is covered names what covers
   it (`... target covered by div#onetrust-banner-sdk.otFloatingRounded
   (css:a.product)`), so an agent knows which banner or modal to dismiss. A
