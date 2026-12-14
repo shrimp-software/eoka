@@ -3,8 +3,11 @@ use std::time::Duration;
 
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, LocatorSpec};
 
+// Room for the human pointer path a stealth page's default click takes: on
+// the macOS and Windows runners a nested-scroller click took 2.9-3.2s. The
+// failures this file expects are validation errors, not timeouts.
 fn options() -> ActionOptions {
-    ActionOptions::default().with_timeout(std::time::Duration::from_secs(2))
+    ActionOptions::default().with_timeout(std::time::Duration::from_secs(5))
 }
 
 #[tokio::test]
