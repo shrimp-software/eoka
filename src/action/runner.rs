@@ -803,6 +803,14 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
     let context = dispatch.context();
     let seen = seen.lock_unpoisoned().take();
     Error::timeout(match (target, seen) {
+        (Some(target), _) if context == "preparation: target covered" => {
+            match dispatch.covered_by() {
+                Some(cover) => {
+                    format!("Action deadline exceeded during {context} ({target}) by {cover}")
+                }
+                None => format!("Action deadline exceeded during {context} ({target})"),
+            }
+        }
         (Some(target), _) if context.starts_with("preparation: target") => {
             format!("Action deadline exceeded during {context} ({target})")
         }

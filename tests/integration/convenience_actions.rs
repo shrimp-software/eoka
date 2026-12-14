@@ -13,7 +13,7 @@ const FIXTURE: &str = "<!doctype html><body><script>window.hits=0</script>\
 <button id=noop onclick=\"window.hits++\">Noop</button>\
 <button id=hidden style=display:none onclick=\"window.hits++\">Hidden</button>\
 <button id=covered onclick=\"window.hits++\" style=\"position:fixed;left:0;top:300px\">Covered</button>\
-<div style=\"position:fixed;left:0;top:290px;width:400px;height:80px;z-index:9;background:#000\"></div>\
+<div id=banner class=\"consent modal\" style=\"position:fixed;left:0;top:290px;width:400px;height:80px;z-index:9;background:#000\"></div>\
 <p id=result>pending</p>";
 
 fn done() -> Expectation {
@@ -159,6 +159,12 @@ async fn unavailable_targets_are_errors_and_receive_no_input() {
         };
         assert_eq!(error.code(), "action_timeout", "{selector}");
         assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{selector}");
+        if selector == "#covered" {
+            assert!(
+                error.to_string().ends_with("by div#banner.consent.modal"),
+                "{error}"
+            );
+        }
     }
     assert_eq!(hits(&page).await, 0);
     browser.close().await.unwrap();

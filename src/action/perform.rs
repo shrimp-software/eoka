@@ -178,6 +178,7 @@ pub(super) async fn prepare(
             }
             let current = node.properties().await?;
             if stable != true || (pointer && current["receives"] != true) {
+                dispatch.note_cover(current["coveredBy"].as_str());
                 dispatch.note(if stable == true {
                     "preparation: target covered"
                 } else {
