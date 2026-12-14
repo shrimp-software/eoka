@@ -244,7 +244,7 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
 /// Whether `action` moves at a person's pace.
 fn is_human(action: &Action) -> bool {
     match action {
-        Action::Click { pace, .. } | Action::Hover { pace, .. } => *pace == Pace::Human,
+        Action::Click { pace, .. } | Action::Hover { pace, .. } => *pace == Some(Pace::Human),
         Action::Fill { input_mode, .. } | Action::Type { input_mode, .. } => {
             *input_mode == crate::InputMode::Human
         }
@@ -276,7 +276,8 @@ async fn click_to_focus(
 }
 
 /// Scroll a target into view: by wheel first at a person's pace, then by
-/// `scrollIntoView` for whatever the wheel did not bring into view.
+/// `scrollIntoView` when the target still takes no pointer (the wheel left
+/// it out of view, or a nested scroller clips it).
 async fn scroll_to(
     page: &Page,
     node: &Node,
@@ -287,7 +288,7 @@ async fn scroll_to(
     if human && node.properties().await?["inViewport"] != true {
         wheel_into_view(page, node, input, dispatch).await?;
     }
-    if !human || node.properties().await?["inViewport"] != true {
+    if !human || node.properties().await?["receives"] != true {
         mutation(node, dispatch, SCROLL_CENTER, vec![], true).await?;
     }
     Ok(())
@@ -519,7 +520,7 @@ pub(super) async fn perform(
             count: clicks,
             ..
         } => {
-            let human = *pace == Pace::Human;
+            let human = *pace == Some(Pace::Human);
             let node = required()?;
             let ((cx, cy), (x, y)) = aimed_point(page, node, true, human).await?;
             if human {
@@ -598,7 +599,7 @@ pub(super) async fn perform(
             Ok(property(Evidence::Focused, json!(true)))
         }
         Action::Hover { pace, .. } => {
-            let human = *pace == Pace::Human;
+            let human = *pace == Some(Pace::Human);
             let node = required()?;
             let (_, (x, y)) = aimed_point(page, node, false, human).await?;
             if human {

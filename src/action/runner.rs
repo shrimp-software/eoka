@@ -106,11 +106,12 @@ impl Page {
 
     pub(crate) async fn run_action(
         &self,
-        action: Action,
+        mut action: Action,
         options: ActionOptions,
         exploratory: bool,
         document: Option<u64>,
     ) -> Result<ActionReceipt> {
+        action.default_pace(self.config.stealth().is_some());
         let started = Instant::now();
         let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
         let target = action.target().map(describe_target);

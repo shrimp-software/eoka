@@ -32,7 +32,7 @@ async fn clicks_scroll_nested_clipping_containers_and_still_reject_overlays() {
     let error = page
         .act(Action::Click {
             target: LocatorSpec::css("#go"),
-            pace: eoka::Pace::Native,
+            pace: Some(eoka::Pace::Native),
             count: eoka::ClickCount::Single,
         })
         .options(options().with_timeout(std::time::Duration::from_millis(200)))
@@ -391,7 +391,7 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
     let receipt = page
         .act(Action::Click {
             target: LocatorSpec::css("#go"),
-            pace: eoka::Pace::Native,
+            pace: Some(eoka::Pace::Native),
             count: eoka::ClickCount::Single,
         })
         .options(
@@ -647,11 +647,11 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
     for human in [false, true] {
         page.act(Action::Click {
             target: pinned.clone(),
-            pace: if human {
+            pace: Some(if human {
                 eoka::Pace::Human
             } else {
                 eoka::Pace::Native
-            },
+            }),
             count: eoka::ClickCount::Single,
         })
         .options(options())
@@ -663,7 +663,7 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
     let error = page
         .act(Action::Click {
             target: pinned,
-            pace: eoka::Pace::Native,
+            pace: Some(eoka::Pace::Native),
             count: eoka::ClickCount::Single,
         })
         .options(options().with_timeout(std::time::Duration::from_millis(200)))
@@ -690,7 +690,7 @@ async fn a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_
     let error = page
         .act(Action::Click {
             target: LocatorSpec::css("#login"),
-            pace: eoka::Pace::Native,
+            pace: Some(eoka::Pace::Native),
             count: eoka::ClickCount::Single,
         })
         .options(

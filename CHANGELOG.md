@@ -74,6 +74,14 @@ Next release: 0.27.0.
 
 ### Changed
 
+- **Breaking:** clicks and hovers move like a person by default in
+  `Mode::Stealth` (curved path, aim inside the target, human press timing;
+  about 300ms more than a native click). `Action::Click` and `Action::Hover`
+  take `pace: Option<Pace>`: `None` (what `Action::click`, the locator
+  builders and a serialized action without `pace` give) is `Pace::Human` on a
+  stealth page and `Pace::Native` in `Mode::Plain`; name `Pace::Native` to
+  jump. `Pace` no longer implements `Default`. Typing keeps its machine-speed
+  default (`InputMode::Human` costs about 240ms a character).
 - `Page::fetch` runs in an eoka isolated world instead of the page's main
   world, so page scripts that wrap `fetch` neither see nor change it, and the
   page's service worker no longer answers it.

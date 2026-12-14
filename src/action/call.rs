@@ -193,9 +193,10 @@ impl ActionCall {
     }
 
     /// Move, click and type like a person: [`Pace::Human`](crate::Pace) for
-    /// clicks and hovers, [`InputMode::Human`](crate::InputMode) for fills and
-    /// typing (about 240ms a character, so raise the timeout for long text).
-    /// Other actions fail with `invalid_argument` before dispatch.
+    /// clicks and hovers (already the default on a stealth page),
+    /// [`InputMode::Human`](crate::InputMode) for fills and typing (about
+    /// 240ms a character, so raise the timeout for long text). Other actions
+    /// fail with `invalid_argument` before dispatch.
     pub fn human(mut self) -> Self {
         self.human = true;
         self

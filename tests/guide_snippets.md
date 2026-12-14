@@ -10,7 +10,7 @@ async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error
 page.locator("#email").fill("user@example.com").await?;
 page.locator("role:button:Log in")
     .click()
-    .human()                                            // person-like pointer and keys
+    .human()                                            // person-paced keys too
     .expect(Expectation::text_contains("#welcome", "Welcome back"))
     .timeout(Duration::from_secs(10))                   // one deadline for the whole action
     .await?;
@@ -55,7 +55,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:136
+docs/actions.md:137
 
 ```rust,no_run
 #![allow(unused)]
@@ -81,7 +81,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:159
+docs/actions.md:160
 
 ```rust,no_run
 #![allow(unused)]
@@ -99,7 +99,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:256
+docs/actions.md:257
 
 ```rust,no_run
 #![allow(unused)]
@@ -108,8 +108,12 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page, frame_id: eoka::FrameId) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let receipt = page.locator("#button").click().await?;     // dispatched; outcome unknown
 if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
-// By visible text, with human-like mouse movement (hover takes .human() too).
+// By visible text. In Mode::Stealth (the default) clicks and hovers already
+// move like a person; .human() asks for it in Mode::Plain too.
 page.locator("text:Submit").click().human().await?;
+// Skip the ~300ms human path on a stealth page.
+page.act(Action::Click { target: "#fast".into(), pace: Some(Pace::Native), count: ClickCount::Single })
+    .await?;
 page.locator("#row").double_click().await?;
 
 // Proven: VerifiedComplete, or Err with a receipt. Applies to this call only.
@@ -138,7 +142,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:297
+docs/actions.md:302
 
 ```rust,no_run
 #![allow(unused)]
@@ -156,7 +160,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:313
+docs/actions.md:318
 
 ```rust,no_run
 #![allow(unused)]
@@ -174,7 +178,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:345
+docs/actions.md:350
 
 ```rust,no_run
 #![allow(unused)]
@@ -205,7 +209,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:382
+docs/actions.md:387
 
 ```rust,no_run
 #![allow(unused)]
@@ -232,7 +236,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:415
+docs/actions.md:420
 
 ```rust,no_run
 #![allow(unused)]
@@ -261,7 +265,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:443
+docs/actions.md:448
 
 ```rust,no_run
 #![allow(unused)]
@@ -280,7 +284,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:465
+docs/actions.md:470
 
 ```rust,no_run
 #![allow(unused)]

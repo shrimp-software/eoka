@@ -47,7 +47,7 @@ async fn click_now(
 ) -> eoka::Result<eoka::ActionReceipt> {
     page.act(Action::Click {
         target: LocatorSpec::css(selector),
-        pace: eoka::Pace::Native,
+        pace: Some(eoka::Pace::Native),
         count: eoka::ClickCount::Single,
     })
     .options(page.action_options().fail_fast().with_expect(expect))
@@ -178,7 +178,7 @@ async fn explicit_option_apis_stay_strict() {
     let (_server, browser, page) = open().await;
     let click = Action::Click {
         target: LocatorSpec::css("#go"),
-        pace: eoka::Pace::Native,
+        pace: Some(eoka::Pace::Native),
         count: eoka::ClickCount::Single,
     };
     for error in [
@@ -227,12 +227,13 @@ async fn calls_can_move_to_another_task_and_do_nothing_until_awaited() {
 async fn handle_defaults_apply_to_shorthand_and_found_elements() {
     let (_server, browser, page) = open().await;
     let quick = page.with_action_defaults(
-        eoka::ActionDefaults::default().with_timeout(Duration::from_millis(300)),
+        // Room for the human pointer path a stealth page's click takes.
+        eoka::ActionDefaults::default().with_timeout(Duration::from_secs(2)),
     );
     let started = std::time::Instant::now();
     assert!(quick.locator("#missing").click().await.is_err());
     assert!(quick.locator("#missing").fill("x").await.is_err());
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < std::time::Duration::from_secs(8));
 
     let element = quick.locator("#noop").element().await.unwrap();
     let receipt = element.click().await.unwrap();

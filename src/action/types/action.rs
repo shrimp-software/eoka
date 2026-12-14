@@ -24,9 +24,10 @@ pub enum Action {
     Click {
         /// Locator resolved at execution time.
         target: LocatorSpec,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the pointer travels to the target.
-        pace: Pace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the pointer travels to the target; `None` takes the page's
+        /// default (see [`Pace`]).
+        pace: Option<Pace>,
         #[serde(default, skip_serializing_if = "is_default")]
         /// A single or a double click.
         count: ClickCount,
@@ -35,9 +36,10 @@ pub enum Action {
     Hover {
         /// Locator resolved at execution time.
         target: LocatorSpec,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the pointer travels to the target.
-        pace: Pace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the pointer travels to the target; `None` takes the page's
+        /// default (see [`Pace`]).
+        pace: Option<Pace>,
     },
     /// Replace a form value and verify it.
     Fill {
@@ -127,13 +129,18 @@ pub enum Action {
 }
 
 /// How the pointer reaches a target.
+///
+/// A click or hover that names no pace moves like a person
+/// ([`Pace::Human`]) in [`Mode::Stealth`](crate::Mode::Stealth), the
+/// default, and jumps ([`Pace::Native`]) in [`Mode::Plain`](crate::Mode::Plain).
+/// Name [`Pace::Native`] on the action to skip the ~300ms path on a stealth
+/// page.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Pace {
     /// Jump straight to the target and press at once.
-    #[default]
     Native,
     /// Move along a curved path at a person's speed, aim inside the target
     /// and press with a person's timing ([`HumanSpeed::Normal`](crate::HumanSpeed)).
@@ -196,7 +203,7 @@ impl Action {
     pub fn click(target: impl Into<LocatorSpec>) -> Self {
         Self::Click {
             target: target.into(),
-            pace: Pace::Native,
+            pace: None,
             count: ClickCount::Single,
         }
     }
@@ -205,7 +212,7 @@ impl Action {
     pub fn double_click(target: impl Into<LocatorSpec>) -> Self {
         Self::Click {
             target: target.into(),
-            pace: Pace::Native,
+            pace: None,
             count: ClickCount::Double,
         }
     }
@@ -214,7 +221,7 @@ impl Action {
     pub fn hover(target: impl Into<LocatorSpec>) -> Self {
         Self::Hover {
             target: target.into(),
-            pace: Pace::Native,
+            pace: None,
         }
     }
 
@@ -374,12 +381,20 @@ impl Action {
         Ok(())
     }
 
+    /// Give a click or hover that names no pace the page's default:
+    /// [`Pace::Human`] on a stealth page, else [`Pace::Native`].
+    pub(crate) fn default_pace(&mut self, stealth: bool) {
+        if let Self::Click { pace, .. } | Self::Hover { pace, .. } = self {
+            pace.get_or_insert(if stealth { Pace::Human } else { Pace::Native });
+        }
+    }
+
     /// Pace pointer and key input like a person: [`Pace::Human`] for clicks
     /// and hovers, [`InputMode::Human`] for fills and typing. Other actions
     /// have no human form and are refused.
     pub(crate) fn humanize(&mut self) -> Result<()> {
         match self {
-            Self::Click { pace, .. } | Self::Hover { pace, .. } => *pace = Pace::Human,
+            Self::Click { pace, .. } | Self::Hover { pace, .. } => *pace = Some(Pace::Human),
             Self::Fill { input_mode, .. } | Self::Type { input_mode, .. } => {
                 *input_mode = InputMode::Human;
             }
