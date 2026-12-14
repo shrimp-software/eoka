@@ -803,11 +803,13 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
     let context = dispatch.context();
     let seen = seen.lock_unpoisoned().take();
     Error::timeout(match (target, seen) {
-        (Some(target), _) if context == "preparation: target covered" => {
+        // The loop waits a frame between cover checks, so a deadline often
+        // lands in that wait: the cover is still the reason.
+        (Some(target), _) if context.starts_with("preparation: target covered") || context.starts_with("preparation: waiting for an animation frame") => {
             match dispatch.covered_by() {
-                Some(cover) => {
-                    format!("Action deadline exceeded during {context} ({target}) by {cover}")
-                }
+                Some(cover) => format!(
+                    "Action deadline exceeded during preparation: target covered ({target}) by {cover}"
+                ),
                 None => format!("Action deadline exceeded during {context} ({target})"),
             }
         }
