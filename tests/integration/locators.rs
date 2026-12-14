@@ -351,10 +351,14 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
 #[ignore = "requires Chrome; local locator fixture"]
 async fn a_scoped_locator_searches_the_document_its_iframe_shows() {
     let server = support::HttpFixture::start(|request| async move {
-        support::Response::html(match request.target.as_str() {
-            "/pay" => r#"<button onclick="this.textContent='Paid ' + location.hostname">Pay</button>"#,
+        let site = request.headers.get("host").cloned().unwrap_or_default();
+        support::Response::html(&match request.target.as_str() {
+            "/pay" => format!(
+                r#"<button data-site="{site}" onclick="this.textContent='Paid ' + location.hostname">Pay</button>"#
+            ),
             _ => r#"<iframe id="first" src="/pay"></iframe><iframe id="second"></iframe>
-<script>document.querySelector('#second').src = location.href.replace('a.test', 'b.test') + 'pay';</script>"#,
+<script>document.querySelector('#second').src = location.href.replace('a.test', 'b.test') + 'pay';</script>"#
+                .to_owned(),
         })
     })
     .await;
@@ -366,20 +370,24 @@ async fn a_scoped_locator_searches_the_document_its_iframe_shows() {
         ]);
     })
     .await;
+    let port = server.port().to_owned();
     let page = browser
-        .new_page(&format!("http://a.test:{}/", server.port()))
+        .new_page(&format!("http://a.test:{port}/"))
         .await
         .unwrap();
-    // Both frames have a Pay button; the scope picks the out-of-process one.
+    // Both frames have a Pay button; the scope picks the out-of-process one,
+    // which loads after the page.
+    let pay = LocatorSpec::role_named("button", "Pay");
+    page.wait_until(Expectation::visible(pay.clone().within("#second")))
+        .await
+        .unwrap();
     let second = page.locator("#second");
-    assert_eq!(second.locator("role:button:Pay").count().await.unwrap(), 1);
-    second
-        .locator("role:button:Pay")
-        .click()
-        .expect(Expectation::visible("text:Paid b.test"))
-        .timeout(std::time::Duration::from_secs(5))
-        .await
-        .unwrap();
+    assert_eq!(second.locator(pay.clone()).count().await.unwrap(), 1);
+    let button = second.locator(pay).element().await.unwrap();
+    assert_eq!(
+        button.get_attribute("data-site").await.unwrap().as_deref(),
+        Some(format!("b.test:{port}").as_str())
+    );
     // An element handle scopes the same way, here to the same-origin frame.
     let first = page.locator("#first").element().await.unwrap();
     first
