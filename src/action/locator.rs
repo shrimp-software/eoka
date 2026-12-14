@@ -1071,9 +1071,21 @@ async fn query_within(
         ShownFrame::Id(id) => {
             let mut inner = spec.clone();
             inner.within = None;
-            inner.frame_id = Some(id.into());
-            let (node, frame_id) = start(page, &inner).await?;
-            return query_frame(node, &frame_id, spec, pick, None).await;
+            inner.frame_id = Some(id.as_str().into());
+            let result = async {
+                let (node, frame_id) = start(page, &inner).await?;
+                query_frame(node, &frame_id, spec, pick, None).await
+            }
+            .await;
+            return match result {
+                // A cross-site frame moves to its own process while it
+                // loads; until then Chrome knows no frame by that id.
+                Err(error) if error.raised_by_chrome() => {
+                    tracing::debug!("scoped search skipped frame {id}: {error}");
+                    Ok(None)
+                }
+                result => result,
+            };
         }
     }
     let frame_id = node
