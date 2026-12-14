@@ -227,6 +227,22 @@ fn state_for(url: &str, cookies: Vec<SessionCookie>) -> eoka::BrowserState {
     state
 }
 
+/// Regression: on a page with an opaque origin (`about:blank`, `data:`),
+/// reading storage threw `SecurityError`, so the whole capture failed.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn capture_on_an_opaque_origin_has_empty_storage() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page("data:text/html,<title>t</title>")
+        .await
+        .unwrap();
+    let state = page.capture_state().await.unwrap();
+    assert!(state.local_storage.is_empty());
+    assert!(state.session_storage.is_empty());
+    browser.close().await.unwrap();
+}
+
 const CLIENT_HINTS: &str = "(async () => { const d = await navigator.userAgentData.getHighEntropyValues(['platformVersion', 'architecture', 'fullVersionList']); return JSON.stringify([navigator.userAgent, navigator.userAgentData.platform, d.platformVersion, d.architecture, d.fullVersionList]); })()";
 
 /// Regression: restoring the same user agent sent a bare

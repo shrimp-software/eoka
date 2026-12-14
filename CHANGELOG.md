@@ -535,6 +535,9 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `Page::capture_state` on a page with an opaque origin (`about:blank`, a
+  `data:` URL) failed with `SecurityError`; it now captures empty storage.
+
 - `fill` and `type_text` on a `<select>`, a checkbox, a radio button or a
   file input fail at once with `unsupported_input` and say what to use
   (`select`, a click, `upload`); a `<select>` waited out the whole action
