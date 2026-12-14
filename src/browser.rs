@@ -69,6 +69,7 @@ pub(crate) fn ua_override_for(
         user_agent_metadata: Some(UserAgentMetadata {
             brands: to_brands(fp.ch_brands()),
             full_version_list: to_brands(fp.ch_full_version_brands()),
+            full_version: fp.chrome_full_version.clone(),
             platform: fp.ch_platform().to_string(),
             platform_version: fp.platform_version.clone(),
             architecture: architecture.to_string(),
@@ -1223,6 +1224,15 @@ mod tests {
         let accept_language = override_payload.accept_language.unwrap();
         assert_eq!(accept_language, fp.languages.join(","));
         assert!(!accept_language.contains(";q="), "{accept_language}");
+    }
+
+    // Chrome reports `uaFullVersion` only from the override's `fullVersion`;
+    // left out, pages read an empty string where real Chrome has its version.
+    #[test]
+    fn ua_override_carries_the_full_version() {
+        let fp = Fingerprint::random("156.0.8078.80");
+        let metadata = ua_override_for(&fp, None).user_agent_metadata.unwrap();
+        assert_eq!(metadata.full_version, "156.0.8078.80");
     }
 
     // Chrome sends the overridden header right after User-Agent; its own
