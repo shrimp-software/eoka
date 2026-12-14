@@ -21,7 +21,7 @@ returns an `ActionReceipt`:
 page.locator("#email").fill("user@example.com").await?;
 page.locator("role:button:Log in")
     .click()
-    .human()                                            // person-paced keys too
+    .human()                                            // a person's pace in Mode::Plain too
     .expect(Expectation::text_contains("#welcome", "Welcome back"))
     .timeout(Duration::from_secs(10))                   // one deadline for the whole action
     .await?;
@@ -101,8 +101,10 @@ give a `match` on these enums a wildcard arm.
 A serialized `Action` is a `kind`-tagged object: `click`, `hover`, `fill`,
 `type`, `select`, `upload`, `press_key`, `submit`, `focus`,
 `scroll_into_view`, `drag`, `navigate` and `history`. Pointer actions take
-`pace` (`native` or `human`; left out, `human` in `Mode::Stealth` and
-`native` in `Mode::Plain`) and a click `count` (`single` or `double`);
+`pace` (`native` or `human`) and a click `count` (`single` or `double`);
+`fill` and `type` take `input_mode` (`sequential`, `bulk` or `human`). Left
+out, pace and input mode are a person's in `Mode::Stealth` and machine speed in
+`Mode::Plain`;
 `select` takes `by` (`value`, `label` or `value_or_label`); `type` without a
 `target` types into the focused control; `navigate` takes optional `referrer`
 and `headers`; `history` takes a `delta` (-1 back, 1 forward, 0 reload).
@@ -257,10 +259,10 @@ the outcome stays `OutcomeUnknown`.
 ```rust
 let receipt = page.locator("#button").click().await?;     // dispatched; outcome unknown
 if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
-// By visible text. In Mode::Stealth (the default) clicks and hovers already
-// move like a person; .human() asks for it in Mode::Plain too.
+// By visible text. In Mode::Stealth (the default) clicks, hovers and typing
+// already move like a person; .human() asks for it in Mode::Plain too.
 page.locator("text:Submit").click().human().await?;
-// Skip the ~300ms human path on a stealth page.
+// Skip the human pointer path on a stealth page.
 page.act(Action::Click { target: "#fast".into(), pace: Some(Pace::Native), count: ClickCount::Single })
     .await?;
 page.locator("#row").double_click().await?;
@@ -320,16 +322,20 @@ page.locator("#email").fill("user@example.com").await?;     // clear + type + ve
 page.locator("#volume").fill("50").await?;                    // range: validates, sets, input/change
 page.locator("#search").type_text("query").await?;   // append; proves dispatch only
 page.act(Action::insert_text("more")).await?;                       // into the focused control
-// Key events at irregular pacing (InputMode::Human on a serialized action).
-page.locator("#email").fill("user@example.com").human().await?;
+// Machine-speed keys on a stealth page (InputMode::Sequential).
+page.act(Action::Fill { target: "#q".into(), value: "fast".into(), input_mode: Some(InputMode::Sequential) })
+    .await?;
 ```
 
-`InputMode::Human` types about four characters a second (Dhakal et al.
-press-to-press timing, plus Shift for capitals), and the whole fill shares the
-action's one deadline, 30s by default. Text past roughly 100 characters runs
-out of time partway: the action fails with `timeout` and `OutcomeUnknown`, the
-field holds part of the value, and `with_retry` will not replay it. Give long
-human fills a larger deadline, for example `.timeout(Duration::from_secs(120))`.
+In `Mode::Stealth`, the default, a fill or typing with no `input_mode` types
+like a person (`InputMode::Human`): it clicks the field, then types about four
+characters a second (Dhakal et al. press-to-press timing, plus Shift for
+capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`);
+`.human()` asks for a person's pace there too. Human typing shares the action's
+one deadline, 30s by default: text too long to type at a person's pace in time
+(past roughly 100 characters) types faster, down to machine speed, so it still
+finishes. Give long text a larger deadline to keep a person's pace, for example
+`.timeout(Duration::from_secs(120))`.
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields. It verifies the value as Chrome
@@ -337,7 +343,7 @@ normalizes it and emits input and change events. An invalid native value fails
 with `invalid_input_value` before anything changes, and typing into a native
 date/time input fails with `unsupported_input`: use `fill` for those.
 
-In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, about 300ms more than a native click. Typing stays at machine speed unless asked (`.human()` costs about 240ms a character). Text fill/type press a key per character at machine speed by default (`keydown`, `keypress`, `input`, `keyup`); `InputMode::Bulk` inserts the whole string at once, and `InputMode::Human` clicks the field and types at a person's pace. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches, and every pointer event lands on whole CSS pixels. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
+In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches, and every pointer event lands on whole CSS pixels. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
 
 ## Waiting
 

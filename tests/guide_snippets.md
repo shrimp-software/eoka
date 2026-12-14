@@ -10,7 +10,7 @@ async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error
 page.locator("#email").fill("user@example.com").await?;
 page.locator("role:button:Log in")
     .click()
-    .human()                                            // person-paced keys too
+    .human()                                            // a person's pace in Mode::Plain too
     .expect(Expectation::text_contains("#welcome", "Welcome back"))
     .timeout(Duration::from_secs(10))                   // one deadline for the whole action
     .await?;
@@ -55,7 +55,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:137
+docs/actions.md:139
 
 ```rust,no_run
 #![allow(unused)]
@@ -81,7 +81,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:160
+docs/actions.md:162
 
 ```rust,no_run
 #![allow(unused)]
@@ -99,7 +99,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:257
+docs/actions.md:259
 
 ```rust,no_run
 #![allow(unused)]
@@ -108,10 +108,10 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page, frame_id: eoka::FrameId) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let receipt = page.locator("#button").click().await?;     // dispatched; outcome unknown
 if receipt.effect == Some(ClickEffect::None) { /* nothing visibly happened */ }
-// By visible text. In Mode::Stealth (the default) clicks and hovers already
-// move like a person; .human() asks for it in Mode::Plain too.
+// By visible text. In Mode::Stealth (the default) clicks, hovers and typing
+// already move like a person; .human() asks for it in Mode::Plain too.
 page.locator("text:Submit").click().human().await?;
-// Skip the ~300ms human path on a stealth page.
+// Skip the human pointer path on a stealth page.
 page.act(Action::Click { target: "#fast".into(), pace: Some(Pace::Native), count: ClickCount::Single })
     .await?;
 page.locator("#row").double_click().await?;
@@ -142,7 +142,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:302
+docs/actions.md:304
 
 ```rust,no_run
 #![allow(unused)]
@@ -160,7 +160,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:318
+docs/actions.md:320
 
 ```rust,no_run
 #![allow(unused)]
@@ -171,14 +171,15 @@ page.locator("#email").fill("user@example.com").await?;     // clear + type + ve
 page.locator("#volume").fill("50").await?;                    // range: validates, sets, input/change
 page.locator("#search").type_text("query").await?;   // append; proves dispatch only
 page.act(Action::insert_text("more")).await?;                       // into the focused control
-// Key events at irregular pacing (InputMode::Human on a serialized action).
-page.locator("#email").fill("user@example.com").human().await?;
+// Machine-speed keys on a stealth page (InputMode::Sequential).
+page.act(Action::Fill { target: "#q".into(), value: "fast".into(), input_mode: Some(InputMode::Sequential) })
+    .await?;
 Ok(())
 }
 fn main() {}
 ```
 
-docs/actions.md:350
+docs/actions.md:356
 
 ```rust,no_run
 #![allow(unused)]
@@ -209,7 +210,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:387
+docs/actions.md:393
 
 ```rust,no_run
 #![allow(unused)]
@@ -236,7 +237,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:420
+docs/actions.md:426
 
 ```rust,no_run
 #![allow(unused)]
@@ -265,7 +266,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:448
+docs/actions.md:454
 
 ```rust,no_run
 #![allow(unused)]
@@ -284,7 +285,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:470
+docs/actions.md:476
 
 ```rust,no_run
 #![allow(unused)]

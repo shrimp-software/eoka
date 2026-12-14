@@ -135,8 +135,8 @@ pub enum Action {
 /// A click or hover that names no pace moves like a person
 /// ([`Pace::Human`]) in [`Mode::Stealth`](crate::Mode::Stealth), the
 /// default, and jumps ([`Pace::Native`]) in [`Mode::Plain`](crate::Mode::Plain).
-/// Name [`Pace::Native`] on the action to skip the ~300ms path on a stealth
-/// page.
+/// Name [`Pace::Native`] on the action to skip the human path (0.3s to
+/// 1.5s) on a stealth page.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

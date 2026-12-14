@@ -74,14 +74,25 @@ Next release: 0.27.0.
 
 ### Changed
 
-- **Breaking:** clicks and hovers move like a person by default in
-  `Mode::Stealth` (curved path, aim inside the target, human press timing;
-  about 300ms more than a native click). `Action::Click` and `Action::Hover`
-  take `pace: Option<Pace>`: `None` (what `Action::click`, the locator
-  builders and a serialized action without `pace` give) is `Pace::Human` on a
-  stealth page and `Pace::Native` in `Mode::Plain`; name `Pace::Native` to
-  jump. `Pace` no longer implements `Default`. Typing keeps its machine-speed
-  default (`InputMode::Human` costs about 240ms a character).
+- **Breaking:** in `Mode::Stealth`, the default, input is a person's unless an
+  action says otherwise: clicks and hovers take a curved path with human press
+  timing (0.3s to 1.5s more than a native click), and fills and typing click
+  the field and type about four characters a second. `Mode::Plain` keeps
+  machine speed. `Action::Click`/`Hover` take `pace: Option<Pace>` and
+  `Action::Fill`/`Type` take `input_mode: Option<InputMode>`; `None` (what the
+  constructors, the locator builders and a serialized action without the field
+  give) is the page's default, and naming `Pace::Native` or
+  `InputMode::Sequential` opts out. `Pace` and `InputMode` no longer implement
+  `Default`. Evidence: on Amazon from a datacenter IP, a product click after a
+  search typed at machine speed hit a bot checkpoint in 59 of 61 runs, after
+  human typing in 2 of 61; human clicks alone, a click into the field, the same
+  time on the page, or typing 2x faster did not help.
+- Human typing (`InputMode::Human`) speeds up, down to machine speed, when the
+  text cannot be typed at a person's pace before the action's deadline, instead
+  of failing with `timeout` partway through.
+- A human click whose wheel scroll leaves the target clipped by a nested
+  scroller now falls back to `scrollIntoView` instead of timing out as
+  "covered".
 - `Page::fetch` runs in an eoka isolated world instead of the page's main
   world, so page scripts that wrap `fetch` neither see nor change it, and the
   page's service worker no longer answers it.

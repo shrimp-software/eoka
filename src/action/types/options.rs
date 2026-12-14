@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 use super::{target_wait::wait_flag, Expectation, TargetWait};
 
 /// Text event delivery, independent of pointer pacing.
+///
+/// A fill or typing that names no mode types like a person
+/// ([`InputMode::Human`]) in [`Mode::Stealth`](crate::Mode::Stealth), the
+/// default, and at machine speed ([`InputMode::Sequential`]) in
+/// [`Mode::Plain`](crate::Mode::Plain).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -21,8 +26,9 @@ pub enum InputMode {
     /// Type like a person: click the field to focus it (select its old text
     /// with the keyboard), then a `keydown`/`keyup` pair per character (US
     /// layout codes where one exists) at irregular intervals averaging about
-    /// 240ms, so text past roughly 100 characters needs more than the 30s
-    /// default `timeout_ms`.
+    /// 240ms. Text too long for that pace before the deadline (past roughly
+    /// 100 characters at the 30s default) types faster, down to machine
+    /// speed.
     Human,
 }
 

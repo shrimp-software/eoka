@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use eoka::{
     Action, Browser, BrowserConfig, BrowserContext, BrowserPool, ClickCount, Expectation,
-    LocatorSpec, Pace, Page,
+    InputMode, LocatorSpec, Pace, Page,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -459,8 +459,17 @@ fn out_text(value: &str) -> Expectation {
     }
 }
 
+/// Type into `#name` at machine speed, not a stealth page's human pace.
+fn sequential_fill(value: String) -> Action {
+    Action::Fill {
+        target: "#name".into(),
+        value,
+        input_mode: Some(InputMode::Sequential),
+    }
+}
+
 /// A click that jumps to its target: the engine's own cost, without the
-/// ~300ms human path a stealth page's clicks take by default.
+/// human path a stealth page's clicks take by default.
 fn native_click(selector: &str) -> Action {
     Action::Click {
         target: selector.into(),
@@ -472,7 +481,7 @@ fn native_click(selector: &str) -> Action {
 /// Fill the field, then time a click that must change `#out`.
 async fn click_expecting(page: &Page, pace: Option<Pace>, runs: usize) -> BenchResult<Value> {
     sample(runs, |iteration| async move {
-        page.locator("#name").fill(format!("c{iteration}")).await?;
+        page.act(sequential_fill(format!("c{iteration}"))).await?;
         let start = Instant::now();
         page.act(Action::Click {
             target: "#go".into(),
@@ -515,7 +524,7 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
         "fill",
         sample(runs, |iteration| {
             let page = &page;
-            async move { Ok(page.locator("#name").fill(format!("v{iteration}")).await?) }
+            async move { Ok(page.act(sequential_fill(format!("v{iteration}"))).await?) }
         })
         .await?,
     );
@@ -701,9 +710,8 @@ async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
 async fn task(page: &Page, url: &str, worker: usize, iteration: usize) -> BenchResult<()> {
     page.goto(url).await?;
     let value = format!("w{worker}i{iteration}");
-    page.locator("#name").fill(&value).await?;
-    page.locator("#go")
-        .click()
+    page.act(sequential_fill(value.clone())).await?;
+    page.act(native_click("#go"))
         .expect(out_text(&format!("Hello {value}")))
         .await?;
     Ok(())

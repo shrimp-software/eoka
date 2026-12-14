@@ -54,8 +54,8 @@ async fn main() -> Result<()> {
 ```
 
 Every action returns one builder: chain `.expect(..)` to prove the page
-reacted, `.human()` for person-paced typing (in stealth mode, the default,
-clicks and hovers already move like a person), and `.timeout(..)`
+reacted, `.human()` for person-like input in plain mode (stealth mode, the
+default, already clicks and types like a person), and `.timeout(..)`
 for its one deadline, then `.await` it for a receipt.
 
 ## A login flow with human input
@@ -72,8 +72,8 @@ async fn main() -> Result<()> {
     page.locator("text:Sign In").click()
         .expect(Expectation::visible("#email"))
         .await?;
-    page.locator("#email").fill("user@example.com").human().await?;
-    page.locator("#password").fill("secret123").human().await?;
+    page.locator("#email").fill("user@example.com").await?;
+    page.locator("#password").fill("secret123").await?;
     page.locator("role:button:Log In").click()
         .expect(Expectation::text_contains("#welcome", "Welcome back"))
         .timeout(Duration::from_secs(15))

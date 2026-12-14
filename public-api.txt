@@ -157,7 +157,7 @@ pub eoka::Action::Drag::dx: f64
 pub eoka::Action::Drag::dy: f64
 pub eoka::Action::Drag::target: eoka::LocatorSpec
 pub eoka::Action::Fill
-pub eoka::Action::Fill::input_mode: eoka::InputMode
+pub eoka::Action::Fill::input_mode: core::option::Option<eoka::InputMode>
 pub eoka::Action::Fill::target: eoka::LocatorSpec
 pub eoka::Action::Fill::value: alloc::string::String
 pub eoka::Action::Focus
@@ -182,7 +182,7 @@ pub eoka::Action::Select::values: alloc::vec::Vec<alloc::string::String>
 pub eoka::Action::Submit
 pub eoka::Action::Submit::target: eoka::LocatorSpec
 pub eoka::Action::Type
-pub eoka::Action::Type::input_mode: eoka::InputMode
+pub eoka::Action::Type::input_mode: core::option::Option<eoka::InputMode>
 pub eoka::Action::Type::target: core::option::Option<eoka::LocatorSpec>
 pub eoka::Action::Type::text: alloc::string::String
 pub eoka::Action::Upload
