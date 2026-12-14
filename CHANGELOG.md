@@ -535,6 +535,11 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A fill that a date, time, datetime-local, month, week or range input cannot
+  hold names the format the input takes (`type=date takes YYYY-MM-DD`).
+- `role:textbox` matches date, time, datetime-local, month and week inputs,
+  so a recorded `role:textbox:Start date` step replays without its fallback.
+
 - An action that times out because its target is covered names what covers
   it (`... target covered by div#onetrust-banner-sdk.otFloatingRounded
   (css:a.product)`), so an agent knows which banner or modal to dismiss. A
