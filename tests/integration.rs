@@ -83,6 +83,9 @@ mod patcher;
 mod proxy_auth;
 #[path = "integration/proxy_contexts.rs"]
 mod proxy_contexts;
+#[cfg(feature = "recording")]
+#[path = "integration/recording.rs"]
+mod recording;
 #[path = "integration/reliability.rs"]
 mod reliability;
 #[path = "integration/request_capture.rs"]

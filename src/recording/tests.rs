@@ -263,21 +263,31 @@ async fn cancelled_start_retains_target_until_owned_stop_and_close() {
 #[tokio::test]
 async fn unsupported_and_not_ready_fail_without_fallback_or_stop() {
     let (connection, page, mut peer) = fixture().await;
-    for ready in [false, true] {
+    for top in [false, true] {
         let starting = page.clone();
         let task = tokio::spawn(async move {
             starting
                 .start_recording(NativeRecordingOptions::default())
                 .await
         });
+        if top {
+            // A loading document is polled until it completes.
+            let request = command(&mut peer, "Runtime.evaluate").await;
+            reply(
+                &mut peer,
+                &request,
+                json!({"result":{"value":{"ready":false,"top":true}}}),
+            )
+            .await;
+        }
         let request = command(&mut peer, "Runtime.evaluate").await;
         reply(
             &mut peer,
             &request,
-            json!({"result":{"value":{"ready":ready,"top":true}}}),
+            json!({"result":{"value":{"ready":true,"top":top}}}),
         )
         .await;
-        if ready {
+        if top {
             let request = command(&mut peer, "Page.startScreenRecording").await;
             reject(
                 &mut peer,

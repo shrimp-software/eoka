@@ -551,7 +551,20 @@ Next release: 0.27.0.
   Lowe's does) fails with `target_stale` ("the target's document was
   replaced during input") instead of a raw `Cannot find context with
   specified id` CDP error.
-
+- `goto(url).expect(..)` and a reload check the expectation only on the new
+  document. Moving between pages of one template (`?page=2`, the next
+  article) with `Expectation::visible("h1")` was refused with
+  `expectation_already_satisfied` because the old page had an `h1` too. A
+  URL with a `#fragment`, which may only scroll the page, is still checked
+  first.
+- A locator scoped to an `iframe` or `frame`
+  (`page.locator("#checkout").locator("role:button:Pay")`, or
+  `Element::locator` on one) searches the document the frame shows,
+  out-of-process frames included; it matched nothing.
+- `fetch` failures that Chrome reports only as "Failed to fetch" say what
+  can cause them, and a cross-origin request with the default
+  `FetchCredentials::Include` suggests same-origin credentials, which public
+  APIs answering `Access-Control-Allow-Origin: *` need.
 - `fill` and `type_text` on a `<select>`, a checkbox, a radio button or a
   file input fail at once with `unsupported_input` and say what to use
   (`select`, a click, `upload`); a `<select>` waited out the whole action
@@ -783,6 +796,15 @@ Next release: 0.27.0.
 - A `SingletonLock` whose owner is a zombie, is this process (a reused pid),
   or was recorded on another host (a container restarted under a new
   hostname) is cleared before launch instead of refusing the profile.
+- Human pointer paths could send a final `mousemove` to the pixel the
+  pointer was already on (a move with zero movement, which a real mouse
+  never reports); a path point that rounds to the last pixel is skipped.
+- `Page::start_recording` right after `new_page` or `goto` failed with
+  `recording_invalid_state` ("document must be complete") while images or
+  other subresources were still loading; it now waits up to 10 seconds for
+  the load.
+- `Page::capture_state` on a page with an opaque origin (`about:blank`, a
+  `data:` URL) failed with `SecurityError`; it now captures empty storage.
 
 ### Security
 

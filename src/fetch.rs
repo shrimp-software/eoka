@@ -27,7 +27,10 @@ pub enum FetchRedirect {
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum FetchCredentials {
-    /// Send the page's cookies to every origin (the default).
+    /// Send the page's cookies to every origin (the default). A cross-origin
+    /// response must then name the origin and allow credentials, so CORS
+    /// refuses public APIs that answer `Access-Control-Allow-Origin: *`; use
+    /// `SameOrigin` for those.
     #[default]
     Include,
     /// Send cookies only to the page's own origin.

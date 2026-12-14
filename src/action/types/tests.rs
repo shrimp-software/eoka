@@ -246,6 +246,16 @@ fn action_kind_target_expectation_and_navigation() {
 }
 
 #[test]
+fn only_a_reload_or_a_fragmentless_goto_always_replaces_the_document() {
+    assert!(Action::navigate("https://example.com/next").replaces_document());
+    assert!(Action::reload().replaces_document());
+    assert!(!Action::navigate("https://example.com/next#part").replaces_document());
+    assert!(!Action::back().replaces_document());
+    assert!(!Action::forward().replaces_document());
+    assert!(!Action::click(LocatorSpec::css("a")).replaces_document());
+}
+
+#[test]
 fn default_options_wait_for_the_target_for_thirty_seconds() {
     let options = ActionOptions::default();
     assert_eq!(options.target, TargetWait::Wait);

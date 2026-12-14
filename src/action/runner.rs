@@ -258,9 +258,11 @@ impl Page {
             return Ok(None);
         };
         validate_expectation(expect, 0)?;
-        // A pending navigation holds the page's commands, and the document
-        // it would check is about to be replaced: a navigation skips the check.
-        let replacing = action.is_navigation() && self.navigation_pending();
+        // The expectation is checked only once a new document has loaded
+        // when the action replaces the document, and a pending navigation
+        // holds the page's commands: neither checks the old document.
+        let replacing =
+            action.replaces_document() || (action.is_navigation() && self.navigation_pending());
         if options.destination != Destination::NewTab
             && !replacing
             && self.check_before_dispatch(expect).await?

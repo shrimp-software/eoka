@@ -57,6 +57,9 @@ pub(crate) async fn paced_moves(
         .map(|()| (x, y))
     };
     let mut in_flight = FuturesOrdered::new();
+    // Moves are sent in whole pixels, so two path points can land on the
+    // same pixel; a real mouse never reports a move without movement.
+    let mut last_pixel = state.pointer.map(|(x, y)| (x.round(), y.round()));
     let answered = |state: &mut HeldInputState, (x, y): (f64, f64)| {
         state.pointer = Some((x, y));
         for position in state.mouse_buttons.values_mut() {
@@ -81,6 +84,11 @@ pub(crate) async fn paced_moves(
             }
         };
         let Some(point) = next else { break };
+        let pixel = (point.0.round(), point.1.round());
+        if last_pixel == Some(pixel) {
+            continue;
+        }
+        last_pixel = Some(pixel);
         while in_flight.len() >= MOVES_IN_FLIGHT {
             if let Some(reply) = in_flight.next().await {
                 answered(state, reply?);
