@@ -79,7 +79,7 @@ function(query, pick, scope, closed) {
                 if (type === 'checkbox' || type === 'radio') return type;
                 if (type === 'range') return 'slider';
                 if (type === 'number') return 'spinbutton';
-                if (!['text', 'search', 'email', 'tel', 'url', 'password'].includes(type)) return null;
+                if (!['text', 'search', 'email', 'tel', 'url', 'password', 'date', 'time', 'datetime-local', 'month', 'week'].includes(type)) return null;
                 if (el.hasAttribute('list')) return 'combobox';
                 return type === 'search' ? 'searchbox' : 'textbox';
             }
