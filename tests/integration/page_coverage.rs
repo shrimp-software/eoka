@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, LocatorSpec};
 
+/// Stealth pages click and type at a person's pace: the first click starts
+/// from a random point (~1.5s), so 2s left macOS CI too little room.
 fn options() -> ActionOptions {
-    ActionOptions::default().with_timeout(std::time::Duration::from_secs(2))
+    ActionOptions::default().with_timeout(std::time::Duration::from_secs(5))
 }
 
 #[tokio::test]
@@ -609,17 +611,11 @@ async fn locators_run_outside_the_page_world() {
     let receipt = page
         .locator("#go")
         .click()
-        // A stealth page's first click is human-paced (~1.5s from a random
-        // start): 2s left macOS CI too little room.
-        .options(
-            options()
-                .with_timeout(std::time::Duration::from_secs(5))
-                .with_expect(Some(Expectation::Text {
-                    target: LocatorSpec::css("#go"),
-                    value: "done".into(),
-                    matching: eoka::TextMatch::Exact,
-                })),
-        )
+        .options(options().with_expect(Some(Expectation::Text {
+            target: LocatorSpec::css("#go"),
+            value: "done".into(),
+            matching: eoka::TextMatch::Exact,
+        })))
         .strict()
         .await
         .unwrap();
