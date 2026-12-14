@@ -798,6 +798,20 @@ async fn pick_from_popup(
     Ok(selected == json!([value]))
 }
 
+/// The value format a native `<input type>` accepts, for the error a fill
+/// in another format raises.
+fn native_format(kind: &str) -> &'static str {
+    match kind {
+        "date" => " (type=date takes YYYY-MM-DD)",
+        "time" => " (type=time takes HH:MM or HH:MM:SS)",
+        "datetime-local" => " (type=datetime-local takes YYYY-MM-DDTHH:MM)",
+        "month" => " (type=month takes YYYY-MM)",
+        "week" => " (type=week takes YYYY-Www)",
+        "range" => " (type=range takes a number within its min, max and step)",
+        _ => "",
+    }
+}
+
 async fn fill(
     page: &Page,
     node: &Node,
@@ -812,9 +826,13 @@ async fn fill(
             .call(include_str!("normalize_fill.js"), vec![json!(value)])
             .await?;
         if normalized.is_null() {
+            let kind = props["type"].as_str().unwrap_or_default();
             return Err(Error::coded(
                 ErrorCode::InvalidInputValue,
-                "value cannot be represented by this native input",
+                format!(
+                    "value cannot be represented by this native input{}",
+                    native_format(kind)
+                ),
             ));
         }
         normalized

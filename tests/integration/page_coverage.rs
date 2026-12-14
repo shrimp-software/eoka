@@ -57,9 +57,9 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
         ("month", "2026-10", "2026-10"),
         ("week", "2026-W42", "2026-W42"),
     ] {
-        page.eval(&format!("document.body.innerHTML='<input id=field required type={kind}>';window.events=[];for(const event of ['input','change'])document.querySelector('#field').addEventListener(event,()=>window.events.push(event))")).discard().await.unwrap();
+        page.eval(&format!("document.body.innerHTML='<label>When <input id=field required type={kind}></label>';window.events=[];for(const event of ['input','change'])document.querySelector('#field').addEventListener(event,()=>window.events.push(event))")).discard().await.unwrap();
         let receipt = page
-            .locator("#field")
+            .locator(LocatorSpec::role_named("textbox", "When"))
             .fill(requested)
             .options(options())
             .strict()
@@ -97,6 +97,10 @@ async fn native_temporal_fills_validate_values_emit_events_and_allow_clearing() 
             .unwrap_err();
         assert!(
             matches!(error.receipt(), Some(receipt) if error.code() == "invalid_input_value" && receipt.dispatch==DispatchState::NotSent)
+        );
+        assert!(
+            error.to_string().contains(&format!("type={kind} takes")),
+            "{error}"
         );
         assert_eq!(
             page.eval::<String>("document.querySelector('#field').value")
