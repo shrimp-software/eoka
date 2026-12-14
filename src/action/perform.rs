@@ -179,27 +179,7 @@ pub(super) async fn prepare(
                 continue;
             }
             let current = node.properties().await?;
-            let blocker = if stable != true {
-                Some(("preparation: target moving", "target moving".to_owned()))
-            } else if pointer && current["receives"] != true {
-                Some(if current["inViewport"] != true {
-                    (
-                        "preparation: target outside the viewport",
-                        "target outside the viewport (scrolling did not bring it into view)"
-                            .to_owned(),
-                    )
-                } else {
-                    (
-                        "preparation: target covered",
-                        current["coveredBy"].as_str().map_or_else(
-                            || "target covered".to_owned(),
-                            |cover| format!("target covered by {cover}"),
-                        ),
-                    )
-                })
-            } else {
-                None
-            };
+            let blocker = blocker(&stable, pointer, &current);
             dispatch.note_blocker(blocker.as_ref().map(|(_, why)| why.clone()));
             if let Some((note, _)) = blocker {
                 dispatch.note(note);
@@ -213,6 +193,29 @@ pub(super) async fn prepare(
         dispatch.note("input dispatch");
         return Ok(Some(node));
     }
+}
+
+/// What keeps a pointer action from its target after the frame wait: the
+/// note for the dispatch and the reason a timeout reports, or `None` when
+/// nothing does.
+fn blocker(stable: &Value, pointer: bool, current: &Value) -> Option<(&'static str, String)> {
+    if *stable == true {
+        if !pointer || current["receives"] == true {
+            return None;
+        }
+        if current["inViewport"] == true {
+            let why = current["coveredBy"].as_str().map_or_else(
+                || "target covered".to_owned(),
+                |cover| format!("target covered by {cover}"),
+            );
+            return Some(("preparation: target covered", why));
+        }
+        return Some((
+            "preparation: target outside the viewport",
+            "target outside the viewport (scrolling did not bring it into view)".to_owned(),
+        ));
+    }
+    Some(("preparation: target moving", "target moving".to_owned()))
 }
 
 /// Why a fill or `type_text` can never work on this control, which no wait
