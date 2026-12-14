@@ -21,7 +21,8 @@ like a plain Chrome to the public bot detectors.
 
 ## Install
 
-Rust 1.85 or newer, and Chrome or Chromium installed.
+Rust 1.85 or newer, and Chrome or Chromium installed. As root (containers,
+CI), set `EOKA_NO_SANDBOX=1`.
 
 ```toml
 [dependencies]
