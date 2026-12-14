@@ -289,6 +289,14 @@ async fn a_crashed_session_fails_page_commands_until_navigation_replaces_its_ren
     assert_eq!(transport.document_epoch("crashed"), 1);
     assert_eq!(transport.document_epoch("alive"), 0);
 
+    // Chrome later detaches the crashed tab's inspector, typically when
+    // another tab navigates; the session lives on and stays crashed.
+    send_json(
+        &mut peer,
+        json!({"method":"Inspector.detached","sessionId":"crashed","params":{"reason":"Render process gone."}}),
+    )
+    .await;
+
     // Refused before reaching Chrome, whose renderer would never answer.
     let error = tokio::time::timeout(
         Duration::from_secs(1),

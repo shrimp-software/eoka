@@ -224,6 +224,69 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     browser.close().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_crashed_tab_recovers_after_chrome_detaches_its_inspector() {
+    let browser = support::browser().await;
+    let fixture = HttpFixture::start(|request| async move {
+        if let Some(inner) = request.target.strip_prefix("/outer?") {
+            Response::html(&format!(
+                "<iframe src=\"http://127.0.0.1:{inner}/\"></iframe>"
+            ))
+        } else {
+            Response::html("<p id=p>alive</p>")
+        }
+    })
+    .await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let other = browser.new_blank_page().await.unwrap();
+    let session = page.session().session_id().as_str().to_owned();
+    let mut events = page.session().transport().subscribe();
+    kill_renderer(&page).await;
+
+    // Chrome detaches the crashed tab's inspector ("Render process gone.")
+    // once it disposes of the dead renderer, as when another tab embeds a
+    // frame of the crashed tab's site. Chrome on Windows does not always
+    // dispose of it that way; there the tab must recover all the same.
+    let outer = format!("http://localhost:{0}/outer?{0}", fixture.port());
+    let detached = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            other.goto(&outer).await.unwrap();
+            while let Ok(event) = events.try_recv() {
+                if event.method == "Inspector.detached"
+                    && event.session_id.as_ref().map(eoka::SessionId::as_str)
+                        == Some(session.as_str())
+                {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        detached.is_ok() || cfg!(windows),
+        "Chrome never detached the crashed tab's inspector"
+    );
+
+    let error = prompt("title", page.title()).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TargetCrashed, "{error:?}");
+    tokio::time::timeout(Duration::from_secs(10), page.goto(&fixture.url))
+        .await
+        .expect("goto after crash hung")
+        .unwrap();
+    assert_eq!(
+        page.locator("#p")
+            .element()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "alive"
+    );
+    browser.close().await.unwrap();
+}
+
 /// End the page's renderer process, as the OOM killer would, and wait until
 /// eoka has seen the crash.
 async fn kill_renderer(page: &eoka::Page) {

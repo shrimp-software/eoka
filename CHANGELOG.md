@@ -554,6 +554,12 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A tab whose renderer crashed no longer gets stuck once Chrome disposes of
+  the dead renderer process (an `Inspector.detached` "Render process gone.",
+  which another tab embedding the crashed tab's site brings about). Before,
+  eoka dropped the tab's crashed state: reads failed with `target_closed` and
+  every `goto` hung 10s and failed `unresponsive`, so the tab could never
+  recover. It now stays `target_crashed` and `goto`/`reload` recover it.
 - A click (or a human fill's click) into a cross-site iframe that just
   loaded no longer gets lost. For a moment after such a frame loads, Chrome
   still sends input at its box to the parent page; the press now waits

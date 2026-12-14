@@ -311,9 +311,14 @@ fn session_lifecycle(
                 });
             }
         }
+        // Chrome detaches the inspector of a crashed tab once it disposes of
+        // the dead renderer (often when another tab navigates), but the
+        // session lives on and navigation still recovers it: keep it crashed.
         "Inspector.detached" => {
             if let Some(session) = session {
-                forget_session(pending, sessions, session);
+                if !sessions.lock_unpoisoned().is_crashed(session) {
+                    forget_session(pending, sessions, session);
+                }
             }
         }
         // The target and session survive a crash, but the renderer that
