@@ -161,7 +161,9 @@ async fn unavailable_targets_are_errors_and_receive_no_input() {
         assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{selector}");
         if selector == "#covered" {
             assert!(
-                error.to_string().ends_with("by div#banner.consent.modal"),
+                error
+                    .to_string()
+                    .contains("target covered by div#banner.consent.modal (css:#covered)"),
                 "{error}"
             );
         }

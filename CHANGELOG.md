@@ -536,8 +536,11 @@ Next release: 0.27.0.
 ### Fixed
 
 - An action that times out because its target is covered names what covers
-  it: `... target covered (css:a.product) by div#onetrust-banner-sdk.otFloatingRounded`,
-  so an agent knows which banner or modal to dismiss.
+  it (`... target covered by div#onetrust-banner-sdk.otFloatingRounded
+  (css:a.product)`), so an agent knows which banner or modal to dismiss. A
+  target the page cannot scroll into view (a modal locking the page's
+  scroll) is reported as `target outside the viewport`, not `covered`, and a
+  deadline that lands in the frame wait between checks keeps that reason.
 
 - A page that reloads or navigates while a human-paced click or fill is
   moving to or clicking its field (a bot sensor reloading on first input, as

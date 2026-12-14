@@ -20,6 +20,10 @@ async fn server() -> HttpFixture {
             "/navigates" => Response::html(
                 r#"<input id="field" oninput="if (this.value.length === 3) location = '/done'">"#,
             ),
+            "/scroll-locked" => Response::html(concat!(
+                r#"<body style="position:fixed;inset:0 0 auto 0;margin:0">"#,
+                r#"<div style="height:3000px"></div><a id="far" href="/done">far</a>"#,
+            )),
             "/reloads-on-focus" => {
                 Response::html(r#"<input id="field" onfocus="location.reload()">"#)
             }
@@ -219,6 +223,29 @@ async fn a_page_that_reloads_while_a_human_fill_clicks_its_field_reports_a_stale
     assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
     assert!(
         error.to_string().contains("document was replaced"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_target_the_page_cannot_scroll_to_is_reported_out_of_view_not_covered() {
+    let server = server().await;
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(&format!("{}scroll-locked", server.url))
+        .await
+        .unwrap();
+
+    let error = page
+        .locator("#far")
+        .click()
+        .timeout(Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ActionTimeout, "{error}");
+    assert!(
+        error.to_string().contains("target outside the viewport"),
         "{error}"
     );
 }

@@ -18,8 +18,9 @@ pub(crate) struct Dispatch {
     /// Whether the observer has accepted this action's preparation intent.
     preparation_announced: AtomicBool,
     context: Mutex<&'static str>,
-    /// The element taking the pointer while the target is covered.
-    covered_by: Mutex<Option<String>>,
+    /// Why preparation is waiting on the target (covered by what, out of
+    /// view, moving), kept across the frame wait between checks.
+    blocker: Mutex<Option<String>>,
 }
 
 impl Dispatch {
@@ -30,7 +31,7 @@ impl Dispatch {
             preparation: AtomicBool::new(false),
             preparation_announced: AtomicBool::new(false),
             context: Mutex::new("queue admission"),
-            covered_by: Mutex::new(None),
+            blocker: Mutex::new(None),
         }
     }
 
@@ -60,12 +61,12 @@ impl Dispatch {
         *self.context.lock_unpoisoned()
     }
 
-    pub(crate) fn note_cover(&self, element: Option<&str>) {
-        *self.covered_by.lock_unpoisoned() = element.map(str::to_owned);
+    pub(crate) fn note_blocker(&self, blocker: Option<String>) {
+        *self.blocker.lock_unpoisoned() = blocker;
     }
 
-    pub(crate) fn covered_by(&self) -> Option<String> {
-        self.covered_by.lock_unpoisoned().clone()
+    pub(crate) fn blocker(&self) -> Option<String> {
+        self.blocker.lock_unpoisoned().clone()
     }
 
     pub(crate) async fn send(

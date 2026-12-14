@@ -177,13 +177,30 @@ pub(super) async fn prepare(
                 continue;
             }
             let current = node.properties().await?;
-            dispatch.note_cover(current["coveredBy"].as_str());
-            if stable != true || (pointer && current["receives"] != true) {
-                dispatch.note(if stable == true {
-                    "preparation: target covered"
+            let blocker = if stable != true {
+                Some(("preparation: target moving", "target moving".to_owned()))
+            } else if pointer && current["receives"] != true {
+                Some(if current["inViewport"] != true {
+                    (
+                        "preparation: target outside the viewport",
+                        "target outside the viewport (scrolling did not bring it into view)"
+                            .to_owned(),
+                    )
                 } else {
-                    "preparation: target moving"
-                });
+                    (
+                        "preparation: target covered",
+                        current["coveredBy"].as_str().map_or_else(
+                            || "target covered".to_owned(),
+                            |cover| format!("target covered by {cover}"),
+                        ),
+                    )
+                })
+            } else {
+                None
+            };
+            dispatch.note_blocker(blocker.as_ref().map(|(_, why)| why.clone()));
+            if let Some((note, _)) = blocker {
+                dispatch.note(note);
                 if wait.is_none() {
                     return Err(Error::element_not_visible("Action target"));
                 }
