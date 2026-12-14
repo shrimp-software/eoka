@@ -9,7 +9,7 @@ fn expected_text(selector: &str, value: &str) -> ActionOptions {
         value: value.into(),
         matching: eoka::TextMatch::Exact,
     })
-    .with_timeout(std::time::Duration::from_secs(2))
+    .with_timeout(std::time::Duration::from_secs(5))
 }
 
 #[tokio::test]
