@@ -388,7 +388,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:119
+docs/browser.md:120
 
 ```rust,no_run
 #![allow(unused)]
@@ -423,7 +423,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:189
+docs/browser.md:190
 
 ```rust,no_run
 #![allow(unused)]
@@ -445,7 +445,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:252
+docs/browser.md:253
 
 ```rust,no_run
 #![allow(unused)]
@@ -463,7 +463,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:283
+docs/browser.md:284
 
 ```rust,no_run
 #![allow(unused)]

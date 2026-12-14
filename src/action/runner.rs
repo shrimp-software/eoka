@@ -348,8 +348,16 @@ impl Page {
                     document,
                 )
                 .await?;
-                if matches!(action, Action::Hover { .. }) {
-                    if let Some(node) = node.as_mut() {
+                if let Some(node) = node.as_mut() {
+                    // Hover verifies by it; a press into a cross-site frame
+                    // waits on it (see `perform::reach`).
+                    if matches!(action, Action::Hover { .. })
+                        || (node.out_of_process(self)
+                            && matches!(
+                                action,
+                                Action::Click { .. } | Action::Fill { .. } | Action::Type { .. }
+                            ))
+                    {
                         node.arm_hover().await?;
                     }
                 }

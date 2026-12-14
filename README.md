@@ -16,12 +16,13 @@ like a plain Chrome to the public bot detectors.
   deadline per action and receipts that say whether input was sent and whether
   the expected result was seen. Nothing is replayed after dispatch.
 - **Many sessions.** Isolated browser contexts inside one Chrome, or a warm
-  pool of pre-launched browsers with their own fingerprints.
+  pool of pre-launched browsers, each with a fresh profile.
 - **Small.** Hand-written CDP schemas and a dozen dependencies.
 
 ## Install
 
-Rust 1.85 or newer, and Chrome or Chromium installed.
+Rust 1.85 or newer, and Chrome or Chromium installed. As root (containers,
+CI), set `EOKA_NO_SANDBOX=1`.
 
 ```toml
 [dependencies]

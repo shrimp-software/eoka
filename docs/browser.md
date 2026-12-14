@@ -98,8 +98,9 @@ let client = eoka::Browser::connect(endpoint.as_str())
 let context = client.new_context().await?;
 ```
 
-Use `BrowserPool` when sessions need separate fingerprints or Chrome
-processes. Each acquired browser belongs to the caller and is never reused.
+Use `BrowserPool` when sessions need separate Chrome processes. Each browser
+has a fresh profile and its own canvas and audio noise, but the same user
+agent, screen and GPU as the rest of the pool. Each acquired browser belongs to the caller and is never reused.
 The pool needs fresh profiles (`Profile::Ephemeral`). It saves Chrome's
 startup and geo alignment's lookup on every acquire. If the pool is empty,
 `acquire` launches a browser itself.
@@ -163,8 +164,8 @@ evasion script's languages, the user-agent override's `Accept-Language`).
 CreepJS on Chrome 158 reports 0 lies in US, DE and JP contexts of one
 browser, with its worker scope agreeing. The geolocation needs the page to be
 granted the permission, as on a real device. The rest of the fingerprint
-(user agent, GPU, screen, hardware) stays the browser's; use a `BrowserPool`
-for separate fingerprints.
+(user agent, GPU, screen, hardware) stays the browser's; browsers that need
+different ones need different configs (`Stealth::user_agent`).
 
 `ProxyPool` rotates round-robin (`with_rotation(Rotation::Random)` picks at
 random), skips proxies reported blocked (`report_blocked`, `rotate`) for its

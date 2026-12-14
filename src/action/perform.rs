@@ -273,10 +273,43 @@ async fn click_to_focus(
     let (_, (x, y)) = aimed_point(page, node, true, true).await?;
     let size = target_size(node).await?;
     input.human_move(dispatch, x, y, size, false).await?;
+    reach(page, node, input, dispatch, x, y).await?;
     crate::stealth::human::profile::pre_press().await;
     input.click(dispatch, x, y, 1, true).await?;
     if node.properties().await?["focused"] != true {
         mutation(node, dispatch, FOCUS, vec![], true).await?;
+    }
+    Ok(())
+}
+
+/// How long a press waits for pointer input to reach a cross-site frame.
+const REACH_WAIT: Duration = Duration::from_secs(2);
+
+/// A cross-site iframe draws in its own renderer, and for a moment after it
+/// loads, Chrome still routes input at its box to the parent page, which
+/// drops it. So before pressing into such a frame, wait until the pointer
+/// move has reached the target, moving to `(x, y)` again until one does.
+async fn reach(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    x: f64,
+    y: f64,
+) -> Result<()> {
+    if !node.out_of_process(page) {
+        return Ok(());
+    }
+    let until = Instant::now() + REACH_WAIT;
+    while !node.pointer_arrived().await? {
+        if Instant::now() >= until {
+            return Err(actionability_changed(
+                "pointer input does not reach the target's frame",
+            ));
+        }
+        dispatch.note("preparation: pointer input has not reached the frame yet");
+        pause().await;
+        input.move_to(dispatch, x, y).await?;
     }
     Ok(())
 }
@@ -536,6 +569,7 @@ pub(super) async fn perform(
             } else {
                 input.move_to(dispatch, x, y).await?;
             }
+            reach(page, node, input, dispatch, x, y).await?;
             let (checked_x, checked_y) = point(page, node, true).await?;
             if (cx - checked_x).abs() > 0.5 || (cy - checked_y).abs() > 0.5 {
                 return Err(actionability_changed("target moved before input"));
@@ -805,6 +839,20 @@ async fn pick_from_popup(
     Ok(selected == json!([value]))
 }
 
+/// The value format a native `<input type>` accepts, for the error a fill
+/// in another format raises.
+fn native_format(kind: &str) -> &'static str {
+    match kind {
+        "date" => " (type=date takes YYYY-MM-DD)",
+        "time" => " (type=time takes HH:MM or HH:MM:SS)",
+        "datetime-local" => " (type=datetime-local takes YYYY-MM-DDTHH:MM)",
+        "month" => " (type=month takes YYYY-MM)",
+        "week" => " (type=week takes YYYY-Www)",
+        "range" => " (type=range takes a number within its min, max and step)",
+        _ => "",
+    }
+}
+
 async fn fill(
     page: &Page,
     node: &Node,
@@ -819,9 +867,13 @@ async fn fill(
             .call(include_str!("normalize_fill.js"), vec![json!(value)])
             .await?;
         if normalized.is_null() {
+            let kind = props["type"].as_str().unwrap_or_default();
             return Err(Error::coded(
                 ErrorCode::InvalidInputValue,
-                "value cannot be represented by this native input",
+                format!(
+                    "value cannot be represented by this native input{}",
+                    native_format(kind)
+                ),
             ));
         }
         normalized
