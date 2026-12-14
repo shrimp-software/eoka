@@ -240,7 +240,7 @@ async fn a_target_the_page_cannot_scroll_to_is_reported_out_of_view_not_covered(
     let error = page
         .locator("#far")
         .click()
-        .timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(3))
         .await
         .unwrap_err();
     assert_eq!(error.code(), ErrorCode::ActionTimeout, "{error}");

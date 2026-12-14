@@ -150,14 +150,14 @@ pub fn eoka::stealth::find_chrome() -> eoka::Result<std::path::PathBuf>
 #[non_exhaustive] pub enum eoka::Action
 pub eoka::Action::Click
 pub eoka::Action::Click::count: eoka::ClickCount
-pub eoka::Action::Click::pace: eoka::Pace
+pub eoka::Action::Click::pace: core::option::Option<eoka::Pace>
 pub eoka::Action::Click::target: eoka::LocatorSpec
 pub eoka::Action::Drag
 pub eoka::Action::Drag::dx: f64
 pub eoka::Action::Drag::dy: f64
 pub eoka::Action::Drag::target: eoka::LocatorSpec
 pub eoka::Action::Fill
-pub eoka::Action::Fill::input_mode: eoka::InputMode
+pub eoka::Action::Fill::input_mode: core::option::Option<eoka::InputMode>
 pub eoka::Action::Fill::target: eoka::LocatorSpec
 pub eoka::Action::Fill::value: alloc::string::String
 pub eoka::Action::Focus
@@ -165,7 +165,7 @@ pub eoka::Action::Focus::target: eoka::LocatorSpec
 pub eoka::Action::History
 pub eoka::Action::History::delta: i32
 pub eoka::Action::Hover
-pub eoka::Action::Hover::pace: eoka::Pace
+pub eoka::Action::Hover::pace: core::option::Option<eoka::Pace>
 pub eoka::Action::Hover::target: eoka::LocatorSpec
 pub eoka::Action::Navigate
 pub eoka::Action::Navigate::headers: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
@@ -182,7 +182,7 @@ pub eoka::Action::Select::values: alloc::vec::Vec<alloc::string::String>
 pub eoka::Action::Submit
 pub eoka::Action::Submit::target: eoka::LocatorSpec
 pub eoka::Action::Type
-pub eoka::Action::Type::input_mode: eoka::InputMode
+pub eoka::Action::Type::input_mode: core::option::Option<eoka::InputMode>
 pub eoka::Action::Type::target: core::option::Option<eoka::LocatorSpec>
 pub eoka::Action::Type::text: alloc::string::String
 pub eoka::Action::Upload

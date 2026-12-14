@@ -241,12 +241,18 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
     })
 }
 
+/// A text action's mode. `Page::run_action` has filled in the page's
+/// default, so `None` does not reach here.
+fn mode(input_mode: Option<crate::InputMode>) -> crate::InputMode {
+    input_mode.unwrap_or(crate::InputMode::Sequential)
+}
+
 /// Whether `action` moves at a person's pace.
 fn is_human(action: &Action) -> bool {
     match action {
-        Action::Click { pace, .. } | Action::Hover { pace, .. } => *pace == Pace::Human,
+        Action::Click { pace, .. } | Action::Hover { pace, .. } => *pace == Some(Pace::Human),
         Action::Fill { input_mode, .. } | Action::Type { input_mode, .. } => {
-            *input_mode == crate::InputMode::Human
+            *input_mode == Some(crate::InputMode::Human)
         }
         _ => false,
     }
@@ -309,7 +315,8 @@ async fn reach(
 }
 
 /// Scroll a target into view: by wheel first at a person's pace, then by
-/// `scrollIntoView` for whatever the wheel did not bring into view.
+/// `scrollIntoView` when the target still takes no pointer (the wheel left
+/// it out of view, or a nested scroller clips it).
 async fn scroll_to(
     page: &Page,
     node: &Node,
@@ -320,7 +327,7 @@ async fn scroll_to(
     if human && node.properties().await?["inViewport"] != true {
         wheel_into_view(page, node, input, dispatch).await?;
     }
-    if !human || node.properties().await?["inViewport"] != true {
+    if !human || node.properties().await?["receives"] != true {
         mutation(node, dispatch, SCROLL_CENTER, vec![], true).await?;
     }
     Ok(())
@@ -552,7 +559,7 @@ pub(super) async fn perform(
             count: clicks,
             ..
         } => {
-            let human = *pace == Pace::Human;
+            let human = *pace == Some(Pace::Human);
             let node = required()?;
             let ((cx, cy), (x, y)) = aimed_point(page, node, true, human).await?;
             if human {
@@ -575,19 +582,19 @@ pub(super) async fn perform(
         }
         Action::Fill {
             value, input_mode, ..
-        } => fill(page, required()?, input, dispatch, value, *input_mode).await,
+        } => fill(page, required()?, input, dispatch, value, mode(*input_mode)).await,
         Action::Type {
             target: Some(_),
             text,
             input_mode,
         } => {
             let node = required()?;
-            if *input_mode == crate::InputMode::Human {
+            if mode(*input_mode) == crate::InputMode::Human {
                 click_to_focus(page, node, input, dispatch).await?;
             } else {
                 mutation(node, dispatch, FOCUS, vec![], true).await?;
             }
-            type_into(node, input, dispatch, text, *input_mode).await?;
+            type_into(node, input, dispatch, text, mode(*input_mode)).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -597,7 +604,7 @@ pub(super) async fn perform(
         } => {
             require_editable_focus(page).await?;
             input
-                .text(dispatch, text, *input_mode, || async { Ok(()) })
+                .text(dispatch, text, mode(*input_mode), || async { Ok(()) })
                 .await?;
             Ok(Verification::Explicit)
         }
@@ -632,7 +639,7 @@ pub(super) async fn perform(
             Ok(property(Evidence::Focused, json!(true)))
         }
         Action::Hover { pace, .. } => {
-            let human = *pace == Pace::Human;
+            let human = *pace == Some(Pace::Human);
             let node = required()?;
             let (_, (x, y)) = aimed_point(page, node, false, human).await?;
             if human {

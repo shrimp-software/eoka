@@ -8,7 +8,7 @@ async fn human_fill(page: &Page, selector: &str, value: &str) {
     page.act(Action::Fill {
         target: LocatorSpec::css(selector),
         value: value.into(),
-        input_mode: InputMode::Human,
+        input_mode: Some(InputMode::Human),
     })
     .options(page.action_options())
     .strict()
@@ -308,7 +308,7 @@ async fn human_typing_sends_full_key_events_on_every_path() {
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "ab".into(),
-        input_mode: InputMode::Human,
+        input_mode: Some(InputMode::Human),
     })
     .options(eoka::ActionOptions::expecting(value("#field", "ab")))
     .strict()
@@ -374,7 +374,7 @@ async fn human_capitals_press_shift_around_the_key() {
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "Ab".into(),
-        input_mode: InputMode::Human,
+        input_mode: Some(InputMode::Human),
     })
     .options(eoka::ActionOptions::expecting(value("#field", "Ab")))
     .strict()
@@ -400,5 +400,24 @@ async fn human_capitals_press_shift_around_the_key() {
         keys(&held),
         ["keydown:Shift", "keydown:A", "keyup:A", "keyup:Shift"]
     );
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; textarea fixture"]
+async fn default_typing_speeds_up_to_fit_a_long_text_in_the_deadline() {
+    let (browser, page) = fixture().await;
+    // 400 characters take ~95s at a person's pace; a stealth page's default
+    // typing shortens the gaps so the fill still lands inside 6s.
+    let text = "word ".repeat(80);
+    let started = std::time::Instant::now();
+    let receipt = page
+        .locator("#area")
+        .fill(text.as_str())
+        .timeout(std::time::Duration::from_secs(6))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    assert!(started.elapsed() < std::time::Duration::from_secs(6));
     browser.close().await.unwrap();
 }

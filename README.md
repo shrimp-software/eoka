@@ -55,7 +55,8 @@ async fn main() -> Result<()> {
 ```
 
 Every action returns one builder: chain `.expect(..)` to prove the page
-reacted, `.human()` for person-like pointer and key input, and `.timeout(..)`
+reacted, `.human()` for person-like input in plain mode (stealth mode, the
+default, already clicks and types like a person), and `.timeout(..)`
 for its one deadline, then `.await` it for a receipt.
 
 ## A login flow with human input
@@ -70,13 +71,11 @@ async fn main() -> Result<()> {
     let page = browser.new_page("https://example.com/login").await?;
 
     page.locator("text:Sign In").click()
-        .human()
         .expect(Expectation::visible("#email"))
         .await?;
-    page.locator("#email").fill("user@example.com").human().await?;
-    page.locator("#password").fill("secret123").human().await?;
+    page.locator("#email").fill("user@example.com").await?;
+    page.locator("#password").fill("secret123").await?;
     page.locator("role:button:Log In").click()
-        .human()
         .expect(Expectation::text_contains("#welcome", "Welcome back"))
         .timeout(Duration::from_secs(15))
         .await?;

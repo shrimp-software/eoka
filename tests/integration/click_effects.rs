@@ -13,7 +13,16 @@ const PAGE: &str = r#"<a id="away" href="/next">Next page</a>
 <p id="out">pending</p>"#;
 
 async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u64) {
-    let receipt = page.locator(selector).click().await.unwrap();
+    // Native: the receipt's elapsed time measures the click and its short
+    // watch, not a human pointer path.
+    let receipt = page
+        .act(eoka::Action::Click {
+            target: selector.into(),
+            pace: Some(eoka::Pace::Native),
+            count: eoka::ClickCount::Single,
+        })
+        .await
+        .unwrap();
     (
         receipt.effect.map(|e| e.to_string()).unwrap_or_default(),
         receipt.outcome,

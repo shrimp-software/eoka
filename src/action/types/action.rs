@@ -24,9 +24,10 @@ pub enum Action {
     Click {
         /// Locator resolved at execution time.
         target: LocatorSpec,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the pointer travels to the target.
-        pace: Pace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the pointer travels to the target; `None` takes the page's
+        /// default (see [`Pace`]).
+        pace: Option<Pace>,
         #[serde(default, skip_serializing_if = "is_default")]
         /// A single or a double click.
         count: ClickCount,
@@ -35,9 +36,10 @@ pub enum Action {
     Hover {
         /// Locator resolved at execution time.
         target: LocatorSpec,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the pointer travels to the target.
-        pace: Pace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the pointer travels to the target; `None` takes the page's
+        /// default (see [`Pace`]).
+        pace: Option<Pace>,
     },
     /// Replace a form value and verify it.
     Fill {
@@ -45,9 +47,10 @@ pub enum Action {
         target: LocatorSpec,
         /// Value the control must hold afterwards.
         value: String,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the text is delivered.
-        input_mode: InputMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the text is delivered; `None` takes the page's default (see
+        /// [`InputMode`]).
+        input_mode: Option<InputMode>,
     },
     /// Type text without clearing, and verify an explicit condition.
     Type {
@@ -56,9 +59,10 @@ pub enum Action {
         target: Option<LocatorSpec>,
         /// Text to type.
         text: String,
-        #[serde(default, skip_serializing_if = "is_default")]
-        /// How the text is delivered.
-        input_mode: InputMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How the text is delivered; `None` takes the page's default (see
+        /// [`InputMode`]).
+        input_mode: Option<InputMode>,
     },
     /// Select options and verify the control's selected values.
     Select {
@@ -127,13 +131,18 @@ pub enum Action {
 }
 
 /// How the pointer reaches a target.
+///
+/// A click or hover that names no pace moves like a person
+/// ([`Pace::Human`]) in [`Mode::Stealth`](crate::Mode::Stealth), the
+/// default, and jumps ([`Pace::Native`]) in [`Mode::Plain`](crate::Mode::Plain).
+/// Name [`Pace::Native`] on the action to skip the human path (0.3s to
+/// 1.5s) on a stealth page.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Pace {
     /// Jump straight to the target and press at once.
-    #[default]
     Native,
     /// Move along a curved path at a person's speed, aim inside the target
     /// and press with a person's timing ([`HumanSpeed::Normal`](crate::HumanSpeed)).
@@ -196,7 +205,7 @@ impl Action {
     pub fn click(target: impl Into<LocatorSpec>) -> Self {
         Self::Click {
             target: target.into(),
-            pace: Pace::Native,
+            pace: None,
             count: ClickCount::Single,
         }
     }
@@ -205,7 +214,7 @@ impl Action {
     pub fn double_click(target: impl Into<LocatorSpec>) -> Self {
         Self::Click {
             target: target.into(),
-            pace: Pace::Native,
+            pace: None,
             count: ClickCount::Double,
         }
     }
@@ -214,7 +223,7 @@ impl Action {
     pub fn hover(target: impl Into<LocatorSpec>) -> Self {
         Self::Hover {
             target: target.into(),
-            pace: Pace::Native,
+            pace: None,
         }
     }
 
@@ -223,7 +232,7 @@ impl Action {
         Self::Fill {
             target: target.into(),
             value: value.into(),
-            input_mode: InputMode::default(),
+            input_mode: None,
         }
     }
 
@@ -232,7 +241,7 @@ impl Action {
         Self::Type {
             target: Some(target.into()),
             text: text.into(),
-            input_mode: InputMode::default(),
+            input_mode: None,
         }
     }
 
@@ -241,7 +250,7 @@ impl Action {
         Self::Type {
             target: None,
             text: text.into(),
-            input_mode: InputMode::default(),
+            input_mode: None,
         }
     }
 
@@ -374,14 +383,33 @@ impl Action {
         Ok(())
     }
 
+    /// Give input that names no pace the page's default: a person's on a
+    /// stealth page ([`Pace::Human`], [`InputMode::Human`]), else machine
+    /// speed ([`Pace::Native`], [`InputMode::Sequential`]).
+    pub(crate) fn default_pace(&mut self, stealth: bool) {
+        match self {
+            Self::Click { pace, .. } | Self::Hover { pace, .. } => {
+                pace.get_or_insert(if stealth { Pace::Human } else { Pace::Native });
+            }
+            Self::Fill { input_mode, .. } | Self::Type { input_mode, .. } => {
+                input_mode.get_or_insert(if stealth {
+                    InputMode::Human
+                } else {
+                    InputMode::Sequential
+                });
+            }
+            _ => {}
+        }
+    }
+
     /// Pace pointer and key input like a person: [`Pace::Human`] for clicks
     /// and hovers, [`InputMode::Human`] for fills and typing. Other actions
     /// have no human form and are refused.
     pub(crate) fn humanize(&mut self) -> Result<()> {
         match self {
-            Self::Click { pace, .. } | Self::Hover { pace, .. } => *pace = Pace::Human,
+            Self::Click { pace, .. } | Self::Hover { pace, .. } => *pace = Some(Pace::Human),
             Self::Fill { input_mode, .. } | Self::Type { input_mode, .. } => {
-                *input_mode = InputMode::Human;
+                *input_mode = Some(InputMode::Human);
             }
             other => {
                 return Err(crate::Error::invalid_argument(format!(

@@ -534,6 +534,30 @@ pub(crate) fn approach_start(pointer: Option<Point>, viewport: Point) -> Point {
     })
 }
 
+/// What sending one keystroke costs besides its pauses (key events and the
+/// focus check before each character): about 4ms headless, doubled for
+/// slower hosts.
+const KEYSTROKE_OVERHEAD: f64 = 0.008;
+
+/// How much to scale human keystroke timing so `chars` characters finish
+/// before `deadline` with a quarter of the time left (at most 2s) to spare
+/// for verification: 1.0 when a person's pace fits, less when the text is
+/// too long for it, and 0.0 (machine speed) when even that is tight.
+pub(crate) fn fit_typing(chars: usize, deadline: std::time::Instant) -> f64 {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let budget = left.saturating_sub((left / 4).min(Duration::from_secs(2)));
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a character count far below 2^52"
+    )]
+    let chars = chars as f64;
+    let pauses = chars * KEY_INTERVAL.mean / 1000.0;
+    if pauses <= 0.0 {
+        return 1.0;
+    }
+    ((budget.as_secs_f64() - chars * KEYSTROKE_OVERHEAD) / pauses).clamp(0.0, 1.0)
+}
+
 /// CSS layout viewport size from `Page.getLayoutMetrics`; a desktop default
 /// when metrics are unavailable.
 pub(crate) fn viewport_size(metrics: Option<&serde_json::Value>) -> Point {
@@ -552,6 +576,17 @@ pub(crate) fn viewport_size(metrics: Option<&serde_json::Value>) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_keeps_a_persons_pace_unless_the_deadline_is_too_close() {
+        let now = std::time::Instant::now();
+        // 10 characters take ~2.4s; 30s leaves room.
+        assert!((fit_typing(10, now + Duration::from_secs(30)) - 1.0).abs() < f64::EPSILON);
+        // 1,000 characters (~239s) must fit in 28s of a 30s deadline.
+        let pace = fit_typing(1000, now + Duration::from_secs(30));
+        assert!(pace > 0.07 && pace < 0.09, "{pace}");
+        assert!(fit_typing(5, now).abs() < f64::EPSILON);
+    }
 
     #[test]
     fn test_bezier_curve_endpoints() {

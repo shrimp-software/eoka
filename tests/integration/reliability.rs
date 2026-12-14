@@ -241,7 +241,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
     page.act(Action::Fill {
         target: LocatorSpec::css("#value"),
         value: "bulk".into(),
-        input_mode: InputMode::Bulk,
+        input_mode: Some(InputMode::Bulk),
     })
     .options(ActionOptions::default())
     .strict()
@@ -252,7 +252,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
         .act(Action::Fill {
             target: LocatorSpec::css("#locked"),
             value: "x".into(),
-            input_mode: InputMode::Sequential,
+            input_mode: Some(InputMode::Sequential),
         })
         .options(ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)))
         .strict()
@@ -263,7 +263,7 @@ async fn bulk_input_is_explicit_and_partial_sequential_input_never_replays() {
         .act(Action::Fill {
             target: LocatorSpec::css("#value"),
             value: "x".repeat(5000),
-            input_mode: InputMode::Sequential,
+            input_mode: Some(InputMode::Sequential),
         })
         .options(ActionOptions::default().with_timeout(std::time::Duration::from_millis(100)))
         .strict()

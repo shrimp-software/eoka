@@ -2,6 +2,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+use std::time::Instant;
 
 use super::{DispatchObserver, DispatchState};
 use crate::util::LockExt;
@@ -21,11 +22,14 @@ pub(crate) struct Dispatch {
     /// Why preparation is waiting on the target (covered by what, out of
     /// view, moving), kept across the frame wait between checks.
     blocker: Mutex<Option<String>>,
+    /// When the action's deadline passes.
+    deadline: Instant,
 }
 
 impl Dispatch {
-    pub(crate) fn new(observer: Option<Arc<dyn DispatchObserver>>) -> Self {
+    pub(crate) fn new(observer: Option<Arc<dyn DispatchObserver>>, deadline: Instant) -> Self {
         Self {
+            deadline,
             observer,
             tokens: Mutex::new(Vec::new()),
             preparation: AtomicBool::new(false),
@@ -33,6 +37,11 @@ impl Dispatch {
             context: Mutex::new("queue admission"),
             blocker: Mutex::new(None),
         }
+    }
+
+    /// When the action's deadline passes.
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
     }
 
     pub(crate) fn state(&self) -> DispatchState {

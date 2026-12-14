@@ -314,9 +314,11 @@ impl ActionInput {
     ) -> Result<()> {
         let text = &*crate::util::line_feeds(text);
         if mode == crate::InputMode::Human && !text.is_empty() {
+            let pace = profile::fit_typing(text.chars().count(), dispatch.deadline());
             for ch in text.chars() {
                 before_insert().await?;
                 let (hold, gap) = HUMAN_SPEED.keystroke();
+                let (hold, gap) = (hold.mul_f64(pace), gap.mul_f64(pace));
                 type_char(
                     &self.session,
                     &mut self.state,

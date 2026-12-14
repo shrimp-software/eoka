@@ -9,7 +9,7 @@ fn expected_text(selector: &str, value: &str) -> ActionOptions {
         value: value.into(),
         matching: eoka::TextMatch::Exact,
     })
-    .with_timeout(std::time::Duration::from_secs(2))
+    .with_timeout(std::time::Duration::from_secs(5))
 }
 
 #[tokio::test]
@@ -128,9 +128,13 @@ async fn action_deadline_reports_unknown_without_replaying() {
     let mut options = expected_text("#result", "done");
     options.timeout_ms = 1000;
     let started = Instant::now();
+    // Native, so the click lands well inside the one-second deadline.
     let err = page
-        .locator("#go")
-        .click()
+        .act(Action::Click {
+            target: "#go".into(),
+            pace: Some(eoka::Pace::Native),
+            count: eoka::ClickCount::Single,
+        })
         .options(options)
         .strict()
         .await
@@ -219,7 +223,7 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
         first
             .act(Action::Click {
                 target: LocatorSpec::css("#go"),
-                pace: eoka::Pace::Human,
+                pace: Some(eoka::Pace::Human),
                 count: eoka::ClickCount::Single,
             })
             .options(
@@ -237,7 +241,14 @@ async fn abort_after_mouse_down_releases_input_before_the_next_action() {
     .unwrap();
     task.abort();
     let _ = task.await;
-    page.locator("#field").fill("next").await.unwrap();
+    // Machine-speed keys: a human fill would click the field.
+    page.act(Action::Fill {
+        target: LocatorSpec::css("#field"),
+        value: "next".into(),
+        input_mode: Some(eoka::InputMode::Sequential),
+    })
+    .await
+    .unwrap();
     assert_eq!(page.eval::<u32>("window.up").await.unwrap(), 1);
     browser.close().await.unwrap();
 }
@@ -303,7 +314,8 @@ async fn framed_actions_wait_for_parent_interception() {
         value: "1".into(),
         matching: eoka::TextMatch::Exact,
     })
-    .with_timeout(std::time::Duration::from_secs(2));
+    // Room for the human pointer path a stealth page's first click takes.
+    .with_timeout(std::time::Duration::from_secs(5));
     page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
         .discard()
         .await
@@ -350,7 +362,14 @@ async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
     assert!(
         matches!(error.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::NotDispatched && !receipt.cleanup_pending)
     );
-    page.locator("#field").fill("next").await.unwrap();
+    // Machine-speed keys: a human fill would click the field.
+    page.act(Action::Fill {
+        target: LocatorSpec::css("#field"),
+        value: "next".into(),
+        input_mode: Some(eoka::InputMode::Sequential),
+    })
+    .await
+    .unwrap();
     assert_eq!(page.eval::<u32>("window.inputEvents").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
@@ -399,7 +418,7 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
             .act(Action::Type {
                 target: Some(LocatorSpec::css("#field")),
                 text: text.into(),
-                input_mode: eoka::InputMode::Human,
+                input_mode: Some(eoka::InputMode::Human),
             })
             .options(options)
             .strict()
@@ -427,7 +446,7 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "ab".into(),
-        input_mode: eoka::InputMode::Human,
+        input_mode: Some(eoka::InputMode::Human),
     })
     .options(options)
     .strict()
@@ -452,7 +471,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     page.eval::<serde_json::Value>("moves=[]").await.unwrap();
     page.act(Action::Click {
         target: LocatorSpec::css("#go"),
-        pace: eoka::Pace::Human,
+        pace: Some(eoka::Pace::Human),
         count: eoka::ClickCount::Single,
     })
     .options(expected_text("#result", "done").with_timeout(std::time::Duration::from_secs(10)))
@@ -486,7 +505,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     for _ in 0..5 {
         page.act(Action::Click {
             target: LocatorSpec::css("#go"),
-            pace: eoka::Pace::Human,
+            pace: Some(eoka::Pace::Human),
             count: eoka::ClickCount::Single,
         })
         .options(ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)))
@@ -515,7 +534,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     page.eval::<serde_json::Value>("moves=[]").await.unwrap();
     page.act(Action::Hover {
         target: LocatorSpec::css("#result"),
-        pace: eoka::Pace::Human,
+        pace: Some(eoka::Pace::Human),
     })
     .options(ActionOptions::default().with_timeout(std::time::Duration::from_secs(10)))
     .strict()
@@ -561,7 +580,7 @@ async fn a_human_click_announces_preparation_once_and_each_primary_command() {
     options.observer = Some(count.clone());
     page.act(Action::Click {
         target: LocatorSpec::css("#go"),
-        pace: eoka::Pace::Human,
+        pace: Some(eoka::Pace::Human),
         count: eoka::ClickCount::Single,
     })
     .options(options)
@@ -589,7 +608,7 @@ async fn human_clicks_land_on_targets_that_grow_on_hover() {
     for _ in 0..4 {
         page.act(Action::Click {
             target: LocatorSpec::css("#go"),
-            pace: eoka::Pace::Human,
+            pace: Some(eoka::Pace::Human),
             count: eoka::ClickCount::Single,
         })
         .options(options())
