@@ -372,6 +372,14 @@ impl Page {
                 {
                     perform::pause().await;
                 }
+                // Input already went out (a human click moving to the field,
+                // say) and its document went away: the target is stale, not
+                // a Chrome failure.
+                Err(error)
+                    if action.target().is_some() && dispatch.state() != DispatchState::NotSent =>
+                {
+                    return Err(perform::document_replaced(error, "during input"));
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -797,6 +805,24 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
     let context = dispatch.context();
     let seen = seen.lock_unpoisoned().take();
     Error::timeout(match (target, seen) {
+        // The loop waits a frame between checks, so a deadline often lands
+        // in that wait: what blocked the target is still the reason.
+        (Some(target), _)
+            if [
+                "preparation: target covered",
+                "preparation: target moving",
+                "preparation: target outside the viewport",
+            ]
+            .contains(&context)
+                || context.starts_with("preparation: waiting for an animation frame") =>
+        {
+            match dispatch.blocker() {
+                Some(why) => {
+                    format!("Action deadline exceeded during preparation: {why} ({target})")
+                }
+                None => format!("Action deadline exceeded during {context} ({target})"),
+            }
+        }
         (Some(target), _) if context.starts_with("preparation: target") => {
             format!("Action deadline exceeded during {context} ({target})")
         }

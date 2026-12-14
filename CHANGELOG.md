@@ -535,6 +535,22 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- An action that times out because its target is covered names what covers
+  it (`... target covered by div#onetrust-banner-sdk.otFloatingRounded
+  (css:a.product)`), so an agent knows which banner or modal to dismiss. A
+  target the page cannot scroll into view (a modal locking the page's
+  scroll) is reported as `target outside the viewport`, not `covered`, and a
+  deadline that lands in the frame wait between checks keeps that reason.
+- The stability check before a click waits at most a second for an
+  animation frame. Real pages (Tripadvisor, Walmart, SoundCloud) sometimes
+  drew no frame on a visible tab for the whole action deadline, so the click
+  timed out "waiting for an animation frame".
+
+- A page that reloads or navigates while a human-paced click or fill is
+  moving to or clicking its field (a bot sensor reloading on first input, as
+  Lowe's does) fails with `target_stale` ("the target's document was
+  replaced during input") instead of a raw `Cannot find context with
+  specified id` CDP error.
 - `goto(url).expect(..)` and a reload check the expectation only on the new
   document. Moving between pages of one template (`?page=2`, the next
   article) with `Expectation::visible("h1")` was refused with

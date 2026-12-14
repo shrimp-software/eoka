@@ -18,6 +18,9 @@ pub(crate) struct Dispatch {
     /// Whether the observer has accepted this action's preparation intent.
     preparation_announced: AtomicBool,
     context: Mutex<&'static str>,
+    /// Why preparation is waiting on the target (covered by what, out of
+    /// view, moving), kept across the frame wait between checks.
+    blocker: Mutex<Option<String>>,
 }
 
 impl Dispatch {
@@ -28,6 +31,7 @@ impl Dispatch {
             preparation: AtomicBool::new(false),
             preparation_announced: AtomicBool::new(false),
             context: Mutex::new("queue admission"),
+            blocker: Mutex::new(None),
         }
     }
 
@@ -55,6 +59,14 @@ impl Dispatch {
 
     pub(crate) fn context(&self) -> &'static str {
         *self.context.lock_unpoisoned()
+    }
+
+    pub(crate) fn note_blocker(&self, blocker: Option<String>) {
+        *self.blocker.lock_unpoisoned() = blocker;
+    }
+
+    pub(crate) fn blocker(&self) -> Option<String> {
+        self.blocker.lock_unpoisoned().clone()
     }
 
     pub(crate) async fn send(

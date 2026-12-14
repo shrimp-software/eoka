@@ -19,6 +19,20 @@ function() {
         hit = inner;
     }
     const receives = visible && x>=0 && y>=0 && x<innerWidth && y<innerHeight && (hit === this || this.contains(hit));
+    // What takes the pointer instead (a consent banner, a modal), so a
+    // timeout can name what to dismiss.
+    const name = (el) => {
+        let text = el.localName + (el.id ? '#' + el.id : '');
+        for (const c of Array.from(el.classList).slice(0, 2)) text += '.' + c;
+        const label = el.getAttribute('aria-label') || el.getAttribute('role');
+        return label ? text + '[' + label.slice(0, 40) + ']' : text;
+    };
+    let coveredBy = null;
+    if (visible && !receives && hit) {
+        coveredBy = name(hit);
+        const owner = hit.parentElement && hit.parentElement.closest('[id]');
+        if (owner && owner !== hit && owner !== document.body && owner !== document.documentElement) coveredBy += ' in ' + name(owner);
+    }
     // Focus is retargeted at each shadow host, so each root up the chain must
     // name the node below it. Unlike host.shadowRoot, this sees closed roots.
     let focused = this.isConnected;
@@ -26,7 +40,7 @@ function() {
         focused = root.activeElement === node;
         if(!(root instanceof ShadowRoot)) break;
     }
-    return {connected:this.isConnected,visible,disabled,editable,input,fillMode,receives,x,y,
+    return {connected:this.isConnected,visible,disabled,editable,input,fillMode,receives,coveredBy,x,y,
         rect:[rect.left,rect.top,rect.width,rect.height],value:this.isContentEditable ? this.textContent : this.value,
         text:(this.innerText || this.textContent || '').normalize('NFC'),checked:typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true',
         selected:this.selectedOptions ? Array.from(this.selectedOptions,o=>o.value) : [],
