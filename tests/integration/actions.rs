@@ -469,10 +469,16 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
         "path did not start at the pointer: {first:?}"
     );
     // A mouse never reports a move without movement; paths used to repeat
-    // their starting point.
+    // their starting point. eoka never sends one pixel twice in a row, but
+    // Chrome on macOS sometimes adds its own zero-movement move where the
+    // pointer pauses at the overshoot's turn, so allow one after the start.
     assert!(
-        moves.iter().all(|m| m.2 != 0.0 || m.3 != 0.0),
-        "zero-movement mousemove: {moves:?}"
+        first.2 != 0.0 || first.3 != 0.0,
+        "path repeated its starting point: {moves:?}"
+    );
+    assert!(
+        moves.iter().filter(|m| m.2 == 0.0 && m.3 == 0.0).count() <= 1,
+        "zero-movement mousemoves: {moves:?}"
     );
 
     // Repeated human clicks aim at varying points inside the target instead
