@@ -370,6 +370,14 @@ impl Page {
                 {
                     perform::pause().await;
                 }
+                // Input already went out (a human click moving to the field,
+                // say) and its document went away: the target is stale, not
+                // a Chrome failure.
+                Err(error)
+                    if action.target().is_some() && dispatch.state() != DispatchState::NotSent =>
+                {
+                    return Err(perform::document_replaced(error, "during input"));
+                }
                 Err(error) => return Err(error),
             }
         }

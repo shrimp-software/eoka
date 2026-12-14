@@ -535,6 +535,12 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A page that reloads or navigates while a human-paced click or fill is
+  moving to or clicking its field (a bot sensor reloading on first input, as
+  Lowe's does) fails with `target_stale` ("the target's document was
+  replaced during input") instead of a raw `Cannot find context with
+  specified id` CDP error.
+
 - `fill` and `type_text` on a `<select>`, a checkbox, a radio button or a
   file input fail at once with `unsupported_input` and say what to use
   (`select`, a click, `upload`); a `<select>` waited out the whole action
