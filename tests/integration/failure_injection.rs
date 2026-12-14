@@ -246,9 +246,10 @@ async fn a_crashed_tab_recovers_after_chrome_detaches_its_inspector() {
 
     // Chrome detaches the crashed tab's inspector ("Render process gone.")
     // once it disposes of the dead renderer, as when another tab embeds a
-    // frame of the crashed tab's site.
+    // frame of the crashed tab's site. Chrome on Windows does not always
+    // dispose of it that way; there the tab must recover all the same.
     let outer = format!("http://localhost:{0}/outer?{0}", fixture.port());
-    tokio::time::timeout(Duration::from_secs(10), async {
+    let detached = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             other.goto(&outer).await.unwrap();
             while let Ok(event) = events.try_recv() {
@@ -261,8 +262,11 @@ async fn a_crashed_tab_recovers_after_chrome_detaches_its_inspector() {
             }
         }
     })
-    .await
-    .expect("Chrome never detached the crashed tab's inspector");
+    .await;
+    assert!(
+        detached.is_ok() || cfg!(windows),
+        "Chrome never detached the crashed tab's inspector"
+    );
 
     let error = prompt("title", page.title()).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::TargetCrashed, "{error:?}");
