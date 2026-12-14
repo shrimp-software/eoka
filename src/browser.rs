@@ -116,6 +116,44 @@ fn locale_override(fp: &Fingerprint) -> Option<&str> {
         .filter(|locale| *locale != launch::CHROME_LANG)
 }
 
+/// The languages a connected Chrome sends by itself (its `Accept-Language`,
+/// which `navigator.languages` mirrors), read once from a blank background
+/// tab (a hidden target has no profile languages). Knowing them lets the
+/// user-agent override leave the header to Chrome: an override that names
+/// languages moves `Accept-Language` from last to right after `User-Agent`,
+/// an order no browser sends and one Akamai refuses. `None` when the probe
+/// fails; the override then names them.
+async fn running_languages(transport: &Transport) -> Option<Arc<[String]>> {
+    let created: serde_json::Value = transport
+        .send(
+            "Target.createTarget",
+            &serde_json::json!({"url": "about:blank", "background": true}),
+        )
+        .await
+        .ok()?;
+    let target = created["targetId"].as_str()?;
+    let languages = async {
+        let session = transport.attach_to_target(target).await.ok()?;
+        let reply: serde_json::Value = transport
+            .send_to_session_str(
+                &session,
+                "Runtime.evaluate",
+                &serde_json::json!({"expression": "navigator.languages", "returnByValue": true}),
+            )
+            .await
+            .ok()?;
+        serde_json::from_value::<Vec<String>>(reply["result"]["value"].clone()).ok()
+    }
+    .await;
+    let _ = transport
+        .send::<_, serde_json::Value>(
+            "Target.closeTarget",
+            &serde_json::json!({"targetId": target}),
+        )
+        .await;
+    languages.filter(|list| !list.is_empty()).map(Arc::from)
+}
+
 /// The `Emulation.setGeolocationOverride` payload.
 fn geolocation_params(geolocation: geo::Geolocation) -> serde_json::Value {
     serde_json::json!({
@@ -208,8 +246,8 @@ pub(crate) struct SessionSetup {
     /// Chrome is an eoka Chromium build that takes the identity as launch
     /// switches, so only opt-in noise is left as script.
     native_identity: bool,
-    /// The languages Chrome sends by itself (`--accept-lang` of a launch);
-    /// `None` when unknown (a connected or reused Chrome).
+    /// The languages Chrome sends by itself (`--accept-lang` of a launch, or
+    /// what a connected Chrome reports); `None` when unknown.
     native_languages: Option<Arc<[String]>>,
     /// The page's identity for its out-of-process iframes and workers; `None`
     /// without a fingerprint.
@@ -963,8 +1001,19 @@ impl Browser {
         let geo_align = config
             .stealth()
             .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
-        let mut browser =
-            Self::from_transport(transport, config, fingerprint, true, (false, None)).await?;
+        let native_languages = if fingerprint.is_some() {
+            running_languages(&transport).await
+        } else {
+            None
+        };
+        let mut browser = Self::from_transport(
+            transport,
+            config,
+            fingerprint,
+            true,
+            (false, native_languages),
+        )
+        .await?;
         if geo_align {
             browser.align_geo().await;
         }
