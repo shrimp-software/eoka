@@ -150,14 +150,12 @@ impl Page {
     /// browser context, so the result is a credential for all of them. This includes
     /// a browser you attached to, such as a personal Chrome. Unlike `storageState`,
     /// storage covers only the current origin, and includes `sessionStorage`.
+    /// A page without storage of its own, such as `about:blank` or a `data:` URL,
+    /// captures empty storage.
     pub async fn capture_state(&self) -> Result<BrowserState> {
         let cookies = self.all_cookies().await?;
-        let local_storage = self
-            .eval("Object.fromEntries(Object.entries(localStorage))")
-            .await?;
-        let session_storage = self
-            .eval("Object.fromEntries(Object.entries(sessionStorage))")
-            .await?;
+        let local_storage = self.eval(&storage_entries("localStorage")).await?;
+        let session_storage = self.eval(&storage_entries("sessionStorage")).await?;
         let user_agent = self.eval("navigator.userAgent").await?;
         let url = self.url().await?;
 
@@ -285,4 +283,12 @@ fn same_site(value: &str) -> Result<&'static str> {
                 "same_site must be Strict, Lax or None, not {value:?}"
             ))
         })
+}
+
+/// An expression for the entries of `storage`, empty where the document has no
+/// storage of its own (an opaque origin such as `about:blank` throws `SecurityError`).
+fn storage_entries(storage: &str) -> String {
+    format!(
+        "(() => {{ try {{ return Object.fromEntries(Object.entries({storage})); }} catch (e) {{ if (e instanceof DOMException && e.name === 'SecurityError') return {{}}; throw e; }} }})()"
+    )
 }
