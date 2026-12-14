@@ -560,7 +560,8 @@ Next release: 0.27.0.
 - A locator scoped to an `iframe` or `frame`
   (`page.locator("#checkout").locator("role:button:Pay")`, or
   `Element::locator` on one) searches the document the frame shows,
-  out-of-process frames included; it matched nothing.
+  out-of-process frames included (one still moving to its own process counts
+  as not loaded yet); it matched nothing.
 - `fetch` failures that Chrome reports only as "Failed to fetch" say what
   can cause them, and a cross-origin request with the default
   `FetchCredentials::Include` suggests same-origin credentials, which public
