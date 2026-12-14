@@ -3,15 +3,27 @@ async function (request) {
     const timer = setTimeout(() => controller.abort(), 25000);
     let reader;
     try {
-        const response = await fetch(request.url, {
-            method: request.method,
-            headers: request.headers,
-            body: request.body ?? undefined,
-            redirect: request.redirect,
-            credentials: request.credentials,
-            referrer: request.referrer ?? undefined,
-            signal: controller.signal,
-        });
+        let response;
+        try {
+            response = await fetch(request.url, {
+                method: request.method,
+                headers: request.headers,
+                body: request.body ?? undefined,
+                redirect: request.redirect,
+                credentials: request.credentials,
+                referrer: request.referrer ?? undefined,
+                signal: controller.signal,
+            });
+        } catch (error) {
+            if (!(error instanceof TypeError) || error.message !== 'Failed to fetch') throw error;
+            // Chrome tells the page nothing more than "Failed to fetch".
+            const crossOrigin = new URL(request.url, location.href).origin !== location.origin;
+            throw new TypeError('Failed to fetch: the network failed, the request was blocked, or CORS refused '
+                + (crossOrigin
+                    ? 'the response (it must allow this origin'
+                        + (request.credentials === 'include' ? ' and credentials; try same-origin credentials)' : ')')
+                    : 'a cross-origin redirect'));
+        }
         const result = {
             url: response.url, status: response.status, statusText: response.statusText,
             type: response.type, redirected: response.redirected,

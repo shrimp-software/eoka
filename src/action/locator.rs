@@ -67,7 +67,8 @@ impl Locator {
     }
 
     /// A locator for `target` inside the one element this locator matches
-    /// (its descendants, through shadow roots), in that element's frame.
+    /// (its descendants, through shadow roots), in that element's frame; an
+    /// `iframe` or `frame` scope searches the document it shows.
     /// This locator stays strict: pick a row with [`nth`](Self::nth), or
     /// scope to each of [`all`](Self::all) with [`Element::locator`].
     ///
@@ -775,6 +776,29 @@ pub(crate) async fn owned_frame_id(page: &Page, spec: &LocatorSpec) -> Result<St
     let node = resolve(page, spec)
         .await?
         .ok_or_else(|| Error::element_not_found(spec.to_string()))?;
+    match shown_frame(&node).await? {
+        ShownFrame::None => Err(Error::invalid_argument(format!(
+            "{spec} is not an iframe or frame element"
+        ))),
+        ShownFrame::Loading => Err(Error::coded(
+            ErrorCode::PreconditionFailed,
+            "Selected frame has no attached document",
+        )),
+        ShownFrame::Id(id) => Ok(id),
+    }
+}
+
+/// The frame an element shows, if it is an `iframe` or `frame`.
+enum ShownFrame {
+    /// Not a frame element.
+    None,
+    /// A frame element with no document yet.
+    Loading,
+    /// The id of the frame it shows.
+    Id(String),
+}
+
+async fn shown_frame(node: &Node) -> Result<ShownFrame> {
     let is_frame = node
         .call(
             "function(){return this.localName==='iframe'||this.localName==='frame'}",
@@ -782,23 +806,15 @@ pub(crate) async fn owned_frame_id(page: &Page, spec: &LocatorSpec) -> Result<St
         )
         .await?;
     if is_frame != Value::Bool(true) {
-        return Err(Error::invalid_argument(format!(
-            "{spec} is not an iframe or frame element"
-        )));
+        return Ok(ShownFrame::None);
     }
     let described: Value = node
         .session
         .send("DOM.describeNode", &json!({"objectId": node.object}))
         .await?;
-    described["node"]["frameId"]
+    Ok(described["node"]["frameId"]
         .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            Error::coded(
-                ErrorCode::PreconditionFailed,
-                "Selected frame has no attached document",
-            )
-        })
+        .map_or(ShownFrame::Loading, |id| ShownFrame::Id(id.to_owned())))
 }
 
 pub(crate) fn stale() -> Error {
@@ -1047,6 +1063,19 @@ async fn query_within(
     let Some(node) = Box::pin(resolve(page, scope)).await? else {
         return Ok(None);
     };
+    // An iframe's descendants are its document's, which lives in its own
+    // frame (and maybe its own process).
+    match shown_frame(&node).await? {
+        ShownFrame::None => {}
+        ShownFrame::Loading => return Ok(None),
+        ShownFrame::Id(id) => {
+            let mut inner = spec.clone();
+            inner.within = None;
+            inner.frame_id = Some(id.into());
+            let (node, frame_id) = start(page, &inner).await?;
+            return query_frame(node, &frame_id, spec, pick, None).await;
+        }
+    }
     let frame_id = node
         .frame_id
         .clone()

@@ -81,7 +81,12 @@ no page load and nothing renders: the first request to an origin opens a tab
 (~0.1 s), later ones cost only the round trip (1.6 ms against a local server,
 where loading a 5,000-item page takes 82 ms). `Origin`, `Referer` and
 `Sec-Fetch-Site` are what that page's own requests would carry, and CORS
-applies when the two origins differ. Service workers are bypassed. The hidden
+applies when the two origins differ. A cross-origin request carries cookies
+(`FetchCredentials::Include`, the default), so the response must name the
+origin and allow credentials; public APIs that answer
+`Access-Control-Allow-Origin: *` need `request.credentials =
+FetchCredentials::SameOrigin`. Chrome reports a refusal only as
+"Failed to fetch". Service workers are bypassed. The hidden
 tabs are not in `tabs()` and close with the browser. `context.fetch` does the
 same with a context's cookies, proxy and identity. Chrome treats the hidden
 document as public, so its cross-origin requests to local-network hosts are

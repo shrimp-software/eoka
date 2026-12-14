@@ -348,6 +348,59 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
 }
 
 #[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn a_scoped_locator_searches_the_document_its_iframe_shows() {
+    let server = support::HttpFixture::start(|request| async move {
+        let site = request.headers.get("host").cloned().unwrap_or_default();
+        support::Response::html(&match request.target.as_str() {
+            "/pay" => format!(
+                r#"<button data-site="{site}" onclick="this.textContent='Paid ' + location.hostname">Pay</button>"#
+            ),
+            _ => r#"<iframe id="first" src="/pay"></iframe><iframe id="second"></iframe>
+<script>document.querySelector('#second').src = location.href.replace('a.test', 'b.test') + 'pay';</script>"#
+                .to_owned(),
+        })
+    })
+    .await;
+    let browser = support::browser_with(|config| {
+        config.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+            "--site-per-process".into(),
+        ]);
+    })
+    .await;
+    let port = server.port().to_owned();
+    let page = browser
+        .new_page(&format!("http://a.test:{port}/"))
+        .await
+        .unwrap();
+    // Both frames have a Pay button; the scope picks the out-of-process one,
+    // which loads after the page.
+    let pay = LocatorSpec::role_named("button", "Pay");
+    page.wait_until(Expectation::visible(pay.clone().within("#second")))
+        .await
+        .unwrap();
+    let second = page.locator("#second");
+    assert_eq!(second.locator(pay.clone()).count().await.unwrap(), 1);
+    let button = second.locator(pay).element().await.unwrap();
+    assert_eq!(
+        button.get_attribute("data-site").await.unwrap().as_deref(),
+        Some(format!("b.test:{port}").as_str())
+    );
+    // An element handle scopes the same way, here to the same-origin frame.
+    let first = page.locator("#first").element().await.unwrap();
+    first
+        .locator("text:Pay")
+        .click()
+        .expect(Expectation::visible("text:Paid a.test"))
+        .timeout(std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn a_miss_in_a_very_deep_document_fails_alone_and_deep_closed_roots_resolve() {
     let depth = 150;

@@ -335,6 +335,17 @@ impl Action {
         matches!(self, Self::Navigate { .. } | Self::History { .. })
     }
 
+    /// Whether this action always replaces the document, so an expectation is
+    /// checked only on the new one: a reload, or a `goto` without a fragment
+    /// (a URL with one may only scroll the current document).
+    pub(crate) fn replaces_document(&self) -> bool {
+        match self {
+            Self::Navigate { url, .. } => !url.contains('#'),
+            Self::History { delta } => *delta == 0,
+            _ => false,
+        }
+    }
+
     /// Whether this action requires caller-supplied completion evidence.
     pub fn requires_expectation(&self) -> bool {
         matches!(

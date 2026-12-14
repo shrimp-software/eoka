@@ -98,7 +98,8 @@ impl Element {
     }
 
     /// A locator for `target` inside this element (its descendants, through
-    /// shadow roots), in its frame. Like the handle, it fails with
+    /// shadow roots), in its frame; an `iframe` or `frame` searches the
+    /// document it shows. Like the handle, it fails with
     /// `target_stale` once the page commits another document.
     ///
     /// # Examples
