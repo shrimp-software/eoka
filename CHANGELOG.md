@@ -543,6 +543,11 @@ Next release: 0.27.0.
 - `BrowserPool`'s docs no longer claim each browser has its own
   fingerprint: each has a fresh profile and its own canvas and audio noise,
   but the same user agent, screen and GPU.
+- A fill that a date, time, datetime-local, month, week or range input cannot
+  hold names the format the input takes (`type=date takes YYYY-MM-DD`).
+- `role:textbox` matches date, time, datetime-local, month and week inputs,
+  so a recorded `role:textbox:Start date` step replays without its fallback.
+
 - An action that times out because its target is covered names what covers
   it (`... target covered by div#onetrust-banner-sdk.otFloatingRounded
   (css:a.product)`), so an agent knows which banner or modal to dismiss. A
