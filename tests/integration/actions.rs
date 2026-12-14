@@ -314,7 +314,8 @@ async fn framed_actions_wait_for_parent_interception() {
         value: "1".into(),
         matching: eoka::TextMatch::Exact,
     })
-    .with_timeout(std::time::Duration::from_secs(2));
+    // Room for the human pointer path a stealth page's first click takes.
+    .with_timeout(std::time::Duration::from_secs(5));
     page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
         .discard()
         .await
