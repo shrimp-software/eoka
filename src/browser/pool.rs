@@ -20,8 +20,10 @@ use crate::BrowserConfig;
 /// to stay at its size. When the pool is empty, `acquire` launches one
 /// itself and returns that launch's error, if any.
 ///
-/// Every browser is a separate Chrome with its own fresh profile and
-/// fingerprint. For many agents that only need separate cookies and
+/// Every browser is a separate Chrome process with its own fresh profile
+/// (cookies, storage, cache) and its own canvas and audio noise seed. The
+/// rest of the identity (user agent, screen, GPU) is the same for every
+/// browser in the pool: the host's, or what the config sets. For many agents that only need separate cookies and
 /// storage, [`Browser::new_context`] is cheaper.
 ///
 /// Dropping the pool, or [`close`](Self::close), ends its idle browsers;

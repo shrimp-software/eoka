@@ -535,6 +535,14 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A click (or a human fill's click) into a cross-site iframe that just
+  loaded no longer gets lost. For a moment after such a frame loads, Chrome
+  still sends input at its box to the parent page; the press now waits
+  until a pointer move has reached the target, moving again until one does
+  (about 1 in 70 clicks was dropped, none in 800 after).
+- `BrowserPool`'s docs no longer claim each browser has its own
+  fingerprint: each has a fresh profile and its own canvas and audio noise,
+  but the same user agent, screen and GPU.
 - The "Chrome will not run its sandbox as root" launch error names
   `EOKA_NO_SANDBOX=1` as well as `config.launch.sandbox = false`.
 - A fill that a date, time, datetime-local, month, week or range input cannot
