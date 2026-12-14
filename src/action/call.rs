@@ -171,7 +171,8 @@ impl ActionCall {
     }
 
     /// Require this condition to become true after dispatch, for this call only.
-    /// It must not already hold, so that it proves a new result.
+    /// It must not already hold, so that it proves a new result; a `goto`
+    /// without a `#fragment` and a reload check it only on the new document.
     pub fn expect(mut self, expect: Expectation) -> Self {
         self.options.expect = Some(expect);
         self

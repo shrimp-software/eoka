@@ -90,6 +90,37 @@ async fn fill_select_and_navigation_verify_intrinsic_results() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
+async fn goto_checks_its_expectation_on_the_new_document() {
+    let server = support::HttpFixture::html("<h1>Item</h1>").await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    // Pages of one template: the heading is on both, and only the new
+    // document's counts.
+    let receipt = page
+        .goto(format!("{}?page=2", server.url))
+        .expect(Expectation::visible("h1"))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert!(page.url().await.unwrap().ends_with("?page=2"));
+    let receipt = page
+        .act(Action::reload())
+        .expect(Expectation::visible("h1"))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    // A fragment may only scroll this document, which proves nothing.
+    let error = page
+        .goto(format!("{}?page=2#top", server.url))
+        .expect(Expectation::visible("h1"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "expectation_already_satisfied");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local action fixture"]
 async fn action_deadline_reports_unknown_without_replaying() {
     let server=support::HttpFixture::html("<button id=go onclick='window.hits++'>Go</button><p id=result>pending</p><script>window.hits=0</script>").await;
     let browser = support::browser().await;

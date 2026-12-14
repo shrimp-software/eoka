@@ -152,7 +152,8 @@ page.locator("label:email").fill("a@b.c").await?;              // <label>, aria-
 
 To search inside one element, scope a locator to it. The scope is strict
 like any locator; the match is among its descendants (through its shadow
-roots) in its frame. A scope written out reads `css:.row [match 2] >>
+roots) in its frame. Scoped to an `iframe` or `frame`, it searches the
+document that frame shows: `page.locator("#checkout").locator("role:button:Pay")`. A scope written out reads `css:.row [match 2] >>
 role:button:Cancel`; in JSON it is the `within` field, itself a locator.
 
 ```rust

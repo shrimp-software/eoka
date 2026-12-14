@@ -348,6 +348,51 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
 }
 
 #[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn a_scoped_locator_searches_the_document_its_iframe_shows() {
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(match request.target.as_str() {
+            "/pay" => r#"<button onclick="this.textContent='Paid ' + location.hostname">Pay</button>"#,
+            _ => r#"<iframe id="first" src="/pay"></iframe><iframe id="second"></iframe>
+<script>document.querySelector('#second').src = location.href.replace('a.test', 'b.test') + 'pay';</script>"#,
+        })
+    })
+    .await;
+    let browser = support::browser_with(|config| {
+        config.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+            "--site-per-process".into(),
+        ]);
+    })
+    .await;
+    let page = browser
+        .new_page(&format!("http://a.test:{}/", server.port()))
+        .await
+        .unwrap();
+    // Both frames have a Pay button; the scope picks the out-of-process one.
+    let second = page.locator("#second");
+    assert_eq!(second.locator("role:button:Pay").count().await.unwrap(), 1);
+    second
+        .locator("role:button:Pay")
+        .click()
+        .expect(Expectation::visible("text:Paid b.test"))
+        .timeout(std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    // An element handle scopes the same way, here to the same-origin frame.
+    let first = page.locator("#first").element().await.unwrap();
+    first
+        .locator("text:Pay")
+        .click()
+        .expect(Expectation::visible("text:Paid a.test"))
+        .timeout(std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn a_miss_in_a_very_deep_document_fails_alone_and_deep_closed_roots_resolve() {
     let depth = 150;

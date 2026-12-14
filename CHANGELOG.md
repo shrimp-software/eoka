@@ -535,6 +535,20 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- `goto(url).expect(..)` and a reload check the expectation only on the new
+  document. Moving between pages of one template (`?page=2`, the next
+  article) with `Expectation::visible("h1")` was refused with
+  `expectation_already_satisfied` because the old page had an `h1` too. A
+  URL with a `#fragment`, which may only scroll the page, is still checked
+  first.
+- A locator scoped to an `iframe` or `frame`
+  (`page.locator("#checkout").locator("role:button:Pay")`, or
+  `Element::locator` on one) searches the document the frame shows,
+  out-of-process frames included; it matched nothing.
+- `fetch` failures that Chrome reports only as "Failed to fetch" say what
+  can cause them, and a cross-origin request with the default
+  `FetchCredentials::Include` suggests same-origin credentials, which public
+  APIs answering `Access-Control-Allow-Origin: *` need.
 - `fill` and `type_text` on a `<select>`, a checkbox, a radio button or a
   file input fail at once with `unsupported_input` and say what to use
   (`select`, a click, `upload`); a `<select>` waited out the whole action

@@ -50,6 +50,10 @@ async fn server(seen: Seen) -> support::HttpFixture {
                         ],
                     )
                 }
+                "/public" => text(
+                    "public".into(),
+                    vec![("Access-Control-Allow-Origin".into(), "*".into())],
+                ),
                 path if path.starts_with("/api") => text(cookie, vec![]),
                 _ => support::Response::html(
                     "<!doctype html><link rel=icon href=data:,><title>site</title>",
@@ -156,8 +160,22 @@ async fn browser_fetch_sends_from_the_referrers_origin() {
     assert_eq!(sent[0].headers["sec-fetch-site"], "cross-site");
 
     request.url = format!("http://localhost:{port}/api");
-    let refused = browser.fetch(&request).await;
-    assert!(refused.is_err(), "CORS applies across origins: {refused:?}");
+    let refused = browser.fetch(&request).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("CORS refused the response"),
+        "CORS applies across origins: {refused}"
+    );
+
+    // A public API allows any origin but not credentials, which are sent
+    // across origins by default.
+    request.url = format!("http://localhost:{port}/public");
+    let refused = browser.fetch(&request).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("try same-origin credentials"),
+        "{refused}"
+    );
+    request.credentials = eoka::FetchCredentials::SameOrigin;
+    assert_eq!(browser.fetch(&request).await.unwrap().body, "public");
 
     let mut same_origin = FetchRequest::get(format!("http://127.0.0.1:{port}/api"));
     same_origin.referrer = Some(format!("http://127.0.0.1:{port}/app/list?q=1"));
