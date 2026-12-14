@@ -535,6 +535,14 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- A click (or a human fill's click) into a cross-site iframe that just
+  loaded no longer gets lost. For a moment after such a frame loads, Chrome
+  still sends input at its box to the parent page; the press now waits
+  until a pointer move has reached the target, moving again until one does
+  (about 1 in 70 clicks was dropped, none in 800 after).
+- `BrowserPool`'s docs no longer claim each browser has its own
+  fingerprint: each has a fresh profile and its own canvas and audio noise,
+  but the same user agent, screen and GPU.
 - An action that times out because its target is covered names what covers
   it (`... target covered by div#onetrust-banner-sdk.otFloatingRounded
   (css:a.product)`), so an agent knows which banner or modal to dismiss. A
