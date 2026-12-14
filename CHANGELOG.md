@@ -535,6 +535,9 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- Human pointer paths could send a final `mousemove` to the pixel the
+  pointer was already on (a move with zero movement, which a real mouse
+  never reports); a path point that rounds to the last pixel is skipped.
 - `Page::start_recording` right after `new_page` or `goto` failed with
   `recording_invalid_state` ("document must be complete") while images or
   other subresources were still loading; it now waits up to 10 seconds for
