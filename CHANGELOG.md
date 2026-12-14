@@ -535,6 +535,8 @@ Next release: 0.27.0.
 
 ### Fixed
 
+- The "Chrome will not run its sandbox as root" launch error names
+  `EOKA_NO_SANDBOX=1` as well as `config.launch.sandbox = false`.
 - An action that times out because its target is covered names what covers
   it (`... target covered by div#onetrust-banner-sdk.otFloatingRounded
   (css:a.product)`), so an agent knows which banner or modal to dismiss. A
