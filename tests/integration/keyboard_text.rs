@@ -402,3 +402,22 @@ async fn human_capitals_press_shift_around_the_key() {
     );
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; textarea fixture"]
+async fn default_typing_speeds_up_to_fit_a_long_text_in_the_deadline() {
+    let (browser, page) = fixture().await;
+    // 400 characters take ~95s at a person's pace; a stealth page's default
+    // typing shortens the gaps so the fill still lands inside 6s.
+    let text = "word ".repeat(80);
+    let started = std::time::Instant::now();
+    let receipt = page
+        .locator("#area")
+        .fill(text.as_str())
+        .timeout(std::time::Duration::from_secs(6))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    assert!(started.elapsed() < std::time::Duration::from_secs(6));
+    browser.close().await.unwrap();
+}

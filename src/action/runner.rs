@@ -113,7 +113,10 @@ impl Page {
     ) -> Result<ActionReceipt> {
         action.default_pace(self.config.stealth().is_some());
         let started = Instant::now();
-        let dispatch = Arc::new(Dispatch::new(options.observer.clone()));
+        let dispatch = Arc::new(Dispatch::new(
+            options.observer.clone(),
+            (started + Duration::from_millis(options.timeout_ms)).into_std(),
+        ));
         let target = action.target().map(describe_target);
         let mut receipt = ActionReceipt::new(action.kind(), self.target_id());
         receipt.started_at = SystemTime::now();
