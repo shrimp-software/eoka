@@ -541,6 +541,10 @@ Next release: 0.27.0.
   target the page cannot scroll into view (a modal locking the page's
   scroll) is reported as `target outside the viewport`, not `covered`, and a
   deadline that lands in the frame wait between checks keeps that reason.
+- The stability check before a click waits at most a second for an
+  animation frame. Real pages (Tripadvisor, Walmart, SoundCloud) sometimes
+  drew no frame on a visible tab for the whole action deadline, so the click
+  timed out "waiting for an animation frame".
 
 - A page that reloads or navigates while a human-paced click or fill is
   moving to or clicking its field (a bot sensor reloading on first input, as
