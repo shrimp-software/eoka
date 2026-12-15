@@ -1457,3 +1457,51 @@ async fn connected_stealth_keeps_the_running_chromes_languages() {
     assert_eq!(languages, ["de-DE", "de"]);
     server.abort();
 }
+
+/// Whether `expression` (a function) is one of eoka's Proxy replacements,
+/// read from the internal properties `DevTools` reports.
+async fn is_replaced(page: &eoka::Page, expression: &str) -> bool {
+    let evaluated: Value = page
+        .session()
+        .send(
+            "Runtime.evaluate",
+            &serde_json::json!({ "expression": expression }),
+        )
+        .await
+        .unwrap();
+    let object = evaluated["result"]["objectId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let properties: Value = page
+        .session()
+        .send(
+            "Runtime.getProperties",
+            &serde_json::json!({ "objectId": object, "ownProperties": true }),
+        )
+        .await
+        .unwrap();
+    properties["internalProperties"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|p| p["name"] == "[[Handler]]"))
+}
+
+/// A replaced getter is a tell (Nordstrom flagged eoka for it), so the
+/// languages getters stay native when Chrome already reports the identity's
+/// languages, as a launch passes them to Chrome.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn languages_stay_native_when_chrome_reports_them() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|_| {}).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let languages: Vec<String> = page.eval("navigator.languages").await.unwrap();
+    assert_eq!(languages, ["en-US", "en"]);
+    for name in ["languages", "language"] {
+        let getter = format!("Object.getOwnPropertyDescriptor(Navigator.prototype, '{name}').get");
+        assert!(!is_replaced(&page, &getter).await, "{name} was replaced");
+    }
+    // The check itself sees a replacement.
+    assert!(is_replaced(&page, "Function.prototype.toString").await);
+    browser.close().await.unwrap();
+}

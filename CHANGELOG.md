@@ -8,6 +8,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Stealth: Nordstrom showed every stealth session on a Mac (home IP) its
+  "unusual activity" page; plain Chrome passed. It flags eoka's replaced
+  `navigator.languages`/`language` getters and WebGL `getParameter`, even
+  where they return the native values. The languages getters are now
+  replaced only when Chrome reports other languages, and a Mac identity on
+  a Mac keeps the native `getParameter` (its Chrome reports the real GPU,
+  headless too).
 - Stealth: a same-origin frame's `Function.prototype.toString` printed eoka's
   patched functions from another frame (the page's `navigator.languages`
   getter, WebGL `getParameter`, `enumerateDevices`, `toString` itself) as
