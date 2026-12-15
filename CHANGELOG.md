@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- In a popup opened at `about:blank` and written by its opener, every
+  `toString` of a function threw "Maximum call stack size exceeded" since
+  0.27.1: the evasions run there more than once, and each copy's
+  `Function.prototype.toString` handed the function to the next.
+
 ### Documentation
 
 - `examples/export.rs` signs in once, saves the session with

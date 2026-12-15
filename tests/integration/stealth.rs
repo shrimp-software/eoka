@@ -893,6 +893,64 @@ async fn click_opened_popups_open_with_shared_worker_setup() {
     browser.close().await.unwrap();
 }
 
+// Regression: a popup opened at about:blank and written by its opener ran the
+// evasions several times in one realm, and each toString handed a function
+// to another, which handed it back: every `toString` there,
+// and every eval that printed a function, threw "Maximum call stack size".
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_blank_popup_written_by_its_opener_prints_functions() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|_| {}).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    page.eval("document.body.innerHTML = '<button id=go>Go</button>'; go.onclick = () => { const child = window.open('about:blank'); child.document.body.innerHTML = '<p id=ready>Ready</p>' }")
+        .discard()
+        .await
+        .unwrap();
+    let before: Vec<_> = browser
+        .tabs()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|tab| tab.id)
+        .collect();
+    page.locator("#go").click().await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let child = loop {
+        let tabs = browser.tabs().await.unwrap();
+        if let Some(tab) = tabs.into_iter().find(|tab| !before.contains(&tab.id)) {
+            break tab;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the popup never opened"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let child = browser.attach_page(&child.id).await.unwrap();
+    let printed: Value = child
+        .eval(
+            r"[
+  Function.prototype.toString.call(Function.prototype.toString),
+  String(Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages').get),
+  String(() => 1),
+  document.querySelector('#ready').textContent,
+]",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        printed,
+        serde_json::json!([
+            "function toString() { [native code] }",
+            "function get languages() { [native code] }",
+            "() => 1",
+            "Ready"
+        ])
+    );
+    browser.close().await.unwrap();
+}
+
 // Regression: a fresh iframe's own Function.prototype.toString printed the
 // source of every eoka replacement, Function.prototype.toString included, and
 // then (replacements being proxies) each without its name. The iframe is created the way CreepJS creates it. Then

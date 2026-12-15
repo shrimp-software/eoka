@@ -134,6 +134,7 @@ const _eoka_proxy = (original, call, rejects) => {
     return proxy;
 };
 
+let _eoka_delegating = false;
 const _eoka_toString = _eoka_proxy(_eoka_origToString, (target, receiver, args) => {
     if (typeof receiver === 'function' && _eoka_mapHas(_eoka_spoofed, receiver)) {
         const name = _eoka_mapGet(_eoka_spoofed, receiver);
@@ -146,13 +147,21 @@ const _eoka_toString = _eoka_proxy(_eoka_origToString, (target, receiver, args) 
     // name. The receiver's realm's toString, found through its prototype
     // (the target's), knows it. Only an eoka toString seen from here prints
     // as an anonymous native; a page's own replacement is never called.
-    if (typeof receiver === 'function') {
+    // A realm the script ran in more than once (a popup at about:blank that its
+    // opener writes to) has several, each calling the next: delegate
+    // only once per call.
+    if (typeof receiver === 'function' && !_eoka_delegating) {
         const proto = _eoka_getProto(receiver);
         const desc = proto && _eoka_getOwn(proto, 'toString');
         const other = desc && desc.value;
         if (typeof other === 'function' && other !== _eoka_toString
             && _eoka_apply(target, other, []) === 'function () { [native code] }') {
-            return _eoka_apply(other, receiver, args);
+            _eoka_delegating = true;
+            try {
+                return _eoka_apply(other, receiver, args);
+            } finally {
+                _eoka_delegating = false;
+            }
         }
     }
     // A non-function receiver throws. V8 names the throwing frame after the
