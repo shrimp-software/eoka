@@ -144,6 +144,29 @@ async fn zz_home_probe() {
         .await
         .unwrap();
     page.locator("#d").click().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let home = PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap(),
+    );
+    eprintln!("PROBE downloads dir: {:?}", files(&home.join("Downloads")));
+    let tmp = std::env::temp_dir();
+    for path in files(&tmp) {
+        let text = path.to_string_lossy().into_owned();
+        if text.contains("eoka-")
+            && (text.ends_with("Preferences")
+                || text.contains("downloads")
+                || text.ends_with(".txt"))
+        {
+            let body = std::fs::read_to_string(&path).unwrap_or_default();
+            let at = body.find("\"download\"").unwrap_or(0);
+            eprintln!(
+                "PROBE {text}: {}",
+                body.get(at..(at + 300).min(body.len())).unwrap_or("")
+            );
+        }
+    }
     let _ = browser.new_page("https://example.com").await;
     let context = browser.new_context().await.unwrap();
     let _ = context.new_page("https://example.com").await;
