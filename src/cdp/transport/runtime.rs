@@ -121,10 +121,19 @@ fn lock_owner(directory: &Path) -> std::io::Result<std::fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(0);
     }
-    let file = options.open(directory.join(OWNER_LOCK))?;
+    // On Unix the lock is taken under another name and renamed into place,
+    // so a sweep never sees an owner lock this process has not taken yet.
     #[cfg(unix)]
-    if !try_flock(&file) {
-        return Err(std::io::Error::other("runtime owner lock is already held"));
+    let path = directory.join(format!("{OWNER_LOCK}.new"));
+    #[cfg(not(unix))]
+    let path = directory.join(OWNER_LOCK);
+    let file = options.open(&path)?;
+    #[cfg(unix)]
+    {
+        if !try_flock(&file) {
+            return Err(std::io::Error::other("runtime owner lock is already held"));
+        }
+        std::fs::rename(&path, directory.join(OWNER_LOCK))?;
     }
     Ok(file)
 }
@@ -349,6 +358,29 @@ mod tests {
         assert!(in_use.exists(), "a running Chrome's profile is kept");
         chrome.kill().unwrap();
         chrome.wait().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A sweep running while other launches create their directories never
+    /// takes one of them.
+    #[test]
+    fn sweep_never_takes_a_directory_being_created() {
+        let root = root();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    sweep(&root);
+                }
+            });
+            let runtimes: Vec<_> = (0..200)
+                .map(|_| RuntimeDirectory::create(Some(&root)).unwrap())
+                .collect();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            for runtime in &runtimes {
+                assert!(runtime.path().join(OWNER_LOCK).exists());
+            }
+        });
         std::fs::remove_dir_all(&root).unwrap();
     }
 
