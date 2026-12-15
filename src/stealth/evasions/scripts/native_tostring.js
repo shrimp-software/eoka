@@ -3,6 +3,16 @@
 // here, before any page script: a page may replace `Reflect.apply`,
 // `Function.prototype.apply`, `WeakMap.prototype.get` and the like to watch
 // for callers, and a cached original never reaches its replacement.
+//
+// Chrome runs a popup's first document's init scripts twice in one window
+// (the popup's initial document, then its synchronous about:blank commit),
+// and a second run would stack another replacement over every patch. A realm
+// this script already ran in answers the seal through its toString; the seal
+// is random per process, so no page can ask. Everywhere else the native
+// toString throws for an undefined receiver.
+try {
+    if (Reflect.apply(Function.prototype.toString, undefined, ['__EOKA_SEAL__']) === '__EOKA_SEAL__') return;
+} catch (_) {}
 const _eoka_apply = Reflect.apply;
 const _eoka_getOwn = Object.getOwnPropertyDescriptor;
 const _eoka_define = Object.defineProperty;
@@ -136,6 +146,7 @@ const _eoka_proxy = (original, call, rejects) => {
 
 let _eoka_delegating = false;
 const _eoka_toString = _eoka_proxy(_eoka_origToString, (target, receiver, args) => {
+    if (receiver === undefined && args[0] === '__EOKA_SEAL__') return '__EOKA_SEAL__';
     if (typeof receiver === 'function' && _eoka_mapHas(_eoka_spoofed, receiver)) {
         const name = _eoka_mapGet(_eoka_spoofed, receiver);
         return name ? 'function ' + name + '() { [native code] }'
@@ -147,9 +158,8 @@ const _eoka_toString = _eoka_proxy(_eoka_origToString, (target, receiver, args) 
     // name. The receiver's realm's toString, found through its prototype
     // (the target's), knows it. Only an eoka toString seen from here prints
     // as an anonymous native; a page's own replacement is never called.
-    // A realm the script ran in more than once (a popup at about:blank that its
-    // opener writes to) has several, each calling the next: delegate
-    // only once per call.
+    // Should this script ever run twice in one realm anyway, each toString
+    // would call the next: delegate only once per call.
     if (typeof receiver === 'function' && !_eoka_delegating) {
         const proto = _eoka_getProto(receiver);
         const desc = proto && _eoka_getOwn(proto, 'toString');
