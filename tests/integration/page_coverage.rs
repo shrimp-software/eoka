@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, LocatorSpec};
 
+/// Stealth pages click and type at a person's pace: the first click starts
+/// from a random point (~1.5s), so 2s left macOS CI too little room.
 fn options() -> ActionOptions {
-    ActionOptions::default().with_timeout(std::time::Duration::from_secs(2))
+    ActionOptions::default().with_timeout(std::time::Duration::from_secs(5))
 }
 
 #[tokio::test]

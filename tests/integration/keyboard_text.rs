@@ -24,7 +24,7 @@ fn value(target: &str, value: &str) -> Expectation {
 }
 
 async fn fixture() -> (Browser, Page) {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = browser.new_blank_page().await.unwrap();
     page.eval(r#"
         document.body.innerHTML='<input id="field" type="search"><textarea id="area"></textarea><div id="editor" contenteditable="true"></div>';

@@ -893,10 +893,9 @@ async fn click_opened_popups_open_with_shared_worker_setup() {
     browser.close().await.unwrap();
 }
 
-// Regression: a fresh iframe's own (unpatched) Function.prototype.toString
-// printed the source of every eoka replacement, Function.prototype.toString
-// included. Replacements are proxies over the natives, which any realm prints
-// as native code. The iframe is created the way CreepJS creates it. Then
+// Regression: a fresh iframe's own Function.prototype.toString printed the
+// source of every eoka replacement, Function.prototype.toString included, and
+// then (replacements being proxies) each without its name. The iframe is created the way CreepJS creates it. Then
 // `Object.create(replacement).toString()` threw from a frame named
 // `Object.toString` where Chrome names it `Function.toString`.
 #[tokio::test]
@@ -944,14 +943,21 @@ async fn replacements_look_native_from_another_realm() {
         .await
         .unwrap();
     browser.close().await.unwrap();
-    for key in [
-        "toString",
-        "getParameter",
-        "toDataURL",
-        "enumerateDevices",
-        "languages",
+    // As in Chrome, each realm prints another realm's natives with their
+    // names. A native toString prints a foreign Proxy as `function () {
+    // [native code] }`; Nordstrom flagged that.
+    for (key, name) in [
+        ("toString", "toString"),
+        ("getParameter", "getParameter"),
+        ("toDataURL", "toDataURL"),
+        ("enumerateDevices", "enumerateDevices"),
+        ("languages", "get languages"),
     ] {
-        assert_eq!(v[key], "function () { [native code] }", "{key}: {v}");
+        assert_eq!(
+            v[key],
+            format!("function {name}() {{ [native code] }}"),
+            "{key}: {v}"
+        );
     }
     assert_eq!(v["cycle"], "TypeError", "{v}");
     // V8 names the frame after the receiver's constructor and stops at a
@@ -1279,7 +1285,7 @@ async fn a_stealth_connection_claims_the_running_chrome_platform() {
         .local_addr()
         .unwrap()
         .port();
-    let owner = eoka::Browser::launch_with(|config| {
+    let owner = support::pinned(|config| {
         config.mode = eoka::Mode::Plain;
         config
             .launch
@@ -1334,5 +1340,168 @@ async fn the_screen_keeps_room_for_a_panel() {
         .await
         .unwrap();
     assert!(avail < height, "availHeight {avail} of {height}");
+    browser.close().await.unwrap();
+}
+
+/// Serves a blank page and records each request's header names in order.
+async fn header_order_fixture() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = std::sync::Arc::clone(&seen);
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let record = std::sync::Arc::clone(&record);
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 4096];
+                while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut buffer).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&buffer[..n]);
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let names = text
+                    .split("\r\n")
+                    .skip(1)
+                    .filter_map(|line| {
+                        line.split_once(':')
+                            .map(|(name, _)| name.to_ascii_lowercase())
+                    })
+                    .collect();
+                record.lock().unwrap().push(names);
+                let body = "<title>t</title>";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (url, seen, task)
+}
+
+/// Regression: a stealth client connected to a running Chrome (how the CLI
+/// and MCP drive their shared Chrome) sent its user-agent override with
+/// `acceptLanguage`, which moves `Accept-Language` from last to right after
+/// `User-Agent`, an order no browser sends. Akamai (Lowe's) denied every such
+/// session. Launched and connected stealth pages keep Chrome's order.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn stealth_pages_send_accept_language_last() {
+    let (url, seen, server) = header_order_fixture().await;
+    let host = support::browser_with(|c| {
+        c.launch.extra_args.push("--remote-debugging-port=0".into());
+    })
+    .await;
+    let connected = eoka::Browser::connect(host.endpoint().unwrap())
+        .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+        .cdp_timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+    for browser in [&host, &connected] {
+        seen.lock().unwrap().clear();
+        browser.new_page(&url).await.unwrap();
+        let requests = seen.lock().unwrap().clone();
+        let navigation = requests
+            .iter()
+            .find(|names| names.iter().any(|name| name == "upgrade-insecure-requests"))
+            .unwrap_or_else(|| panic!("no navigation request: {requests:?}"));
+        assert_eq!(
+            navigation.last().map(String::as_str),
+            Some("accept-language"),
+            "{navigation:?}"
+        );
+    }
+    server.abort();
+}
+
+/// A stealth client connected to a Chrome that runs other languages takes
+/// that Chrome's languages instead of overriding them, so `Accept-Language`
+/// stays last (an override moves it right after `User-Agent`).
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn connected_stealth_keeps_the_running_chromes_languages() {
+    let (url, seen, server) = header_order_fixture().await;
+    let host = support::browser_with(|c| {
+        c.launch.extra_args.push("--remote-debugging-port=0".into());
+        c.launch.extra_args.push("--accept-lang=de-DE,de".into());
+    })
+    .await;
+    let connected = eoka::Browser::connect(host.endpoint().unwrap())
+        .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+        .cdp_timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+    let page = connected.new_page(&url).await.unwrap();
+    let requests = seen.lock().unwrap().clone();
+    let navigation = requests
+        .iter()
+        .find(|names| names.iter().any(|name| name == "upgrade-insecure-requests"))
+        .unwrap_or_else(|| panic!("no navigation request: {requests:?}"));
+    assert_eq!(
+        navigation.last().map(String::as_str),
+        Some("accept-language"),
+        "{navigation:?}"
+    );
+    let languages: Vec<String> = page.eval("navigator.languages").await.unwrap();
+    assert_eq!(languages, ["de-DE", "de"]);
+    server.abort();
+}
+
+/// Whether `expression` (a function) is one of eoka's Proxy replacements,
+/// read from the internal properties `DevTools` reports.
+async fn is_replaced(page: &eoka::Page, expression: &str) -> bool {
+    let evaluated: Value = page
+        .session()
+        .send(
+            "Runtime.evaluate",
+            &serde_json::json!({ "expression": expression }),
+        )
+        .await
+        .unwrap();
+    let object = evaluated["result"]["objectId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let properties: Value = page
+        .session()
+        .send(
+            "Runtime.getProperties",
+            &serde_json::json!({ "objectId": object, "ownProperties": true }),
+        )
+        .await
+        .unwrap();
+    properties["internalProperties"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|p| p["name"] == "[[Handler]]"))
+}
+
+/// A replaced getter is a tell (Nordstrom flagged eoka for it), so the
+/// languages getters stay native when Chrome already reports the identity's
+/// languages, as a launch passes them to Chrome.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn languages_stay_native_when_chrome_reports_them() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|_| {}).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let languages: Vec<String> = page.eval("navigator.languages").await.unwrap();
+    assert_eq!(languages, ["en-US", "en"]);
+    for name in ["languages", "language"] {
+        let getter = format!("Object.getOwnPropertyDescriptor(Navigator.prototype, '{name}').get");
+        assert!(!is_replaced(&page, &getter).await, "{name} was replaced");
+    }
+    // The check itself sees a replacement.
+    assert!(is_replaced(&page, "Function.prototype.toString").await);
     browser.close().await.unwrap();
 }

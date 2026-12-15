@@ -1,17 +1,20 @@
 use crate::support;
-use eoka::Browser;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_browser_launch() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     browser.close().await.expect("Failed to close browser");
 }
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_cookies() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -37,7 +40,9 @@ async fn test_cookies() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_multi_tab() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
 
     // Create two tabs
     let page1 = browser
@@ -159,7 +164,7 @@ async fn back_forward_cache_keeps_one_page() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn tab_commands_for_a_closed_tab_are_target_closed() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = browser.new_page("about:blank").await.unwrap();
     let id = page.target_id().clone();
     browser.close_tab(&id).await.unwrap();

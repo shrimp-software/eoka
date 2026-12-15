@@ -18,6 +18,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
 
 jobs:
   publish:
@@ -89,3 +90,29 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "v${VERSION}" -m "Release v${VERSION}"
           git push origin "v${VERSION}"
+
+      # eoka-tools ports the release as soon as it hears of it (its eoka port
+      # workflow also checks crates.io every few hours). Needs RELEASE_TOKEN
+      # with access to eoka-tools.
+      - name: Tell eoka-tools to port the release
+        if: steps.check.outputs.published == 'false' && steps.version.outputs.release == 'true' && env.HAS_RELEASE_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: gh api repos/shrimp-software/eoka-tools/dispatches -f event_type=eoka-published
+
+  # Main only gets commits that passed the merge queue, so a red push run is
+  # usually one flaky browser test. Retry its failed jobs once; a green retry
+  # completes CI again and Publish runs.
+  retry:
+    name: Retry a failed main CI run once
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/rerun-failed-jobs"

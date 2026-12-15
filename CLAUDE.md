@@ -40,8 +40,10 @@ Browser tests are modules of one binary, `tests/integration.rs`
 `cargo test --test integration -- --ignored page_coverage::`. Set
 `EOKA_TEST_CHROME_PATH` to the pinned Chrome (under
 `~/.cache/eoka/chrome-linux-x64-gnu-156.*`; a local beta may lack WebGL under
-Xvfb) and run one Chrome suite at a time. As root (cloud containers) set
-`EOKA_NO_SANDBOX=1`, which makes `LaunchOptions::default()` unsandboxed.
+Xvfb) and run one Chrome suite at a time. Tests launch through
+`support::pinned` (or `support::launch`/`browser`), never `Browser::launch`:
+a runner's own Chrome can be mid-update, and only `runtime_launch.rs` tests
+discovery. As root (cloud containers) set `EOKA_NO_SANDBOX=1`, which makes `LaunchOptions::default()` unsandboxed.
 Cookie and lifecycle regressions use local HTTP fixtures. Chrome wrapper
 scripts resolve to their ELF executable; keep that regression.
 
@@ -203,7 +205,10 @@ disabled (a navigation reuses its frame host, ~30% less Chrome CPU),
 `BackForwardCacheSize` of one page per tab, `--no-startup-window` for
 eoka-owned profiles, unthrottled background tabs (tabs driven side by side),
 `--enable-unsafe-swiftshader` when headed (WebGL without a GPU), and
-`--disable-dev-shm-usage` only when `/dev/shm` is under 512 MiB. Never
+`--disable-dev-shm-usage` only when `/dev/shm` is under 512 MiB. On macOS
+`MacAppCodeSignClone` is disabled: branded Chrome copies its ~700 MB bundle
+into the user temp dir at launch and only a normal quit deletes it, so
+killed Chromes piled up copies. Never
 `--disable-ipc-flooding-protection` or `--disable-popup-blocking`: detectors
 flag both. User feature/blink flags in `extra_args` merge into eoka's. On Unix
 Chrome's fd 3 is a pipe only its owner holds (`ChildStdin`, or the pipe

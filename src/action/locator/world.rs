@@ -4,7 +4,9 @@ pub(super) const AMBIGUOUS: &str = "eoka: ambiguous locator";
 pub(super) const WORLD_MISMATCH: &str = "eoka: stale isolated world";
 /// Returns an observer whose `seen` turns true on the first trusted
 /// `mousemove` or `mouseover` at the target; `dispose` (or 30s) removes it.
-pub(super) const ARM_HOVER: &str = "function(){const target=this;const state={seen:false};const doc=this.ownerDocument;const handler=e=>{if(e.isTrusted && (e.target===target || target.contains(e.target))){state.seen=true;state.dispose()}};const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}";
+/// It listens at the target's root node: outside a shadow root an event names
+/// the shadow host instead of the target.
+pub(super) const ARM_HOVER: &str = "function(){const target=this;const state={seen:false};const doc=this.getRootNode();const handler=e=>{if(e.isTrusted && (e.target===target || target.contains(e.target))){state.seen=true;state.dispose()}};const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}";
 /// Throws `stale` unless the world's token is `token`; otherwise reports
 /// whether the node is connected, in this world's document, or in another
 /// frame's document.

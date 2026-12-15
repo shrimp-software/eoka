@@ -1,3 +1,4 @@
+use crate::support;
 use eoka::{Browser, SessionCookie};
 use std::path::PathBuf;
 
@@ -39,7 +40,7 @@ async fn owned_live_close_flushes_netlog_and_persistent_cookies() {
     let launch = |log: bool| {
         let profile = profile.clone();
         let netlog = netlog.clone();
-        Browser::launch_with(move |c| {
+        support::pinned(move |c| {
             c.mode = eoka::Mode::Plain;
             c.launch.headless = false;
             c.launch.profile = eoka::Profile::durable(&profile);
@@ -102,7 +103,7 @@ async fn borrowed_close_never_terminates_owner_even_with_nonlive_config() {
         .local_addr()
         .unwrap()
         .port();
-    let owner = Browser::launch_with(|c| {
+    let owner = support::pinned(|c| {
         c.mode = eoka::Mode::Plain;
         c.launch
             .extra_args
@@ -132,7 +133,7 @@ async fn dropping_an_owned_browser_keeps_durable_cookies() {
     let profile = directory.0.join("profile");
     let launch = || {
         let profile = profile.clone();
-        Browser::launch_with(move |c| {
+        support::pinned(move |c| {
             c.mode = eoka::Mode::Plain;
             c.launch.profile = eoka::Profile::durable(&profile);
         })

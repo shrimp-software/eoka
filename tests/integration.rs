@@ -36,6 +36,8 @@ mod convenience_actions;
 mod cookie_state;
 #[path = "integration/dialogs.rs"]
 mod dialogs;
+#[path = "integration/disk_leaks.rs"]
+mod disk_leaks;
 #[path = "integration/document.rs"]
 mod document;
 #[path = "integration/drag.rs"]

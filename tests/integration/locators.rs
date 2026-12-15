@@ -401,6 +401,44 @@ async fn a_scoped_locator_searches_the_document_its_iframe_shows() {
 }
 
 #[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn shadow_controls_in_a_cross_site_frame_take_clicks() {
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(match request.target.as_str() {
+            "/pay" => r"<div id=open></div><div id=closed></div><script>
+for (const mode of ['open', 'closed']) {
+  const root = document.getElementById(mode).attachShadow({mode});
+  root.innerHTML = `<button>${mode} help</button>`;
+  root.querySelector('button').onclick = e => { e.target.textContent = `${mode} clicked` };
+}</script>",
+            _ => r"<script>document.write(`<iframe src=${location.href.replace('a.test', 'b.test')}pay></iframe>`)</script>",
+        })
+    })
+    .await;
+    let browser = support::browser_with(|config| {
+        config.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+            "--site-per-process".into(),
+        ]);
+    })
+    .await;
+    let page = browser
+        .new_page(&format!("http://a.test:{}/", server.port()))
+        .await
+        .unwrap();
+    for mode in ["open", "closed"] {
+        page.locator(LocatorSpec::role_named("button", format!("{mode} help")))
+            .click()
+            .expect(Expectation::visible(format!("text:{mode} clicked")))
+            .timeout(std::time::Duration::from_secs(10))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn a_miss_in_a_very_deep_document_fails_alone_and_deep_closed_roots_resolve() {
     let depth = 150;

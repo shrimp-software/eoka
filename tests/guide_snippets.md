@@ -124,7 +124,7 @@ page.locator("#button").click()
 
 // Closed shadow roots, in any frame: locators search every shadow root, open
 // or closed, so a plain locator click reaches them.
-page.locator("#consent").click().human().await?;              // top frame first
+page.locator("#consent").click().await?;                      // top frame first
 page.locator(LocatorSpec::css("input[type='checkbox']").in_frame(&frame_id))
     .click()
     .await?;
@@ -219,7 +219,7 @@ use std::time::Duration;
 async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
 let elem = page.locator("#btn").element().await?;
 elem.click().await?;
-elem.click().human().await?;        // human-like mouse movement
+elem.click().human().await?;        // a person's pace in Mode::Plain too
 elem.is_visible().await?;           // Result<bool>
 elem.bounding_box().await?;         // Option<BoundingBox>: None when not rendered; handles rotated elements
 elem.center().await?;               // (x, y) viewport coordinates
@@ -253,7 +253,7 @@ keyboard.up("Shift").await?;
 page.release_all_inputs().await?; // cleanup interrupted held input
 
 page.locator("#menu").hover().await?;
-page.locator("#menu").hover().human().await?;
+page.locator("#menu").hover().human().await?;          // a person's pace in Mode::Plain too
 
 page.locator("#country").select(["US"]).await?;                       // by value
 page.locator("#country").select_by_label(["United States"]).await?;
@@ -513,7 +513,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:136
+docs/configuration.md:141
 
 ```rust,no_run
 #![allow(unused)]
@@ -533,7 +533,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:176
+docs/configuration.md:181
 
 ```rust,no_run
 #![allow(unused)]

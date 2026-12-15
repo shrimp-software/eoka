@@ -1,4 +1,5 @@
-use eoka::{Browser, Frame, FrameId, Page};
+use crate::support;
+use eoka::{Frame, FrameId, Page};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -49,7 +50,7 @@ impl Fixture {
 async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
     for isolated in [false, true] {
         let fixture = Fixture::start(isolated).await;
-        let browser = Browser::launch_with(|config| {
+        let browser = support::pinned(|config| {
             config.launch.extra_args.extend([
                 "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
                 "--no-proxy-server".into(),
@@ -464,6 +465,10 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .frame(Frame::Id(frame_id.clone()))
         .await
         .unwrap();
+    // The transform is the parent's: until the parent paints it, Chrome's
+    // hit test can still route the click by the old box (macOS CI missed the
+    // button once). The frame's own frames don't wait for the parent's.
+    page.eval::<bool>(PAINT).await.unwrap();
     page.mouse().click(scaled.0, scaled.1).await.unwrap();
     let clicked: [f64; 2] = page
         .eval("JSON.parse(document.body.dataset.clicked)")
@@ -576,7 +581,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
 async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
     for isolated in [false, true] {
         let fixture = Fixture::start(isolated).await;
-        let browser = Browser::launch_with(|config| {
+        let browser = support::pinned(|config| {
             config.launch.extra_args.extend([
                 "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
                 "--no-proxy-server".into(),

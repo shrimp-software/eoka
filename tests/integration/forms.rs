@@ -1,10 +1,12 @@
-use eoka::Browser;
+use crate::support;
 use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_type_into_input() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -41,7 +43,9 @@ async fn test_type_into_input() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_select_dropdown() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -91,7 +95,7 @@ async fn test_select_dropdown() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn select_without_a_match_lists_the_options_or_names_the_wrong_element() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = browser
         .new_page(
             "data:text/html,<select id=s><option value=r>Red<option value=g disabled>Green<option value=b>Blue Sky</select><input id=i>",
@@ -125,7 +129,7 @@ async fn select_without_a_match_lists_the_options_or_names_the_wrong_element() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn select_fires_the_trusted_events_of_a_person_picking() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = browser
         .new_page(
             "data:text/html,<select id=s><option value=a>A<option value=b disabled>B<option value=c>C<option value=d>D</select>\
@@ -154,7 +158,9 @@ async fn select_fires_the_trusted_events_of_a_person_picking() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_select_invalid_option() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -180,7 +186,9 @@ async fn test_select_invalid_option() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -250,7 +258,9 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_upload_file() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -297,7 +307,9 @@ async fn test_upload_file() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_select_multiple() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -336,7 +348,7 @@ async fn test_select_multiple() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn focus_on_an_element_that_cannot_take_focus_fails_at_once() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = browser
         .new_page("data:text/html,<p id=p>text</p><p id=t tabindex=0>tab</p><input id=i>")
         .await

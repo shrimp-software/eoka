@@ -95,6 +95,7 @@ fn test_ua_override_includes_camel_case_fields_when_set() {
         user_agent_metadata: Some(UserAgentMetadata {
             brands: vec![],
             full_version_list: vec![],
+            full_version: "1.0.0.0".to_string(),
             platform: "Linux".to_string(),
             platform_version: "6.0".to_string(),
             architecture: "x86".to_string(),
@@ -118,6 +119,7 @@ fn test_ua_metadata_camel_case_keys() {
     let meta = UserAgentMetadata {
         brands: vec![],
         full_version_list: vec![],
+        full_version: "1.0.0.0".to_string(),
         platform: "Linux".to_string(),
         platform_version: "6.0".to_string(),
         architecture: "x86".to_string(),
@@ -130,6 +132,7 @@ fn test_ua_metadata_camel_case_keys() {
     let value = serde_json::to_value(&meta).unwrap();
     let obj = value.as_object().unwrap();
     assert!(obj.contains_key("fullVersionList"));
+    assert_eq!(obj.get("fullVersion"), Some(&json!("1.0.0.0")));
     assert!(obj.contains_key("platformVersion"));
     assert!(obj.contains_key("mobile"));
     assert!(obj.contains_key("bitness"));

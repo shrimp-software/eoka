@@ -1,3 +1,4 @@
+use crate::support;
 use base64::Engine;
 use eoka::{Browser, ErrorCode, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 use serde_json::{json, Value};
@@ -99,7 +100,7 @@ async fn assert_viewport(page: &Page, width: u32, height: u32, scale: f64) {
 #[tokio::test]
 #[ignore = "requires Chrome; verifies native layout and PNG physical pixels"]
 async fn configured_viewport_change_and_reset_follow_native_metrics() {
-    let browser = Browser::launch_with(|config| {
+    let browser = support::pinned(|config| {
         config.viewport.width = 640;
         config.viewport.height = 360;
         config.viewport.device_scale_factor = 2.0;
@@ -149,7 +150,7 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
         .local_addr()
         .unwrap()
         .port();
-    let owner = Browser::launch_with(|config| {
+    let owner = support::pinned(|config| {
         config.mode = eoka::Mode::Plain;
         config
             .launch
@@ -194,7 +195,7 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
 #[tokio::test]
 #[ignore = "requires Chrome; invalid viewport values must fail without changing metrics or using CDP"]
 async fn invalid_viewports_leave_layout_unchanged_and_validate_after_disconnect() {
-    let browser = Browser::launch_with(|config| {
+    let browser = support::pinned(|config| {
         config.viewport.width = 640;
         config.viewport.height = 360;
         config.viewport.device_scale_factor = 2.0;
@@ -241,7 +242,7 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
         .local_addr()
         .unwrap()
         .port();
-    let owner = Browser::launch_with(|config| {
+    let owner = support::pinned(|config| {
         config.mode = eoka::Mode::Plain;
         config
             .launch
@@ -285,7 +286,7 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
 #[ignore = "requires Chrome; verifies odd fractional-DPR capture edge pixels"]
 async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
     for native_scale in [1.0, 1.25, 2.0] {
-        let browser = Browser::launch_with(|config| {
+        let browser = support::pinned(|config| {
             config.stealth_mut().unwrap().fingerprint_spoofing = false;
             config.viewport.width = 801;
             config.viewport.height = 451;
@@ -384,7 +385,7 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
         .local_addr()
         .unwrap()
         .port();
-    let owner = Browser::launch_with(|config| {
+    let owner = support::pinned(|config| {
         config.mode = eoka::Mode::Plain;
         config
             .launch
@@ -416,7 +417,7 @@ async fn closed_attachment_controller_allows_owner_viewport_changes() {
 #[tokio::test]
 #[ignore = "requires Chrome; clipped emulated capture must preserve the visible scrolled viewport"]
 async fn emulated_capture_preserves_scroll_position_and_visible_content() {
-    let browser = Browser::launch_with(|config| {
+    let browser = support::pinned(|config| {
         config.stealth_mut().unwrap().fingerprint_spoofing = false;
         config.viewport.width = 640;
         config.viewport.height = 360;
@@ -484,7 +485,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         .local_addr()
         .unwrap()
         .port();
-    let owner = Browser::launch_with(|config| {
+    let owner = support::pinned(|config| {
         config.mode = eoka::Mode::Plain;
         config.cdp_timeout = Duration::from_secs(5);
         config
@@ -585,7 +586,7 @@ fn assert_capture_color(actual: &Value, expected: [u8; 3]) {
 #[tokio::test]
 #[ignore = "requires Chrome; verifies PNG/JPEG/WebP crop/full-page pixels and DPR without changing layout"]
 async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
-    let browser = Browser::launch_with(|config| {
+    let browser = support::pinned(|config| {
         config.stealth_mut().unwrap().fingerprint_spoofing = false;
         config.viewport.width = 240;
         config.viewport.height = 160;
@@ -698,7 +699,7 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
 #[tokio::test]
 #[ignore = "requires Chrome; invalid capture options fail locally even after disconnection"]
 async fn invalid_capture_options_preserve_metrics_and_validate_before_connection() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = browser.new_page(FIXTURE).await.unwrap();
     let before = metrics(&page).await;
     let invalid = [

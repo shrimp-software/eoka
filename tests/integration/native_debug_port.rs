@@ -1,4 +1,4 @@
-use eoka::Browser;
+use crate::support;
 
 #[tokio::test]
 #[ignore = "requires headed Chrome and DISPLAY; disposable profiles"]
@@ -29,7 +29,7 @@ async fn explicit_and_live_debug_ports_ignore_stale_profile_discovery() {
             "9\n/devtools/browser/stale\n",
         )
         .unwrap();
-        let browser = Browser::launch_with(|config| {
+        let browser = support::pinned(|config| {
             config.mode = eoka::Mode::Plain;
             config.launch.headless = false;
             config.launch.profile = eoka::Profile::durable(&profile);
