@@ -6,10 +6,20 @@
 const _eoka_Navigator = typeof Navigator !== 'undefined' ? Navigator
     : typeof WorkerNavigator !== 'undefined' ? WorkerNavigator : null;
 if (_eoka_Navigator) {
-    // Native `navigator.languages` returns the same frozen array on every read.
+    // Only where Chrome reports other languages: a launch passes the
+    // identity's to Chrome itself, and a replaced getter is a tell
+    // (Nordstrom flagged it).
     const _eoka_languages = Object.freeze(__EOKA_LANGUAGES__);
-    _eoka_patchGetter(_eoka_Navigator.prototype, 'languages', () => () => _eoka_languages);
-    _eoka_patchGetter(_eoka_Navigator.prototype, 'language', () => () => '__EOKA_LANGUAGE__');
+    const native = navigator.languages;
+    const same = native.length === _eoka_languages.length
+        && _eoka_languages.every((language, i) => native[i] === language);
+    if (!same) {
+        // Native `navigator.languages` returns the same frozen array on every read.
+        _eoka_patchGetter(_eoka_Navigator.prototype, 'languages', () => () => _eoka_languages);
+    }
+    if (navigator.language !== '__EOKA_LANGUAGE__') {
+        _eoka_patchGetter(_eoka_Navigator.prototype, 'language', () => () => '__EOKA_LANGUAGE__');
+    }
 }
 
 // `navigator.cookieEnabled` stays native unless it reports false while a

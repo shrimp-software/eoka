@@ -3,7 +3,7 @@
 //! These scripts are injected before any page content loads to patch
 //! detectable browser properties.
 
-use crate::stealth::fingerprint::Fingerprint;
+use crate::stealth::fingerprint::{native_platform, Fingerprint, Platform};
 use crate::Stealth;
 
 /// Prelude: cached natives, error-stack scrubbing (`_eoka_guard`), native
@@ -55,7 +55,7 @@ pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
         SCREEN_EVASION,
     ];
 
-    if stealth.fingerprint_spoofing {
+    if stealth.fingerprint_spoofing && webgl_may_need_replacing(fp) {
         scripts.push(WEBGL_EVASION);
     }
     if stealth.fingerprint_noise {
@@ -63,6 +63,14 @@ pub fn build_evasion_script_for(stealth: &Stealth, fp: &Fingerprint) -> String {
     }
 
     assemble(&scripts, fp)
+}
+
+/// Whether this host's Chrome can report a WebGL renderer the identity could
+/// not have (a software rasterizer, another platform's GPU). A Mac's Chrome
+/// reports its own GPU, headless too, so a Mac identity on a Mac keeps the
+/// native `getParameter`: a replaced one is a tell (Nordstrom flagged it).
+fn webgl_may_need_replacing(fp: &Fingerprint) -> bool {
+    !(fp.platform == Platform::MacOS && native_platform() == Platform::MacOS)
 }
 
 /// The evasions that apply inside a dedicated worker: the shared prelude,
@@ -74,7 +82,7 @@ pub(crate) fn build_worker_evasion_script(stealth: &Stealth, fp: &Fingerprint) -
         NAVIGATOR_PROPS_EVASION,
         WORKER_PLATFORM_EVASION,
     ];
-    if stealth.fingerprint_spoofing {
+    if stealth.fingerprint_spoofing && webgl_may_need_replacing(fp) {
         scripts.push(WEBGL_EVASION);
     }
     if stealth.fingerprint_noise {
