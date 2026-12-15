@@ -288,7 +288,9 @@ jobs:
       matrix:
         shard: [1, 2, 3]
         target:
-          - os: macos-15
+          # Follows GitHub's current macOS image (macos-26 now; arm64), so CI
+          # never sits on a deprecated one: macos-15 support ends 2027-11-29.
+          - os: macos-latest
             platform: mac-arm64
             chrome: chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
           - os: windows-2025
