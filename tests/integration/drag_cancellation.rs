@@ -1,3 +1,4 @@
+use crate::support;
 use std::time::Duration;
 
 use eoka::{Browser, HumanSpeed, Page};
@@ -30,7 +31,7 @@ async fn wait_for_press(page: &Page) {
 #[tokio::test]
 #[ignore = "requires local Chrome"]
 async fn cancelled_drags_release_before_next_interaction() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = page(&browser).await;
     for horizontal in [true, false] {
         page.eval("events=[]").no_await().discard().await.unwrap();
@@ -67,7 +68,7 @@ async fn cancelled_drags_release_before_next_interaction() {
 #[tokio::test]
 #[ignore = "requires local Chrome"]
 async fn cancellation_before_press_does_not_release_and_lost_target_is_reported() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = page(&browser).await;
     for horizontal in [true, false] {
         let human = eoka::stealth::Human::new(&page);
@@ -124,7 +125,7 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
 #[tokio::test]
 #[ignore = "requires local Chrome"]
 async fn task_abort_schedules_release_even_when_human_is_dropped() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = page(&browser).await;
     for horizontal in [true, false] {
         page.eval("events=[]").no_await().discard().await.unwrap();

@@ -1279,7 +1279,7 @@ async fn a_stealth_connection_claims_the_running_chrome_platform() {
         .local_addr()
         .unwrap()
         .port();
-    let owner = eoka::Browser::launch_with(|config| {
+    let owner = support::pinned(|config| {
         config.mode = eoka::Mode::Plain;
         config
             .launch

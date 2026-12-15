@@ -549,10 +549,12 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
     )
     .await
     .unwrap();
+    // The flood alone takes ~8s on a Linux runner and twice that on macOS,
+    // so the deadline is sized for the slow runner, not for the flood.
     tokio::time::timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(60),
         page.wait_until(eoka::Expectation::visible(eoka::LocatorSpec::text("here")))
-            .timeout(Duration::from_secs(15)),
+            .timeout(Duration::from_secs(45)),
     )
     .await
     .expect("wait under an event flood hung")

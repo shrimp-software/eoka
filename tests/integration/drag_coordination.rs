@@ -1,10 +1,11 @@
-use eoka::{Browser, HumanSpeed, MouseButton};
+use crate::support;
+use eoka::{HumanSpeed, MouseButton};
 use serde_json::Value;
 
 #[tokio::test]
 #[ignore = "requires Chrome; disposable local fixture"]
 async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = browser.new_page("about:blank").await.unwrap();
     page.eval("document.body.innerHTML='<div style=\"width:1000px;height:600px\"></div>'; window.events=[]; for(const type of ['mousedown','mouseup','mousemove'])document.addEventListener(type,e=>events.push({type,buttons:e.buttons}),true)").no_await().discard().await.unwrap();
     for horizontal in [true, false] {

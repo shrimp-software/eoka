@@ -1,11 +1,12 @@
 use crate::support;
-use eoka::Browser;
 use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_page_navigation() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -26,7 +27,9 @@ async fn test_page_navigation() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_page_title() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -45,7 +48,9 @@ async fn test_page_title() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_page_url() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -64,7 +69,9 @@ async fn test_page_url() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_screenshot() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -86,7 +93,9 @@ async fn test_screenshot() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_screenshot_jpeg() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -112,7 +121,9 @@ async fn test_screenshot_jpeg() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_element_finding() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -155,7 +166,9 @@ async fn test_element_finding() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_element_not_found() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -174,7 +187,9 @@ async fn test_element_not_found() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_evaluate_javascript() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -201,7 +216,9 @@ async fn test_evaluate_javascript() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_wait_for_element() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -235,7 +252,9 @@ async fn test_wait_for_element() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_wait_for_element_timeout() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
