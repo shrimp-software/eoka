@@ -14,9 +14,10 @@ All notable changes to this project will be documented in this file.
 - With an ephemeral profile, a download no `DownloadWatch` asked for (a link
   that turns out to be a file) went to the user's own Downloads folder; it now
   stays in the runtime directory and goes with it.
-- Chrome's crash dumps (about 150 KB to a few MB per crashed tab) piled up in
-  `~/.config/<product>/Crash Reports`; launched Chrome now writes them to the
-  runtime directory unless `BREAKPAD_DUMP_LOCATION` is set.
+- On Linux, Chrome's crash dumps (about 150 KB to a few MB per crashed tab)
+  piled up in `~/.config/<product>/Crash Reports`; launched Chrome now writes
+  them to the runtime directory unless `BREAKPAD_DUMP_LOCATION` is set
+  (macOS and Windows already keep them in the profile).
 - The Linux patch cache (`~/.cache/eoka/patched-chrome`) pruned old entries
   only for the same Chrome path, so a Chrome updated into a new versioned
   directory left its previous patched copy forever; entries whose source

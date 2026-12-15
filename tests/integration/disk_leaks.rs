@@ -4,7 +4,6 @@
 
 use crate::support::{HttpFixture, Response};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 struct Directory(PathBuf);
 
@@ -35,7 +34,9 @@ async fn attachment_site() -> HttpFixture {
 }
 
 /// Files under `root` whose path contains `part`, polled until one appears.
+#[cfg(not(windows))]
 async fn wait_for_file(root: &Path, part: &str) -> PathBuf {
+    use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Some(found) = files(root).into_iter().find(|path| {
@@ -95,118 +96,20 @@ async fn unwatched_downloads_and_crash_dumps_stay_in_the_runtime_directory() {
         assert_eq!(download.file_name().unwrap(), "eoka-leak.txt");
     }
 
-    let crashed = browser.new_page("about:blank").await.unwrap();
-    let _ = crashed.goto("chrome://crash").await;
-    let dump = wait_for_file(&root.0, "crashes").await;
+    // Linux Chrome writes crash dumps outside the profile unless told where.
+    #[cfg(target_os = "linux")]
+    let dump = {
+        let crashed = browser.new_page("about:blank").await.unwrap();
+        let _ = crashed.goto("chrome://crash").await;
+        wait_for_file(&root.0, "crashes").await
+    };
 
     browser.close().await.unwrap();
+    #[cfg(target_os = "linux")]
     assert!(!dump.exists());
     assert_eq!(
         files(&root.0),
         Vec::<PathBuf>::new(),
         "closing removes the runtime directory"
-    );
-}
-
-// TEMPORARY PROBE (removed before merge): what a launch leaves in the user's
-// home and temp directories on each OS.
-fn snapshot() -> std::collections::BTreeMap<PathBuf, u64> {
-    let home = PathBuf::from(
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .unwrap(),
-    );
-    let mut roots = vec![std::env::temp_dir()];
-    for sub in [
-        ".config",
-        ".cache",
-        ".local",
-        ".pki",
-        "Downloads",
-        "Library/Application Support",
-        "Library/Caches",
-        "Library/Saved Application State",
-        "Library/Preferences",
-        "AppData",
-    ] {
-        roots.push(home.join(sub));
-    }
-    let mut out = std::collections::BTreeMap::new();
-    for root in roots {
-        let mut pending = vec![root];
-        while let Some(directory) = pending.pop() {
-            if out.len() > 400_000 {
-                break;
-            }
-            for entry in std::fs::read_dir(&directory)
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                    continue;
-                };
-                if meta.is_dir() {
-                    pending.push(entry.path());
-                }
-                out.insert(entry.path(), if meta.is_dir() { 0 } else { meta.len() });
-            }
-        }
-    }
-    out
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn zz_home_probe() {
-    let before = snapshot();
-    let browser = crate::support::launch(|_| {}).await;
-    let site = attachment_site().await;
-    let page = browser.new_page(&site.url).await.unwrap();
-    page.locator("#d").click().await.unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let home = PathBuf::from(
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .unwrap(),
-    );
-    eprintln!("PROBE downloads dir: {:?}", files(&home.join("Downloads")));
-    let tmp = std::env::temp_dir();
-    for path in files(&tmp) {
-        let text = path.to_string_lossy().into_owned();
-        if text.contains("eoka-")
-            && (text.ends_with("Preferences")
-                || text.contains("downloads")
-                || text.ends_with(".txt"))
-        {
-            let body = std::fs::read_to_string(&path).unwrap_or_default();
-            let at = body.find("\"download\"").unwrap_or(0);
-            eprintln!(
-                "PROBE {text}: {}",
-                body.get(at..(at + 300).min(body.len())).unwrap_or("")
-            );
-        }
-    }
-    let _ = browser.new_page("https://example.com").await;
-    let context = browser.new_context().await.unwrap();
-    let _ = context.new_page("https://example.com").await;
-    let crashed = browser.new_page("about:blank").await.unwrap();
-    let _ = crashed.goto("chrome://crash").await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    browser.close().await.unwrap();
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let after = snapshot();
-    let mut report = String::new();
-    let mut total = 0;
-    for (path, size) in &after {
-        if before.get(path).is_none_or(|old| old < size) {
-            total += size;
-            report.push_str(&format!("+ {size:>10} {}\n", path.display()));
-        }
-    }
-    panic!(
-        "PROBE {} {} new/grown, {total} bytes\n{report}",
-        std::env::consts::OS,
-        report.lines().count()
     );
 }

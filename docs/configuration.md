@@ -120,9 +120,9 @@ directory.
 
 `launch.runtime_dir` selects an absolute writable parent directory. Each owned launch
 creates a unique child there (0700 on Unix) containing its ephemeral profile,
-patch artifacts, Chrome temporary files and crash dumps; with an ephemeral
+patch artifacts, Chrome temporary files and (on Linux) crash dumps; with an ephemeral
 profile, downloads no `DownloadWatch` asked for land there too, not in the
-user's Downloads folder. `TMPDIR`, `TMP`, `TEMP` and `BREAKPAD_DUMP_LOCATION`
+user's Downloads folder. `TMPDIR`, `TMP`, `TEMP` and, on Linux, `BREAKPAD_DUMP_LOCATION`
 (unless the caller set it) are set only on child commands, never on the
 calling process. An explicit runtime root does not depend on the default
 temporary directory. The caller's root and any durable profile directory are
