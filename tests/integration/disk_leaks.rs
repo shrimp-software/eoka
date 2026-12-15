@@ -2,6 +2,7 @@
 //! closing removes: downloads nobody watched and Chrome's crash dumps never
 //! reach the user's Downloads folder or Chrome's own config directory.
 
+use crate::support::{HttpFixture, Response};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,26 @@ impl Drop for Directory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A page whose link serves `eoka-leak.txt` as an attachment.
+async fn attachment_site() -> HttpFixture {
+    HttpFixture::start(|request| async move {
+        if request.target == "/file" {
+            let mut response = Response::html("leak");
+            response.headers = vec![
+                ("Content-Type".into(), "text/plain".into()),
+                (
+                    "Content-Disposition".into(),
+                    "attachment; filename=eoka-leak.txt".into(),
+                ),
+            ];
+            response
+        } else {
+            Response::html("<a id=d href=/file>file</a>")
+        }
+    })
+    .await
 }
 
 /// Files under `root` whose path contains `part`, polled until one appears.
@@ -63,12 +84,8 @@ async fn unwatched_downloads_and_crash_dumps_stay_in_the_runtime_directory() {
     let runtime = root.0.clone();
     let browser = crate::support::launch(move |c| c.launch.runtime_dir = Some(runtime)).await;
 
-    let page = browser
-        .new_page(
-            "data:text/html,<a id=d download=eoka-leak.txt href='data:text/plain,leak'>file</a>",
-        )
-        .await
-        .unwrap();
+    let site = attachment_site().await;
+    let page = browser.new_page(&site.url).await.unwrap();
     page.locator("#d").click().await.unwrap();
     let download = wait_for_file(&root.0, "downloads").await;
     assert_eq!(download.file_name().unwrap(), "eoka-leak.txt");
@@ -139,10 +156,8 @@ fn snapshot() -> std::collections::BTreeMap<PathBuf, u64> {
 async fn zz_home_probe() {
     let before = snapshot();
     let browser = crate::support::launch(|_| {}).await;
-    let page = browser
-        .new_page("data:text/html,<a id=d download=probe.txt href='data:text/plain,leak'>file</a>")
-        .await
-        .unwrap();
+    let site = attachment_site().await;
+    let page = browser.new_page(&site.url).await.unwrap();
     page.locator("#d").click().await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let home = PathBuf::from(
