@@ -89,7 +89,8 @@ fn patches(script: &str, member: &str) -> bool {
 
 #[test]
 fn spoofing_and_noise_gate_their_patches() {
-    let fp = Fingerprint::resolve(None, None);
+    // A Windows identity: its WebGL patch is left out on no host.
+    let fp = Fingerprint::resolve(Some(WINDOWS_UA), None);
     for config in every_config() {
         let page = build_evasion_script_for(&config, &fp);
         let worker = build_worker_evasion_script(&config, &fp);
@@ -103,6 +104,22 @@ fn spoofing_and_noise_gate_their_patches() {
         assert!(!patches(&worker, "getChannelData"));
         assert!(patches(&page, "enumerateDevices"));
         assert!(!patches(&worker, "enumerateDevices"));
+    }
+}
+
+/// A Mac's Chrome reports its own GPU, so a Mac identity on a Mac keeps the
+/// native `getParameter`; everywhere else spoofing patches it.
+#[test]
+fn webgl_patch_is_left_out_for_a_mac_on_a_mac() {
+    let fp = Fingerprint::resolve(None, None);
+    let config = Stealth::default();
+    assert!(config.fingerprint_spoofing);
+    let on_mac = cfg!(target_os = "macos");
+    for script in [
+        build_evasion_script_for(&config, &fp),
+        build_worker_evasion_script(&config, &fp),
+    ] {
+        assert_eq!(patches(&script, "getParameter"), !on_mac);
     }
 }
 
