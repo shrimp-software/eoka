@@ -449,6 +449,34 @@ mod cache_tests {
         assert_eq!(entries(&f.cache).len(), 1);
     }
 
+    /// An updated Chrome-for-Testing lives in a new versioned directory, so
+    /// the old build's entry has another source path; once that path is gone
+    /// the next launch prunes it.
+    #[test]
+    fn entries_for_a_removed_source_are_pruned() {
+        let f = fixture(b"$cdc_marker\0");
+        let removed = f.source.with_file_name("old-chrome");
+        fs::copy(&f.source, &removed).unwrap();
+        let old = ChromePatcher::with_cache_dir(&removed, &f.cache)
+            .unwrap()
+            .get_patched_path()
+            .unwrap();
+        let kept = ChromePatcher::with_cache_dir(&f.source, &f.cache)
+            .unwrap()
+            .get_patched_path()
+            .unwrap();
+        assert!(old.exists(), "an entry whose source exists is kept");
+        fs::remove_file(&removed).unwrap();
+        fs::remove_dir_all(kept.parent().unwrap()).unwrap();
+        let new = ChromePatcher::with_cache_dir(&f.source, &f.cache)
+            .unwrap()
+            .get_patched_path()
+            .unwrap();
+        assert_eq!(new, kept);
+        assert!(!old.exists(), "the removed source's copy is pruned");
+        assert_eq!(entries(&f.cache).len(), 1, "{:?}", entries(&f.cache));
+    }
+
     #[test]
     fn private_cache_root_under_non_sticky_writable_ancestor_is_rejected() {
         let runtime = RuntimeDirectory::create(None).unwrap();

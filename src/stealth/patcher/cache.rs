@@ -160,6 +160,41 @@ impl Manifest {
     }
 }
 
+/// Whether the executable a manifest's `source` names no longer exists (a
+/// Chrome updated into a new versioned directory, or uninstalled), so
+/// nothing can ask for its entry again.
+#[cfg(not(target_os = "macos"))]
+fn source_is_gone(source: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Some(bytes) = unhex(source) else {
+            return false;
+        };
+        let path = Path::new(std::ffi::OsStr::from_bytes(&bytes));
+        path.is_absolute()
+            && matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = source;
+        false
+    }
+}
+
+/// The bytes of a lowercase hex string; `None` if it is not one.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| match pair {
+            [high, low] => Some(u8::try_from(digit(*high)? * 16 + digit(*low)?).ok()?),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Persistent cache root from `XDG_CACHE_HOME` (absolute) or `HOME`.
 /// Pure so tests never consult or mutate the real environment.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -512,7 +547,9 @@ impl ChromePatcher {
                 } else {
                     Manifest::read(&path)
                 };
-                manifest.is_some_and(|manifest| manifest.source == source)
+                manifest.is_some_and(|manifest| {
+                    manifest.source == source || source_is_gone(&manifest.source)
+                })
             } else {
                 false
             };

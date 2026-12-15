@@ -122,7 +122,7 @@ pub struct DownloadWatch {
 
 /// Windows `canonicalize` returns `\\?\` paths, which Chrome does not
 /// accept as a download directory; give it the plain form.
-fn without_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
+pub(crate) fn without_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
     match path
         .to_str()
         .filter(|_| cfg!(windows))
