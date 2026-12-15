@@ -97,6 +97,16 @@ async fn exported_header_matches_what_the_browser_sends() {
     .discard()
     .await
     .unwrap();
+    // document.cookie reaches the browser's cookie store asynchronously; a
+    // navigation started before it lands sends only some of the cookies.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while page.all_cookies().await.unwrap().len() < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cookies never reached the store"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     page.goto(&url).await.unwrap();
     page.wait_until(eoka::Expectation::visible("body"))
         .timeout(Duration::from_secs(2))
