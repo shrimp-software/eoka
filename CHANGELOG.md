@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Next release: 0.27.0.
+## [0.27.0] - 2026-12-14
 
 ### Documentation
 
