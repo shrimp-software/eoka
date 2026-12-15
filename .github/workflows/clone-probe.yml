@@ -9,7 +9,7 @@ jobs:
       - name: Probe code_sign_clone
         shell: bash
         run: |
-          set -u
+          set +e +o pipefail
           CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
           "$CHROME" --version
           X="$(dirname "$(getconf DARWIN_USER_TEMP_DIR)")/X"
