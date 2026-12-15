@@ -190,7 +190,10 @@ pub(crate) fn launch_chrome_with_profile_dir(
     // `~/.config/<product>/Crash Reports`) for good; here they go with the
     // runtime directory. A location the caller set is kept.
     if std::env::var_os("BREAKPAD_DUMP_LOCATION").is_none() {
-        cmd.env("BREAKPAD_DUMP_LOCATION", runtime.join("crashes"));
+        cmd.env(
+            "BREAKPAD_DUMP_LOCATION",
+            crate::download::without_verbatim_prefix(runtime.join("crashes")),
+        );
     }
     let debugging_argument = match channel {
         DevToolsChannel::Port { live_session } => debugging_port_argument(args, live_session)?,

@@ -68,7 +68,10 @@ impl BrowserProfile {
             }
             #[cfg(not(unix))]
             std::fs::create_dir(&path)?;
-            keep_downloads_in(&path, &runtime.path().join("downloads"))?;
+            keep_downloads_in(
+                &path,
+                &crate::download::without_verbatim_prefix(runtime.path().join("downloads")),
+            )?;
             Ok(Self { path, owned: true })
         }
     }
