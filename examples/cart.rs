@@ -89,11 +89,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect(Expectation::hidden("#consent"))
         .await?;
 
-    // Human-paced click; Ok means the badge really changed.
+    // Stealth clicks are human-paced by default; Ok means the badge really changed.
     let receipt = page
         .locator("role:button:Add to Cart")
         .click()
-        .human()
         .expect(Expectation::text("#cart-count", "1"))
         .timeout(Duration::from_secs(10))
         .await?;

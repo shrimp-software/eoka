@@ -13,7 +13,7 @@ use tokio::time::sleep;
 /// ```no_run
 /// use eoka::HumanSpeed;
 /// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-/// // Actions use the profile at Normal speed through `.human()`.
+/// // Stealth actions use the profile at Normal speed; `.human()` asks for it in plain mode.
 /// page.locator("#next").click().human().await?;
 /// // The low-level facade takes a speed.
 /// eoka::stealth::Human::new(&page).with_speed(HumanSpeed::Slow).move_to(200.0, 300.0).await?;
