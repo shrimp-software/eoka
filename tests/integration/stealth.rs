@@ -1563,3 +1563,89 @@ async fn languages_stay_native_when_chrome_reports_them() {
     assert!(is_replaced(&page, "Function.prototype.toString").await);
     browser.close().await.unwrap();
 }
+
+/// How many replacements are stacked over the value `expression` returns:
+/// 0 for a native, 1 for one eoka proxy.
+async fn proxy_layers(page: &eoka::Page, expression: &str) -> usize {
+    let evaluated: Value = page
+        .session()
+        .send(
+            "Runtime.evaluate",
+            &serde_json::json!({ "expression": expression }),
+        )
+        .await
+        .unwrap();
+    let mut object = evaluated["result"]["objectId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut layers = 0;
+    loop {
+        let properties: Value = page
+            .session()
+            .send(
+                "Runtime.getProperties",
+                &serde_json::json!({ "objectId": object, "ownProperties": true }),
+            )
+            .await
+            .unwrap();
+        let internal = properties["internalProperties"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if !internal.iter().any(|p| p["name"] == "[[Handler]]") {
+            return layers;
+        }
+        layers += 1;
+        let target = internal.iter().find(|p| p["name"] == "[[Target]]").unwrap();
+        object = target["value"]["objectId"].as_str().unwrap().to_string();
+    }
+}
+
+/// Regression: Chrome runs a popup's first document's init scripts twice in
+/// one window, and every attach to a popup ran them again in its live
+/// document, so a blank popup stacked up to four replacements over each
+/// patch (toString about 3x slower than the opener's).
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_popup_runs_the_evasions_once() {
+    let fixture = blank_fixture().await;
+    let browser = launch(|_| {}).await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    page.eval("document.body.innerHTML = '<button id=blank>Blank</button><button id=none>None</button>'; blank.onclick = () => window.open('about:blank'); none.onclick = () => window.open('')")
+        .discard()
+        .await
+        .unwrap();
+    assert_eq!(proxy_layers(&page, "Function.prototype.toString").await, 1);
+    for button in ["#blank", "#none"] {
+        let before: Vec<_> = browser
+            .tabs()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|tab| tab.id)
+            .collect();
+        page.locator(button).click().await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let popup = loop {
+            let tabs = browser.tabs().await.unwrap();
+            if let Some(tab) = tabs.into_iter().find(|tab| !before.contains(&tab.id)) {
+                break tab;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the popup never opened"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        // Attaching again must not run the evasions again either.
+        browser.attach_page(&popup.id).await.unwrap();
+        let popup = browser.attach_page(&popup.id).await.unwrap();
+        assert_eq!(
+            proxy_layers(&popup, "Function.prototype.toString").await,
+            1,
+            "{button}"
+        );
+    }
+    browser.close().await.unwrap();
+}

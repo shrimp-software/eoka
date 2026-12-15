@@ -500,9 +500,10 @@ impl Session {
 /// pages start.
 pub(crate) type ContextChildSetups = Arc<dyn Fn(&str) -> Option<Arc<ChildSetup>> + Send + Sync>;
 
-/// Popups the browser-level listener gave an identity when they opened, by
-/// target id, so attaching to one later adds no second evasion script.
-pub(crate) type PopupTargets = Arc<Mutex<HashSet<String>>>;
+/// Popups the browser-level listener gave an identity when they opened: the
+/// session holding that setup, by target id, so attaching to one later adds
+/// no second evasion script.
+pub(crate) type PopupTargets = Arc<Mutex<HashMap<String, String>>>;
 
 /// What eoka sends to a page's out-of-process iframes, dedicated workers and
 /// service workers.
@@ -744,15 +745,21 @@ async fn shared_worker_listener(
                 let Some(transport) = transport.upgrade() else {
                     break;
                 };
+                // Every Target.attachToTarget eoka sends reports here too, for
+                // a page that is already running: only a paused new page is
+                // set up, or its live document runs the evasions again.
+                if params["waitingForDebugger"] != true {
+                    continue;
+                }
                 let info = &params["targetInfo"];
                 let popup = info["openerId"]
                     .as_str()
                     .is_some_and(|opener| !opener.is_empty());
-                match owner.setup_for(info) {
-                    Some(setup) if popup => {
-                        if let Some(target) = info["targetId"].as_str() {
-                            popups.lock_unpoisoned().insert(target.to_owned());
-                        }
+                match (owner.setup_for(info), info["targetId"].as_str()) {
+                    (Some(setup), Some(target)) if popup => {
+                        popups
+                            .lock_unpoisoned()
+                            .insert(target.to_owned(), page.clone());
                         tokio::spawn(set_up_popup(transport, page, setup));
                     }
                     _ => {
@@ -765,8 +772,15 @@ async fn shared_worker_listener(
                 params,
                 session_id: None,
             }) if method == "Target.detachedFromTarget" => {
-                if let Some(target) = params["targetId"].as_str() {
-                    popups.lock_unpoisoned().remove(target);
+                // Only the setup session's detach ends the popup's identity;
+                // another session's leaves its evasion script in place.
+                if let (Some(target), Some(session)) =
+                    (params["targetId"].as_str(), params["sessionId"].as_str())
+                {
+                    let mut popups = popups.lock_unpoisoned();
+                    if popups.get(target).is_some_and(|setup| setup == session) {
+                        popups.remove(target);
+                    }
                 }
             }
             Some(_) => {}

@@ -10,6 +10,11 @@ All notable changes to this project will be documented in this file.
   `toString` of a function threw "Maximum call stack size exceeded" since
   0.27.1: the evasions run there more than once, and each copy's
   `Function.prototype.toString` handed the function to the next.
+- Stealth: a popup ran the evasions up to four times in one window, stacking
+  a replacement over each patch (its `toString` ran about 3x slower than the
+  opener's). Chrome runs a popup's first document's init scripts twice, and
+  every attach to a popup (`attach_page`, a click that follows its tab) ran
+  them again in its live document. Now they run once.
 
 ## [0.27.1] - 2026-12-15
 

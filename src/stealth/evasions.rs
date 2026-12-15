@@ -152,6 +152,13 @@ fn escape_js_string(s: &str) -> String {
     out
 }
 
+/// The answer a realm the evasions already ran in gives to a second run
+/// (`native_tostring.js`): random per process, so no page can guess it.
+fn seal() -> &'static str {
+    static SEAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SEAL.get_or_init(|| format!("{:032x}", fastrand::u128(..)))
+}
+
 fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
     let language = fp.languages.first().map_or("", String::as_str);
 
@@ -168,6 +175,7 @@ fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
             escape_js_string(&fp.webgl_renderer),
         ),
         ("__EOKA_NOISE_SEED__", fp.noise_seed.to_string()),
+        ("__EOKA_SEAL__", seal().to_owned()),
         ("__EOKA_SPEECH_VOICES__", json(&fp.voices, "[]")),
         (
             "__EOKA_WORKER_PLATFORM__",

@@ -438,7 +438,7 @@ impl PageSetups {
             .unwrap_or_else(|| self.browser.clone());
         let preset = info["targetId"]
             .as_str()
-            .is_some_and(|target| self.popups.lock_unpoisoned().contains(target));
+            .is_some_and(|target| self.popups.lock_unpoisoned().contains_key(target));
         (setup, preset)
     }
 
