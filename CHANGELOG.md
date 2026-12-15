@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A launch's runtime directory (`$TMPDIR/eoka-<16 hex>`, about 5 MB to
+  hundreds of MB with the ephemeral profile's cache) was left behind for good
+  when the owning process was killed or called `std::process::exit`. Each
+  runtime directory now holds an owner lock, and the first launch of a process
+  removes abandoned ones under the same root in the background.
+- With an ephemeral profile, a download no `DownloadWatch` asked for (a link
+  that turns out to be a file) went to the user's own Downloads folder; it now
+  stays in the runtime directory and goes with it.
+- Chrome's crash dumps (about 150 KB to a few MB per crashed tab) piled up in
+  `~/.config/<product>/Crash Reports`; launched Chrome now writes them to the
+  runtime directory unless `BREAKPAD_DUMP_LOCATION` is set.
+- The Linux patch cache (`~/.cache/eoka/patched-chrome`) pruned old entries
+  only for the same Chrome path, so a Chrome updated into a new versioned
+  directory left its previous patched copy forever; entries whose source
+  executable no longer exists are now pruned.
+
 ## [0.27.0] - 2026-12-14
 
 ### Documentation

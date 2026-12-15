@@ -120,10 +120,15 @@ directory.
 
 `launch.runtime_dir` selects an absolute writable parent directory. Each owned launch
 creates a unique child there (0700 on Unix) containing its ephemeral profile,
-patch artifacts, and Chrome temporary files. `TMPDIR`, `TMP`, and `TEMP` are set
-only on child commands, never on the calling process. An explicit runtime root
-does not depend on the default temporary directory. The caller's root and any
-durable profile directory are preserved, including existing profile permissions.
+patch artifacts, Chrome temporary files and crash dumps; with an ephemeral
+profile, downloads no `DownloadWatch` asked for land there too, not in the
+user's Downloads folder. `TMPDIR`, `TMP`, `TEMP` and `BREAKPAD_DUMP_LOCATION`
+(unless the caller set it) are set only on child commands, never on the
+calling process. An explicit runtime root does not depend on the default
+temporary directory. The caller's root and any durable profile directory are
+preserved, including existing profile permissions. Closing or dropping the
+browser removes the child; one left by a process that was killed is removed
+by the next launch under the same root.
 
 On Unix, patch-cache directories must belong to the effective user and grant no
 group/other permissions (new directories use 0700). Their canonical ancestors

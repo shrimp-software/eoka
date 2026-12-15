@@ -186,6 +186,12 @@ pub(crate) fn launch_chrome_with_profile_dir(
         .env("TMPDIR", runtime)
         .env("TMP", runtime)
         .env("TEMP", runtime);
+    // Chrome otherwise keeps crash dumps outside the profile (on Linux
+    // `~/.config/<product>/Crash Reports`) for good; here they go with the
+    // runtime directory. A location the caller set is kept.
+    if std::env::var_os("BREAKPAD_DUMP_LOCATION").is_none() {
+        cmd.env("BREAKPAD_DUMP_LOCATION", runtime.join("crashes"));
+    }
     let debugging_argument = match channel {
         DevToolsChannel::Port { live_session } => debugging_port_argument(args, live_session)?,
         #[cfg(unix)]

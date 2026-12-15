@@ -146,7 +146,8 @@ pub struct LaunchOptions {
     /// Absolute path to Chrome/Chromium. Invalid explicit paths never fall back.
     pub chrome_path: Option<PathBuf>,
     /// Absolute parent directory for a unique private browser runtime.
-    /// The parent is preserved; only eoka's owned child is removed.
+    /// The parent is preserved; only eoka's owned child is removed, on close
+    /// or drop, or by the next launch if the owning process was killed.
     pub runtime_dir: Option<PathBuf>,
     /// Enable Chrome's sandbox. Defaults to true, or to false when the
     /// environment sets `EOKA_NO_SANDBOX` to anything but `0` or `false`
