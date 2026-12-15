@@ -90,10 +90,6 @@ fn fallback_timezone_for(key: &str) -> &'static str {
 #[cfg(test)]
 #[test]
 fn host_platform_versions_parse_like_chrome() {
-    assert_eq!(
-        three_part_version("6.8.0-41-generic\n").as_deref(),
-        Some("6.8.0")
-    );
     assert_eq!(three_part_version("27.0").as_deref(), Some("27.0.0"));
     assert_eq!(three_part_version("27"), None);
     let plist = "<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t<key>ProductVersion</key>\n\t<string>27.0.1</string>\n</dict>";
@@ -140,28 +136,17 @@ pub(super) const MACOS_CH_VERSIONS: &[&str] =
 /// Windows client-hint platform versions.
 pub(super) const WINDOWS_CH_VERSIONS: &[&str] = &["10.0.0", "15.0.0"];
 
-/// Linux client-hint platform versions for a Linux identity on another
-/// host. Chromium reports the kernel version here rather than the
-/// distribution release; on a Linux host it is the host's own.
-pub(super) const LINUX_CH_VERSIONS: &[&str] = &["5.15.0", "6.8.0"];
-
-/// The host's own client-hint platform version, as Chrome reports it: the
-/// running kernel on Linux (`6.8.0-41-generic` is `6.8.0`) and the macOS
-/// release on a Mac (`27.0` is `27.0.0`). Windows reports a `WinRT` contract
-/// version that eoka does not read, so it gets none.
+/// The host's own client-hint platform version on a Mac, as Chrome reports
+/// it: the macOS release (`27.0` is `27.0.0`). Windows reports a `WinRT`
+/// contract version that eoka does not read, so it gets none.
 fn host_platform_version() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
-        three_part_version(&release)
-    }
     #[cfg(target_os = "macos")]
     {
         let plist =
             std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
         macos_product_version(&plist)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
         None
     }
@@ -178,7 +163,7 @@ fn macos_product_version(plist: &str) -> Option<String> {
 
 /// The leading `major.minor.patch` of a version string, padding a missing
 /// patch with 0.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 fn three_part_version(text: &str) -> Option<String> {
     let numeric: String = text
         .trim()
@@ -300,17 +285,16 @@ pub(super) fn platform_webgl(platform: Platform) -> (String, String) {
 
 /// Client-hint platform version for a platform: the host's own for an
 /// identity of the host's platform (a Mac claiming macOS 14 while running 27
-/// is a tell), else one from the catalog.
+/// is a tell), else one from the catalog. Chrome on Linux reports none
+/// (`GetPlatformVersion` in Chromium's `user_agent_utils.cc`), so a kernel
+/// version there is a tell.
 pub(super) fn platform_version(platform: Platform) -> String {
-    if platform == super::native_platform() {
-        if let Some(version) = host_platform_version() {
-            return version;
-        }
+    let host = (platform == super::native_platform())
+        .then(host_platform_version)
+        .flatten();
+    match platform {
+        Platform::Linux => String::new(),
+        Platform::MacOS => host.unwrap_or_else(|| choose(MACOS_CH_VERSIONS).to_string()),
+        Platform::Windows => host.unwrap_or_else(|| choose(WINDOWS_CH_VERSIONS).to_string()),
     }
-    choose(match platform {
-        Platform::MacOS => MACOS_CH_VERSIONS,
-        Platform::Windows => WINDOWS_CH_VERSIONS,
-        Platform::Linux => LINUX_CH_VERSIONS,
-    })
-    .to_string()
 }
