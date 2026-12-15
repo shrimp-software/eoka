@@ -48,6 +48,10 @@ All notable changes to this project will be documented in this file.
   only for the same Chrome path, so a Chrome updated into a new versioned
   directory left its previous patched copy forever; entries whose source
   executable no longer exists are now pruned.
+- A click or hover on a control inside a shadow root of a cross-site iframe
+  no longer times out with "pointer input does not reach the target's frame":
+  eoka watched for the pointer at the document, where events name the shadow
+  host instead of the control.
 
 ## [0.27.0] - 2026-12-14
 
