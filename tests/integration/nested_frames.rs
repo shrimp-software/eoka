@@ -464,6 +464,10 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
         .frame(Frame::Id(frame_id.clone()))
         .await
         .unwrap();
+    // The transform is the parent's: until the parent paints it, Chrome's
+    // hit test can still route the click by the old box (macOS CI missed the
+    // button once). The frame's own frames don't wait for the parent's.
+    page.eval::<bool>(PAINT).await.unwrap();
     page.mouse().click(scaled.0, scaled.1).await.unwrap();
     let clicked: [f64; 2] = page
         .eval("JSON.parse(document.body.dataset.clicked)")
