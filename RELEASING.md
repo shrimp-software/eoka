@@ -17,7 +17,7 @@ changes ride a release train: they land on `main` freely and ship together.
   ships the `Cargo.toml` version only when `CHANGELOG.md` has
   `## [0.27.0] - YYYY-MM-DD`. A merge without one publishes nothing.
 - **The train dates the heading.** `.github/workflows/release-train.yml` runs
-  Mondays at 15:00 UTC and on demand (Actions > Release train > Run
+  Mondays at 15:23 UTC (Tuesday too, if Monday's run never came) and on demand (Actions > Release train > Run
   workflow). It opens or refreshes the `Release X` pull request from the
   `release-train` branch: the dated heading, and a patch bump when main still
   names a published version (only non-breaking changes waited). Merging it
@@ -43,14 +43,20 @@ the downstream job builds that branch when it exists, else eoka-tools `main`.
 2. Right after, push the matching fix to eoka-tools `eoka-next` (create it
    from eoka-tools `main` if it is missing). Several authors share it: merge,
    don't rebase. Later eoka PRs then go green downstream without the label.
-3. When the release publishes, `eoka-next` becomes the port pull request in
-   eoka-tools: set `eoka = "X"` and run `cargo update -p eoka`, then merge it
-   and delete the branch.
+3. When the release publishes, eoka-tools' `eoka port` workflow turns
+   `eoka-next` into the port pull request (pins X, bumps eoka-tools), merges
+   it once CI OK passes and deletes the branch; eoka-tools then releases.
+   It fails only if `eoka-next` conflicts with eoka-tools `main`: merge
+   `main` into `eoka-next` by hand and run it again.
 
-## Without RELEASE_TOKEN
+## RELEASE_TOKEN
 
-Pull requests opened with the workflow's default token start no CI. With a
-`RELEASE_TOKEN` repository secret (a token that can push branches and open
-pull requests here) the release PR runs CI and auto-merges through the queue.
-Without it the workflow dispatches CI on `release-train` and a maintainer
-adds the PR to the merge queue.
+The default token may not open pull requests here, and pull requests it opens
+start no CI. With a `RELEASE_TOKEN` repository secret (a token that can push
+branches and open pull requests here, and dispatch workflows in eoka-tools)
+the release PR runs CI and merges itself through the queue, and Publish tells
+eoka-tools to port at once. Without it the train pushes `release-train` and
+fails; a maintainer opens the PR from that branch and adds it to the queue.
+
+A main CI run that fails (usually one flaky browser test) is retried once by
+Publish, so a flake does not hold a release back.
