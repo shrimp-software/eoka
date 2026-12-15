@@ -988,24 +988,30 @@ impl Browser {
                 .filter(|agent| agent.contains("Chrome/")),
             _ => None,
         };
-        // Skip the evasion script and fingerprint for plain sessions.
+        let native_languages = if config.stealth().is_some() {
+            running_languages(&transport).await
+        } else {
+            None
+        };
+        // Skip the evasion script and fingerprint for plain sessions. The
+        // identity takes the running Chrome's languages: overriding them
+        // moves `Accept-Language` out of Chrome's header order.
         let fingerprint = config.stealth().map(|stealth| {
-            Fingerprint::resolve(
+            let mut fingerprint = Fingerprint::resolve(
                 stealth
                     .user_agent
                     .as_deref()
                     .or(running_user_agent.as_deref()),
                 stealth.timezone.fixed(),
-            )
+            );
+            if let Some(languages) = &native_languages {
+                fingerprint.languages = languages.to_vec();
+            }
+            fingerprint
         });
         let geo_align = config
             .stealth()
             .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
-        let native_languages = if fingerprint.is_some() {
-            running_languages(&transport).await
-        } else {
-            None
-        };
         let mut browser = Self::from_transport(
             transport,
             config,

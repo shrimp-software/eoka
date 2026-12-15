@@ -20,6 +20,9 @@ All notable changes to this project will be documented in this file.
   home IP too, and REI most. eoka now reads the connected Chrome's own
   languages once (a background `about:blank` tab) and leaves the header to
   Chrome when they match.
+- A stealth client connected to a Chrome that runs other languages than
+  the identity's adopts that Chrome's languages, so `Accept-Language` stays
+  last there too.
 - Stealth client hints match Chrome's: `uaFullVersion` (and
   `Sec-CH-UA-Full-Version`) carry the full version instead of an empty
   string, and a Linux identity reports an empty `platformVersion`, as Chrome
