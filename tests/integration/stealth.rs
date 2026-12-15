@@ -1418,3 +1418,36 @@ async fn stealth_pages_send_accept_language_last() {
     }
     server.abort();
 }
+
+/// A stealth client connected to a Chrome that runs other languages takes
+/// that Chrome's languages instead of overriding them, so `Accept-Language`
+/// stays last (an override moves it right after `User-Agent`).
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn connected_stealth_keeps_the_running_chromes_languages() {
+    let (url, seen, server) = header_order_fixture().await;
+    let host = support::browser_with(|c| {
+        c.launch.extra_args.push("--remote-debugging-port=0".into());
+        c.launch.extra_args.push("--accept-lang=de-DE,de".into());
+    })
+    .await;
+    let connected = eoka::Browser::connect(host.endpoint().unwrap())
+        .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+        .cdp_timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+    let page = connected.new_page(&url).await.unwrap();
+    let requests = seen.lock().unwrap().clone();
+    let navigation = requests
+        .iter()
+        .find(|names| names.iter().any(|name| name == "upgrade-insecure-requests"))
+        .unwrap_or_else(|| panic!("no navigation request: {requests:?}"));
+    assert_eq!(
+        navigation.last().map(String::as_str),
+        Some("accept-language"),
+        "{navigation:?}"
+    );
+    let languages: Vec<String> = page.eval("navigator.languages").await.unwrap();
+    assert_eq!(languages, ["de-DE", "de"]);
+    server.abort();
+}

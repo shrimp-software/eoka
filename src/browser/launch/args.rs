@@ -132,6 +132,18 @@ pub(super) fn accept_languages(
     (!languages.is_empty()).then_some(languages)
 }
 
+/// Features every launch disables (see `stealth_args`).
+#[cfg(not(target_os = "macos"))]
+const DISABLED_FEATURES: &str = "AutomationControlled,RenderDocument,WebUIOmniboxPopup";
+/// On macOS, branded Chrome also clones its app bundle (about 700 MB) into
+/// `/private/var/folders/.../X/com.google.Chrome.code_sign_clone/` at every
+/// launch, and only a normal quit deletes it: a killed Chrome, or one that
+/// gets `SIGTERM`, leaves its copy behind for good. Without
+/// `MacAppCodeSignClone` Chrome makes no copy (checked on Chrome 158).
+#[cfg(target_os = "macos")]
+const DISABLED_FEATURES: &str =
+    "AutomationControlled,RenderDocument,WebUIOmniboxPopup,MacAppCodeSignClone";
+
 /// Chrome flags for a stealth launch with this config and fingerprint.
 pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) -> Vec<String> {
     let launch = &config.launch;
@@ -148,7 +160,7 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         // WebUIOmniboxPopup preloads the address bar's dropdown as a WebUI
         // renderer in every window, ~24 MiB per page eoka opens (each gets
         // its own window); without it the dropdown is drawn natively.
-        "--disable-features=AutomationControlled,RenderDocument,WebUIOmniboxPopup".into(),
+        format!("--disable-features={DISABLED_FEATURES}"),
         // CDPScreenshotNewSurface captures on a separate surface: faster, and the
         // page sees no viewport resize while it happens.
         // NetworkServiceInProcess2 runs the network service in the browser
@@ -474,7 +486,7 @@ mod tests {
         };
         assert_eq!(
             only("--disable-features"),
-            "--disable-features=AutomationControlled,RenderDocument,WebUIOmniboxPopup,Translate"
+            format!("--disable-features={DISABLED_FEATURES},Translate")
         );
         assert_eq!(
             only("--enable-features"),
@@ -512,7 +524,9 @@ mod tests {
         );
         assert_eq!(
             matching("--disable-features="),
-            ["--disable-features=AutomationControlled,RenderDocument,WebUIOmniboxPopup,Translate<Trial,Other"]
+            [&format!(
+                "--disable-features={DISABLED_FEATURES},Translate<Trial,Other"
+            )]
         );
     }
 

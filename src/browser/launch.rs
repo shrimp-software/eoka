@@ -68,9 +68,30 @@ impl BrowserProfile {
             }
             #[cfg(not(unix))]
             std::fs::create_dir(&path)?;
+            keep_downloads_in(
+                &path,
+                &crate::download::without_verbatim_prefix(runtime.path().join("downloads")),
+            )?;
             Ok(Self { path, owned: true })
         }
     }
+}
+
+/// Point an ephemeral profile's default download folder into the runtime
+/// directory, so a download no `DownloadWatch` asked for (a link that turns
+/// out to be a file) is removed with the profile instead of piling up in the
+/// user's own Downloads folder.
+fn keep_downloads_in(profile: &Path, downloads: &Path) -> Result<()> {
+    let default = profile.join("Default");
+    std::fs::create_dir(&default)?;
+    let preferences = serde_json::json!({
+        "download": { "default_directory": downloads },
+    });
+    crate::util::write_private(
+        &default.join("Preferences"),
+        preferences.to_string().as_bytes(),
+    )?;
+    Ok(())
 }
 
 /// Result of synchronous browser preparation. Until the child is transferred
