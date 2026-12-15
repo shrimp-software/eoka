@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- On macOS, Chrome launched by eoka no longer leaves a ~700 MB copy of its
+  app bundle under `/private/var/folders/.../X/com.google.Chrome.code_sign_clone/`
+  each time it is killed. Branded Chrome clones itself there at every launch
+  and deletes the copy only on a normal quit; launches now disable that
+  (`MacAppCodeSignClone`). Copies left by earlier runs stay until removed.
 - A stealth client connected to a running Chrome (`Browser::connect(..)
   .stealth(..)`, which the eoka CLI and MCP use for their shared Chrome) no
   longer moves `Accept-Language`. Its user-agent override always named the
