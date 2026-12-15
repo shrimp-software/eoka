@@ -11,6 +11,11 @@ All notable changes to this project will be documented in this file.
   0.27.1: the evasions run there more than once, and each copy's
   `Function.prototype.toString` handed the function to the next.
 
+### Documentation
+
+- `examples/export.rs` signs in once, saves the session with
+  `BrowserState`, then exports every page of a list to CSV.
+
 ## [0.27.1] - 2026-12-15
 
 ### Fixed

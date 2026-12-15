@@ -9,7 +9,7 @@ file holds what neither says: how to build, where things live, and why.
 MSRV 1.85 (CI checks the library on 1.85.0); the committed `Cargo.lock` is
 what CI uses. Unit tests (`cargo test --lib`, alias `cargo t`) need no
 browser. Examples: `basic`, `detection_test` (`-- --visible`),
-`rebrowser_test`, `request_capture`, `cart`, `population -- -n 20`,
+`rebrowser_test`, `request_capture`, `cart`, `export`, `population -- -n 20`,
 `bench` (`--quick`, `--json`, `--only`; run with `--release`).
 
 Clippy runs `pedantic` plus restriction lints aimed at generated code
