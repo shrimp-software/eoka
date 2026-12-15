@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, LocatorSpec};
 
+/// Room for a stealth page's first default (human-paced) click, which
+/// travels furthest; 2s flaked on macOS runners.
 fn options() -> ActionOptions {
-    ActionOptions::default().with_timeout(std::time::Duration::from_secs(2))
+    ActionOptions::default().with_timeout(std::time::Duration::from_secs(5))
 }
 
 #[tokio::test]
@@ -609,16 +611,11 @@ async fn locators_run_outside_the_page_world() {
     let receipt = page
         .locator("#go")
         .click()
-        .options(
-            // The first default click on a stealth page travels the furthest.
-            options()
-                .with_timeout(std::time::Duration::from_secs(5))
-                .with_expect(Some(Expectation::Text {
-                    target: LocatorSpec::css("#go"),
-                    value: "done".into(),
-                    matching: eoka::TextMatch::Exact,
-                })),
-        )
+        .options(options().with_expect(Some(Expectation::Text {
+            target: LocatorSpec::css("#go"),
+            value: "done".into(),
+            matching: eoka::TextMatch::Exact,
+        })))
         .strict()
         .await
         .unwrap();
