@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Stealth: a same-origin frame's `Function.prototype.toString` printed eoka's
+  patched functions from another frame (the page's `navigator.languages`
+  getter, WebGL `getParameter`, `enumerateDevices`, `toString` itself) as
+  `function () { [native code] }`, without the name Chrome prints. Nordstrom
+  flagged every stealth session on a home IP for it. Each realm now asks the
+  function's own realm, which knows its replacements.
 - On macOS, Chrome launched by eoka no longer leaves a ~700 MB copy of its
   app bundle under `/private/var/folders/.../X/com.google.Chrome.code_sign_clone/`
   each time it is killed. Branded Chrome clones itself there at every launch

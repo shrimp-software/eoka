@@ -893,10 +893,9 @@ async fn click_opened_popups_open_with_shared_worker_setup() {
     browser.close().await.unwrap();
 }
 
-// Regression: a fresh iframe's own (unpatched) Function.prototype.toString
-// printed the source of every eoka replacement, Function.prototype.toString
-// included. Replacements are proxies over the natives, which any realm prints
-// as native code. The iframe is created the way CreepJS creates it. Then
+// Regression: a fresh iframe's own Function.prototype.toString printed the
+// source of every eoka replacement, Function.prototype.toString included, and
+// then (replacements being proxies) each without its name. The iframe is created the way CreepJS creates it. Then
 // `Object.create(replacement).toString()` threw from a frame named
 // `Object.toString` where Chrome names it `Function.toString`.
 #[tokio::test]
@@ -944,14 +943,21 @@ async fn replacements_look_native_from_another_realm() {
         .await
         .unwrap();
     browser.close().await.unwrap();
-    for key in [
-        "toString",
-        "getParameter",
-        "toDataURL",
-        "enumerateDevices",
-        "languages",
+    // As in Chrome, each realm prints another realm's natives with their
+    // names. A native toString prints a foreign Proxy as `function () {
+    // [native code] }`; Nordstrom flagged that.
+    for (key, name) in [
+        ("toString", "toString"),
+        ("getParameter", "getParameter"),
+        ("toDataURL", "toDataURL"),
+        ("enumerateDevices", "enumerateDevices"),
+        ("languages", "get languages"),
     ] {
-        assert_eq!(v[key], "function () { [native code] }", "{key}: {v}");
+        assert_eq!(
+            v[key],
+            format!("function {name}() {{ [native code] }}"),
+            "{key}: {v}"
+        );
     }
     assert_eq!(v["cycle"], "TypeError", "{v}");
     // V8 names the frame after the receiver's constructor and stops at a
