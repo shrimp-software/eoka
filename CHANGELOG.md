@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-15
+
 ### Fixed
 
 - In a popup opened at `about:blank` and written by its opener, every
