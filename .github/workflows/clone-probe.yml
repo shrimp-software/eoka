@@ -26,12 +26,12 @@ jobs:
           }
           report() { wait $pid 2>/dev/null; sleep 5; echo "RESULT $1: during=$during after=$(count) (before=$before)"; }
           for mode in headless headed; do
-            extra=(); [ $mode = headless ] && extra=(--headless=new)
-            before=$(count); start "${extra[@]}"; during=$(count); kill -9 $pid; report "$mode SIGKILL"
-            before=$(count); start "${extra[@]}"; during=$(count); kill -TERM $pid; report "$mode SIGTERM"
-            before=$(count); start "${extra[@]}"; during=$(count); browser_close; report "$mode Browser.close"
-            before=$(count); start "${extra[@]}" --disable-features=MacAppCodeSignClone; during=$(count); kill -9 $pid; report "$mode flag+SIGKILL"
-            before=$(count); start "${extra[@]}" --disable-features=AutomationControlled,MacAppCodeSignClone; during=$(count); kill -9 $pid; report "$mode flaglist+SIGKILL"
+            hl=""; [ $mode = headless ] && hl=--headless=new
+            before=$(count); start $hl; during=$(count); kill -9 $pid; report "$mode SIGKILL"
+            before=$(count); start $hl; during=$(count); kill -TERM $pid; report "$mode SIGTERM"
+            before=$(count); start $hl; during=$(count); browser_close; report "$mode Browser.close"
+            before=$(count); start $hl --disable-features=MacAppCodeSignClone; during=$(count); kill -9 $pid; report "$mode flag+SIGKILL"
+            before=$(count); start $hl --disable-features=AutomationControlled,MacAppCodeSignClone; during=$(count); kill -9 $pid; report "$mode flaglist+SIGKILL"
           done
           ls -la "$X"/com.google.Chrome.code_sign_clone || true
           du -sh "$X"/com.google.Chrome.code_sign_clone 2>/dev/null || true
