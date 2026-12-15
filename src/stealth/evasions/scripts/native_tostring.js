@@ -140,6 +140,21 @@ const _eoka_toString = _eoka_proxy(_eoka_origToString, (target, receiver, args) 
         return name ? 'function ' + name + '() { [native code] }'
                     : 'function () { [native code] }';
     }
+    // A replacement from another realm of this page (a same-origin frame's
+    // getter read from here, or the reverse). Each realm knows only its own
+    // replacements, and a native toString prints a foreign Proxy without its
+    // name. The receiver's realm's toString, found through its prototype
+    // (the target's), knows it. Only an eoka toString seen from here prints
+    // as an anonymous native; a page's own replacement is never called.
+    if (typeof receiver === 'function') {
+        const proto = _eoka_getProto(receiver);
+        const desc = proto && _eoka_getOwn(proto, 'toString');
+        const other = desc && desc.value;
+        if (typeof other === 'function' && other !== _eoka_toString
+            && _eoka_apply(target, other, []) === 'function () { [native code] }') {
+            return _eoka_apply(other, receiver, args);
+        }
+    }
     // A non-function receiver throws. V8 names the throwing frame after the
     // receiver's constructor, found along its prototype chain but never
     // past a Proxy, so `Object.create(replacement).toString()` would report
