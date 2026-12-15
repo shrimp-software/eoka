@@ -87,15 +87,20 @@ async fn unwatched_downloads_and_crash_dumps_stay_in_the_runtime_directory() {
     let site = attachment_site().await;
     let page = browser.new_page(&site.url).await.unwrap();
     page.locator("#d").click().await.unwrap();
-    let download = wait_for_file(&root.0, "downloads").await;
-    assert_eq!(download.file_name().unwrap(), "eoka-leak.txt");
+    // Headless Chrome on Windows saves no download nobody watches (on CI
+    // neither the runtime directory nor the user's Downloads folder gets it).
+    #[cfg(not(windows))]
+    {
+        let download = wait_for_file(&root.0, "downloads").await;
+        assert_eq!(download.file_name().unwrap(), "eoka-leak.txt");
+    }
 
     let crashed = browser.new_page("about:blank").await.unwrap();
     let _ = crashed.goto("chrome://crash").await;
     let dump = wait_for_file(&root.0, "crashes").await;
 
     browser.close().await.unwrap();
-    assert!(!download.exists() && !dump.exists());
+    assert!(!dump.exists());
     assert_eq!(
         files(&root.0),
         Vec::<PathBuf>::new(),
