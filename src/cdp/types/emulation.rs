@@ -58,6 +58,9 @@ pub(crate) struct UserAgentBrandVersion {
 pub(crate) struct UserAgentMetadata {
     pub brands: Vec<UserAgentBrandVersion>,
     pub full_version_list: Vec<UserAgentBrandVersion>,
+    /// `uaFullVersion` (deprecated in CDP, still read by pages): Chrome
+    /// reports an empty string when the override leaves it out.
+    pub full_version: String,
     pub platform: String,
     pub platform_version: String,
     pub architecture: String,

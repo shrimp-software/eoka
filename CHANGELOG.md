@@ -11,6 +11,19 @@ All notable changes to this project will be documented in this file.
   each time it is killed. Branded Chrome clones itself there at every launch
   and deletes the copy only on a normal quit; launches now disable that
   (`MacAppCodeSignClone`). Copies left by earlier runs stay until removed.
+- A stealth client connected to a running Chrome (`Browser::connect(..)
+  .stealth(..)`, which the eoka CLI and MCP use for their shared Chrome) no
+  longer moves `Accept-Language`. Its user-agent override always named the
+  languages, and any override that does puts the header right after
+  `User-Agent` instead of last, an order no browser sends. Akamai checks it:
+  Lowe's denied every search from such a session, headed or headless, on a
+  home IP too, and REI most. eoka now reads the connected Chrome's own
+  languages once (a background `about:blank` tab) and leaves the header to
+  Chrome when they match.
+- Stealth client hints match Chrome's: `uaFullVersion` (and
+  `Sec-CH-UA-Full-Version`) carry the full version instead of an empty
+  string, and a Linux identity reports an empty `platformVersion`, as Chrome
+  on Linux does, instead of the kernel version.
 
 ## [0.27.0] - 2026-12-14
 

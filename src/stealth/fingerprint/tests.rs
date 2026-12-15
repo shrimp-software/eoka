@@ -64,6 +64,8 @@ fn test_platform_surfaces_are_coherent() {
         for (ua, architecture, expected_voice) in cases {
             let fp = Fingerprint::resolve(Some(ua), None);
             assert_eq!(fp.ch_architecture(), architecture);
+            // Chrome on Linux reports no platform version; the others do.
+            assert_eq!(fp.platform_version.is_empty(), expected_voice.is_empty());
 
             if expected_voice.is_empty() {
                 assert!(fp.voices.is_empty(), "Linux claims must have no voices");
