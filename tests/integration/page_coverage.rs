@@ -609,11 +609,16 @@ async fn locators_run_outside_the_page_world() {
     let receipt = page
         .locator("#go")
         .click()
-        .options(options().with_expect(Some(Expectation::Text {
-            target: LocatorSpec::css("#go"),
-            value: "done".into(),
-            matching: eoka::TextMatch::Exact,
-        })))
+        .options(
+            // The first default click on a stealth page travels the furthest.
+            options()
+                .with_timeout(std::time::Duration::from_secs(5))
+                .with_expect(Some(Expectation::Text {
+                    target: LocatorSpec::css("#go"),
+                    value: "done".into(),
+                    matching: eoka::TextMatch::Exact,
+                })),
+        )
         .strict()
         .await
         .unwrap();
