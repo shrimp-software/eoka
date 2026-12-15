@@ -6,10 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- A click or hover on a control inside a shadow root of a cross-site iframe
-  no longer times out with "pointer input does not reach the target's frame":
-  eoka watched for the pointer at the document, where events name the shadow
-  host instead of the control.
+- Stealth: a same-origin frame's `Function.prototype.toString` printed eoka's
+  patched functions from another frame (the page's `navigator.languages`
+  getter, WebGL `getParameter`, `enumerateDevices`, `toString` itself) as
+  `function () { [native code] }`, without the name Chrome prints. Each realm
+  now asks the function's own realm, which knows its replacements.
 - On macOS, Chrome launched by eoka no longer leaves a ~700 MB copy of its
   app bundle under `/private/var/folders/.../X/com.google.Chrome.code_sign_clone/`
   each time it is killed. Branded Chrome clones itself there at every launch
@@ -47,6 +48,10 @@ All notable changes to this project will be documented in this file.
   only for the same Chrome path, so a Chrome updated into a new versioned
   directory left its previous patched copy forever; entries whose source
   executable no longer exists are now pruned.
+- A click or hover on a control inside a shadow root of a cross-site iframe
+  no longer times out with "pointer input does not reach the target's frame":
+  eoka watched for the pointer at the document, where events name the shadow
+  host instead of the control.
 
 ## [0.27.0] - 2026-12-14
 

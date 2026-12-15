@@ -1,3 +1,4 @@
+use crate::support;
 use serde_json::{json, Value};
 use std::{io, time::Duration};
 use tokio::{
@@ -210,7 +211,7 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
     // Proxy credentials turn on Fetch interception; the loopback fixture
     // bypasses the (unreachable) proxy.
     for intercept in [false, true] {
-        let browser = eoka::Browser::launch_with(|config| {
+        let browser = support::pinned(|config| {
             if intercept {
                 config.proxy =
                     Some(eoka::Proxy::new("http://127.0.0.1:9").with_credentials("user", "pass"));
@@ -255,7 +256,7 @@ async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
 #[tokio::test]
 #[ignore = "requires Chrome; JavaScript UTF-16 result regression"]
 async fn javascript_lone_surrogates_return_without_stalling_the_transport() {
-    let browser = eoka::Browser::launch_with(|config| {
+    let browser = support::pinned(|config| {
         config.cdp_timeout = Duration::from_secs(5);
     })
     .await

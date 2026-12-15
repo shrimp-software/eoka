@@ -28,7 +28,7 @@ async fn proxy_credentials_are_not_sent_to_origin_servers() {
         }
     })
     .await;
-    let browser = eoka::Browser::launch_with(|c| {
+    let browser = support::pinned(|c| {
         // Loopback origins bypass the (unreachable) proxy.
         c.proxy = Some(
             eoka::Proxy::new("http://127.0.0.1:9")
@@ -85,7 +85,7 @@ async fn proxy_challenge(in_context: bool) {
         }
     })
     .await;
-    let browser = eoka::Browser::launch_with(|c| {
+    let browser = support::pinned(|c| {
         c.proxy = Some(
             eoka::Proxy::new(proxy.url.trim_end_matches('/'))
                 .with_credentials("fixture-user", "fixture-password"),
@@ -135,7 +135,7 @@ async fn connected_browser_answers_proxy_challenges() {
         .unwrap()
         .port();
     // The owner routes through the proxy but holds no credentials.
-    let owner = eoka::Browser::launch_with(|c| {
+    let owner = support::pinned(|c| {
         c.mode = eoka::Mode::Plain;
         c.proxy = Some(eoka::Proxy::new(proxy.url.trim_end_matches('/')));
         c.launch

@@ -1,3 +1,4 @@
+use crate::support;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eoka::{Browser, Page};
 use serde_json::Value;
@@ -28,7 +29,7 @@ async fn fixture(browser: &Browser) -> Page {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn drag_by_produces_human_shaped_trajectory() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = fixture(&browser).await;
     let dx = 150.0;
     page.locator("#handle")
@@ -103,7 +104,7 @@ async fn drag_by_produces_human_shaped_trajectory() {
 #[tokio::test]
 #[ignore = "requires headed Chrome and DISPLAY"]
 async fn native_pointer_event_semantics() {
-    let browser = Browser::launch_with(|config| {
+    let browser = support::pinned(|config| {
         config.launch.headless = false;
         config.mode = eoka::Mode::Plain;
     })
@@ -137,7 +138,7 @@ async fn native_pointer_event_semantics() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn horizontal_drag_stays_on_track_without_reversal() {
-    let browser = Browser::launch().await.unwrap();
+    let browser = support::pinned(|_| {}).await.unwrap();
     let page = fixture(&browser).await;
     for (start, dx) in [(120.0, 150.0), (300.0, -150.0)] {
         page.eval("window.__log=[]")

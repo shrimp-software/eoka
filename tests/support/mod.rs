@@ -101,14 +101,20 @@ impl Drop for HttpFixture {
     }
 }
 
-/// Default (shipping) config, on the pinned test Chrome when one is configured.
-pub async fn launch(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::Browser {
+/// [`eoka::Browser::launch_with`] on the pinned test Chrome when one is
+/// configured. A runner's own Chrome can be mid-update (macOS aborted it at
+/// launch with an invalid code signature), so only tests of discovery itself
+/// launch whatever Chrome is installed.
+pub fn pinned(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::Launch {
     eoka::Browser::launch_with(|c| {
         c.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
         configure(c);
     })
-    .await
-    .unwrap()
+}
+
+/// Default (shipping) config, on the pinned test Chrome when one is configured.
+pub async fn launch(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::Browser {
+    pinned(configure).await.unwrap()
 }
 
 /// [`browser`] with extra configuration.
