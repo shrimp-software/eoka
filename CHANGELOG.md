@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-15
+
 ### Fixed
 
 - Stealth: a same-origin frame's `Function.prototype.toString` printed eoka's
