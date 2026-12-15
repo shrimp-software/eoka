@@ -85,3 +85,85 @@ async fn unwatched_downloads_and_crash_dumps_stay_in_the_runtime_directory() {
         "closing removes the runtime directory"
     );
 }
+
+// TEMPORARY PROBE (removed before merge): what a launch leaves in the user's
+// home and temp directories on each OS.
+fn snapshot() -> std::collections::BTreeMap<PathBuf, u64> {
+    let home = PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap(),
+    );
+    let mut roots = vec![std::env::temp_dir()];
+    for sub in [
+        ".config",
+        ".cache",
+        ".local",
+        ".pki",
+        "Downloads",
+        "Library/Application Support",
+        "Library/Caches",
+        "Library/Saved Application State",
+        "Library/Preferences",
+        "AppData",
+    ] {
+        roots.push(home.join(sub));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for root in roots {
+        let mut pending = vec![root];
+        while let Some(directory) = pending.pop() {
+            if out.len() > 400_000 {
+                break;
+            }
+            for entry in std::fs::read_dir(&directory)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    pending.push(entry.path());
+                }
+                out.insert(entry.path(), if meta.is_dir() { 0 } else { meta.len() });
+            }
+        }
+    }
+    out
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn zz_home_probe() {
+    let before = snapshot();
+    let browser = crate::support::launch(|_| {}).await;
+    let page = browser
+        .new_page("data:text/html,<a id=d download=probe.txt href='data:text/plain,leak'>file</a>")
+        .await
+        .unwrap();
+    page.locator("#d").click().await.unwrap();
+    let _ = browser.new_page("https://example.com").await;
+    let context = browser.new_context().await.unwrap();
+    let _ = context.new_page("https://example.com").await;
+    let crashed = browser.new_page("about:blank").await.unwrap();
+    let _ = crashed.goto("chrome://crash").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    browser.close().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let after = snapshot();
+    let mut report = String::new();
+    let mut total = 0;
+    for (path, size) in &after {
+        if before.get(path).is_none_or(|old| old < size) {
+            total += size;
+            report.push_str(&format!("+ {size:>10} {}\n", path.display()));
+        }
+    }
+    panic!(
+        "PROBE {} {} new/grown, {total} bytes\n{report}",
+        std::env::consts::OS,
+        report.lines().count()
+    );
+}
