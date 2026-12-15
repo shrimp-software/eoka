@@ -96,8 +96,8 @@ All notable changes to this project will be documented in this file.
   world, so page scripts that wrap `fetch` neither see nor change it, and the
   page's service worker no longer answers it.
 - Input no longer looks synthetic. `InputMode::Sequential` (the default for
-  fill and type in `Mode::Plain`) presses a key per character (`keydown`, `keypress`, `keyup`
-  around each input event) instead of inserting text with no key events.
+  fill and type in `Mode::Plain`) presses a key per character (`keydown`,
+  `keypress`, `keyup` around each input event) instead of inserting text with no key events.
   `InputMode::Human` fills and typing click the field to focus it and select
   its old text with Control/Command+A, instead of focusing it from a script.
   Human clicks, hovers, fills and typing bring an off-screen top-frame target
