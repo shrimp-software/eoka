@@ -1,10 +1,13 @@
-use eoka::{Browser, Expectation, LocatorSpec};
+use crate::support;
+use eoka::{Expectation, LocatorSpec};
 use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_click_element() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -39,7 +42,9 @@ async fn test_click_element() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_hover() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -69,7 +74,9 @@ async fn test_hover() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_press_key() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -143,7 +150,9 @@ async fn human_pointer_moves_arrive_faster_than_frames() {
         )
     })
     .await;
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page(&fixture.url)
         .await

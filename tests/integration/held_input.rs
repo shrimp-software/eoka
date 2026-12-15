@@ -1,4 +1,4 @@
-use eoka::Browser;
+use crate::support;
 use eoka::{
     stealth::{Human, HumanSpeed},
     MouseButton,
@@ -7,7 +7,9 @@ use eoka::{
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_and_release_all() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -79,7 +81,9 @@ async fn test_held_input_and_release_all() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_state() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -145,7 +149,9 @@ async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_s
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_duplicate_attachment_shares_target_state() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let first = browser
         .new_page("about:blank")
         .await
@@ -238,7 +244,9 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_human_session_constructor_and_modifier_key_press() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await
@@ -320,7 +328,9 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
-    let browser = Browser::launch().await.expect("Failed to launch browser");
+    let browser = support::pinned(|_| {})
+        .await
+        .expect("Failed to launch browser");
     let page = browser
         .new_page("about:blank")
         .await

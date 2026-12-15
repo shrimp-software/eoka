@@ -40,8 +40,10 @@ Browser tests are modules of one binary, `tests/integration.rs`
 `cargo test --test integration -- --ignored page_coverage::`. Set
 `EOKA_TEST_CHROME_PATH` to the pinned Chrome (under
 `~/.cache/eoka/chrome-linux-x64-gnu-156.*`; a local beta may lack WebGL under
-Xvfb) and run one Chrome suite at a time. As root (cloud containers) set
-`EOKA_NO_SANDBOX=1`, which makes `LaunchOptions::default()` unsandboxed.
+Xvfb) and run one Chrome suite at a time. Tests launch through
+`support::pinned` (or `support::launch`/`browser`), never `Browser::launch`:
+a runner's own Chrome can be mid-update, and only `runtime_launch.rs` tests
+discovery. As root (cloud containers) set `EOKA_NO_SANDBOX=1`, which makes `LaunchOptions::default()` unsandboxed.
 Cookie and lifecycle regressions use local HTTP fixtures. Chrome wrapper
 scripts resolve to their ELF executable; keep that regression.
 
