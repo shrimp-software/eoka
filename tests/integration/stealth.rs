@@ -1459,7 +1459,7 @@ async fn connected_stealth_keeps_the_running_chromes_languages() {
 }
 
 /// Whether `expression` (a function) is one of eoka's Proxy replacements,
-/// read from the internal properties DevTools reports.
+/// read from the internal properties `DevTools` reports.
 async fn is_replaced(page: &eoka::Page, expression: &str) -> bool {
     let evaluated: Value = page
         .session()
