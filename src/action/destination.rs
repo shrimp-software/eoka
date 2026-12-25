@@ -231,7 +231,7 @@ fn lifecycle_error(error: &Error) -> Option<Observation> {
     match cdp_failure(error)? {
         CdpFailure::SessionGone => Some(Observation::Closed),
         CdpFailure::ContextLost => Some(Observation::Pending),
-        CdpFailure::NodeGone | CdpFailure::NotRendered | CdpFailure::NotElement => None,
+        CdpFailure::NodeGone | CdpFailure::NotRendered => None,
     }
 }
 
