@@ -321,6 +321,9 @@ jobs:
       - name: Run every test
         env:
           FILTER: ${{ matrix.target.filter || 'all()' }}
+          # Chrome keeps the macOS runner's three cores busy with two tests;
+          # a third made input miss its deadline and saved nothing.
+          NEXTEST_TEST_THREADS: ${{ runner.os == 'macOS' && '2' || 'num-cpus' }}
         run: cargo nextest run --profile ci --all-features --locked --run-ignored all -E "$FILTER" --partition "hash:${{ matrix.shard }}/2"
       - name: No Chrome left running
         if: success() || failure()
