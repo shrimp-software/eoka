@@ -2,30 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::support::Directory;
 use eoka::stealth::ChromePatcher;
-
-struct Directory(PathBuf);
-
-impl Directory {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "eoka-patcher-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn chrome() -> PathBuf {
     std::env::var_os("EOKA_TEST_CHROME_PATH")
@@ -77,13 +55,12 @@ fn stock_chrome_needs_no_patching_and_is_not_copied() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn opt_in_patching_launches_a_working_browser() {
-    let config = {
-        let mut c = eoka::BrowserConfig::default();
+    let browser = eoka::Browser::launch_with(|c| {
         c.launch.chrome_path = Some(chrome());
         c.launch.patch_binary = true;
-        c
-    };
-    let browser = eoka::Browser::launch().config(config).await.unwrap();
+    })
+    .await
+    .unwrap();
     let page = browser.new_blank_page().await.unwrap();
     assert_eq!(
         page.eval::<String>("'patched-launch-ok'").await.unwrap(),
@@ -135,12 +112,11 @@ async fn patched_copy_from_the_cache_launches() {
         .unwrap()
         .is_patched());
 
-    let config = {
-        let mut c = eoka::BrowserConfig::default();
+    let browser = eoka::Browser::launch_with(|c| {
         c.launch.chrome_path = Some(patched.clone());
-        c
-    };
-    let browser = eoka::Browser::launch().config(config).await.unwrap();
+    })
+    .await
+    .unwrap();
     let page = browser.new_blank_page().await.unwrap();
     let user_agent = page.eval::<String>("navigator.userAgent").await.unwrap();
     assert!(user_agent.contains("Chrome/"), "{user_agent}");
