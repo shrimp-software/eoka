@@ -116,24 +116,12 @@ impl<'a> Human<'a> {
         let click_x = target_x + random_f64_range(-2.0, 2.0);
         let click_y = target_y + random_f64_range(-2.0, 2.0);
 
-        self.mouse_down(click_x, click_y).await?;
+        coordinated_mouse_down(self.session, click_x, click_y, MouseButton::Left).await?;
         profile::click_hold().await;
-        self.mouse_up(click_x, click_y).await?;
+        coordinated_mouse_up(self.session, click_x, click_y, MouseButton::Left).await?;
         profile::after_click().await;
 
         Ok(())
-    }
-
-    async fn mouse_down(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_down(self.session, x, y, MouseButton::Left).await
-    }
-
-    async fn mouse_up(&self, x: f64, y: f64) -> Result<()> {
-        coordinated_mouse_up(self.session, x, y, MouseButton::Left).await
-    }
-
-    async fn mouse_wheel(&self, x: f64, y: f64, delta_x: f64, delta_y: f64) -> Result<()> {
-        coordinated_mouse_wheel(self.session, x, y, delta_x, delta_y).await
     }
 
     /// Drag by signed `dx` pixels with easing, Y jitter and optional overshoot.
@@ -282,7 +270,7 @@ impl<'a> Human<'a> {
             if i > 0 {
                 profile::wheel_gap().await;
             }
-            self.mouse_wheel(x, y, 0.0, notch.copysign(delta_y)).await?;
+            coordinated_mouse_wheel(self.session, x, y, 0.0, notch.copysign(delta_y)).await?;
         }
         Ok(())
     }
