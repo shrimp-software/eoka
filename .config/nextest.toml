@@ -2,8 +2,9 @@
 nextest-version = "0.9.131"
 
 # Each test launches its own Chrome on its own profile and spends most of its
-# time waiting for it, so a runner runs one test per core. A test that passes only on its retry fails the run as
-# FLAKY: the retry tells a flake from a steady failure, it never turns red green.
+# time waiting for it, so a runner runs one test per core. A test that passes
+# only on its retry fails the run as FLAKY: the retry tells a flake from a
+# steady failure, it never turns red green.
 [profile.ci]
 test-threads = "num-cpus"
 retries = 1
