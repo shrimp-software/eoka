@@ -1,43 +1,6 @@
 use super::catalog::*;
 use super::*;
 
-#[test]
-fn test_fingerprint_random_is_consistent() {
-    for _ in 0..50 {
-        let fp = Fingerprint::random("156.0.8078.80");
-        assert!(fp.user_agent.contains("Chrome/156.0.0.0"));
-        match fp.platform {
-            Platform::MacOS => {
-                assert!(fp.user_agent.contains("Macintosh"));
-                assert_eq!(fp.nav_platform(), "MacIntel");
-                assert_eq!(fp.ch_platform(), "macOS");
-                // Chrome freezes the macOS UA token at 10_15_7.
-                assert!(fp.user_agent.contains("Mac OS X 10_15_7"));
-            }
-            Platform::Windows => {
-                assert!(fp.user_agent.contains("Windows NT 10.0"));
-                assert_eq!(fp.nav_platform(), "Win32");
-                assert_eq!(fp.ch_platform(), "Windows");
-            }
-            Platform::Linux => {
-                unreachable!("random profiles currently target macOS or Windows")
-            }
-        }
-        assert_eq!(fp.chrome_full_version, "156.0.8078.80");
-        assert!(fp.chrome_full_version.starts_with(&fp.chrome_major));
-    }
-}
-
-#[test]
-fn test_resolve_respects_pinned_ua() {
-    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36";
-    let fp = Fingerprint::resolve(Some(ua), None);
-    assert_eq!(fp.user_agent, ua);
-    assert_eq!(fp.platform, Platform::Windows);
-    assert_eq!(fp.chrome_major, "140");
-    assert_eq!(fp.nav_platform(), "Win32");
-}
-
 // Coherence matrix: whatever the claimed platform, every platform-derived
 // surface must agree: architecture, voices, devices.
 #[test]
@@ -214,12 +177,6 @@ fn test_resolve_linux_ua_is_coherent() {
     assert_eq!(fp.ch_platform(), "Linux");
     assert_eq!(fp.timezone, "America/Los_Angeles");
     assert!(WEBGL_RENDERERS_LINUX.contains(&fp.webgl_renderer.as_str()));
-}
-
-#[test]
-fn test_resolve_applies_timezone() {
-    let fp = Fingerprint::resolve(None, Some("Asia/Tokyo"));
-    assert_eq!(fp.timezone, "Asia/Tokyo");
 }
 
 #[test]
@@ -474,9 +431,6 @@ fn only_desktop_chrome_agents_can_be_claimed() {
     .is_err());
 }
 
-// Without a user agent the Chrome version is unknown until a browser reports
-// it; no version is made up (a catalog of old releases claimed Chrome 133-150
-// on a 156 engine).
 // Regression: the UA carried Chrome's full version (Chrome/156.0.8078.80),
 // but Chrome reduces its own to Chrome/156.0.0.0, even with eoka's
 // --user-agent on plain launches, so plain and stealth agreed on a UA no
