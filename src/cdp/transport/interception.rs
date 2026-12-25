@@ -141,8 +141,8 @@ impl RequestPause {
         dispatch: &CommandDispatch,
     ) -> Result<()> {
         transport
-            .send_to_session_with_dispatch_str::<_, Value>(
-                self.session_id.as_str(),
+            .send_to_session_with_dispatch::<_, Value>(
+                &self.session_id,
                 "Fetch.continueRequest",
                 &self.continue_params,
                 dispatch,

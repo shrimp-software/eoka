@@ -332,7 +332,10 @@ impl SessionSetup {
                 .set_session_proxy_auth(session.session_id().as_str(), self.proxy_auth.clone());
         }
         if self.proxy_auth.is_some() {
-            session.fetch_enable_auth().await?;
+            session
+                .transport()
+                .set_request_interception(session.session_id(), None)
+                .await?;
         }
 
         if self.config.ignore_cert_errors {
@@ -933,7 +936,7 @@ impl Browser {
             Some(stealth) if stealth.user_agent.is_none() => transport
                 .send::<_, crate::cdp::types::BrowserGetVersionResult>(
                     "Browser.getVersion",
-                    &crate::cdp::types::BrowserGetVersion {},
+                    &crate::cdp::types::Empty {},
                 )
                 .await
                 .ok()
@@ -1142,8 +1145,7 @@ impl Browser {
         self.connection
             .close_target(target_id.as_str())
             .await
-            .map_err(|error| no_such_tab(error, target_id))?;
-        Ok(())
+            .map_err(|error| no_such_tab(error, target_id))
     }
 
     /// Gracefully close an owned browser, including [`Mode::Plain`](crate::Mode::Plain) launches.

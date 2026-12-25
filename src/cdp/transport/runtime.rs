@@ -252,11 +252,6 @@ fn owner_lock_state(lock: &Path) -> LockState {
             Err(_) => LockState::Held,
         }
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = lock;
-        LockState::Held
-    }
 }
 
 /// Whether a Chrome still runs on `profile` (directories from eoka versions
@@ -273,11 +268,6 @@ fn chrome_holds_profile(profile: &Path) -> bool {
             Ok(()) => false,
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = profile;
-        true
     }
 }
 

@@ -21,21 +21,17 @@ pub(crate) struct EmulationSetDeviceMetricsOverride {
 
 impl EmulationSetDeviceMetricsOverride {
     pub(crate) fn new(width: u32, height: u32, device_scale_factor: f64) -> crate::Result<Self> {
-        if width == 0 || height == 0 {
+        let (Ok(width @ 1..), Ok(height @ 1..)) = (i32::try_from(width), i32::try_from(height))
+        else {
             return Err(crate::Error::invalid_argument(
                 "Viewport dimensions must be positive and no greater than i32::MAX",
             ));
-        }
+        };
         if !device_scale_factor.is_finite() || device_scale_factor <= 0.0 {
             return Err(crate::Error::invalid_argument(
                 "Viewport device scale factor must be positive and finite",
             ));
         }
-        let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height)) else {
-            return Err(crate::Error::invalid_argument(
-                "Viewport dimensions must be positive and no greater than i32::MAX",
-            ));
-        };
         Ok(Self {
             width,
             height,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::launch_chrome;
 use crate::TextMatch;
 use std::time::Duration;
 
@@ -36,15 +37,6 @@ async fn serve(page: fn(&str) -> String) -> String {
         }
     });
     base
-}
-
-async fn launch() -> crate::Browser {
-    crate::Browser::launch_with(|config| {
-        config.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
-        config.cdp_timeout = Duration::from_secs(5);
-    })
-    .await
-    .unwrap()
 }
 
 #[test]
@@ -130,7 +122,7 @@ fn cached_world(page: &Page) -> Option<i64> {
 #[ignore = "requires Chrome"]
 async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
     let base = serve(|path| format!("<p id=p>{}</p>", path.trim_start_matches('/'))).await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser.new_page(&format!("{base}/old")).await.unwrap();
     let old = page.locator("p").element().await.unwrap();
     assert_eq!(old.text().await.unwrap(), "old");
@@ -303,7 +295,7 @@ fn frames_router(path: &str) -> String {
 async fn chrome_a_pinned_node_resolves_in_its_own_frame_among_nested_and_sibling_frames() {
     let a = serve(frames_router).await;
     let b = serve(frames_router).await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     // Top a, child b, grandchild a: the top world can wrap the node but
     // cannot see its frame owner, which sits in b's document.
     let page = browser
@@ -333,7 +325,7 @@ async fn chrome_a_pinned_node_in_a_same_origin_frame_resolves_in_its_frame() {
         }
     })
     .await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser.new_page(&format!("{base}/")).await.unwrap();
     pinned_frame_element_works(&page).await;
     browser.close().await.unwrap();
@@ -346,7 +338,7 @@ async fn chrome_a_pinned_node_in_a_cross_origin_frame_resolves_in_its_frame() {
     // the frame stays in the page's process and session.
     let inner = serve(|_| inner_page()).await;
     let base = serve(|path| framed_page(path.strip_prefix("/?").unwrap_or_default())).await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser
         .new_page(&format!("{base}/?{inner}/"))
         .await
@@ -358,7 +350,7 @@ async fn chrome_a_pinned_node_in_a_cross_origin_frame_resolves_in_its_frame() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser
         .new_page("data:text/html,<p>a</p><p>b</p>")
         .await

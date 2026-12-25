@@ -18,7 +18,7 @@ async fn shuts_down_streams(shutdown: Shutdown) {
     let (request_tx, mut requests) = mpsc::channel(1);
     let (response_tx, mut responses) = mpsc::channel(1);
     transport
-        .install_request_route_str("owned", request_tx, Arc::new(AtomicU64::new(0)))
+        .install_request_route(&"owned".into(), request_tx, Arc::new(AtomicU64::new(0)))
         .unwrap();
     transport.install_response_route("owned", response_tx, Arc::new(AtomicU64::new(0)));
 
@@ -26,21 +26,13 @@ async fn shuts_down_streams(shutdown: Shutdown) {
         json!({"requestId":"request", "request":{"headers":{}}}),
         json!({"requestId":"response", "responseStatusCode":200}),
     ] {
-        peer.send(Message::Text(
-            json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":params})
-                .to_string()
-                .into(),
-        ))
-        .await
-        .unwrap();
+        send_json(
+            &mut peer,
+            json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":params}),
+        )
+        .await;
     }
-    peer.send(Message::Text(
-        json!({"method":"Test.queued", "params":{}})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_json(&mut peer, json!({"method":"Test.queued", "params":{}})).await;
     tokio::time::timeout(Duration::from_secs(1), barrier.recv())
         .await
         .expect("reader must queue every preceding pause")
@@ -87,7 +79,7 @@ async fn shuts_down_streams(shutdown: Shutdown) {
 
     let (request_tx, mut late_requests) = mpsc::channel(1);
     assert!(transport
-        .install_request_route_str("late", request_tx, Arc::new(AtomicU64::new(0)))
+        .install_request_route(&"late".into(), request_tx, Arc::new(AtomicU64::new(0)))
         .is_err());
     let (response_tx, mut late_responses) = mpsc::channel(1);
     transport.install_response_route("late", response_tx, Arc::new(AtomicU64::new(0)));

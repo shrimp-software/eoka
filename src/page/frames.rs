@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use super::evaluate::decode_lenient;
 use super::{FrameInfo, FrameSession, Page, PointCheck};
 use crate::cdp::ObjectGroup;
-use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
+use crate::cdp::{Empty, Frame, FrameTree, RuntimeEvaluateResult, Session};
 use crate::error::classify::frame_discovery_raced;
 use crate::error::{Error, ErrorCode, Result};
 use crate::FrameId;
@@ -77,7 +77,7 @@ impl Snapshot {
         let targets: Targets = page
             .session
             .transport()
-            .send("Target.getTargets", &TargetGetTargets {})
+            .send("Target.getTargets", &Empty {})
             .await?;
         let targets: Vec<_> = targets
             .target_infos
@@ -264,7 +264,7 @@ impl Page {
             let size: [f64; 2] = decode_lenient(
                 entry
                     .session
-                    .evaluate_in_context("[innerWidth, innerHeight]", context, true)
+                    .evaluate("[innerWidth, innerHeight]", Some(context), true)
                     .await?,
             )?;
             if x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1] {
@@ -404,7 +404,7 @@ impl Page {
         let context = entry.session.create_isolated_world(frame_id).await?;
         entry
             .session
-            .evaluate_in_context(expression, context, await_promise)
+            .evaluate(expression, Some(context), await_promise)
             .await
     }
 }

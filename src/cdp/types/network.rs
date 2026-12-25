@@ -1,10 +1,7 @@
 //! Network domain protocol types.
 
-use super::Empty;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-
-pub(crate) type NetworkGetCookies = Empty;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct NetworkGetCookiesResult {
@@ -26,8 +23,8 @@ pub(crate) struct Cookie {
     pub session: bool,
     #[serde(default)]
     pub same_site: Option<String>,
-    /// CHIPS partition. Chrome before ~119 sent a bare top-level-site string.
-    #[serde(default, deserialize_with = "partition_key")]
+    /// CHIPS partition.
+    #[serde(default)]
     pub partition_key: Option<CookiePartitionKey>,
 }
 
@@ -37,23 +34,6 @@ pub(crate) struct CookiePartitionKey {
     pub top_level_site: String,
     #[serde(default)]
     pub has_cross_site_ancestor: bool,
-}
-
-fn partition_key<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<CookiePartitionKey>, D::Error> {
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(serde_json::Value::String(site)) if !site.is_empty() => Some(CookiePartitionKey {
-                top_level_site: site,
-                has_cross_site_ancestor: false,
-            }),
-            Some(value @ serde_json::Value::Object(_)) => {
-                serde_json::from_value(value).map_err(serde::de::Error::custom)?
-            }
-            _ => None,
-        },
-    )
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -79,42 +59,6 @@ pub(crate) struct NetworkSetCookie {
     pub partition_key: Option<CookiePartitionKey>,
 }
 
-#[cfg(test)]
-mod cookie_tests {
-    use super::*;
-
-    #[test]
-    fn partition_key_accepts_object_legacy_string_and_absence() {
-        let base = serde_json::json!({"name":"n","value":"v","domain":"a.test","path":"/","expires":-1,"size":2,"httpOnly":false,"secure":true,"session":true});
-        let parse = |key: Option<serde_json::Value>| {
-            let mut cookie = base.clone();
-            if let Some(key) = key {
-                cookie["partitionKey"] = key;
-            }
-            serde_json::from_value::<Cookie>(cookie)
-                .unwrap()
-                .partition_key
-        };
-        assert_eq!(parse(None), None);
-        assert_eq!(
-            parse(Some(
-                serde_json::json!({"topLevelSite":"https://top.test","hasCrossSiteAncestor":true})
-            )),
-            Some(CookiePartitionKey {
-                top_level_site: "https://top.test".into(),
-                has_cross_site_ancestor: true
-            })
-        );
-        assert_eq!(
-            parse(Some(serde_json::json!("https://top.test"))),
-            Some(CookiePartitionKey {
-                top_level_site: "https://top.test".into(),
-                has_cross_site_ancestor: false
-            })
-        );
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkDeleteCookies {
@@ -128,13 +72,12 @@ pub(crate) struct NetworkDeleteCookies {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkEnable {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_post_data_size: Option<i64>,
+    pub max_post_data_size: i64,
 }
 
 /// `Network.enable` as eoka sends it: POST bodies captured up to 64 KiB.
 pub(crate) const NETWORK_ENABLE: NetworkEnable = NetworkEnable {
-    max_post_data_size: Some(65536),
+    max_post_data_size: 65536,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,19 +146,9 @@ pub(crate) struct NetworkLoadingFailedEvent {
     pub request_id: String,
 }
 
-/// Network.clearBrowserCookies — wipe all cookies for this browser context
-pub(crate) type NetworkClearBrowserCookies = Empty;
-
 /// Network.setCookies — bulk-set multiple cookies at once
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkSetCookies {
     pub cookies: Vec<NetworkSetCookie>,
-}
-
-/// Fetch.enable for every request, pausing on authentication challenges
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct FetchEnable {
-    pub handle_auth_requests: bool,
 }

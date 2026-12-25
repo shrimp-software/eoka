@@ -32,28 +32,14 @@ impl Session {
 
     /// Clear all browser cookies for this context.
     pub(crate) async fn clear_all_cookies(&self) -> Result<()> {
-        self.send_void(
-            "Network.clearBrowserCookies",
-            &NetworkClearBrowserCookies {},
-        )
-        .await
+        self.send_void("Network.clearBrowserCookies", &Empty {})
+            .await
     }
 
     /// Bulk-set multiple cookies at once.
     pub(crate) async fn set_cookies(&self, cookies: Vec<NetworkSetCookie>) -> Result<()> {
         self.send_void("Network.setCookies", &NetworkSetCookies { cookies })
             .await
-    }
-
-    /// Enable Fetch interception of every request, with auth challenges.
-    pub(crate) async fn fetch_enable_auth(&self) -> Result<()> {
-        self.send_void(
-            "Fetch.enable",
-            &FetchEnable {
-                handle_auth_requests: true,
-            },
-        )
-        .await
     }
 
     /// Get every cookie in this target's browser context, for all sites.
@@ -78,13 +64,10 @@ impl Session {
 
     /// Get cookies for the current page URL.
     pub(crate) async fn get_cookies(&self) -> Result<Vec<Cookie>> {
-        let result: NetworkGetCookiesResult = self
-            .send("Network.getCookies", &NetworkGetCookies {})
-            .await?;
+        let result: NetworkGetCookiesResult = self.send("Network.getCookies", &Empty {}).await?;
         Ok(result.cookies)
     }
 
-    /// Delete cookies
     pub(crate) async fn delete_cookies(
         &self,
         name: &str,
@@ -108,7 +91,6 @@ impl Session {
         self.send_void("Network.enable", &NETWORK_ENABLE).await
     }
 
-    /// Get response body for a request
     pub(crate) async fn get_response_body(&self, request_id: &str) -> Result<(String, bool)> {
         let result: NetworkGetResponseBodyResult = self
             .send(

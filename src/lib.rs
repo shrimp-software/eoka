@@ -196,6 +196,9 @@ struct GuideSnippets;
 mod guides;
 
 #[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
 mod readme_tests {
     #[test]
     fn the_readme_install_line_names_this_minor_version() {

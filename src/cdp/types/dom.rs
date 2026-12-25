@@ -15,13 +15,6 @@ pub(crate) struct BoxModel {
     pub content: Vec<f64>,
 }
 
-impl BoxModel {
-    /// Center of the content quad, or `None` if the box model is degenerate.
-    pub(crate) fn try_center(&self) -> Option<(f64, f64)> {
-        Quad::from_slice(&self.content).map(|quad| quad.center())
-    }
-}
-
 /// A CDP quad: four corners as `[x1, y1, x2, y2, x3, y3, x4, y4]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Quad(pub [f64; 8]);

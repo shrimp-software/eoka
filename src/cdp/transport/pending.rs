@@ -126,7 +126,6 @@ pub(super) fn fail_pending(pending: &PendingMap, context: &str) -> usize {
 /// Chrome's reply to a command for a session that no longer exists. Pending
 /// commands of a detached session fail with the same error, so callers that
 /// already classify it as "target closed" keep working.
-const SESSION_GONE_CODE: i64 = crate::error::SESSION_NOT_FOUND;
 const SESSION_GONE_MESSAGE: &str = "Session with given id not found.";
 
 /// Remove the pending requests sent to `session` that `matches` selects.
@@ -149,7 +148,7 @@ pub(super) fn fail_session_pending(pending: &PendingMap, session: &str) {
     for request in requests {
         drop(request.sender.send(Err(Error::cdp_parts(
             None,
-            Some(SESSION_GONE_CODE),
+            Some(crate::error::SESSION_NOT_FOUND),
             SESSION_GONE_MESSAGE,
         ))));
     }
