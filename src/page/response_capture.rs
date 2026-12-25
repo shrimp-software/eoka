@@ -141,8 +141,9 @@ pub struct FrameResponseCaptureReport {
 pub struct FrameResponseCapture {
     report: Arc<Mutex<FrameResponseCaptureReport>>,
     dropped: Arc<AtomicU64>,
-    stop: Option<oneshot::Sender<()>>,
-    worker: Option<tokio::task::JoinHandle<()>>,
+    /// Dropping it stops the worker.
+    stop: oneshot::Sender<()>,
+    worker: tokio::task::JoinHandle<()>,
 }
 
 impl FrameResponseCapture {
@@ -155,25 +156,13 @@ impl FrameResponseCapture {
 
     /// Cancel pending capture, detach its session, and return retained evidence.
     /// Call after the application received its response to avoid interrupting capture.
-    pub async fn stop(mut self) -> FrameResponseCaptureReport {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        let failed = if let Some(worker) = self.worker.take() {
-            worker.await.is_err()
-        } else {
-            false
-        };
-        let mut report = self.snapshot();
-        report.worker_failed = failed;
-        report
-    }
-}
-
-impl Drop for FrameResponseCapture {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+    pub async fn stop(self) -> FrameResponseCaptureReport {
+        drop(self.stop);
+        let worker_failed = self.worker.await.is_err();
+        FrameResponseCaptureReport {
+            dropped_events: self.dropped.load(Ordering::Relaxed),
+            worker_failed,
+            ..self.report.lock_unpoisoned().clone()
         }
     }
 }
@@ -281,8 +270,8 @@ impl Page {
         Ok(FrameResponseCapture {
             report,
             dropped,
-            stop: Some(stop),
-            worker: Some(worker),
+            stop,
+            worker,
         })
     }
 }

@@ -200,16 +200,10 @@ impl ProxyPool {
     ///
     /// Fails with `proxy_unavailable` as [`pick`](Self::pick) does.
     pub fn sticky(&self, key: &str) -> Result<Proxy> {
-        let now = Instant::now();
         let mut state = self.state.lock_unpoisoned();
+        // A cooldown drops the key, so an assigned proxy is always ready.
         if let Some(&index) = state.sticky.get(key) {
-            if state
-                .proxies
-                .get(index)
-                .is_some_and(|entry| entry.is_ready(now))
-            {
-                return Ok(state.proxies[index].proxy.clone());
-            }
+            return Ok(state.proxies[index].proxy.clone());
         }
         let index = self.choose(&mut state, None)?;
         state.sticky.insert(key.to_owned(), index);

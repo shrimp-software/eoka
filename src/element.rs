@@ -215,10 +215,10 @@ impl Element {
         Ok(value.as_str().unwrap_or("").to_string())
     }
 
-    /// Call a function on the element, returning a bool with a default
-    async fn eval_bool(&self, function: &str, default: bool) -> Result<bool> {
+    /// Call a function on the element, returning a bool (false on null/non-boolean)
+    async fn eval_bool(&self, function: &str) -> Result<bool> {
         let value = self.call_on_element(function, &[]).await?;
-        Ok(value.as_bool().unwrap_or(default))
+        Ok(value.as_bool().unwrap_or(false))
     }
 
     /// Type text into this element. Awaiting proves dispatch only; see [`ActionCall`].
@@ -290,18 +290,16 @@ impl Element {
     pub async fn is_enabled(&self) -> Result<bool> {
         self.eval_bool(
             "function(){return !(this.matches(':disabled') || this.closest('[aria-disabled=\"true\"],[inert]'))}",
-            true,
         )
-            .await
+        .await
     }
 
     /// Check if a checkbox or radio, or an element with `aria-checked`, is checked
     pub async fn is_checked(&self) -> Result<bool> {
         self.eval_bool(
             "function(){return typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true'}",
-            false,
         )
-            .await
+        .await
     }
 
     /// Get the value of a form control, or the text of a contenteditable

@@ -1042,8 +1042,6 @@ pub struct eoka::FrameResponseCapture
 impl eoka::FrameResponseCapture
 pub fn eoka::FrameResponseCapture::snapshot(&self) -> eoka::FrameResponseCaptureReport
 pub async fn eoka::FrameResponseCapture::stop(self) -> eoka::FrameResponseCaptureReport
-impl core::ops::drop::Drop for eoka::FrameResponseCapture
-pub fn eoka::FrameResponseCapture::drop(&mut self)
 #[non_exhaustive] pub struct eoka::FrameResponseCaptureOptions
 pub eoka::FrameResponseCaptureOptions::capture_bodies: bool
 pub eoka::FrameResponseCaptureOptions::max_body_bytes: usize

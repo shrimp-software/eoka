@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 
 use super::evaluate::decode_lenient;
 use super::{FrameInfo, FrameSession, Page, PointCheck};
-use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
 use crate::error::classify::frame_discovery_raced;
@@ -43,7 +42,6 @@ impl Drop for AttachedFrame {
 
 struct Entry {
     info: FrameInfo,
-    parent: Option<String>,
     session: Session,
     attachment: Option<Arc<AttachedFrame>>,
 }
@@ -139,11 +137,10 @@ impl Snapshot {
                 Entry {
                     info: FrameInfo {
                         id: id.into(),
-                        parent_id: parent.clone().map(FrameId::from),
+                        parent_id: parent.map(FrameId::from),
                         url: tree.frame.full_url(),
                         name: tree.frame.name,
                     },
-                    parent,
                     session,
                     attachment,
                 },
@@ -276,7 +273,7 @@ impl Page {
                     "Frame point is outside a viewport in its ancestor chain",
                 ));
             }
-            let Some(parent_id) = entry.parent.as_deref() else {
+            let Some(parent_id) = entry.info.parent_id.as_ref().map(FrameId::as_str) else {
                 return Ok((x, y));
             };
             let parent = snapshot.get(parent_id)?;
@@ -301,8 +298,7 @@ impl Page {
                 .send("DOM.getBoxModel", &json!({"objectId":object_id}))
                 .await?;
             let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
-            if !Quad(quad).is_finite()
-                || quad[2] <= quad[0]
+            if quad[2] <= quad[0]
                 || quad[5] <= quad[3]
                 || (quad[1] - quad[3]).abs() > 1e-6
                 || (quad[2] - quad[4]).abs() > 1e-6
@@ -328,8 +324,6 @@ impl Page {
             if geometry.unsupported
                 || geometry.width <= 0.0
                 || geometry.height <= 0.0
-                || !geometry.scale_x.is_finite()
-                || !geometry.scale_y.is_finite()
                 || geometry.scale_x <= 0.0
                 || geometry.scale_y <= 0.0
             {
