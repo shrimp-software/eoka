@@ -127,31 +127,6 @@ fn assemble(scripts: &[&str], fp: &Fingerprint) -> String {
     )
 }
 
-/// Escape a string for safe use in JavaScript string literals (single pass).
-fn escape_js_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '"' => out.push_str("\\\""),
-            '`' => out.push_str("\\`"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\x00"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            '$' if chars.peek() == Some(&'{') => {
-                out.push_str("\\${");
-                chars.next();
-            }
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// The answer a realm the evasions already ran in gives to a second run
 /// (`native_tostring.js`): random per process, so no page can guess it.
 fn seal() -> &'static str {
@@ -166,14 +141,11 @@ fn fill_placeholders(script: &str, fp: &Fingerprint) -> String {
     // (or config). No placeholder may survive this fold — guarded by
     // `test_placeholders_are_filled`.
     let placeholders: Vec<(&str, String)> = vec![
-        ("__EOKA_PLATFORM__", escape_js_string(fp.nav_platform())),
+        ("__EOKA_PLATFORM__", json(&fp.nav_platform(), "\"\"")),
         ("__EOKA_LANGUAGES__", json(&fp.languages, "[]")),
-        ("__EOKA_LANGUAGE__", escape_js_string(language)),
-        ("__EOKA_WEBGL_VENDOR__", escape_js_string(&fp.webgl_vendor)),
-        (
-            "__EOKA_WEBGL_RENDERER__",
-            escape_js_string(&fp.webgl_renderer),
-        ),
+        ("__EOKA_LANGUAGE__", json(&language, "\"\"")),
+        ("__EOKA_WEBGL_VENDOR__", json(&fp.webgl_vendor, "\"\"")),
+        ("__EOKA_WEBGL_RENDERER__", json(&fp.webgl_renderer, "\"\"")),
         ("__EOKA_NOISE_SEED__", fp.noise_seed.to_string()),
         ("__EOKA_SEAL__", seal().to_owned()),
         ("__EOKA_SPEECH_VOICES__", json(&fp.voices, "[]")),
