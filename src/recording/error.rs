@@ -20,11 +20,6 @@ pub(crate) fn already_active() -> Error {
     )
 }
 
-/// Options cannot be represented by native CDP recording parameters.
-pub(crate) fn invalid_options(message: String) -> Error {
-    Error::coded(ErrorCode::InvalidArgument, message)
-}
-
 /// The requested operation is invalid for the handle's current state.
 pub(crate) fn invalid_state(message: String) -> Error {
     Error::coded(ErrorCode::InvalidState, message)

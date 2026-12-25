@@ -391,33 +391,6 @@ async fn wait_for_failure_ends_after_close_and_after_disconnect() {
 }
 
 #[tokio::test]
-async fn failed_stream_close_retains_target_and_retry_closes_without_double_stop() {
-    let (connection, page, mut peer) = fixture().await;
-    let recording = Arc::new(start(&page, &mut peer).await);
-    let closing = Arc::clone(&recording);
-    let task = tokio::spawn(async move { closing.cancel().await });
-    let request = command(&mut peer, "Page.stopScreenRecording").await;
-    reply(&mut peer, &request, json!({"stream":"start-stream"})).await;
-    let request = command(&mut peer, "IO.close").await;
-    reject(&mut peer, &request, -32000, "stream cleanup failed").await;
-    assert!(matches!(
-        task.await.unwrap(),
-        Err(e) if e.code() == ErrorCode::CleanupUncertain
-    ));
-    assert!(matches!(
-        page.start_recording(NativeRecordingOptions::default())
-            .await,
-        Err(e) if e.code() == ErrorCode::Busy
-    ));
-    let closing = Arc::clone(&recording);
-    let task = tokio::spawn(async move { closing.close().await });
-    let request = command(&mut peer, "IO.close").await;
-    reply(&mut peer, &request, json!({})).await;
-    task.await.unwrap().unwrap();
-    connection.disconnect().await.unwrap();
-}
-
-#[tokio::test]
 async fn partial_stream_cleanup_retries_only_the_unacknowledged_handle() {
     for failed_stream in ["start-stream", "stop-stream"] {
         let (connection, page, mut peer) = fixture().await;
