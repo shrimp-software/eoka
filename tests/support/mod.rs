@@ -112,10 +112,12 @@ pub struct Directory(pub std::path::PathBuf);
 impl Directory {
     pub fn new() -> Self {
         let path = std::env::temp_dir().join(format!("eoka-rt-{:08x}", fastrand::u32(..)));
-        let mut builder = std::fs::DirBuilder::new();
+        std::fs::create_dir(&path).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&path).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         Self(path)
     }
 }
