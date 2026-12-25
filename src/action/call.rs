@@ -15,6 +15,10 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// use eoka::Expectation;
 /// use std::time::Duration;
 ///
+/// // The receipt says what was seen, not what was proven.
+/// let receipt = page.locator("#menu").click().await?;
+/// println!("{:?} {:?}", receipt.outcome, receipt.effect);
+///
 /// page.locator("#email").fill("user@example.com").await?;
 /// page.locator("role:button:Log in")
 ///     .click()
@@ -40,24 +44,6 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// that opens a JavaScript dialog ends the action when the dialog opens; see
 /// [`ActionReceipt::dialog`](crate::ActionReceipt::dialog).
 #[must_use = "actions do nothing until awaited"]
-///
-/// # Examples
-///
-/// ```no_run
-/// use eoka::Expectation;
-/// use std::time::Duration;
-/// # async fn example(page: eoka::Page) -> eoka::Result<()> {
-/// // Dispatch only: the receipt says what was seen, not what was proven.
-/// let receipt = page.locator("#menu").click().await?;
-/// println!("{:?} {:?}", receipt.outcome, receipt.effect);
-///
-/// // Proven: Ok means the status text appeared within 5s.
-/// page.locator("#submit").click()
-///     .expect(Expectation::text("#status", "Done"))
-///     .timeout(Duration::from_secs(5))
-///     .await?;
-/// # Ok(()) }
-/// ```
 ///
 /// # Cancellation
 ///

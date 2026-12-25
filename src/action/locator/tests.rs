@@ -78,16 +78,10 @@ fn world_mismatch_reads_only_the_exception_description() {
 
 #[test]
 fn only_node_and_backend_node_queries_are_pinned() {
-    let spec = |query| LocatorSpec {
-        query,
-        frame_id: None,
-        index: None,
-        within: None,
-    };
-    let backend = spec(LocatorQuery::BackendNode { id: 7.into() });
+    let backend = LocatorSpec::new(LocatorQuery::BackendNode { id: 7.into() });
     assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
     assert!(is_pinned(&backend));
-    let node = spec(LocatorQuery::Node { id: 3.into() });
+    let node = LocatorSpec::new(LocatorQuery::Node { id: 3.into() });
     assert_eq!(pinned(&node), Some(json!({"nodeId": 3})));
     assert!(is_pinned(&node));
     for query in [
@@ -109,7 +103,7 @@ fn only_node_and_backend_node_queries_are_pinned() {
             matching: TextMatch::Contains,
         },
     ] {
-        let spec = spec(query);
+        let spec = LocatorSpec::new(query);
         assert_eq!(pinned(&spec), None);
         assert!(!is_pinned(&spec));
     }
@@ -176,14 +170,9 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
         start.elapsed()
     );
     // A wait on the pinned node fails at once instead of polling.
-    let pinned = LocatorSpec {
-        query: LocatorQuery::BackendNode {
-            id: old.backend_node_id.into(),
-        },
-        frame_id: None,
-        index: None,
-        within: None,
-    };
+    let pinned = LocatorSpec::new(LocatorQuery::BackendNode {
+        id: old.backend_node_id.into(),
+    });
     let start = std::time::Instant::now();
     let error = page
         .wait_for_expectation(
@@ -267,14 +256,9 @@ async fn pinned_frame_element_works(page: &Page) {
     let receipt = button
         .click()
         .expect(crate::Expectation::Text {
-            target: LocatorSpec {
-                query: LocatorQuery::BackendNode {
-                    id: button.backend_node_id.into(),
-                },
-                frame_id: None,
-                index: None,
-                within: None,
-            },
+            target: LocatorSpec::new(LocatorQuery::BackendNode {
+                id: button.backend_node_id.into(),
+            }),
             value: "clicked".into(),
             matching: TextMatch::Exact,
         })

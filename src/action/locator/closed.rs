@@ -23,8 +23,8 @@ pub(super) struct TreeNode {
 }
 
 #[derive(serde::Deserialize)]
-pub(super) struct Described {
-    pub(super) node: TreeNode,
+pub(super) struct Described<T> {
+    pub(super) node: T,
 }
 
 impl TreeNode {
@@ -149,7 +149,7 @@ pub(super) fn closed_scans() -> MutexGuard<'static, ClosedScans> {
 pub(super) async fn scan_closed_roots(node: &Node, document: &str) -> Result<Vec<i64>> {
     let mut ids = Vec::new();
     let mut cut = Vec::new();
-    describe_subtree(node, json!({"objectId":document}), DESCRIBE_DEPTH)
+    describe_subtree(node, json!({"objectId":document}))
         .await?
         .collect(&mut ids, &mut cut);
     // Deeper than one call reaches: continue from each cut node, a level of
@@ -157,7 +157,7 @@ pub(super) async fn scan_closed_roots(node: &Node, document: &str) -> Result<Vec
     while !cut.is_empty() {
         let described = futures_util::future::try_join_all(
             cut.drain(..)
-                .map(|id| describe_subtree(node, json!({"backendNodeId":id}), DESCRIBE_DEPTH)),
+                .map(|id| describe_subtree(node, json!({"backendNodeId":id}))),
         )
         .await?;
         for tree in &described {
@@ -167,21 +167,18 @@ pub(super) async fn scan_closed_roots(node: &Node, document: &str) -> Result<Vec
     Ok(ids)
 }
 
-/// Describe `target` (an `objectId` or `backendNodeId`) `depth` levels
-/// down, piercing shadow roots. A reply nested too deeply to parse (shadow
+/// Describe `target` (an `objectId` or `backendNodeId`) [`DESCRIBE_DEPTH`]
+/// levels down, piercing shadow roots. A reply nested too deeply to parse (shadow
 /// roots and frame documents don't use up depth) is asked for again at half
 /// the depth; the cut nodes it leaves are walked by the caller.
-pub(super) async fn describe_subtree(
-    node: &Node,
-    mut target: Value,
-    mut depth: u32,
-) -> Result<TreeNode> {
+pub(super) async fn describe_subtree(node: &Node, mut target: Value) -> Result<TreeNode> {
+    let mut depth = DESCRIBE_DEPTH;
     loop {
         target["depth"] = json!(depth);
         target["pierce"] = json!(true);
         match node
             .session
-            .send::<_, Described>("DOM.describeNode", &target)
+            .send::<_, Described<TreeNode>>("DOM.describeNode", &target)
             .await
         {
             Err(error) if error.code() == ErrorCode::Serialization && depth > 1 => depth /= 2,

@@ -60,6 +60,15 @@ pub(crate) fn is(error: &Error, failure: CdpFailure) -> bool {
     cdp_failure(error) == Some(failure)
 }
 
+/// Whether the document, or the node looked up in it, went away under a call,
+/// usually by navigation.
+pub(crate) fn document_gone(error: &Error) -> bool {
+    matches!(
+        cdp_failure(error),
+        Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
+    )
+}
+
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
     error.raised_by_chrome()
         && needles

@@ -244,27 +244,17 @@ impl LocatorSpec {
     /// nothing else. To accept the one-line forms too, convert a string
     /// (`LocatorSpec::from("text:Log in")`) or parse one.
     pub fn css(selector: impl Into<String>) -> Self {
-        Self {
-            query: LocatorQuery::Css {
-                selector: selector.into(),
-            },
-            frame_id: None,
-            index: None,
-            within: None,
-        }
+        Self::new(LocatorQuery::Css {
+            selector: selector.into(),
+        })
     }
 
     /// Create a strict text locator specification.
     pub fn text(text: impl Into<String>) -> Self {
-        Self {
-            query: LocatorQuery::Text {
-                text: text.into(),
-                matching: TextMatch::Contains,
-            },
-            frame_id: None,
-            index: None,
-            within: None,
-        }
+        Self::new(LocatorQuery::Text {
+            text: text.into(),
+            matching: TextMatch::Contains,
+        })
     }
 
     /// Create a strict ARIA role locator specification, any accessible name.

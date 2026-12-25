@@ -4,7 +4,7 @@ use super::{
     Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
-    error::classify::{cdp_failure, CdpFailure},
+    error::classify::document_gone,
     page::{classify_navigation, ActionInput, NavigationStart},
     Error, ErrorCode, Page, Result,
 };
@@ -475,12 +475,7 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
         Some((
             Some("Runtime.evaluate" | "Runtime.callFunctionOn" | "DOM.resolveNode"),
             Some(-32000),
-        )) => {
-            matches!(
-                cdp_failure(error),
-                Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
-            )
-        }
+        )) => document_gone(error),
         _ => false,
     }
 }
@@ -974,12 +969,7 @@ async fn give_up(page: &Page, target: &LocatorSpec, grace: Duration) -> Result<O
     let miss = match super::locator::miss(page, target).await {
         Ok(miss) => miss,
         // The document changed under the check: keep waiting in the new one.
-        Err(error)
-            if matches!(
-                cdp_failure(&error),
-                Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
-            ) =>
-        {
+        Err(error) if document_gone(&error) => {
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -1023,10 +1013,7 @@ pub(super) async fn pause() {
 /// navigated the page, say) is stale: report that, not Chrome's lost-context
 /// error.
 pub(super) fn document_replaced(error: Error, when: &str) -> Error {
-    if matches!(
-        cdp_failure(&error),
-        Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
-    ) {
+    if document_gone(&error) {
         Error::coded(
             ErrorCode::TargetStale,
             format!("the target's document was replaced {when}"),
@@ -1092,8 +1079,7 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
     let index = history["currentIndex"]
         .as_i64()
         .ok_or_else(|| Error::cdp_msg("Invalid history index"))?
-        .checked_add(offset)
-        .ok_or_else(|| Error::cdp_msg("History index overflow"))?;
+        + offset;
     let entry = usize::try_from(index)
         .ok()
         .and_then(|i| history["entries"].get(i));
@@ -1145,12 +1131,7 @@ mod tests {
 
     fn focus(query: LocatorQuery) -> Action {
         Action::Focus {
-            target: LocatorSpec {
-                query,
-                frame_id: None,
-                index: None,
-                within: None,
-            },
+            target: LocatorSpec::new(query),
         }
     }
 
