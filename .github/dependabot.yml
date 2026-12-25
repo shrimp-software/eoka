@@ -17,7 +17,7 @@ updates:
           - "*"
 
   - package-ecosystem: github-actions
-    directory: /
+    directories: ["/", "/.github/actions/chrome"]
     schedule:
       interval: weekly
     # Only versions published at least a week ago: most hijacked releases
