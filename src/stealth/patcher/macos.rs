@@ -61,12 +61,6 @@ impl ChromePatcher {
             return Ok(self.original_path.clone());
         }
         self.copy_bundle()?;
-        if self.patched_bundle.is_none() {
-            return Err(Error::patching(
-                "patch",
-                "Patching a macOS Chrome outside an .app bundle is unsupported",
-            ));
-        }
         let path = &self.patched_path;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         // SAFETY: the file is inside the private owned bundle copy made above;
@@ -84,11 +78,14 @@ impl ChromePatcher {
 
     /// Copy the app bundle into owned storage before patching or signing it.
     fn copy_bundle(&self) -> Result<()> {
-        create_private_cache_directory(self.cache_directory()?)?;
         let (Some(orig_bundle), Some(dest_bundle)) = (&self.original_bundle, &self.patched_bundle)
         else {
-            return Ok(());
+            return Err(Error::patching(
+                "patch",
+                "Patching a macOS Chrome outside an .app bundle is unsupported",
+            ));
         };
+        create_private_cache_directory(self.cache_directory()?)?;
 
         match fs::symlink_metadata(dest_bundle) {
             Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(dest_bundle)?,

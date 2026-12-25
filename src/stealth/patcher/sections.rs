@@ -29,7 +29,7 @@ static PATCH_PATTERNS: &[&[u8]] = &[b"$cdc_", b"$wdc_", b"$chromeDriver"];
     clippy::expect_used,
     reason = "three short literal patterns always build"
 )]
-pub(super) static PATTERN_MATCHER: LazyLock<AhoCorasick> = LazyLock::new(|| {
+static PATTERN_MATCHER: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new(PATCH_PATTERNS).expect("three short literal patterns always build")
 });
 

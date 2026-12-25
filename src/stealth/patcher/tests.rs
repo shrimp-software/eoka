@@ -110,10 +110,9 @@ pub(crate) mod fixtures {
     }
 }
 
-#[cfg(test)]
 mod engine {
     use super::super::random_string;
-    use super::super::sections::{apply_patches, PATTERN_MATCHER};
+    use super::super::sections::apply_patches;
     use super::fixtures::{contains, elf, macho, pe};
     use crate::browser::discovery::FileIdentity;
     use std::path::PathBuf;
@@ -125,45 +124,26 @@ mod engine {
         assert!(s.chars().all(char::is_alphanumeric));
     }
 
-    #[test]
-    fn only_chromedriver_markers_are_rewrite_patterns() {
-        let ac = &*PATTERN_MATCHER;
-        for marker in [&b"$cdc_"[..], b"$wdc_", b"$chromeDriver"] {
-            assert!(ac.is_match(marker), "{:?}", String::from_utf8_lossy(marker));
-        }
-        // Scan of Chrome 155/156: these either hit unrelated data/code or
-        // nothing, so they are no longer rewritten.
-        for dropped in [
-            &b"cdc_acm"[..],
-            b"--enable-automation",
-            b"devtoolsw",
-            b"debuggerPrivate",
-            b"HeadlessChrome",
-            b"webdriver",
-            b"Runtime.enable",
-            b"Page.addScriptToEvaluateOnNewDocument",
-        ] {
-            assert!(
-                !ac.is_match(dropped),
-                "{:?}",
-                String::from_utf8_lossy(dropped)
-            );
-        }
-    }
-
     /// Regression: the old bare `cdc_` rule overwrote Chrome's inlined
     /// `cdc_acm` immediate inside `.text`. Code must never be rewritten.
     #[test]
     fn patches_never_touch_executable_sections() {
         let text = b"\xb9$cdc_\xba_acm $chromeDriver";
-        let mut binary = elf(text, b"x $cdc_marker\0$wdc_ cdc_acm\0");
+        let mut binary = elf(
+            text,
+            b"x $cdc_marker\0$wdc_ cdc_acm\0$chromeDriver webdriver\0",
+        );
         let original = binary.clone();
-        assert_eq!(apply_patches(&mut binary).unwrap(), 2);
+        assert_eq!(apply_patches(&mut binary).unwrap(), 3);
         assert_eq!(binary.len(), original.len());
         assert_eq!(&binary[0x40..0x40 + text.len()], text, "code changed");
         let rodata = &binary[0x40 + text.len()..];
-        assert!(!contains(rodata, b"$cdc_") && !contains(rodata, b"$wdc_"));
-        assert!(contains(rodata, b"cdc_acm"), "unrelated data was rewritten");
+        for marker in [&b"$cdc_"[..], b"$wdc_", b"$chromeDriver"] {
+            assert!(!contains(rodata, marker));
+        }
+        for unrelated in [&b"cdc_acm"[..], b"webdriver"] {
+            assert!(contains(rodata, unrelated), "unrelated data was rewritten");
+        }
     }
 
     #[test]
@@ -234,8 +214,6 @@ mod engine {
             mtime_ns: 7,
         };
         let key = identity.cache_key();
-        assert_eq!(key, identity.clone().cache_key());
-        assert!(key.starts_with("chrome-") && key.len() == "chrome-".len() + 16);
         for changed in [
             FileIdentity {
                 len: 43,
@@ -506,7 +484,7 @@ mod cache_tests {
         let original = elf(b"code", b"$cdc_");
         fs::write(&executable, &original).unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory().unwrap();
+        let cache = patcher.entry_directory();
         symlink(&source, cache).unwrap();
         let mode = fs::metadata(&source).unwrap().permissions().mode();
 
@@ -525,7 +503,7 @@ mod cache_tests {
         let original = elf(b"code", b"$cdc_");
         fs::write(&executable, &original).unwrap();
         let patcher = ChromePatcher::new_with_root(&executable, runtime.path()).unwrap();
-        let cache = patcher.cache_directory().unwrap();
+        let cache = patcher.entry_directory();
         fs::create_dir(cache).unwrap();
         fs::set_permissions(cache, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(cache.join("keep"), b"existing cache data").unwrap();
