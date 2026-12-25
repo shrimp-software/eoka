@@ -437,7 +437,7 @@ impl Session {
     ) -> Result<serde_json::Value> {
         self.target.headers.wait().await?;
         self.transport
-            .send_to_session_with_dispatch_str(self.session_id.as_str(), method, params, dispatch)
+            .send_to_session_with_dispatch(&self.session_id, method, params, dispatch)
             .await
     }
     pub(crate) async fn navigation_guard(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {

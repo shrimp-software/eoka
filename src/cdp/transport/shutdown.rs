@@ -61,23 +61,17 @@ pub(super) fn duplicate_socket(stream: &WsStream) -> Result<ShutdownHandle> {
 impl Transport {
     pub(crate) async fn wait_for_owned_exit(&self, timeout: Duration) -> Result<bool> {
         let deadline = tokio::time::Instant::now() + timeout;
-        let exited = || -> Result<bool> {
-            Ok(match self.child.lock_unpoisoned().as_mut() {
-                None => true,
-                Some(child) => child.try_wait()?.is_some(),
-            })
-        };
         // try_wait is one cheap syscall; a short interval returns soon after exit.
-        let polled =
-            crate::cdp::poll::poll_async(
-                Some(deadline),
-                Duration::from_millis(5),
-                || match exited() {
-                    Ok(false) => None,
-                    result => Some(result),
-                },
-            )
-            .await;
+        let polled = crate::cdp::poll::poll_async(Some(deadline), Duration::from_millis(5), || {
+            match self.child.lock_unpoisoned().as_mut() {
+                None => Some(Ok(true)),
+                Some(child) => child
+                    .try_wait()
+                    .transpose()
+                    .map(|exited| Ok(exited.map(|_| true)?)),
+            }
+        })
+        .await;
         polled.unwrap_or(Ok(false))
     }
 
