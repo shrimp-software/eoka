@@ -218,13 +218,12 @@ pub(crate) fn is_elf(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     /// Verify that `find_chrome` returns an ELF binary, not a shell wrapper.
     /// Reads the host's Chrome install, so it is not a pure unit test.
-    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "reads the host's Chrome install"]
     fn test_find_chrome_returns_elf() {
@@ -236,7 +235,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn test_is_elf() {
         // /usr/bin/ls should be an ELF binary on any Linux
@@ -252,7 +250,6 @@ mod tests {
     /// CI installs Chrome for Testing as `/usr/bin/google-chrome` -> a shell
     /// wrapper that execs the `chrome` ELF beside it. Discovery must return
     /// that sibling ELF, not the script.
-    #[cfg(target_os = "linux")]
     #[test]
     fn symlinked_wrapper_resolves_to_sibling_elf() {
         use crate::cdp::transport::RuntimeDirectory;
