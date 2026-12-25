@@ -255,23 +255,6 @@ pub(crate) struct SessionSetup {
 }
 
 impl SessionSetup {
-    /// The browser's own setup for `fingerprint` (none without one).
-    fn new(
-        config: Arc<BrowserConfig>,
-        fingerprint: Option<Fingerprint>,
-        native_identity: bool,
-        native_languages: Option<Arc<[String]>>,
-    ) -> Self {
-        let proxy_auth = config.proxy_credentials();
-        Self::build(
-            config,
-            fingerprint,
-            ProxyRoute::Browser(proxy_auth),
-            None,
-            (native_identity, native_languages),
-        )
-    }
-
     /// Build the evasion script and child setup for `fingerprint` (none
     /// without one).
     fn build(
@@ -314,7 +297,8 @@ impl SessionSetup {
         setup
     }
 
-    /// This setup with a context's own proxy route and identity.
+    /// This setup with another proxy route and identity: a context's, or the
+    /// browser's once its country is known.
     fn for_context(&self, route: ProxyRoute, identity: Option<context::Identity>) -> Self {
         let mut fingerprint = self.fingerprint.clone();
         let mut geolocation = self.geolocation;
@@ -335,19 +319,9 @@ impl SessionSetup {
     /// Set up a session with evasion scripts, viewport emulation and proxy
     /// auth: new pages, attached pages and pages a CDP-proxy client opens.
     /// Live sessions retain existing viewport metrics and skip evasion injection.
-    pub(crate) async fn apply(&self, session: &crate::cdp::Session, fresh: bool) -> Result<()> {
-        self.apply_to(session, fresh, false).await
-    }
-
-    /// [`apply`](Self::apply); `preset` marks a popup the browser-level
-    /// listener already set up, whose evasion script and child setup must not
-    /// be added a second time.
-    async fn apply_to(
-        &self,
-        session: &crate::cdp::Session,
-        fresh: bool,
-        preset: bool,
-    ) -> Result<()> {
+    /// `preset` marks a popup the browser-level listener already set up, whose
+    /// evasion script and child setup must not be added a second time.
+    async fn apply(&self, session: &crate::cdp::Session, fresh: bool, preset: bool) -> Result<()> {
         session.monitor_network(fresh).await?;
         session.page_enable().await?;
 
@@ -457,7 +431,7 @@ impl PageSetups {
         }
         let (setup, preset) = self.for_target(&info["targetInfo"]);
         let session = connection.attach_to_target(&target_id).await?;
-        if let Err(error) = setup.apply_to(&session, fresh, preset).await {
+        if let Err(error) = setup.apply(&session, fresh, preset).await {
             // Leave no half-set-up page behind: detaching drops the session's
             // overrides and scripts, and forgetting the target lets a later
             // attach retry.
@@ -467,9 +441,7 @@ impl PageSetups {
         }
         Ok(())
     }
-}
 
-impl PageSetups {
     /// Give eoka's session on a client's page the metrics the client set, or
     /// eoka's own viewport when it cleared them; see
     /// [`crate::cdp::proxy::ViewportMirror`].
@@ -547,7 +519,7 @@ async fn open_page(
         .await?;
     let opened = async {
         let session = connection.attach_to_target(&target_id).await?;
-        setup.apply(&session, true).await?;
+        setup.apply(&session, true, false).await?;
         Ok::<_, Error>(session)
     }
     .await;
@@ -835,9 +807,6 @@ impl Browser {
     /// Give shared workers and popups their context's identity as they
     /// start (see `set_up_shared_workers`). Plain browsers set up nothing.
     async fn set_up_new_targets(&self) -> Result<()> {
-        if self.setup.config.is_plain() {
-            return Ok(());
-        }
         let Some(children) = &self.setup.children else {
             return Ok(());
         };
@@ -861,7 +830,7 @@ impl Browser {
     async fn from_transport(
         transport: Transport,
         config: Arc<BrowserConfig>,
-        fingerprint: Option<Fingerprint>,
+        mut fingerprint: Option<Fingerprint>,
         reused: bool,
         (native_identity, native_languages): (bool, Option<Arc<[String]>>),
     ) -> Result<Self> {
@@ -870,7 +839,6 @@ impl Browser {
         tracing::info!("Connected to Chrome: {}", version.product);
         // An identity that follows the installed Chrome claims the version
         // actually running, also when it could not be read before launch.
-        let mut fingerprint = fingerprint;
         if let (Some(fp), Some(stealth)) = (fingerprint.as_mut(), config.stealth()) {
             if stealth.user_agent.is_none() {
                 if let Some(running) = version
@@ -883,11 +851,18 @@ impl Browser {
                 }
             }
         }
+        let route = ProxyRoute::Browser(config.proxy_credentials());
         Ok(Self {
             connection,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reused,
-            setup: SessionSetup::new(config, fingerprint, native_identity, native_languages),
+            setup: SessionSetup::build(
+                config,
+                fingerprint,
+                route,
+                None,
+                (native_identity, native_languages),
+            ),
             contexts: Arc::default(),
             popups: Arc::default(),
             shells: shells::Shells::default(),
@@ -898,21 +873,8 @@ impl Browser {
     /// configured proxy's).
     fn adopt_country(&mut self, country: &str) -> Result<()> {
         let identity = context::country_identity(country)?;
-        if let Some(mut fp) = self.setup.fingerprint.take() {
-            fp.timezone = identity.timezone;
-            fp.languages = identity.languages;
-            let route = ProxyRoute::Browser(self.setup.config.proxy_credentials());
-            self.setup = SessionSetup::build(
-                Arc::clone(&self.setup.config),
-                Some(fp),
-                route,
-                identity.geolocation,
-                (
-                    self.setup.native_identity,
-                    self.setup.native_languages.clone(),
-                ),
-            );
-        }
+        let route = ProxyRoute::Browser(self.setup.config.proxy_credentials());
+        self.setup = self.setup.for_context(route, Some(identity));
         Ok(())
     }
 
@@ -922,33 +884,24 @@ impl Browser {
         let outcome = async {
             let page = self.new_blank_page().await?;
             let result = geo::lookup(&page).await;
-            self.discard_target(page.target_id().as_str()).await;
+            discard_target(&self.connection, page.target_id().as_str()).await;
             result
         }
         .await;
 
         match outcome {
             Ok(geo) => {
-                if let Some(mut fp) = self.setup.fingerprint.take() {
+                if let Some(fp) = &self.setup.fingerprint {
                     let defaults = geo::country_defaults(&geo.country);
-                    if let Some(timezone) = geo.timezone {
-                        fp.timezone = timezone;
-                    }
-                    fp.languages = geo::languages_for_country(&geo.country);
-                    let geolocation = geo
-                        .geolocation
-                        .or(defaults.map(|(_, geolocation)| geolocation));
+                    let identity = context::Identity {
+                        timezone: geo.timezone.unwrap_or_else(|| fp.timezone.clone()),
+                        languages: geo::languages_for_country(&geo.country),
+                        geolocation: geo
+                            .geolocation
+                            .or(defaults.map(|(_, geolocation)| geolocation)),
+                    };
                     let route = ProxyRoute::Browser(self.setup.config.proxy_credentials());
-                    self.setup = SessionSetup::build(
-                        Arc::clone(&self.setup.config),
-                        Some(fp),
-                        route,
-                        geolocation,
-                        (
-                            self.setup.native_identity,
-                            self.setup.native_languages.clone(),
-                        ),
-                    );
+                    self.setup = self.setup.for_context(route, Some(identity));
                 }
                 tracing::info!(
                     "Geo-aligned languages/timezone (IP country {})",
@@ -1042,7 +995,7 @@ impl Browser {
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
         if let Err(error) = page.goto(url).await {
-            self.discard_target(page.target_id().as_str()).await;
+            discard_target(&self.connection, page.target_id().as_str()).await;
             return Err(error);
         }
         page.forget_blank_entry().await;
@@ -1129,12 +1082,6 @@ impl Browser {
         }
     }
 
-    /// Best-effort close of a tab this browser just created for its own use
-    /// (a failed open, or geo alignment); the caller's result is unaffected.
-    async fn discard_target(&self, target_id: &str) {
-        discard_target(&self.connection, target_id).await;
-    }
-
     /// Send a typed browser-level [`Command`](crate::cdp::Command) (no
     /// page session), such as `Browser.getVersion` or `SystemInfo.getInfo`.
     /// Page-level commands go through
@@ -1178,7 +1125,7 @@ impl Browser {
             .map_err(|error| no_such_tab(error, target_id))?;
         let (setup, preset) = self.page_setups().for_target(&info["targetInfo"]);
         let session = self.connection.attach_to_target(id).await?;
-        setup.apply_to(&session, false, preset).await?;
+        setup.apply(&session, false, preset).await?;
         Ok(Page::new(session, Arc::clone(&setup.config)))
     }
 
@@ -1214,8 +1161,7 @@ impl Browser {
     /// ```
     pub async fn close(self) -> Result<()> {
         if self.reused {
-            self.shells.close(&self.connection).await;
-            self.connection.disconnect().await
+            self.disconnect().await
         } else {
             self.connection.close().await
         }
