@@ -196,9 +196,8 @@ impl Session {
             .map_err(|error| Error::transport(format!("{task_name} failed: {error}")))?
     }
 
-    /// Enable page events
     pub(crate) async fn page_enable(&self) -> Result<()> {
-        self.send_void("Page.enable", &PageEnable {}).await
+        self.send_void("Page.enable", &Empty {}).await
     }
 
     /// Show this tab in its window, as a user switching to it would.
@@ -301,7 +300,7 @@ impl Session {
                             height: 1.0,
                             scale: 1.0,
                         }),
-                        capture_beyond_viewport: Some(false),
+                        capture_beyond_viewport: false,
                     },
                 )
                 .await?;
@@ -342,7 +341,7 @@ impl Session {
     pub(crate) async fn set_up_children(&self, setup: Arc<ChildSetup>) -> Result<()> {
         // Subscribe first: attach events can arrive before the reply.
         let events = self.transport().subscribe_attachments();
-        self.send_void("Target.setAutoAttach", &auto_attach(true))
+        self.send_void("Target.setAutoAttach", &auto_attach(PAGE_CHILDREN))
             .await?;
         tokio::spawn(child_listener(
             events,
@@ -471,7 +470,7 @@ impl Session {
                         format: Some(options.format),
                         quality: options.quality,
                         clip,
-                        capture_beyond_viewport: Some(options.extent != ScreenshotExtent::Viewport),
+                        capture_beyond_viewport: options.extent != ScreenshotExtent::Viewport,
                     },
                 )
                 .await?;
@@ -487,10 +486,8 @@ impl Session {
         .await
     }
 
-    /// Get the frame tree
     pub(crate) async fn get_frame_tree(&self) -> Result<FrameTree> {
-        let result: PageGetFrameTreeResult =
-            self.send("Page.getFrameTree", &PageGetFrameTree {}).await?;
+        let result: PageGetFrameTreeResult = self.send("Page.getFrameTree", &Empty {}).await?;
         Ok(result.frame_tree)
     }
 }
@@ -519,17 +516,20 @@ pub(crate) struct ChildSetup {
     pub(crate) worker: Vec<(&'static str, serde_json::Value)>,
 }
 
-fn auto_attach(enabled: bool) -> serde_json::Value {
+/// The child targets a page or iframe session attaches to.
+const PAGE_CHILDREN: &[&str] = &["worker", "service_worker", "iframe"];
+
+fn auto_attach(kinds: &[&str]) -> serde_json::Value {
+    let filter: Vec<_> = kinds
+        .iter()
+        .map(|kind| serde_json::json!({ "type": kind }))
+        .chain([serde_json::json!({ "exclude": true })])
+        .collect();
     serde_json::json!({
-        "autoAttach": enabled,
-        "waitForDebuggerOnStart": enabled,
+        "autoAttach": true,
+        "waitForDebuggerOnStart": true,
         "flatten": true,
-        "filter": [
-            { "type": "worker" },
-            { "type": "service_worker" },
-            { "type": "iframe" },
-            { "exclude": true },
-        ],
+        "filter": filter,
     })
 }
 
@@ -649,7 +649,10 @@ pub(crate) async fn set_up_shared_workers(
     // Subscribe first: attach events can arrive before the reply.
     let events = transport.subscribe_attachments();
     transport
-        .send::<_, serde_json::Value>("Target.setAutoAttach", &shared_worker_attach(true))
+        .send::<_, serde_json::Value>(
+            "Target.setAutoAttach",
+            &auto_attach(&["shared_worker", "page"]),
+        )
         .await?;
     tokio::spawn(shared_worker_listener(
         events,
@@ -684,19 +687,6 @@ impl TargetOwner {
             _ => Some(Arc::clone(&self.browser)),
         }
     }
-}
-
-fn shared_worker_attach(enabled: bool) -> serde_json::Value {
-    serde_json::json!({
-        "autoAttach": enabled,
-        "waitForDebuggerOnStart": enabled,
-        "flatten": true,
-        "filter": [
-            { "type": "shared_worker" },
-            { "type": "page" },
-            { "exclude": true },
-        ],
-    })
 }
 
 async fn shared_worker_listener(
@@ -840,7 +830,7 @@ async fn set_up_child(
         }
         ChildKind::Other => &[],
     };
-    let attach_grandchildren = auto_attach(true);
+    let attach_grandchildren = auto_attach(PAGE_CHILDREN);
     let resume = serde_json::json!({});
     let mut queue: Vec<(&str, &serde_json::Value)> = commands
         .iter()

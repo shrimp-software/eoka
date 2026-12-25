@@ -271,7 +271,7 @@ impl<'a, T: serde::de::DeserializeOwned + 'a> IntoFuture for Eval<'a, T> {
             let result = match self.options.frame {
                 None => {
                     page.session
-                        .evaluate(&prepared.expression, await_promise)
+                        .evaluate(&prepared.expression, None, await_promise)
                         .await?
                 }
                 Some(frame) => {

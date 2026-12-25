@@ -202,18 +202,19 @@ pub(crate) async fn coordinated_mouse_wheel(
 ) -> Result<()> {
     let mut state = session.held_input().lock().await;
     let buttons = state.mouse_button_mask();
-    session
-        .dispatch_mouse_event_full(crate::cdp::InputDispatchMouseEvent {
-            r#type: MouseEventType::MouseWheel,
-            x: x.round(),
-            y: y.round(),
-            button: None,
-            click_count: None,
-            buttons: (buttons != 0).then_some(buttons),
-            force: None,
-            delta_x: Some(delta_x),
-            delta_y: Some(delta_y),
-        })
+    let event = crate::cdp::InputDispatchMouseEvent {
+        r#type: MouseEventType::MouseWheel,
+        x: x.round(),
+        y: y.round(),
+        button: None,
+        click_count: None,
+        buttons: (buttons != 0).then_some(buttons),
+        force: None,
+        delta_x: Some(delta_x),
+        delta_y: Some(delta_y),
+    };
+    Sink::Direct
+        .send(session, "Input.dispatchMouseEvent", event, false)
         .await?;
     state.pointer = Some((x, y));
     Ok(())
@@ -565,8 +566,9 @@ async fn dispatch_coordinated_mouse_event(
     click_count: Option<i32>,
     buttons: i32,
 ) -> Result<()> {
-    session
-        .dispatch_mouse_event_full(mouse_event(event_type, x, y, button, click_count, buttons))
+    let event = mouse_event(event_type, x, y, button, click_count, buttons);
+    Sink::Direct
+        .send(session, "Input.dispatchMouseEvent", event, false)
         .await
 }
 
@@ -601,7 +603,7 @@ pub(super) fn key_event(
         windows_virtual_key_code: held_key.virtual_key_code,
         native_virtual_key_code: native_key_code(held_key.virtual_key_code),
         location: key_location(&held_key.code),
-        commands: if matches!(event_type, KeyEventType::KeyDown | KeyEventType::RawKeyDown) {
+        commands: if matches!(event_type, KeyEventType::KeyDown) {
             editing_commands(&held_key.code, modifiers)
         } else {
             Vec::new()
@@ -615,8 +617,9 @@ async fn dispatch_coordinated_key_event(
     event_type: crate::cdp::KeyEventType,
     modifiers: i32,
 ) -> Result<()> {
-    session
-        .dispatch_key_event_full(key_event(held_key, event_type, modifiers))
+    let event = key_event(held_key, event_type, modifiers);
+    Sink::Direct
+        .send(session, "Input.dispatchKeyEvent", event, false)
         .await
 }
 

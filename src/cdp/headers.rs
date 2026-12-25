@@ -52,19 +52,15 @@ impl HeaderState {
                 continue;
             }
             return match outcome {
-                Some(Ok(())) => Ok(()),
                 Some(Err(error)) => Err(Error::transport(format!(
                     "Temporary header cleanup failed: {error}; call set_extra_headers with an empty map to recover"
                 ))),
-                None => Err(Error::transport(
-                    "Temporary header cleanup did not report completion",
-                )),
+                _ => Ok(()),
             };
         }
     }
 
     pub(crate) async fn lock(&self) -> Result<OwnedMutexGuard<()>> {
-        self.wait().await?;
         let lock = self.serial.clone().lock_owned().await;
         self.wait().await?;
         Ok(lock)

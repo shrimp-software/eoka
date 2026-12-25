@@ -366,7 +366,7 @@ impl Transport {
                 "Target.attachToTarget",
                 &super::types::TargetAttachToTarget {
                     target_id: target_id.to_owned(),
-                    flatten: Some(true),
+                    flatten: true,
                 },
             )
             .await?;

@@ -4,7 +4,6 @@
 
 mod document;
 pub(crate) use document::ObjectGroup;
-mod input;
 mod network;
 mod page;
 pub(crate) use page::{set_up_shared_workers, ChildSetup, PopupTargets};
@@ -86,13 +85,10 @@ const TARGET_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// its own helper sessions), so detachment of a known target is confirmed with
 /// `Target.getTargetInfo`. Holds only weak references.
 fn spawn_target_lifecycle(transport: &Arc<Transport>, registry: &TargetRegistry) {
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        return;
-    };
     let mut events = transport.watch_target_lifecycle();
     let transport = Arc::downgrade(transport);
     let registry = Arc::downgrade(registry);
-    runtime.spawn(async move {
+    tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             let Some(targets) = registry.upgrade() else {
                 break;
@@ -185,18 +181,14 @@ impl Connection {
         &self.transport
     }
 
-    /// Get browser version info
     pub(crate) async fn version(&self) -> Result<BrowserGetVersionResult> {
-        self.transport
-            .send("Browser.getVersion", &BrowserGetVersion {})
-            .await
+        self.transport.send("Browser.getVersion", &Empty {}).await
     }
 
-    /// Create a new target (tab), in `browser_context` when given.
-    /// Open a page at `url`. With `new_window` it gets a window of its own
-    /// instead of a background tab: a background tab is hidden, renders no
-    /// animation frames and so can't be acted on while another tab of its
-    /// window is in front.
+    /// Open a page at `url`, in `browser_context` when given. With
+    /// `new_window` it gets a window of its own instead of a background tab:
+    /// a background tab is hidden, renders no animation frames and so can't be
+    /// acted on while another tab of its window is in front.
     pub(crate) async fn create_target(
         &self,
         url: &str,
@@ -258,21 +250,19 @@ impl Connection {
         Ok(())
     }
 
-    /// Attach to a target and get a session
     pub(crate) async fn attach_to_target(&self, target_id: &str) -> Result<Session> {
         attach_session(&self.transport, &self.targets, target_id).await
     }
 
-    /// Close a target
-    pub(crate) async fn close_target(&self, target_id: &str) -> Result<bool> {
+    pub(crate) async fn close_target(&self, target_id: &str) -> Result<()> {
         let connection = self.clone();
         let target_id = target_id.to_owned();
         owned_teardown(async move { connection.close_target_owned(&target_id).await }).await
     }
 
-    async fn close_target_owned(&self, target_id: &str) -> Result<bool> {
+    async fn close_target_owned(&self, target_id: &str) -> Result<()> {
         let cleanup = self.cancel_target_recording(target_id).await;
-        let result: Result<TargetCloseTargetResult> = self
+        let closed: Result<TargetCloseTargetResult> = self
             .transport
             .send(
                 "Target.closeTarget",
@@ -281,28 +271,18 @@ impl Connection {
                 },
             )
             .await;
-        let closed = match result {
-            Ok(result) => {
-                if result.success {
-                    remove_target_state(&self.targets, target_id).await;
-                }
-                Ok(result.success)
-            }
-            Err(primary) => Err(primary),
-        };
-        combine_teardown("Target close", closed, cleanup)
+        if matches!(&closed, Ok(result) if result.success) {
+            remove_target_state(&self.targets, target_id).await;
+        }
+        combine_teardown("Target close", closed.map(drop), cleanup)
     }
 
-    /// Get all targets (tabs)
     pub(crate) async fn get_targets(&self) -> Result<Vec<TargetInfo>> {
-        let result: TargetGetTargetsResult = self
-            .transport
-            .send("Target.getTargets", &TargetGetTargets {})
-            .await?;
+        let result: TargetGetTargetsResult =
+            self.transport.send("Target.getTargets", &Empty {}).await?;
         Ok(result.target_infos)
     }
 
-    /// Activate (focus) a target
     pub(crate) async fn activate_target(&self, target_id: &str) -> Result<()> {
         self.send_void(
             "Target.activateTarget",
@@ -321,7 +301,6 @@ impl Connection {
         Ok(())
     }
 
-    /// Close the browser
     pub(crate) async fn close(&self) -> Result<()> {
         let connection = self.clone();
         owned_teardown(async move { connection.close_owned().await }).await
@@ -329,7 +308,7 @@ impl Connection {
 
     async fn close_owned(&self) -> Result<()> {
         let cleanup = self.cancel_recordings().await;
-        if let Err(error) = self.send_void("Browser.close", &BrowserClose {}).await {
+        if let Err(error) = self.send_void("Browser.close", &Empty {}).await {
             // Chrome may close the socket before acknowledging Browser.close.
             // Transport::close still terminates and reaps managed Chrome.
             tracing::debug!("Browser.close command did not complete: {}", error);

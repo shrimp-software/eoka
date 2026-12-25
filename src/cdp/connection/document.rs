@@ -46,16 +46,13 @@ async fn release_group(session: &Session, name: &str) -> Result<()> {
 
 impl Drop for ObjectGroup {
     fn drop(&mut self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         if !self.active {
             return;
         }
         let session = self.session.clone();
         let name = std::mem::take(&mut self.name);
         // A navigated or closed page has already discarded the group.
-        runtime.spawn(async move { drop(release_group(&session, &name).await) });
+        crate::util::spawn_detached(async move { drop(release_group(&session, &name).await) });
     }
 }
 
@@ -78,37 +75,20 @@ impl Session {
         Ok(result.execution_context_id)
     }
 
-    pub(crate) async fn evaluate_in_context(
-        &self,
-        expression: &str,
-        context_id: i64,
-        await_promise: bool,
-    ) -> Result<RuntimeEvaluateResult> {
-        self.send(
-            "Runtime.evaluate",
-            &RuntimeEvaluate {
-                await_promise,
-                context_id: Some(context_id),
-                expression,
-                object_group: None,
-                return_by_value: true,
-            },
-        )
-        .await
-    }
-
     /// Evaluate a JavaScript expression and return the result by value,
-    /// awaiting a promise result when `await_promise` is set.
+    /// awaiting a promise result when `await_promise` is set. Without a
+    /// `context_id` it runs in the page's main world.
     pub(crate) async fn evaluate(
         &self,
         expression: &str,
+        context_id: Option<i64>,
         await_promise: bool,
     ) -> Result<RuntimeEvaluateResult> {
         self.send(
             "Runtime.evaluate",
             &RuntimeEvaluate {
                 await_promise,
-                context_id: None,
+                context_id,
                 expression,
                 object_group: None,
                 return_by_value: true,
