@@ -10,6 +10,7 @@ on:
   # Windows and downstream eoka-tools, so the queue only checks the merge.
   merge_group:
   # Merged commits are checked too; Publish runs only after this succeeds.
+  # macOS is left out unless its caches need a rebuild (see `changes`).
   push:
     branches: [main]
   workflow_dispatch:
@@ -35,11 +36,28 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      platforms: ${{ steps.platforms.outputs.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           fetch-depth: 0
+      # The merge queue just tested the commit a push to main carries, and
+      # GitHub is short of macOS runners, so main skips macOS. Only main writes
+      # the caches pull requests restore, though, so a push that changes what
+      # they hold still runs it.
+      - id: platforms
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          os='["macos-latest", "windows-2025"]'
+          if [ "$EVENT_NAME" = push ] &&
+            git diff --quiet "$BEFORE" HEAD -- Cargo.toml Cargo.lock .github/chrome-version .github/actions; then
+            os='["windows-2025"]'
+          fi
+          echo "os=$os" >> "$GITHUB_OUTPUT"
       - id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -257,30 +275,21 @@ jobs:
   # Every test, the browser suite included, on macOS and Windows against
   # the pinned Chrome for Testing for that platform.
   browser-platforms:
-    name: Browser (${{ matrix.target.os }} ${{ matrix.shard }}/2)
+    name: Browser (${{ matrix.os }} ${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.target.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       # Two shards, not more: the account gets five macOS runners at once, and
       # with three per run most of the wait was for a runner.
+      # macos-latest follows GitHub's current macOS image (macos-26 now;
+      # arm64), so CI never sits on a deprecated one: macos-15 support ends
+      # 2027-11-29.
       matrix:
         shard: [1, 2]
-        target:
-          # Follows GitHub's current macOS image (macos-26 now; arm64), so CI
-          # never sits on a deprecated one: macos-15 support ends 2027-11-29.
-          - os: macos-latest
-            platform: mac-arm64
-            chrome: chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
-          - os: windows-2025
-            platform: win64
-            chrome: chrome-win64/chrome.exe
-            # Service worker registration aborts on the Windows runner in
-            # every mode (plain, headed, unsandboxed); see the platform
-            # review's open items.
-            filter: not test(=stealth::service_worker_matches_the_page) and not test(=fetch::fetch_bypasses_service_workers)
+        os: ${{ fromJSON(needs.changes.outputs.platforms) }}
     defaults:
       run:
         shell: bash
@@ -294,10 +303,10 @@ jobs:
           tool: cargo-nextest
       - uses: ./.github/actions/chrome
         with:
-          platform: ${{ matrix.target.platform }}
+          platform: ${{ matrix.os == 'windows-2025' && 'win64' || 'mac-arm64' }}
       - name: Prepare Chrome for Testing
         env:
-          CHROME: ${{ matrix.target.chrome }}
+          CHROME: ${{ matrix.os == 'windows-2025' && 'chrome-win64/chrome.exe' || 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/eoka-chrome"
@@ -320,7 +329,10 @@ jobs:
           { echo "TMP=$dir"; echo "TEMP=$dir"; } >> "$GITHUB_ENV"
       - name: Run every test
         env:
-          FILTER: ${{ matrix.target.filter || 'all()' }}
+          # Service worker registration aborts on the Windows runner in every
+          # mode (plain, headed, unsandboxed); see the platform review's open
+          # items.
+          FILTER: ${{ matrix.os == 'windows-2025' && 'not test(=stealth::service_worker_matches_the_page) and not test(=fetch::fetch_bypasses_service_workers)' || 'all()' }}
           # Chrome keeps the macOS runner's three cores busy with two tests;
           # a third made input miss its deadline and saved nothing.
           NEXTEST_TEST_THREADS: ${{ runner.os == 'macOS' && '2' || 'num-cpus' }}
@@ -332,7 +344,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-${{ matrix.target.os }}-${{ matrix.shard }}
+          name: browser-${{ matrix.os }}-${{ matrix.shard }}
           path: target/nextest/ci/junit.xml
           retention-days: 14
           if-no-files-found: ignore
