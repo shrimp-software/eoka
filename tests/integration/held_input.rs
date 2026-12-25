@@ -1,31 +1,27 @@
 use crate::support;
 use eoka::{
     stealth::{Human, HumanSpeed},
-    MouseButton,
+    Browser, MouseButton, Page,
 };
+
+async fn open(url: &str) -> (Browser, Page) {
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let page = browser.new_page("about:blank").await.unwrap();
+    page.goto(url).await.unwrap();
+    (browser, page)
+}
+
+async fn center(page: &Page) -> (f64, f64) {
+    let target = page.locator("#target").element().await.unwrap();
+    target.center().await.unwrap()
+}
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_and_release_all() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-    page.goto(r"data:text/html,<input id='input'><div id='target' style='width:120px;height:120px'></div><script>window.events=[];const target=document.getElementById('target');for(const type of ['mousedown','mousemove','mouseup'])target.addEventListener(type,e=>window.events.push(`${type}:${e.buttons}`));const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.events.push(`${type}:${e.key}:${e.shiftKey}`));input.focus()</script>")
-        .await
-        .expect("Failed to navigate");
+    let (browser, page) = open(r"data:text/html,<input id='input'><div id='target' style='width:120px;height:120px'></div><script>window.events=[];const target=document.getElementById('target');for(const type of ['mousedown','mousemove','mouseup'])target.addEventListener(type,e=>window.events.push(`${type}:${e.buttons}`));const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.events.push(`${type}:${e.key}:${e.shiftKey}`));input.focus()</script>").await;
 
-    let (x, y) = page
-        .locator("#target")
-        .element()
-        .await
-        .expect("Missing target")
-        .center()
-        .await
-        .expect("Target is not visible");
+    let (x, y) = center(&page).await;
     page.mouse().move_to(x, y).await.expect("Failed to move");
     page.mouse()
         .down(x, y, MouseButton::Left)
@@ -81,25 +77,9 @@ async fn test_held_input_and_release_all() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_state() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-    page.goto(r"data:text/html,<div id='target' style='width:160px;height:160px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');for(const type of ['mousemove','mousedown','mouseup'])target.addEventListener(type,e=>window.pointerEvents.push(`${type}:${e.buttons}`))</script>")
-        .await
-        .expect("Failed to navigate");
+    let (browser, page) = open(r"data:text/html,<div id='target' style='width:160px;height:160px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');for(const type of ['mousemove','mousedown','mouseup'])target.addEventListener(type,e=>window.pointerEvents.push(`${type}:${e.buttons}`))</script>").await;
 
-    let (x, y) = page
-        .locator("#target")
-        .element()
-        .await
-        .expect("Missing target")
-        .center()
-        .await
-        .expect("Target is not visible");
+    let (x, y) = center(&page).await;
     page.mouse()
         .down(x, y, MouseButton::Right)
         .await
@@ -149,30 +129,13 @@ async fn test_held_input_drag_coordinates_hover_and_human_pointer_through_page_s
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_duplicate_attachment_shares_target_state() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let first = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-    first
-        .goto(r"data:text/html,<input id='input'><div id='target' style='width:160px;height:160px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');target.addEventListener('mousemove',e=>window.pointerEvents.push(`move:${e.buttons}`));window.keyEvents=[];const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.keyEvents.push(`${type}:${e.key}:${e.ctrlKey}`))</script>")
-        .await
-        .expect("Failed to navigate");
+    let (browser, first) = open(r"data:text/html,<input id='input'><div id='target' style='width:160px;height:160px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');target.addEventListener('mousemove',e=>window.pointerEvents.push(`move:${e.buttons}`));window.keyEvents=[];const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.keyEvents.push(`${type}:${e.key}:${e.ctrlKey}`))</script>").await;
     let second = browser
         .attach_page(first.target_id())
         .await
         .expect("Failed to attach second Page handle");
 
-    let (x, y) = first
-        .locator("#target")
-        .element()
-        .await
-        .expect("Missing target")
-        .center()
-        .await
-        .expect("Target is not visible");
+    let (x, y) = center(&first).await;
     first
         .mouse()
         .down(x, y, MouseButton::Left)
@@ -244,25 +207,9 @@ async fn test_held_input_duplicate_attachment_shares_target_state() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_human_session_constructor_and_modifier_key_press() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-    page.goto(r"data:text/html,<input id='input'><div id='target' style='width:160px;height:160px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');target.addEventListener('mousemove',e=>window.pointerEvents.push(`move:${e.buttons}`));window.keyEvents=[];const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.keyEvents.push(`${type}:${e.key}:${e.ctrlKey}`))</script>")
-        .await
-        .expect("Failed to navigate");
+    let (browser, page) = open(r"data:text/html,<input id='input'><div id='target' style='width:160px;height:160px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');target.addEventListener('mousemove',e=>window.pointerEvents.push(`move:${e.buttons}`));window.keyEvents=[];const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.keyEvents.push(`${type}:${e.key}:${e.ctrlKey}`))</script>").await;
 
-    let (x, y) = page
-        .locator("#target")
-        .element()
-        .await
-        .expect("Missing target")
-        .center()
-        .await
-        .expect("Target is not visible");
+    let (x, y) = center(&page).await;
     page.mouse()
         .down(x, y, MouseButton::Right)
         .await
@@ -328,25 +275,9 @@ async fn test_held_input_human_session_constructor_and_modifier_key_press() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-    page.goto(r"data:text/html,<input id='input'><div id='target' style='width:120px;height:120px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');target.addEventListener('mousedown',e=>window.pointerEvents.push(`down:${e.buttons}`));target.addEventListener('mouseup',e=>window.pointerEvents.push(`up:${e.buttons}`));window.keyEvents=[];const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.keyEvents.push(`${type}:${e.key}:${e.ctrlKey}`))</script>")
-        .await
-        .expect("Failed to navigate");
+    let (browser, page) = open(r"data:text/html,<input id='input'><div id='target' style='width:120px;height:120px'></div><script>window.pointerEvents=[];const target=document.getElementById('target');target.addEventListener('mousedown',e=>window.pointerEvents.push(`down:${e.buttons}`));target.addEventListener('mouseup',e=>window.pointerEvents.push(`up:${e.buttons}`));window.keyEvents=[];const input=document.getElementById('input');for(const type of ['keydown','keyup'])input.addEventListener(type,e=>window.keyEvents.push(`${type}:${e.key}:${e.ctrlKey}`))</script>").await;
 
-    let (x, y) = page
-        .locator("#target")
-        .element()
-        .await
-        .expect("Missing target")
-        .center()
-        .await
-        .expect("Target is not visible");
+    let (x, y) = center(&page).await;
     let other_page = page.clone();
     let (left, right) = tokio::join!(
         page.mouse().down(x, y, MouseButton::Left),

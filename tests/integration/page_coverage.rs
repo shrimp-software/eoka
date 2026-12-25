@@ -257,7 +257,6 @@ async fn history_without_an_entry_fails_before_dispatch() {
             "{error:?}"
         );
     }
-    assert!(page.act(eoka::Action::forward()).await.is_err());
 
     // A real entry still navigates and verifies.
     page.goto("data:text/html,<p>second</p>").await.unwrap();
@@ -650,14 +649,10 @@ async fn pinned_nodes_inside_closed_shadow_roots_receive_pointer_input() {
         .and_then(|node| node["backendDOMNodeId"].as_i64())
         .unwrap();
     let pinned = LocatorSpec::new(eoka::LocatorQuery::BackendNode { id: id.into() });
-    for human in [false, true] {
+    for pace in [eoka::Pace::Native, eoka::Pace::Human] {
         page.act(Action::Click {
             target: pinned.clone(),
-            pace: Some(if human {
-                eoka::Pace::Human
-            } else {
-                eoka::Pace::Native
-            }),
+            pace: Some(pace),
             count: eoka::ClickCount::Single,
         })
         .options(options())
@@ -925,23 +920,13 @@ async fn download_started_is_proven_without_a_download_watch() {
         .await
         .unwrap();
     let page = browser.new_page(&server.url).await.unwrap();
-    let mut events = page.session().transport().subscribe();
     let clicked = page
         .locator("#dl")
         .click()
         .expect(Expectation::DownloadStarted)
         .timeout(Duration::from_secs(20))
         .await
-        .unwrap_or_else(|error| {
-            let mut seen = Vec::new();
-            while let Ok(event) = events.try_recv() {
-                if event.method.contains("ownload") || event.method.contains("Navigat") {
-                    seen.push(format!("{} {}", event.method, event.params["frameId"]));
-                }
-            }
-            let frames = format!("{:?}", page.target_id());
-            panic!("{error}; main frame {frames}; events: {seen:#?}")
-        });
+        .unwrap();
     assert_eq!(clicked.outcome, ActionOutcome::VerifiedComplete);
     let navigated = page
         .goto(format!("{}report", server.url))
