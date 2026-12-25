@@ -1,5 +1,6 @@
 use super::catalog::*;
 use super::*;
+use crate::test_support::temp_profile_dir;
 
 #[test]
 fn test_fingerprint_random_is_consistent() {
@@ -89,19 +90,9 @@ fn test_native_chrome_user_agent_uses_supplied_version() {
     assert!(Fingerprint::native_chrome_user_agent("not-a-version").is_none());
 }
 
-fn temp_profile() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "eoka-fingerprint-test-{}-{}",
-        std::process::id(),
-        fastrand::u64(..)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn test_profile_identity_is_stable_across_launches() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let first =
         Fingerprint::resolve_for_profile(None, Some("America/Los_Angeles"), Some(&dir)).unwrap();
     let second =
@@ -114,7 +105,7 @@ fn test_profile_identity_is_stable_across_launches() {
 
 #[test]
 fn test_profile_identity_rejects_conflicting_user_agent() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     Fingerprint::resolve_for_profile(Some("Mozilla/5.0 first"), None, Some(&dir)).unwrap();
     assert!(
         Fingerprint::resolve_for_profile(Some("Mozilla/5.0 second"), None, Some(&dir)).is_err()
@@ -288,7 +279,7 @@ fn test_webgl_vendor_matches_renderer() {
 // Those keys are ignored, and the rest of the identity is kept.
 #[test]
 fn test_identity_from_0_19_still_loads() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let stored = Fingerprint::random("156.0.8078.80");
     let mut old = serde_json::to_value(&stored).unwrap();
     let fields = old.as_object_mut().unwrap();
@@ -311,7 +302,7 @@ fn test_identity_from_0_19_still_loads() {
 
 #[test]
 fn test_persisted_software_renderer_is_replaced_once() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.182 Safari/537.36";
     let mut stored = Fingerprint::resolve(Some(ua), None);
     stored.webgl_vendor = "Google Inc. (Google)".into();
@@ -333,7 +324,7 @@ fn test_persisted_software_renderer_is_replaced_once() {
 
 #[test]
 fn test_profile_identity_follows_detected_chrome_update() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let first =
         Fingerprint::resolve_for_launch(None, Some("155.0.8059.39"), None, Some(&dir)).unwrap();
     let second =
@@ -373,7 +364,7 @@ fn test_mac_identities_claim_only_apple_silicon() {
 
 #[test]
 fn test_persisted_mac_intel_renderer_is_replaced() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.182 Safari/537.36";
     let mut stored = Fingerprint::resolve(Some(ua), None);
     stored.webgl_vendor = "Google Inc. (Intel)".into();
@@ -400,7 +391,7 @@ fn test_linux_arm_identity_is_coherent() {
 #[test]
 fn test_persisted_identity_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     Fingerprint::resolve_for_profile(None, None, Some(&dir)).unwrap();
     let mode = std::fs::metadata(dir.join(PERSISTED_FINGERPRINT_FILE))
         .unwrap()

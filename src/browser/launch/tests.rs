@@ -1,19 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "test helpers")]
 
 use super::*;
+use crate::test_support::temp_profile_dir;
 use crate::{LaunchOptions, Profile};
 use std::os::unix::fs::symlink;
-
-fn temp_profile_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "eoka-browser-test-{}-{}-{}",
-        std::process::id(),
-        name,
-        fastrand::u64(..)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// A live process on this host that is not this one, standing in for the
 /// Chrome that holds a profile. Its argv (`sleep 60`) never contains
@@ -73,7 +63,7 @@ fn sandbox_switches_match_every_chromium_prefix_and_case() {
 
 #[test]
 fn no_lock_returns_none() {
-    let dir = temp_profile_dir("no-lock");
+    let dir = temp_profile_dir();
     assert!(try_attach_existing(&dir, true, false, true)
         .unwrap()
         .is_none());
@@ -82,7 +72,7 @@ fn no_lock_returns_none() {
 
 #[test]
 fn stale_lock_is_cleared_and_returns_none() {
-    let dir = temp_profile_dir("stale-lock");
+    let dir = temp_profile_dir();
     // A pid this large is never a real live process.
     symlink("some-host-2147483647", dir.join("SingletonLock")).unwrap();
 
@@ -98,7 +88,7 @@ fn stale_lock_is_cleared_and_returns_none() {
 
 #[test]
 fn headless_mismatch_errors_before_touching_the_network() {
-    let dir = temp_profile_dir("headless-mismatch");
+    let dir = temp_profile_dir();
     let _owner = lock_live(&dir);
     // No DevToolsActivePort written — if the headless check didn't run
     // first, this would produce the "no debug port" error instead.
@@ -114,7 +104,7 @@ fn headless_mismatch_errors_before_touching_the_network() {
 
 #[test]
 fn reuse_not_allowed_errors_before_other_checks() {
-    let dir = temp_profile_dir("no-reuse");
+    let dir = temp_profile_dir();
     let _owner = lock_live(&dir);
     // Headless mismatch, sandbox unverifiable and no debug port: the policy
     // error must still be the one reported.
@@ -130,7 +120,7 @@ fn reuse_not_allowed_errors_before_other_checks() {
 
 #[test]
 fn stale_lock_is_cleared_even_when_reuse_is_not_allowed() {
-    let dir = temp_profile_dir("stale-lock-no-reuse");
+    let dir = temp_profile_dir();
     symlink("some-host-2147483647", dir.join("SingletonLock")).unwrap();
 
     assert!(try_attach_existing(&dir, true, false, false)
@@ -142,7 +132,7 @@ fn stale_lock_is_cleared_even_when_reuse_is_not_allowed() {
 
 #[test]
 fn live_lock_without_debug_port_errors() {
-    let dir = temp_profile_dir("no-port");
+    let dir = temp_profile_dir();
     let _owner = lock_live(&dir);
 
     // Matches our own (non-headless) argv, so the headless check passes
@@ -159,7 +149,7 @@ fn live_lock_without_debug_port_errors() {
 
 #[test]
 fn unresponsive_port_errors() {
-    let dir = temp_profile_dir("bad-port");
+    let dir = temp_profile_dir();
     let _owner = lock_live(&dir);
     // Port 0 is never a connectable listener.
     std::fs::write(dir.join("DevToolsActivePort"), "0\n/devtools/browser/x\n").unwrap();
@@ -187,7 +177,7 @@ fn profile_dirs_are_owner_only() {
     assert_eq!(mode, 0o700, "spawned temp profile dir must be 0700");
     std::fs::remove_dir_all(&owned.path).unwrap();
 
-    let custom = temp_profile_dir("user-supplied");
+    let custom = temp_profile_dir();
     std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o750)).unwrap();
     let guard = BrowserProfile::create(
         &BrowserConfig {
@@ -210,7 +200,7 @@ fn profile_dirs_are_owner_only() {
 
 #[test]
 fn a_windows_install_names_its_version_by_directory() {
-    let install = temp_profile_dir("version-directory");
+    let install = temp_profile_dir();
     let chrome = install.join("chrome.exe");
     std::fs::write(&chrome, b"").unwrap();
     assert_eq!(installed_version_directory(&chrome), None);
