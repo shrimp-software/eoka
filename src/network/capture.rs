@@ -101,8 +101,8 @@ impl Shared {
 pub struct RequestCapture {
     shared: Arc<Shared>,
     page: Page,
-    stop: Option<oneshot::Sender<()>>,
-    worker: Option<tokio::task::JoinHandle<()>>,
+    stop: oneshot::Sender<()>,
+    worker: tokio::task::JoinHandle<()>,
 }
 
 impl RequestCapture {
@@ -149,8 +149,8 @@ impl RequestCapture {
         Ok(Self {
             shared,
             page: page.clone(),
-            stop: Some(stop),
-            worker: Some(worker),
+            stop,
+            worker,
         })
     }
 
@@ -228,22 +228,12 @@ impl RequestCapture {
     /// domain stays enabled, so their bodies remain readable through
     /// [`RequestCapture::response_body`] on any other capture of this page,
     /// including one started later.
-    pub async fn stop(mut self) -> Vec<CapturedRequest> {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.await;
-        }
-        self.requests()
-    }
-}
-
-impl Drop for RequestCapture {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+    pub async fn stop(self) -> Vec<CapturedRequest> {
+        // The worker ends once its stop channel closes.
+        drop(self.stop);
+        let _ = self.worker.await;
+        let requests = self.shared.store().all();
+        requests
     }
 }
 
