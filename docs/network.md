@@ -149,13 +149,14 @@ Fetch headers do not prove which cookies were sent on the wire.
   ownership; a duplicate owner is rejected. Delivered `RequestPause` values
   belong to the consumer and must be resolved once, including on shutdown.
 - `set_request_interception(session, Some(patterns))` configures interception.
-  `None` restores the base policy. Header stripping/proxy authentication may
-  require wildcard request interception; consumers then filter URLs themselves.
+  `None` restores the base policy (proxy authentication only). Proxy
+  authentication requires wildcard request interception; consumers then filter
+  URLs themselves.
 - `remove_request_route(session)` removes **future** ownership only. Unowned,
   full-queue and closed-queue events are auto-continued; queue failures increment
   the supplied counter. Already-delivered pauses still need resolution.
 
-`RequestPause::continue_request()` preserves the header-stripping policy. For
+`RequestPause::continue_request()` continues the request unchanged. For
 cancellable work, use `continue_request_with_dispatch()` or
 `Transport::send_to_session_with_dispatch()` with a fresh
 `eoka::cdp::CommandDispatch` token. `may_have_been_sent()` is
