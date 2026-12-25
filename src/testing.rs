@@ -35,14 +35,6 @@ pub fn javascript_error(message: impl Into<String>) -> Error {
     Error::javascript_exception(&serde_json::json!({ "text": message.into() }))
 }
 
-/// A `transport` error with a source.
-pub fn transport_error(
-    context: impl Into<String>,
-    source: impl std::error::Error + Send + Sync + 'static,
-) -> Error {
-    Error::transport_io(context, source)
-}
-
 /// A `value_mismatch` error.
 pub fn value_mismatch(selector: impl Into<String>, expected: usize, actual: usize) -> Error {
     Error::value_mismatch(selector, expected, actual)
