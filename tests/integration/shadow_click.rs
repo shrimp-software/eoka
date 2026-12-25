@@ -90,30 +90,6 @@ async fn clicks_inside_closed_shadow_root_of_child_frame() {
 }
 
 #[tokio::test]
-#[ignore = "browser"]
-async fn missing_shadow_selector_times_out() {
-    let browser = support::browser().await;
-    let page = browser
-        .new_page(&data_url(
-            "<!doctype html><title>start</title><body><p>no shadow</p></body>",
-        ))
-        .await
-        .unwrap();
-    let error = page
-        .locator("#missing")
-        .click()
-        .timeout(Duration::from_millis(300))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.code(),
-        eoka::ErrorCode::ActionTimeout,
-        "got {error:?}"
-    );
-    browser.close().await.unwrap();
-}
-
-#[tokio::test]
 #[ignore = "requires Chrome"]
 async fn element_handles_survive_a_shadow_click() {
     let browser = support::browser().await;

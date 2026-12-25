@@ -10,6 +10,8 @@ pub struct Request {
     pub target: String,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
+    /// Lower-cased header names in the order they were sent.
+    pub header_names: Vec<String>,
 }
 
 pub struct Response {
@@ -62,9 +64,11 @@ impl HttpFixture {
                             }
                             let text = String::from_utf8_lossy(&bytes);
                             let target = text.split_whitespace().nth(1).unwrap().to_owned();
-                            let headers: HashMap<String, String> = text.split("\r\n").skip(1).filter_map(|line| {
+                            let headers: Vec<(String, String)> = text.split("\r\n").skip(1).filter_map(|line| {
                                 line.split_once(':').map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
                             }).collect();
+                            let header_names = headers.iter().map(|(name, _)| name.clone()).collect();
+                            let headers: HashMap<String, String> = headers.into_iter().collect();
                             let body_start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
                             let mut body = bytes.split_off(body_start);
                             let length = headers.get("content-length").map_or(0, |value| value.parse().unwrap());
@@ -73,7 +77,7 @@ impl HttpFixture {
                                 if n == 0 { return; }
                                 body.extend_from_slice(&buffer[..n]);
                             }
-                            let response = handler(Request { target, headers, body }).await;
+                            let response = handler(Request { target, headers, header_names, body }).await;
                             let mut headers = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n", response.status, response.body.len());
                             for (name, value) in response.headers { headers.push_str(&format!("{name}: {value}\r\n")); }
                             headers.push_str("\r\n");
@@ -107,6 +111,29 @@ impl HttpFixture {
 impl Drop for HttpFixture {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+/// A private temporary directory, removed on drop. Its name is short because
+/// the path of Chrome's `SingletonSocket` under it must fit a Unix socket.
+pub struct Directory(pub std::path::PathBuf);
+
+impl Directory {
+    pub fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("eoka-rt-{:08x}", fastrand::u32(..)));
+        std::fs::create_dir(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Self(path)
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

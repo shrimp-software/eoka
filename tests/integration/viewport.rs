@@ -1,6 +1,6 @@
 use crate::support;
 use base64::Engine;
-use eoka::{Browser, ErrorCode, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
+use eoka::{Browser, ErrorCode, Frame, Page, ScreenshotClip, ScreenshotExtent, ScreenshotFormat};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -22,38 +22,11 @@ async fn metrics(page: &Page) -> Value {
 }
 
 async fn assert_native_metrics(page: &Page, exposed: &Value) {
-    let tree: Value = page
-        .session()
-        .send("Page.getFrameTree", &json!({}))
-        .await
-        .unwrap();
-    let world: Value = page
-        .session()
-        .send(
-            "Page.createIsolatedWorld",
-            &json!({
-                "frameId": tree["frameTree"]["frame"]["id"],
-                "worldName": "viewport-native-metrics"
-            }),
-        )
-        .await
-        .unwrap();
-    let native: Value = page
-        .session()
-        .send(
-            "Runtime.evaluate",
-            &json!({
-                "contextId": world["executionContextId"],
-                "expression": METRICS,
-                "returnByValue": true
-            }),
-        )
-        .await
-        .unwrap();
+    let top = page.frames().await.unwrap()[0].info.id.clone();
+    let mut native: Value = page.eval(METRICS).frame(Frame::Id(top)).await.unwrap();
     // The main world's screen keeps room for the platform's panel (screen.js);
     // device emulation makes Chrome's own avail size the whole screen.
     let mut exposed = exposed.clone();
-    let mut native = native["result"]["value"].clone();
     assert!(exposed["availHeight"].as_u64() <= exposed["screenHeight"].as_u64());
     exposed["availHeight"].take();
     native["availHeight"].take();
@@ -145,20 +118,7 @@ async fn configured_viewport_change_and_reset_follow_native_metrics() {
 #[tokio::test]
 #[ignore = "requires Chrome; verifies live attachment preserves existing emulation"]
 async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let owner = support::pinned(|config| {
-        config.mode = eoka::Mode::Plain;
-        config
-            .launch
-            .extra_args
-            .push(format!("--remote-debugging-port={port}"));
-    })
-    .await
-    .unwrap();
+    let owner = support::launch(|config| config.mode = eoka::Mode::Plain).await;
     let original = owner.new_page(FIXTURE).await.unwrap();
     let native = metrics(&original).await;
     original
@@ -167,7 +127,7 @@ async fn live_attachment_preserves_metrics_until_an_explicit_page_change() {
         .unwrap();
     assert_viewport(&original, 640, 360, 2.0).await;
 
-    let borrowed = Browser::connect(port).await.unwrap();
+    let borrowed = Browser::connect(owner.endpoint().unwrap()).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     assert_viewport(&attached, 640, 360, 2.0).await;
     attached
@@ -237,20 +197,7 @@ async fn invalid_viewports_leave_layout_unchanged_and_validate_after_disconnect(
 #[tokio::test]
 #[ignore = "requires Chrome; reset must clear emulation owned by a different CDP session"]
 async fn fresh_attachment_reset_clears_another_sessions_override() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let owner = support::pinned(|config| {
-        config.mode = eoka::Mode::Plain;
-        config
-            .launch
-            .extra_args
-            .push(format!("--remote-debugging-port={port}"));
-    })
-    .await
-    .unwrap();
+    let owner = support::launch(|config| config.mode = eoka::Mode::Plain).await;
     let original = owner.new_page(FIXTURE).await.unwrap();
     let native = metrics(&original).await;
     let _: Value = original
@@ -261,7 +208,7 @@ async fn fresh_attachment_reset_clears_another_sessions_override() {
         )
         .await
         .unwrap();
-    let borrowed = Browser::connect(port).await.unwrap();
+    let borrowed = Browser::connect(owner.endpoint().unwrap()).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     let preserved = metrics(&attached).await;
     assert_eq!(preserved["width"], 640);
@@ -328,46 +275,12 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
         }
         let before = metrics(&page).await;
         let png = page.screenshot().await.unwrap();
-        let encoded = base64::engine::general_purpose::STANDARD.encode(png);
-        let pixels: Value = page
-            .eval(&format!(
-                r"(async () => {{
-                    const image = new Image();
-                    image.src = 'data:image/png;base64,{encoded}';
-                    await image.decode();
-                    const canvas = document.createElement('canvas');
-                    canvas.width = image.width; canvas.height = image.height;
-                    const context = canvas.getContext('2d');
-                    context.drawImage(image,0,0);
-                    const pixel = (x,y) => Array.from(context.getImageData(x,y,1,1).data);
-                    return {{
-                        width: image.width, height: image.height,
-                        left: pixel(0,100), top: pixel(100,0),
-                        right: pixel(image.width-2,100),
-                        bottom: pixel(100,image.height-2),
-                        corner: pixel(image.width-2,image.height-2)
-                    }};
-                }})()"
-            ))
-            .await
-            .unwrap();
-        assert_eq!(pixels["width"], 1202, "native DPR {native_scale}");
-        assert_eq!(pixels["height"], 677, "native DPR {native_scale}");
-        assert_eq!(pixels["left"], json!([20, 20, 240, 255]));
-        assert_eq!(pixels["top"], json!([20, 20, 240, 255]));
+        let points = [(0, 100), (100, 0), (1200, 100), (100, 675), (1200, 675)];
+        let pixels = screenshot_pixels(&page, &png, "image/png", &points).await;
+        let (blue, red, green) = ([20, 20, 240, 255], [240, 20, 20, 255], [20, 240, 20, 255]);
         assert_eq!(
-            pixels["right"],
-            json!([240, 20, 20, 255]),
-            "native DPR {native_scale}"
-        );
-        assert_eq!(
-            pixels["bottom"],
-            json!([20, 240, 20, 255]),
-            "native DPR {native_scale}"
-        );
-        assert_eq!(
-            pixels["corner"],
-            json!([20, 240, 20, 255]),
+            pixels,
+            json!({"width": 1202, "height": 677, "samples": [blue, blue, red, green, green]}),
             "native DPR {native_scale}"
         );
         assert_eq!(metrics(&page).await, before);
@@ -380,23 +293,10 @@ async fn fractional_dpr_capture_preserves_right_and_bottom_edge_pixels() {
 #[tokio::test]
 #[ignore = "requires Chrome; a disconnected emulation controller must not break a surviving owner"]
 async fn closed_attachment_controller_allows_owner_viewport_changes() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let owner = support::pinned(|config| {
-        config.mode = eoka::Mode::Plain;
-        config
-            .launch
-            .extra_args
-            .push(format!("--remote-debugging-port={port}"));
-    })
-    .await
-    .unwrap();
+    let owner = support::launch(|config| config.mode = eoka::Mode::Plain).await;
     let original = owner.new_page(FIXTURE).await.unwrap();
     let native = metrics(&original).await;
-    let borrowed = Browser::connect(port).await.unwrap();
+    let borrowed = Browser::connect(owner.endpoint().unwrap()).await.unwrap();
     let attached = borrowed.attach_page(original.target_id()).await.unwrap();
     attached
         .set_viewport(Some(eoka::Viewport::new(640, 360).scaled(2.0)))
@@ -447,24 +347,9 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
     let position: Value = page.eval("[scrollX,scrollY]").await.unwrap();
     assert_eq!(position, json!([0, 500]));
     assert_viewport(&page, 640, 360, 2.0).await;
-    let encoded =
-        base64::engine::general_purpose::STANDARD.encode(page.screenshot().await.unwrap());
-    let pixel: Value = page
-        .eval(&format!(
-            r"(async () => {{
-                const image = new Image();
-                image.src = 'data:image/png;base64,{encoded}';
-                await image.decode();
-                const canvas = document.createElement('canvas');
-                canvas.width = image.width; canvas.height = image.height;
-                const context = canvas.getContext('2d');
-                context.drawImage(image,0,0);
-                return Array.from(context.getImageData(640,360,1,1).data);
-            }})()"
-        ))
-        .await
-        .unwrap();
-    assert_eq!(pixel, json!([20, 240, 20, 255]));
+    let png = page.screenshot().await.unwrap();
+    let pixels = screenshot_pixels(&page, &png, "image/png", &[(640, 360)]).await;
+    assert_eq!(pixels["samples"][0], json!([20, 240, 20, 255]));
     assert_eq!(
         page.eval::<Value>("[scrollX,scrollY]").await.unwrap(),
         position
@@ -480,21 +365,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
 #[tokio::test]
 #[ignore = "requires Chrome; reset must synchronize a healthy borrowed background tab without activating it"]
 async fn borrowed_background_reset_restores_native_layout_without_foregrounding() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let owner = support::pinned(|config| {
-        config.mode = eoka::Mode::Plain;
-        config.cdp_timeout = Duration::from_secs(5);
-        config
-            .launch
-            .extra_args
-            .push(format!("--remote-debugging-port={port}"));
-    })
-    .await
-    .unwrap();
+    let owner = support::browser_with(|config| config.mode = eoka::Mode::Plain).await;
     let original = owner.new_page(FIXTURE).await.unwrap();
     let active = owner
         .new_page("data:text/html,<title>foreground tab</title>")
@@ -512,7 +383,7 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
         )
         .await
         .unwrap();
-    let borrowed = Browser::connect(port)
+    let borrowed = Browser::connect(owner.endpoint().unwrap())
         .cdp_timeout(Duration::from_secs(5))
         .await
         .unwrap();
@@ -549,7 +420,14 @@ async fn borrowed_background_reset_restores_native_layout_without_foregrounding(
     owner.close().await.unwrap();
 }
 
-async fn screenshot_pixels(page: &Page, bytes: &[u8], mime_type: &str) -> Value {
+/// The size of an encoded image and its RGBA pixels at `points`.
+async fn screenshot_pixels(
+    page: &Page,
+    bytes: &[u8],
+    mime_type: &str,
+    points: &[(u32, u32)],
+) -> Value {
+    let points = json!(points);
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     page.eval(&format!(
         r"(async () => {{
@@ -560,11 +438,9 @@ async fn screenshot_pixels(page: &Page, bytes: &[u8], mime_type: &str) -> Value 
             canvas.width = image.width; canvas.height = image.height;
             const context = canvas.getContext('2d');
             context.drawImage(image,0,0);
-            const pixel = (x,y) => Array.from(context.getImageData(x,y,1,1).data);
             return {{
                 width: image.width, height: image.height,
-                top: pixel(Math.floor(image.width/2),10),
-                bottom: pixel(Math.floor(image.width/2),image.height-10)
+                samples: {points}.map(([x,y]) => Array.from(context.getImageData(x,y,1,1).data))
             }};
         }})()"
     ))
@@ -619,13 +495,13 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         };
         let viewport = shoot(&page, &base).await.unwrap();
         assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
-        let pixels = screenshot_pixels(&page, &viewport, mime_type).await;
+        let pixels = screenshot_pixels(&page, &viewport, mime_type, &[(240, 10), (240, 310)]).await;
         assert_eq!(
             (pixels["width"].as_u64(), pixels["height"].as_u64()),
             (Some(480), Some(320))
         );
-        assert_capture_color(&pixels["top"], [20, 240, 20]);
-        assert_capture_color(&pixels["bottom"], [20, 240, 20]);
+        assert_capture_color(&pixels["samples"][0], [20, 240, 20]);
+        assert_capture_color(&pixels["samples"][1], [20, 240, 20]);
 
         let crop = shoot(
             &page,
@@ -642,13 +518,13 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         .await
         .unwrap();
         assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
-        let pixels = screenshot_pixels(&page, &crop, mime_type).await;
+        let pixels = screenshot_pixels(&page, &crop, mime_type, &[(40, 10), (40, 150)]).await;
         assert_eq!(
             (pixels["width"].as_u64(), pixels["height"].as_u64()),
             (Some(80), Some(160))
         );
-        assert_capture_color(&pixels["top"], [20, 20, 240]);
-        assert_capture_color(&pixels["bottom"], [20, 20, 240]);
+        assert_capture_color(&pixels["samples"][0], [20, 20, 240]);
+        assert_capture_color(&pixels["samples"][1], [20, 20, 240]);
 
         let full = shoot(
             &page,
@@ -659,13 +535,13 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
         )
         .await
         .unwrap();
-        let pixels = screenshot_pixels(&page, &full, mime_type).await;
+        let pixels = screenshot_pixels(&page, &full, mime_type, &[(300, 10), (300, 1190)]).await;
         assert_eq!(
             (pixels["width"].as_u64(), pixels["height"].as_u64()),
             (Some(600), Some(1200))
         );
-        assert_capture_color(&pixels["top"], [20, 20, 240]);
-        assert_capture_color(&pixels["bottom"], [20, 240, 20]);
+        assert_capture_color(&pixels["samples"][0], [20, 20, 240]);
+        assert_capture_color(&pixels["samples"][1], [20, 240, 20]);
         assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
     }
     page.set_viewport(Some(eoka::Viewport::new(240, 160).scaled(1.5)))
@@ -687,12 +563,12 @@ async fn typed_capture_formats_crop_and_full_page_preserve_document_metrics() {
     .await
     .unwrap();
     assert_eq!(page.eval::<Value>(state).await.unwrap(), before);
-    let pixels = screenshot_pixels(&page, &crop, "image/png").await;
+    let pixels = screenshot_pixels(&page, &crop, "image/png", &[(60, 10)]).await;
     assert_eq!(
         (pixels["width"].as_u64(), pixels["height"].as_u64()),
         (Some(120), Some(60))
     );
-    assert_capture_color(&pixels["top"], [20, 20, 240]);
+    assert_capture_color(&pixels["samples"][0], [20, 20, 240]);
     browser.close().await.unwrap();
 }
 

@@ -3,12 +3,8 @@ use crate::support;
 use eoka::{ActionOptions, Expectation, LocatorQuery, LocatorSpec};
 
 fn expect_text(selector: &str, value: &str) -> ActionOptions {
-    ActionOptions::expecting(Expectation::Text {
-        target: LocatorSpec::css(selector),
-        value: value.into(),
-        matching: eoka::TextMatch::Exact,
-    })
-    .with_timeout(std::time::Duration::from_secs(3))
+    ActionOptions::expecting(Expectation::text(selector, value))
+        .with_timeout(std::time::Duration::from_secs(3))
 }
 
 async fn value(page: &eoka::Page, selector: &str) -> String {
@@ -260,21 +256,12 @@ customElements.define('x-shop', class extends HTMLElement { connectedCallback() 
 #[ignore = "requires Chrome; local locator fixture"]
 async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
     let server = reach_fixture().await;
-    let browser = support::browser_with(|config| {
-        config.launch.extra_args.extend([
-            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
-            "--no-proxy-server".into(),
-            "--site-per-process".into(),
-        ]);
-    })
-    .await;
+    let browser = support::site_isolated_browser().await;
     let url = format!("http://a.test:{}/", server.port());
     let page = browser.new_page(&url).await.unwrap();
     let visible = |spec: &str| {
-        ActionOptions::expecting(Expectation::Visible {
-            target: spec.parse().unwrap(),
-        })
-        .with_timeout(std::time::Duration::from_secs(5))
+        ActionOptions::expecting(Expectation::visible(spec))
+            .with_timeout(std::time::Duration::from_secs(5))
     };
 
     // Inside the closed shadow root of the top document.
@@ -362,14 +349,7 @@ async fn a_scoped_locator_searches_the_document_its_iframe_shows() {
         })
     })
     .await;
-    let browser = support::browser_with(|config| {
-        config.launch.extra_args.extend([
-            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
-            "--no-proxy-server".into(),
-            "--site-per-process".into(),
-        ]);
-    })
-    .await;
+    let browser = support::site_isolated_browser().await;
     let port = server.port().to_owned();
     let page = browser
         .new_page(&format!("http://a.test:{port}/"))
@@ -415,14 +395,7 @@ for (const mode of ['open', 'closed']) {
         })
     })
     .await;
-    let browser = support::browser_with(|config| {
-        config.launch.extra_args.extend([
-            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
-            "--no-proxy-server".into(),
-            "--site-per-process".into(),
-        ]);
-    })
-    .await;
+    let browser = support::site_isolated_browser().await;
     let page = browser
         .new_page(&format!("http://a.test:{}/", server.port()))
         .await
