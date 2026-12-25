@@ -1,4 +1,5 @@
 use crate::support::{self, HttpFixture};
+use eoka::Frame;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -19,21 +20,7 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
             .timeout(Duration::from_secs(10))
             .await
             .unwrap();
-        let tree: Value = page
-            .session()
-            .send("Page.getFrameTree", &json!({}))
-            .await
-            .unwrap();
-        let world: Value = page
-            .session()
-            .send(
-                "Page.createIsolatedWorld",
-                &json!({
-                    "frameId":tree["frameTree"]["frame"]["id"],"worldName":"canvas-fixture"
-                }),
-            )
-            .await
-            .unwrap();
+        let top = page.frames().await.unwrap()[0].info.id.clone();
         for (width, height) in [(4, 1), (13, 7)] {
             let expression = format!(
                 r"(async () => {{
@@ -74,10 +61,11 @@ async fn pixel_readback_matches_both_png_exports_without_mutating_the_source() {
             }})()",
                 output["url"], output["blobURL"]
             );
-            let native: Value = page.session().send("Runtime.evaluate", &json!({
-                "contextId":world["executionContextId"],"expression":expression,"awaitPromise":true,"returnByValue":true
-            })).await.unwrap();
-            let native = &native["result"]["value"];
+            let native: Value = page
+                .eval(&expression)
+                .frame(Frame::Id(top.clone()))
+                .await
+                .unwrap();
             assert_eq!(output["before"], native["url"], "toDataURL, spoof={spoof}");
             assert_eq!(output["before"], native["blob"], "toBlob, spoof={spoof}");
             if spoof {
@@ -146,19 +134,7 @@ async fn offscreen_and_worker_canvases_match_the_page_canvas() {
         .unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let output: Value = page.eval(OFFSCREEN_PROBE).await.unwrap();
-        let tree: Value = page
-            .session()
-            .send("Page.getFrameTree", &json!({}))
-            .await
-            .unwrap();
-        let world: Value = page
-            .session()
-            .send(
-                "Page.createIsolatedWorld",
-                &json!({"frameId":tree["frameTree"]["frame"]["id"],"worldName":"offscreen-fixture"}),
-            )
-            .await
-            .unwrap();
+        let top = page.frames().await.unwrap()[0].info.id.clone();
         let expression = format!(
             r"(async () => {{
             const read = async url => {{
@@ -177,16 +153,8 @@ async fn offscreen_and_worker_canvases_match_the_page_canvas() {
         }})()",
             output["offscreenURL"], output["workerURL"]
         );
-        let native: Value = page
-            .session()
-            .send(
-                "Runtime.evaluate",
-                &json!({"contextId":world["executionContextId"],"expression":expression,"awaitPromise":true,"returnByValue":true}),
-            )
-            .await
-            .unwrap();
+        let native: Value = page.eval(&expression).frame(Frame::Id(top)).await.unwrap();
         browser.close().await.unwrap();
-        let native = &native["result"]["value"];
         let pixels = &output["element"];
         assert_eq!(&output["offscreen"], pixels, "offscreen, spoof={spoof}");
         assert_eq!(&output["worker"], pixels, "worker, spoof={spoof}");

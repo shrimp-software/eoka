@@ -4,21 +4,19 @@ use std::time::Duration;
 use eoka::{Browser, HumanSpeed, Page};
 use serde_json::Value;
 
+const PRESSED: &str = "e.t==='mousedown'";
+
 async fn page(browser: &Browser) -> Page {
     let page = browser.new_page("about:blank").await.unwrap();
     page.eval(r#"document.body.innerHTML='<button style="position:absolute;left:100px;top:100px;width:300px;height:100px">target</button>'; window.events=[]; for(const t of ['mousedown','mouseup','mousemove']) document.addEventListener(t,e=>events.push({t,b:e.buttons}),true)"#).no_await().discard().await.unwrap();
     page
 }
 
-async fn wait_for_press(page: &Page) {
+async fn wait_for_event(page: &Page, condition: &str) {
+    let seen = format!("events.some(e=>{condition})");
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
-            if page
-                .eval::<bool>("events.some(e=>e.t==='mousedown')")
-                .no_await()
-                .await
-                .unwrap()
-            {
+            if page.eval::<bool>(&seen).no_await().await.unwrap() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -37,17 +35,11 @@ async fn cancelled_drags_release_before_next_interaction() {
         page.eval("events=[]").no_await().discard().await.unwrap();
         let human = eoka::stealth::Human::new(&page).with_speed(HumanSpeed::Slow);
         {
-            let drag = async {
-                if horizontal {
-                    human.drag_horizontal_by(120.0, 120.0, 150.0).await
-                } else {
-                    human.drag_by(120.0, 120.0, 150.0).await
-                }
-            };
+            let drag = support::human_drag(&human, horizontal, 150.0);
             tokio::pin!(drag);
             tokio::select! {
                 _ = &mut drag => panic!("drag finished before cancellation"),
-                () = wait_for_press(&page) => {}
+                () = wait_for_event(&page, PRESSED) => {}
             }
         }
         human.finish_drag_cleanup().await.unwrap();
@@ -72,13 +64,10 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
     let page = page(&browser).await;
     for horizontal in [true, false] {
         let human = eoka::stealth::Human::new(&page);
-        assert!(tokio::time::timeout(Duration::from_millis(1), async {
-            if horizontal {
-                human.drag_horizontal_by(120.0, 120.0, 150.0).await
-            } else {
-                human.drag_by(120.0, 120.0, 150.0).await
-            }
-        })
+        assert!(tokio::time::timeout(
+            Duration::from_millis(1),
+            support::human_drag(&human, horizontal, 150.0)
+        )
         .await
         .is_err());
         human.finish_drag_cleanup().await.unwrap();
@@ -95,7 +84,7 @@ async fn cancellation_before_press_does_not_release_and_lost_target_is_reported(
         tokio::pin!(drag);
         tokio::select! {
             _ = &mut drag => panic!("drag ended too early"),
-            () = wait_for_press(&page) => {}
+            () = wait_for_event(&page, PRESSED) => {}
         }
         let mut events = page.session().transport().subscribe();
         browser.close_tab(page.target_id()).await.unwrap();
@@ -132,30 +121,12 @@ async fn task_abort_schedules_release_even_when_human_is_dropped() {
         let owned_page = page.clone();
         let task = tokio::spawn(async move {
             let human = eoka::stealth::Human::new(&owned_page).with_speed(HumanSpeed::Slow);
-            if horizontal {
-                human.drag_horizontal_by(120.0, 120.0, 150.0).await
-            } else {
-                human.drag_by(120.0, 120.0, 150.0).await
-            }
+            support::human_drag(&human, horizontal, 150.0).await
         });
-        wait_for_press(&page).await;
+        wait_for_event(&page, PRESSED).await;
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        tokio::time::timeout(Duration::from_secs(4), async {
-            loop {
-                if page
-                    .eval::<bool>("events.some(e=>e.t==='mouseup'&&e.b===0)")
-                    .no_await()
-                    .await
-                    .unwrap()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_event(&page, "e.t==='mouseup'&&e.b===0").await;
     }
     browser.close().await.unwrap();
 }

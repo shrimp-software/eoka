@@ -4,17 +4,13 @@ use eoka::{Action, ActionOptions, ActionOutcome, DispatchState, Expectation, Fra
 use std::time::{Duration, Instant};
 
 fn expected_text(selector: &str, value: &str) -> ActionOptions {
-    ActionOptions::expecting(Expectation::Text {
-        target: LocatorSpec::css(selector),
-        value: value.into(),
-        matching: eoka::TextMatch::Exact,
-    })
-    .with_timeout(std::time::Duration::from_secs(5))
+    ActionOptions::expecting(Expectation::text(selector, value))
+        .with_timeout(std::time::Duration::from_secs(5))
 }
 
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
-async fn actions_reject_ambiguity_and_missing_expectations_without_input() {
+async fn actions_reject_ambiguity_without_input() {
     let server=support::HttpFixture::html("<button onclick='window.hits++'>a</button><button>b</button><p id=result>pending</p><script>window.hits=0</script>").await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
@@ -28,14 +24,6 @@ async fn actions_reject_ambiguity_and_missing_expectations_without_input() {
     assert!(
         matches!(err.receipt(), Some(receipt) if err.code() == "ambiguous_target" && receipt.outcome==ActionOutcome::NotDispatched)
     );
-    let err = page
-        .locator("button")
-        .first()
-        .click()
-        .strict()
-        .await
-        .unwrap_err();
-    assert!(err.receipt().is_some() && err.code() == "expectation_required");
     assert_eq!(page.eval::<u32>("window.hits").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
@@ -140,6 +128,7 @@ async fn action_deadline_reports_unknown_without_replaying() {
         .await
         .unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(err.code(), "action_timeout");
     assert!(
         matches!(err.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::OutcomeUnknown)
     );
@@ -264,11 +253,7 @@ async fn pinned_handles_never_click_replacements_and_already_true_expectations_r
     .discard()
     .await
     .unwrap();
-    let done = Expectation::Text {
-        target: LocatorSpec::css("#result"),
-        value: "done".into(),
-        matching: eoka::TextMatch::Exact,
-    };
+    let done = Expectation::text("#result", "done");
     let original = page.locator("#go").element().await.unwrap();
     page.eval("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++;document.getElementById('result').textContent='done'\">Replacement</button>`").discard().await.unwrap();
     assert!(original.click().await.is_err());
@@ -309,13 +294,9 @@ async fn framed_actions_wait_for_parent_interception() {
     .await
     .unwrap();
     let locator = page.locator("button").in_frame(frame.clone());
-    let options = ActionOptions::expecting(Expectation::Text {
-        target: locator.specification(),
-        value: "1".into(),
-        matching: eoka::TextMatch::Exact,
-    })
-    // Room for the human pointer path a stealth page's first click takes.
-    .with_timeout(std::time::Duration::from_secs(5));
+    let options = ActionOptions::expecting(Expectation::text(locator.specification(), "1"))
+        // Room for the human pointer path a stealth page's first click takes.
+        .with_timeout(std::time::Duration::from_secs(5));
     page.eval("setTimeout(()=>document.getElementById('cover').remove(),150)")
         .discard()
         .await
@@ -331,22 +312,23 @@ async fn framed_actions_wait_for_parent_interception() {
     browser.close().await.unwrap();
 }
 
+struct RefusePrimary;
+impl eoka::DispatchObserver for RefusePrimary {
+    fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        let preparation = phase == eoka::DispatchPhase::Preparation;
+        Box::pin(async move {
+            if preparation {
+                Ok(())
+            } else {
+                Err("intent storage unavailable".into())
+            }
+        })
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; durable intent refusal must emit no input"]
 async fn refused_dispatch_does_not_send_a_cleanup_mouse_up() {
-    struct RefusePrimary;
-    impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
-            let preparation = phase == eoka::DispatchPhase::Preparation;
-            Box::pin(async move {
-                if preparation {
-                    Ok(())
-                } else {
-                    Err("intent storage unavailable".into())
-                }
-            })
-        }
-    }
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<button id=go>Go</button><input id=field><p id=result>pending</p>';window.inputEvents=0;for(const type of ['mousedown','mouseup','click'])document.addEventListener(type,()=>window.inputEvents++)").discard().await.unwrap();
@@ -392,27 +374,11 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
             })
         }
     }
-    struct RefusePrimary;
-    impl eoka::DispatchObserver for RefusePrimary {
-        fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
-            let preparation = phase == eoka::DispatchPhase::Preparation;
-            Box::pin(async move {
-                if preparation {
-                    Ok(())
-                } else {
-                    Err("intent storage unavailable".into())
-                }
-            })
-        }
-    }
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<input id=field>';window.keys=0;for(const type of ['keydown','keyup'])document.addEventListener(type,()=>window.keys++)").discard().await.unwrap();
     for text in ["a", "A"] {
-        let mut options = ActionOptions::expecting(Expectation::Value {
-            target: LocatorSpec::css("#field"),
-            value: text.into(),
-        });
+        let mut options = ActionOptions::expecting(Expectation::value("#field", text));
         options.observer = Some(std::sync::Arc::new(RefusePrimary));
         let error = page
             .act(Action::Type {
@@ -438,10 +404,7 @@ async fn refused_human_typing_sends_no_cleanup_key_up() {
     // refused. Cleanup must not send a keyup for the "b" that never went down.
     // The field has focus, so human typing presses no focus click first.
     page.eval("document.querySelector('#field').value='';document.querySelector('#field').focus();window.log=[];for(const type of ['keydown','keyup'])document.addEventListener(type,e=>log.push(type+':'+e.key))").discard().await.unwrap();
-    let mut options = ActionOptions::expecting(Expectation::Value {
-        target: LocatorSpec::css("#field"),
-        value: "ab".into(),
-    });
+    let mut options = ActionOptions::expecting(Expectation::value("#field", "ab"));
     options.observer = Some(std::sync::Arc::new(RefuseAfter(0.into())));
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),

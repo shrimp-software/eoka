@@ -28,7 +28,7 @@ xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignor
 The semver check needs `cargo install cargo-semver-checks --locked`. The last
 command requires Chrome and Xvfb and runs every ignored browser test.
 Set `EOKA_TEST_CHROME_PATH` to test a specific Chrome. All browser tests build
-into one binary, `tests/integration.rs`; run one file with
+into one binary, `tests/integration/main.rs`; run one file with
 `cargo test --test integration -- --ignored page_coverage::`. CI pins Chrome for
 Testing (`.github/chrome-version`, currently 156.0.8078.80), runs the browser
 tests with nextest in four shards and uploads a JUnit report. These local HTTP

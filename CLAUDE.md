@@ -34,7 +34,7 @@ cargo semver-checks check-release --all-features   # needs cargo-semver-checks
 xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignored --test-threads=1
 ```
 
-Browser tests are modules of one binary, `tests/integration.rs`
+Browser tests are modules of one binary, `tests/integration/main.rs`
 (`tests/integration/*.rs`); add new ones there. Run one file with
 `cargo test --test integration -- --ignored page_coverage::`. Set
 `EOKA_TEST_CHROME_PATH` to the pinned Chrome (under

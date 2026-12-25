@@ -17,11 +17,7 @@ const FIXTURE: &str = "<!doctype html><body><script>window.hits=0</script>\
 <p id=result>pending</p>";
 
 fn done() -> Expectation {
-    Expectation::Text {
-        target: LocatorSpec::css("#result"),
-        value: "done".into(),
-        matching: eoka::TextMatch::Exact,
-    }
+    Expectation::text("#result", "done")
 }
 
 async fn open() -> (support::HttpFixture, eoka::Browser, eoka::Page) {
@@ -54,8 +50,7 @@ async fn click_now(
     .await
 }
 
-/// The target was skipped for the reasons the removed `try_click` reported as
-/// `Ok(false)`, and no input was sent.
+/// No input was sent, because the target was missing, hidden, covered or stale.
 fn assert_not_sent(result: eoka::Result<eoka::ActionReceipt>, what: &str) {
     let error = match result {
         Err(error) if error.receipt().is_some() => error,
@@ -101,28 +96,6 @@ async fn expecting_proves_completion_for_page_and_element_calls() {
     let receipt = element.click().await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
     assert_eq!(hits(&page).await, 2);
-    browser.close().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome; local action fixture"]
-async fn an_unmet_expectation_fails_without_replaying_the_click() {
-    let (_server, browser, page) = open().await;
-    // Long enough to dispatch on a slow host (400ms expired before dispatch
-    // on macOS CI), short enough to keep the test quick.
-    let error = page
-        .locator("#noop")
-        .click()
-        .expect(done())
-        .timeout(Duration::from_secs(2))
-        .await
-        .unwrap_err();
-    let Some(receipt) = error.receipt() else {
-        panic!("expected an action error");
-    };
-    assert_eq!(error.code(), "action_timeout");
-    assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
-    assert_eq!(hits(&page).await, 1);
     browser.close().await.unwrap();
 }
 
@@ -191,19 +164,6 @@ async fn explicit_option_apis_stay_strict() {
     ] {
         assert!(error.receipt().is_some() && error.code() == "expectation_required");
     }
-    assert_eq!(hits(&page).await, 0);
-    browser.close().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome; local action fixture"]
-async fn replaced_elements_are_not_retargeted() {
-    let (_server, browser, page) = open().await;
-    let original = page.locator("#go").element().await.unwrap();
-    page.eval("document.getElementById('go').outerHTML=`<button id=go onclick=\"window.hits++\">Go</button>`").discard()
-        .await
-        .unwrap();
-    assert!(original.click().await.is_err());
     assert_eq!(hits(&page).await, 0);
     browser.close().await.unwrap();
 }
@@ -290,13 +250,11 @@ async fn type_text_requires_an_editable_focus() {
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
 async fn skipping_the_wait_on_a_covered_target_sends_no_input_but_may_scroll() {
-    let server = support::HttpFixture::start(|_| async {
-        support::Response::html(
+    let server = support::HttpFixture::html(
             "<!doctype html><body style=\"height:6000px\">\
              <button id=go style=\"position:absolute;top:3000px;left:10px\" onclick=\"window.hits=1\">Go</button>\
              <div style=\"position:absolute;top:2990px;left:0;width:500px;height:80px;z-index:9;background:black\"></div>",
-        )
-    })
+    )
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();

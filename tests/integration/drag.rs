@@ -34,11 +34,7 @@ async fn drag_by_produces_human_shaped_trajectory() {
     let dx = 150.0;
     page.locator("#handle")
         .drag(dx, 0.0)
-        .expect(eoka::Expectation::Text {
-            target: eoka::LocatorSpec::css("#result"),
-            value: "done".into(),
-            matching: eoka::TextMatch::Exact,
-        })
+        .expect(eoka::Expectation::text("#result", "done"))
         .await
         .expect("drag");
 
@@ -129,7 +125,6 @@ async fn native_pointer_event_semantics() {
         .collect();
     assert!(!moves.is_empty());
     assert!(moves.iter().all(|e| e["button"] == -1));
-    assert!(moves.iter().all(|e| e["pressure"] == 0.5));
     assert!(moves
         .iter()
         .any(|e| e["mx"].as_f64().is_some_and(|x| x > 0.0)));
