@@ -359,9 +359,12 @@ jobs:
           ref: ${{ steps.downstream.outputs.ref }}
           path: downstream
           persist-credentials: false
-      - uses: ./.github/actions/rust
+      # No cargo cache: this one grew to 6.4 GB, which took longer to restore
+      # than a clean build takes and pushed other jobs' caches out of the
+      # repository's 10 GB.
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          workspaces: downstream
+          toolchain: stable
       - run: .github/scripts/downstream.sh downstream
 
   # The only check branch protection requires, and what Publish waits for on
