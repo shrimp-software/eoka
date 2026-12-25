@@ -77,7 +77,7 @@ impl HttpFixture {
                                 if n == 0 { return; }
                                 body.extend_from_slice(&buffer[..n]);
                             }
-                            let response = handler(Request { target, headers, header_names, body }).await;
+                            let response = handler(Request { target, headers, body, header_names }).await;
                             let mut headers = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n", response.status, response.body.len());
                             for (name, value) in response.headers { headers.push_str(&format!("{name}: {value}\r\n")); }
                             headers.push_str("\r\n");
