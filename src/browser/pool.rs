@@ -26,9 +26,6 @@ use crate::BrowserConfig;
 /// browser in the pool: the host's, or what the config sets. For many agents that only need separate cookies and
 /// storage, [`Browser::new_context`] is cheaper.
 ///
-/// Dropping the pool, or [`close`](Self::close), ends its idle browsers;
-/// browsers already acquired are unaffected.
-///
 /// # Examples
 ///
 /// ```no_run

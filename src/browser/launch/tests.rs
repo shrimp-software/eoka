@@ -81,22 +81,6 @@ fn no_lock_returns_none() {
 }
 
 #[test]
-fn stale_lock_is_cleared_and_returns_none() {
-    let dir = temp_profile_dir("stale-lock");
-    // A pid this large is never a real live process.
-    symlink("some-host-2147483647", dir.join("SingletonLock")).unwrap();
-
-    assert!(try_attach_existing(&dir, true, false, true)
-        .unwrap()
-        .is_none());
-    assert!(
-        !dir.join("SingletonLock").exists(),
-        "stale lock should have been removed"
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn headless_mismatch_errors_before_touching_the_network() {
     let dir = temp_profile_dir("headless-mismatch");
     let _owner = lock_live(&dir);
@@ -131,6 +115,7 @@ fn reuse_not_allowed_errors_before_other_checks() {
 #[test]
 fn stale_lock_is_cleared_even_when_reuse_is_not_allowed() {
     let dir = temp_profile_dir("stale-lock-no-reuse");
+    // A pid this large is never a real live process.
     symlink("some-host-2147483647", dir.join("SingletonLock")).unwrap();
 
     assert!(try_attach_existing(&dir, true, false, false)
@@ -176,7 +161,6 @@ fn unresponsive_port_errors() {
 
 // Privacy regression: profile dirs hold the cookie store and previously
 // landed in /tmp with default umask (world-readable). They must be 0700.
-#[cfg(unix)]
 #[test]
 fn profile_dirs_are_owner_only() {
     use std::os::unix::fs::PermissionsExt;

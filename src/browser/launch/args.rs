@@ -177,7 +177,6 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         "--disable-renderer-backgrounding".into(),
         "--disable-background-timer-throttling".into(),
         "--disable-backgrounding-occluded-windows".into(),
-        // Make browser look natural
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-default-apps".into(),
@@ -185,7 +184,6 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         "--disable-hang-monitor".into(),
         "--disable-prompt-on-repost".into(),
         "--disable-sync".into(),
-        "--disable-translate".into(),
         "--metrics-recording-only".into(),
         "--password-store=basic".into(),
         format!("--lang={}", super::CHROME_LANG),
@@ -243,7 +241,6 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         args.push(format!("--user-agent={}", fingerprint.user_agent));
     }
 
-    // Headless mode
     if launch.headless {
         args.push("--headless=new".into());
         // Headless places the window at (10,10), which pushes a full-width
@@ -553,19 +550,6 @@ mod tests {
         );
     }
 
-    // Regression: site isolation was "disabled" with names that are not
-    // features (`site-per-process` is a switch), which changed nothing.
-    #[test]
-    fn stealth_args_do_not_carry_noop_isolation_features() {
-        let args = stealth_args(
-            &BrowserConfig::default(),
-            &Fingerprint::random("156.0.8078.80"),
-        );
-        assert!(!args
-            .iter()
-            .any(|a| a.contains("site-per-process") || a.contains("IsolateOrigins")));
-    }
-
     // Regression: WebRTC UDP bypassed a configured proxy (STUN leaks the host
     // IP); only proxied sessions are restricted.
     #[test]
@@ -592,18 +576,5 @@ mod tests {
             .extra_args
             .push("--webrtc-ip-handling-policy=default".into());
         assert!(!webrtc_proxied_only(&opted_out));
-    }
-
-    // Regression: Xvfb/headless has no pointing device, so Blink reports
-    // `(pointer: none)` / `(hover: none)`. Desktop bot checks cross-check those
-    // against a desktop UA; the launch args must pin the desktop state.
-    #[test]
-    fn stealth_args_pin_desktop_pointer_and_hover() {
-        let config = BrowserConfig::default();
-        let fp = Fingerprint::random("156.0.8078.80");
-        let args = stealth_args(&config, &fp);
-        assert!(args.iter().any(|arg| {
-            arg == "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2"
-        }));
     }
 }

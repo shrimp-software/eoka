@@ -185,7 +185,6 @@ pub(crate) fn resolve_to_elf(path: &Path, explicit: bool) -> PathBuf {
             "/usr/lib/chromium-browser/chromium-browser",
             "/usr/lib/chromium/chromium",
             "/opt/google/chrome/chrome",
-            "/opt/google/chrome/google-chrome",
         ] {
             let candidate = Path::new(candidate);
             if is_elf(candidate) {
@@ -222,15 +221,6 @@ pub(crate) fn is_elf(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    #[ignore = "reads the host's Chrome install"]
-    fn test_find_chrome() {
-        if let Ok(path) = find_chrome() {
-            println!("Found Chrome at: {path:?}");
-            assert!(path.exists());
-        }
-    }
 
     /// Verify that `find_chrome` returns an ELF binary, not a shell wrapper.
     /// Reads the host's Chrome install, so it is not a pure unit test.
