@@ -118,13 +118,11 @@ fn summarize(mut samples: Vec<f64>) -> Value {
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
             reason = "a percentile index of a small sample"
         )]
         let index = ((last as f64) * quantile).round() as usize;
         samples.get(index.min(last)).copied().unwrap_or_default()
     };
-    #[expect(clippy::cast_precision_loss, reason = "a small sample count")]
     let mean = samples.iter().sum::<f64>() / samples.len() as f64;
     json!({
         "n": samples.len(),
@@ -225,8 +223,17 @@ fn tree_pss_mib() -> Option<f64> {
             }
         }
     }
-    #[expect(clippy::cast_precision_loss, reason = "KiB totals fit in f64")]
     Some(round(kib as f64 / 1024.0))
+}
+
+/// User plus system clock ticks of one process (`self` for this one).
+#[cfg(target_os = "linux")]
+fn stat_ticks(pid: &str) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // utime and stime are fields 14 and 15; `rest` starts at field 3.
+    Some(fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?)
 }
 
 /// CPU seconds (user + system) used by descendant processes that are still
@@ -234,36 +241,17 @@ fn tree_pss_mib() -> Option<f64> {
 #[cfg(target_os = "linux")]
 #[expect(clippy::unnecessary_wraps, reason = "None where /proc is missing")]
 fn tree_cpu_seconds() -> Option<f64> {
-    let mut ticks = 0u64;
-    for pid in descendants() {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        let Some((_, rest)) = stat.rsplit_once(')') else {
-            continue;
-        };
-        let fields: Vec<&str> = rest.split_whitespace().collect();
-        // utime and stime are fields 14 and 15; `rest` starts at field 3.
-        for field in [11, 12] {
-            ticks += fields
-                .get(field)
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(0);
-        }
-    }
-    #[expect(clippy::cast_precision_loss, reason = "tick totals fit in f64")]
+    let ticks: u64 = descendants()
+        .iter()
+        .filter_map(|pid| stat_ticks(&pid.to_string()))
+        .sum();
     Some(ticks as f64 / 100.0)
 }
 
 /// CPU seconds (user + system) used by this process: eoka itself.
 #[cfg(target_os = "linux")]
 fn own_cpu_seconds() -> Option<f64> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    let (_, rest) = stat.rsplit_once(')')?;
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    let ticks = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
-    #[expect(clippy::cast_precision_loss, reason = "tick totals fit in f64")]
-    Some(ticks as f64 / 100.0)
+    Some(stat_ticks("self")? as f64 / 100.0)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -599,7 +587,6 @@ async fn bench_actions(base: &str, quick: bool) -> BenchResult<Value> {
     Ok(json!(results))
 }
 
-/// Memory of one scenario: open `setup` and read the process tree's PSS.
 async fn bench_memory(base: &str, quick: bool) -> BenchResult<Value> {
     println!("memory (PSS of Chrome's process tree)");
     let n = if quick { 4 } else { 10 };
@@ -832,10 +819,8 @@ async fn run_workers(
         browser.close().await?;
     }
 
-    #[expect(clippy::cast_precision_loss, reason = "task counts are small")]
     let throughput = latencies.len() as f64 / elapsed.as_secs_f64();
     let tasks = latencies.len();
-    #[expect(clippy::cast_precision_loss, reason = "task counts are small")]
     let cpu_per_task = cpu
         .filter(|_| tasks > 0)
         .map(|seconds| round(seconds * 1000.0 / tasks as f64));

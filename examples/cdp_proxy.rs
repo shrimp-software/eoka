@@ -16,22 +16,18 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let args: Vec<String> = std::env::args().collect();
+    let value_of = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+    };
     let visible = args.iter().any(|a| a == "--visible");
-    let log_path = args
-        .iter()
-        .position(|a| a == "--log")
-        .and_then(|i| args.get(i + 1))
-        .map(Into::into);
     let mut config = if visible {
         eoka::BrowserConfig::visible()
     } else {
         eoka::BrowserConfig::default()
     };
-    config.launch.chrome_path = args
-        .iter()
-        .position(|a| a == "--chrome")
-        .and_then(|i| args.get(i + 1))
-        .map(Into::into);
+    config.launch.chrome_path = value_of("--chrome").map(Into::into);
     // The proxy reaches Chrome through a DevTools port.
     config.launch.extra_args = std::iter::once("--remote-debugging-port=0".to_owned())
         .chain(
@@ -48,7 +44,7 @@ async fn main() -> Result<()> {
         eoka::cdp::RuntimeMode::Emulate
     };
     let mut options = CdpProxyOptions::default();
-    options.log_path = log_path;
+    options.log_path = value_of("--log").map(Into::into);
     options.mode = if args.iter().any(|a| a == "--pass-through") {
         eoka::cdp::ProxyMode::PassThrough
     } else {
@@ -57,11 +53,7 @@ async fn main() -> Result<()> {
     let proxy = browser.serve_cdp(options).await?;
     println!("{}", proxy.ws_url());
     println!("{}", proxy.http_url());
-    match args
-        .iter()
-        .position(|a| a == "--stop-file")
-        .and_then(|i| args.get(i + 1))
-    {
+    match value_of("--stop-file") {
         Some(stop) => {
             while !std::path::Path::new(stop).exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;

@@ -443,6 +443,17 @@ async fn with_retry_stops_on_permanent_errors() {
     assert!(
         matches!(error.detail(), eoka::Detail::RetryExhausted { attempts: 3, last } if last.code() == eoka::ErrorCode::JavaScript)
     );
+
+    let result: String = eoka::with_retry(3, Duration::from_millis(1), || async {
+        page.eval(
+            "window.__attempts = (window.__attempts || 0) + 1; \
+             if (window.__attempts < 3) throw new Error('not yet'); 'done'",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, "done");
     browser.close().await.unwrap();
 }
 
