@@ -11,10 +11,15 @@ flaky-result = "fail"
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Headed windows on one display take focus from each other: run these alone.
+# These run alone. Headed windows on one display take focus from each other,
+# failure_injection and the typing deadline assert on wall-clock time, and a
+# starved macOS GPU process hands a canvas back blank.
 [[profile.ci.overrides]]
 filter = """
-test(=drag::native_pointer_event_semantics)
+test(/^failure_injection::/)
+| test(/^canvas_consistency::/)
+| test(=keyboard_text::default_typing_speeds_up_to_fit_a_long_text_in_the_deadline)
+| test(=drag::native_pointer_event_semantics)
 | test(=native_debug_port::explicit_and_live_debug_ports_ignore_stale_profile_discovery)
 | test(=owned_shutdown::owned_live_close_flushes_netlog_and_persistent_cookies)
 | test(=runtime_launch::persistent_profile_restarts_preserve_storage_and_caller_files)
