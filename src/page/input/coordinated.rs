@@ -125,7 +125,7 @@ pub(crate) async fn held_mouse_down(
     .await;
     match result {
         Ok(()) => state.pointer = Some((x, y)),
-        Err(_) => state.cancel_mouse_down(button),
+        Err(_) => state.forget_mouse_button(button),
     }
     result
 }
@@ -150,7 +150,7 @@ pub(crate) async fn held_mouse_up(
         buttons,
     )
     .await;
-    state.finish_mouse_up(button);
+    state.forget_mouse_button(button);
     if result.is_ok() {
         state.pointer = Some((x, y));
     }
@@ -202,19 +202,10 @@ pub(crate) async fn coordinated_mouse_wheel(
 ) -> Result<()> {
     let mut state = session.held_input().lock().await;
     let buttons = state.mouse_button_mask();
-    session
-        .dispatch_mouse_event_full(crate::cdp::InputDispatchMouseEvent {
-            r#type: MouseEventType::MouseWheel,
-            x: x.round(),
-            y: y.round(),
-            button: None,
-            click_count: None,
-            buttons: (buttons != 0).then_some(buttons),
-            force: None,
-            delta_x: Some(delta_x),
-            delta_y: Some(delta_y),
-        })
-        .await?;
+    let mut event = mouse_event(MouseEventType::MouseWheel, x, y, None, None, buttons);
+    event.delta_x = Some(delta_x);
+    event.delta_y = Some(delta_y);
+    session.dispatch_mouse_event_full(event).await?;
     state.pointer = Some((x, y));
     Ok(())
 }
@@ -234,7 +225,7 @@ pub(crate) async fn coordinated_key_down(session: &Session, key: &str) -> Result
     )
     .await;
     if result.is_err() {
-        state.cancel_key_down(&id);
+        state.forget_key(&id);
     }
     result
 }
@@ -250,7 +241,7 @@ pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<(
         modifiers,
     )
     .await;
-    state.finish_key_up(&id);
+    state.forget_key(&id);
     result
 }
 
@@ -289,7 +280,7 @@ pub(super) async fn type_char(
             .send(session, "Input.dispatchKeyEvent", down, false)
             .await
         {
-            state.cancel_key_down(&id);
+            state.forget_key(&id);
             return Err(error);
         }
         profile::shift_lead().await;
@@ -306,14 +297,14 @@ pub(super) async fn type_char(
         .send(session, "Input.dispatchKeyEvent", down, false)
         .await
     {
-        state.cancel_key_down(&id);
+        state.forget_key(&id);
         return Err(error);
     }
     tokio::time::sleep(hold).await;
     let result = sink
         .send(session, "Input.dispatchKeyEvent", up, false)
         .await;
-    state.finish_key_up(&id);
+    state.forget_key(&id);
     result?;
     if let Some(id) = shift_key {
         profile::shift_trail().await;
@@ -322,7 +313,7 @@ pub(super) async fn type_char(
         let result = sink
             .send(session, "Input.dispatchKeyEvent", up, false)
             .await;
-        state.finish_key_up(&id);
+        state.forget_key(&id);
         result?;
     }
     Ok(())
@@ -490,7 +481,7 @@ pub(super) async fn release_held(
             .send(session, "Input.dispatchKeyEvent", event, false)
             .await
         {
-            Ok(()) => state.finish_key_up(&id),
+            Ok(()) => state.forget_key(&id),
             Err(error) if keep_going => {
                 first_error.get_or_insert(error);
             }
@@ -519,7 +510,7 @@ pub(super) async fn release_held(
             .await
         {
             Ok(()) => {
-                state.finish_mouse_up(button);
+                state.forget_mouse_button(button);
                 state.pointer = Some((x, y));
             }
             Err(error) if keep_going => {

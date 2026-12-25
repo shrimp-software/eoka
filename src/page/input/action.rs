@@ -170,13 +170,11 @@ impl ActionInput {
         .await
     }
 
-    pub(crate) async fn click(
+    async fn press_left(
         &mut self,
         dispatch: &Dispatch,
-        x: f64,
-        y: f64,
+        (x, y): (f64, f64),
         count: i32,
-        human: bool,
     ) -> Result<()> {
         let buttons = self
             .state
@@ -194,34 +192,52 @@ impl ActionInput {
             ),
             false,
         )
-        .await?;
-        self.state.pointer = Some((x, y));
-        if human {
-            profile::click_hold().await;
-        }
+        .await
+    }
+
+    async fn release_left(
+        &mut self,
+        dispatch: &Dispatch,
+        (x, y): (f64, f64),
+        count: i32,
+    ) -> Result<()> {
         let buttons = self
             .state
             .mouse_up_mask(MouseButton::Left)
             .map_err(crate::Error::input_state)?;
-        // Released once sent, not once answered: a click that opens a dialog
-        // gets no answer until the dialog closes, and the action may end
-        // first. Cleanup must not send the release twice.
-        self.state.finish_mouse_up(MouseButton::Left);
-        let released = self
-            .send_mouse(
-                dispatch,
-                mouse_event(
-                    MouseEventType::MouseReleased,
-                    x,
-                    y,
-                    Some(MouseButton::Left),
-                    Some(count),
-                    buttons,
-                ),
-                false,
-            )
-            .await;
-        match released {
+        // Released once sent, not once answered: a click or drop handler that
+        // opens a dialog gets no answer until the dialog closes, and the
+        // action may end first. Cleanup must not send the release twice.
+        self.state.forget_mouse_button(MouseButton::Left);
+        self.send_mouse(
+            dispatch,
+            mouse_event(
+                MouseEventType::MouseReleased,
+                x,
+                y,
+                Some(MouseButton::Left),
+                Some(count),
+                buttons,
+            ),
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn click(
+        &mut self,
+        dispatch: &Dispatch,
+        x: f64,
+        y: f64,
+        count: i32,
+        human: bool,
+    ) -> Result<()> {
+        self.press_left(dispatch, (x, y), count).await?;
+        self.state.pointer = Some((x, y));
+        if human {
+            profile::click_hold().await;
+        }
+        match self.release_left(dispatch, (x, y), count).await {
             // The press landed and the page's session ended before Chrome
             // answered the release: the click closed its own window (a
             // `window.close()` handler). Verification decides what it did.
@@ -257,7 +273,7 @@ impl ActionInput {
             )
             .await
         {
-            self.state.cancel_key_down(&id);
+            self.state.forget_key(&id);
             return Err(error);
         }
         profile::shift_lead().await;
@@ -280,7 +296,7 @@ impl ActionInput {
                 key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers),
             )
             .await;
-        self.state.finish_key_up(&id);
+        self.state.forget_key(&id);
         typed.and(released)
     }
 
@@ -301,7 +317,7 @@ impl ActionInput {
             key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers),
         )
         .await?;
-        self.state.finish_key_up(&id);
+        self.state.forget_key(&id);
         Ok(())
     }
 
@@ -366,23 +382,7 @@ impl ActionInput {
         dy: f64,
     ) -> Result<()> {
         self.move_to(dispatch, x, y).await?;
-        let buttons = self
-            .state
-            .reserve_mouse_down(MouseButton::Left, (x, y))
-            .map_err(crate::Error::input_state)?;
-        self.send_mouse(
-            dispatch,
-            mouse_event(
-                MouseEventType::MousePressed,
-                x,
-                y,
-                Some(MouseButton::Left),
-                Some(1),
-                buttons,
-            ),
-            false,
-        )
-        .await?;
+        self.press_left(dispatch, (x, y), 1).await?;
         for step in 1..=24 {
             let t = f64::from(step) / 24.0;
             let shifted = t - 1.0;
@@ -393,25 +393,7 @@ impl ActionInput {
             tokio::time::sleep(DRAG_STEP_PAUSE).await;
         }
         let (end_x, end_y) = (x + dx, y + dy);
-        let buttons = self
-            .state
-            .mouse_up_mask(MouseButton::Left)
-            .map_err(crate::Error::input_state)?;
-        // Released once sent, as for a click (a drop handler may open a dialog).
-        self.state.finish_mouse_up(MouseButton::Left);
-        self.send_mouse(
-            dispatch,
-            mouse_event(
-                MouseEventType::MouseReleased,
-                end_x,
-                end_y,
-                Some(MouseButton::Left),
-                Some(1),
-                buttons,
-            ),
-            false,
-        )
-        .await?;
+        self.release_left(dispatch, (end_x, end_y), 1).await?;
         self.state.pointer = Some((end_x, end_y));
         Ok(())
     }
