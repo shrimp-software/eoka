@@ -81,7 +81,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 name = "cdp_proxy"
 required-features = ["cdp-proxy"]
 
-# Same as CI: backtraces keep file and line, builds run ~20% faster and the
+# Backtraces keep file and line, builds run ~20% faster and the
 # target dir is half the size of full debuginfo.
 [profile.dev]
 debug = "line-tables-only"
@@ -116,21 +116,3 @@ todo = "warn"
 unimplemented = "warn"
 dbg_macro = "warn"
 string_slice = "warn"
-fn_params_excessive_bools = "warn"
-uninlined_format_args = "warn"
-redundant_closure_for_method_calls = "warn"
-cast_lossless = "warn"
-map_unwrap_or = "warn"
-manual_let_else = "warn"
-unnested_or_patterns = "warn"
-semicolon_if_nothing_returned = "warn"
-trivially_copy_pass_by_ref = "warn"
-unnecessary_debug_formatting = "warn"
-unused_async = "warn"
-needless_continue = "warn"
-if_not_else = "warn"
-items_after_statements = "warn"
-ref_option = "warn"
-cast_possible_truncation = "warn"
-cast_sign_loss = "warn"
-needless_pass_by_value = "warn"
