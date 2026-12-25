@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Prepare the weekly release on the current checkout: pick the version, date
 # its CHANGELOG heading and leave a fresh `## [Unreleased]` above it.
-# Usage: release-train.sh <YYYY-MM-DD> [published version]
+# Usage: release-train.sh <YYYY-MM-DD>
 # Prints the release version on stdout, or nothing when there is nothing to
-# release. The second argument is the newest eoka on crates.io; without it the
-# script asks crates.io.
+# release.
 #
 # Main carries the next version: the first breaking change of a cycle bumps
 # Cargo.toml to the next minor (CI's Semver job requires it). If Cargo.toml
@@ -14,8 +13,8 @@ set -euo pipefail
 
 date=$1
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-published=${2:-$(curl -sSf -A "eoka-release-train (github.com/shrimp-software/eoka)" \
-  https://crates.io/api/v1/crates/eoka | jq -r .crate.max_version)}
+published=$(curl -sSf -A "eoka-release-train (github.com/shrimp-software/eoka)" \
+  https://crates.io/api/v1/crates/eoka | jq -r .crate.max_version)
 
 # Entries under [Unreleased]: list items between it and the next heading.
 entries=$(awk '/^## \[Unreleased\]/{on=1; next} /^## \[/{on=0} on && /^- /' CHANGELOG.md | wc -l)

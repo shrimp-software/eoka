@@ -77,7 +77,6 @@ async fn main() -> Result<()> {
     };
 
     let mut seen: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-    let mut renderer_to_params: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut params_to_renderer: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for run in 0..count {
         let browser = Browser::launch_with(|c| c.launch.headless = !visible).await?;
@@ -110,15 +109,10 @@ async fn main() -> Result<()> {
                 .unwrap_or("")
                 .to_string()
         };
-        let (renderer, params) = (field("webgl_renderer"), field("gpu_params_hash"));
-        renderer_to_params
-            .entry(renderer.clone())
-            .or_default()
-            .insert(params.clone());
         params_to_renderer
-            .entry(params)
+            .entry(field("gpu_params_hash"))
             .or_default()
-            .insert(renderer);
+            .insert(field("webgl_renderer"));
         eprintln!("session {}/{count} done", run + 1);
     }
 
@@ -147,7 +141,7 @@ async fn main() -> Result<()> {
         }
     }
     if params_to_renderer.values().all(|r| r.len() <= 1) {
-        println!("- every renderer string maps to one parameter set");
+        println!("- every parameter set is claimed by one renderer string");
     }
     Ok(())
 }

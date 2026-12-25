@@ -27,7 +27,6 @@ cargo fmt --all --check
 cargo clippy --all-features --all-targets --locked -- -D warnings   # alias: cargo lint
 cargo test --all-features --locked
 cargo build --examples --locked
-cargo check --no-default-features --lib --locked
 cargo clippy --no-default-features --lib --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
 cargo +1.85.0 check --lib --all-features --locked

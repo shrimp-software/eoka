@@ -1297,8 +1297,6 @@ pub async fn eoka::RequestCapture::stop(self) -> alloc::vec::Vec<eoka::CapturedR
 pub async fn eoka::RequestCapture::wait_for(&self, impl core::ops::function::Fn(&eoka::CapturedRequest) -> bool, core::time::Duration) -> eoka::Result<eoka::CapturedRequest>
 impl core::fmt::Debug for eoka::RequestCapture
 pub fn eoka::RequestCapture::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::ops::drop::Drop for eoka::RequestCapture
-pub fn eoka::RequestCapture::drop(&mut self)
 #[non_exhaustive] pub struct eoka::RequestCaptureOptions
 pub eoka::RequestCaptureOptions::max_requests: usize
 impl eoka::RequestCaptureOptions

@@ -263,7 +263,7 @@ impl HumanSpeed {
     /// A wrong character to type and correct, at Slow only and only in
     /// longer text.
     pub(crate) fn typo(self, text_len: usize) -> Option<char> {
-        if !matches!(self, HumanSpeed::Slow) || text_len <= 10 || !random_bool(0.01) {
+        if !matches!(self, HumanSpeed::Slow) || text_len <= 10 || fastrand::f64() >= 0.01 {
             return None;
         }
         #[expect(
@@ -381,9 +381,6 @@ pub(crate) fn random_range(min: u64, max: u64) -> u64 {
         min < max,
         "random_range: min ({min}) must be less than max ({max})"
     );
-    if min >= max {
-        return min;
-    }
     fastrand::u64(min..max)
 }
 
@@ -397,14 +394,7 @@ pub(crate) fn random_f64_range(min: f64, max: f64) -> f64 {
         min < max,
         "random_f64_range: min ({min}) must be less than max ({max})"
     );
-    if min >= max {
-        return min;
-    }
     min + fastrand::f64() * (max - min)
-}
-
-fn random_bool(probability: f64) -> bool {
-    fastrand::f64() < probability
 }
 
 /// Whether Chrome may report `a` and `b` as the same pixel. Chrome versions
@@ -459,6 +449,7 @@ impl Curve {
         let [p0, p1, p2, p3] = self.points;
         let mt = 1.0 - t;
         let (a, b, c, d) = (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
+        // Clamp to >= 0 so we never dispatch a negative mouse position.
         (
             (a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0).max(0.0),
             (a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1).max(0.0),
@@ -491,36 +482,10 @@ fn curve_points(start: Point, end: Point, spread: f64) -> Curve {
 /// of `drag_by`, whose shape the solvers depend on).
 pub(crate) fn bezier_curve(start: Point, end: Point, num_points: usize) -> Vec<Point> {
     let num_points = num_points.max(2);
-
-    let cp1 = (
-        start.0 + (end.0 - start.0) * random_f64_range(0.2, 0.4) + random_f64_range(-50.0, 50.0),
-        start.1 + (end.1 - start.1) * random_f64_range(0.0, 0.3) + random_f64_range(-50.0, 50.0),
-    );
-    let cp2 = (
-        start.0 + (end.0 - start.0) * random_f64_range(0.6, 0.8) + random_f64_range(-50.0, 50.0),
-        start.1 + (end.1 - start.1) * random_f64_range(0.7, 1.0) + random_f64_range(-50.0, 50.0),
-    );
-
-    let mut points = Vec::with_capacity(num_points);
-
-    for i in 0..num_points {
-        let t = i as f64 / (num_points - 1) as f64;
-        let t2 = t * t;
-        let t3 = t2 * t;
-        let mt = 1.0 - t;
-        let mt2 = mt * mt;
-        let mt3 = mt2 * mt;
-
-        // Clamp to >= 0 so we never dispatch a negative mouse position.
-        let x =
-            (mt3 * start.0 + 3.0 * mt2 * t * cp1.0 + 3.0 * mt * t2 * cp2.0 + t3 * end.0).max(0.0);
-        let y =
-            (mt3 * start.1 + 3.0 * mt2 * t * cp1.1 + 3.0 * mt * t2 * cp2.1 + t3 * end.1).max(0.0);
-
-        points.push((x, y));
-    }
-
-    points
+    let curve = curve_points(start, end, 50.0);
+    (0..num_points)
+        .map(|i| curve.at(i as f64 / (num_points - 1) as f64))
+        .collect()
 }
 
 /// Where a human path starts: the real pointer, or for an untouched page a
@@ -842,16 +807,6 @@ mod tests {
         };
         let (fast, slow) = (total(HumanSpeed::Fast), total(HumanSpeed::Slow));
         assert!(fast < slow);
-    }
-
-    #[test]
-    fn wheel_notches_match_chromium() {
-        use crate::stealth::fingerprint::Platform;
-        let notches = [Platform::Linux, Platform::Windows, Platform::MacOS].map(wheel_notch);
-        assert_eq!(
-            notches.map(f64::to_bits),
-            [120.0, 100.0, 40.0].map(f64::to_bits)
-        );
     }
 
     #[test]

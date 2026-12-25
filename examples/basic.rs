@@ -11,7 +11,6 @@ const PAGE: &str = "data:text/html,<title>Basic</title><h1>Greeter</h1>\
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Initialize logging
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
@@ -22,7 +21,6 @@ async fn main() -> Result<()> {
     println!("Launching browser...");
     let browser = Browser::launch_with(|c| c.launch.headless = !visible).await?;
 
-    // Get browser version
     let version = browser.version().await?;
     println!("Browser version: {version}");
 
@@ -40,7 +38,6 @@ async fn main() -> Result<()> {
         .expect(Expectation::text("#greeting", "Hello, eoka!"))
         .await?;
 
-    // Get page info
     let title = page.title().await?;
     println!("Title: {title}");
     let text = page.text().await?;
@@ -49,7 +46,6 @@ async fn main() -> Result<()> {
         text.chars().take(200).collect::<String>()
     );
 
-    // Clean up
     println!("Closing browser...");
     browser.close().await?;
 

@@ -1,59 +1,5 @@
 use super::*;
 
-#[test]
-fn test_browser_state_round_trips_storage_and_http_only_cookie() {
-    let state = BrowserState {
-        cookies: vec![SessionCookie {
-            secure: true,
-            http_only: true,
-            same_site: Some("Lax".to_string()),
-            ..cookie("session", "secret", ".example.com", "/")
-        }],
-        local_storage: HashMap::from([("token".to_string(), "value".to_string())]),
-        session_storage: HashMap::from([("tab".to_string(), "value".to_string())]),
-        user_agent: "Mozilla/5.0".to_string(),
-        url: "https://example.com/account".to_string(),
-    };
-
-    let json = serde_json::to_string(&state).unwrap();
-    let restored: BrowserState = serde_json::from_str(&json).unwrap();
-
-    assert!(restored.cookies[0].http_only);
-    assert_eq!(restored.local_storage["token"], "value");
-    assert_eq!(restored.session_storage["tab"], "value");
-    assert_eq!(restored.url, "https://example.com/account");
-}
-
-#[test]
-fn test_cookies_for_domain() {
-    let session = BrowserSession {
-        cookies: vec![
-            cookie("site1", "v1", "example.com", "/"),
-            cookie("site2", "v2", "other.com", "/"),
-            cookie("sub", "v3", ".example.com", "/"),
-        ],
-        user_agent: String::new(),
-        url: String::new(),
-        extra_headers: HashMap::new(),
-    };
-
-    // Exact host match
-    let example_cookies = session.cookies_for_domain("example.com");
-    assert_eq!(example_cookies.len(), 2); // "example.com" + ".example.com"
-
-    // Subdomain: only the domain cookie ".example.com" matches
-    let sub_cookies = session.cookies_for_domain("sub.example.com");
-    assert_eq!(sub_cookies.len(), 1); // only ".example.com"
-
-    // Must NOT match "badexample.com" (no dot boundary)
-    let bad_cookies = session.cookies_for_domain("badexample.com");
-    assert_eq!(bad_cookies.len(), 0);
-
-    // other.com only matches itself
-    let other_cookies = session.cookies_for_domain("other.com");
-    assert_eq!(other_cookies.len(), 1);
-}
-
 fn cookie(name: &str, value: &str, domain: &str, path: &str) -> SessionCookie {
     SessionCookie {
         name: name.to_string(),

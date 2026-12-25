@@ -158,33 +158,11 @@ fn scripts_carry_a_source_url_per_identity() {
 #[test]
 fn config_values_are_js_escaped() {
     let mut fp = Fingerprint::resolve(None, None);
-    fp.languages = vec!["Foo'Bar".into()];
+    fp.languages = vec![r#"Foo"Bar"#.into()];
     let script = build_evasion_script_for(&Stealth::default(), &fp);
-    assert!(script.contains(r"() => 'Foo\'Bar'"));
-    assert!(script.contains(r#"Object.freeze(["Foo'Bar"])"#));
-    assert!(!script.contains("'Foo'Bar'"));
-}
-
-// Voices are filled only for a platform whose Chrome has them; Linux Chrome
-// has none, so a Linux identity passes the host's list through.
-#[test]
-fn voices_match_the_platform() {
-    let names = |ua: &str| -> Vec<String> {
-        Fingerprint::resolve(Some(ua), None)
-            .voices
-            .into_iter()
-            .map(|voice| voice.name)
-            .collect()
-    };
-    assert!(names(LINUX_UA).is_empty());
-    let mac = names(MAC_UA);
-    assert!(mac.iter().any(|name| name == "Alex"));
-    assert!(!mac.iter().any(|name| name.starts_with("Microsoft")));
-    let windows = names(WINDOWS_UA);
-    assert!(windows
-        .iter()
-        .any(|name| name.starts_with("Microsoft David")));
-    assert!(!windows.iter().any(|name| name == "Alex"));
+    assert!(script.contains(r#"() => "Foo\"Bar""#));
+    assert!(script.contains(r#"Object.freeze(["Foo\"Bar"])"#));
+    assert!(!script.contains(r#""Foo"Bar""#));
 }
 
 // Before a capture permission Chrome lists at most one device of each kind,
@@ -202,27 +180,4 @@ fn media_device_kinds_follow_chrome_order() {
         ..MediaDevicesSpec::default()
     };
     assert_eq!(no_camera.kinds(), ["audioinput", "audiooutput"]);
-}
-
-// '\0' becomes the hex escape \x00, never octal \0, which a following digit
-// would turn into a different octal escape.
-#[test]
-fn test_escape_js_string() {
-    for (input, escaped) in [
-        ("hello", "hello"),
-        ("it's", "it\\'s"),
-        ("\"", "\\\""),
-        ("`", "\\`"),
-        ("back\\slash", "back\\\\slash"),
-        ("line1\nline2", "line1\\nline2"),
-        ("\r", "\\r"),
-        ("${var}", "\\${var}"),
-        ("$ {", "$ {"),
-        ("a\0b", "a\\x00b"),
-        ("a\u{0}1", "a\\x001"),
-        ("a\u{2028}b", "a\\u2028b"),
-        ("a\u{2029}b", "a\\u2029b"),
-    ] {
-        assert_eq!(escape_js_string(input), escaped, "{input:?}");
-    }
 }

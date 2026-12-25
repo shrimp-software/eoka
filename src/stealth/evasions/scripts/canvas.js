@@ -41,13 +41,8 @@ for (const [canvasName, contextName, exports, blank] of _eoka_canvasKinds) {
     // A noised copy of `canvas`, or `canvas` itself when it cannot be read,
     // so native export failures (tainted, detached) still throw natively.
     const noisedCopy = (canvas) => {
-        let w, h;
-        try {
-            w = _eoka_apply(native.width, canvas, []) | 0;
-            h = _eoka_apply(native.height, canvas, []) | 0;
-        } catch (_) {
-            return canvas;
-        }
+        const w = _eoka_apply(native.width, canvas, []) | 0;
+        const h = _eoka_apply(native.height, canvas, []) | 0;
         if (w <= 0 || h <= 0) return canvas;
         try {
             const tmp = blank(w, h);
