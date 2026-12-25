@@ -1,151 +1,30 @@
 use crate::support;
 use serde_json::{json, Value};
-use std::{io, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    task::{JoinHandle, JoinSet},
-};
+use std::time::Duration;
+use support::{HttpFixture, Response};
 
 const SIZES: [usize; 3] = [256, 18_000, 32_768];
-const MAX_HEADERS: usize = 16_384;
-const MAX_BODY: usize = 32_768;
 
-struct BinaryPostFixture {
-    url: String,
-    task: JoinHandle<()>,
-}
-
-impl BinaryPostFixture {
-    async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            // Dropping this JoinSet aborts every client when the fixture is dropped.
-            let mut clients = JoinSet::new();
-            loop {
-                tokio::select! {
-                    accepted = listener.accept(), if clients.len() < 16 => {
-                        let (socket, _) = accepted.unwrap();
-                        clients.spawn(async move {
-                            let _ = tokio::time::timeout(
-                                Duration::from_secs(5),
-                                serve(socket),
-                            )
-                            .await;
-                        });
-                    }
-                    completed = clients.join_next(), if !clients.is_empty() => {
-                        completed.unwrap().unwrap();
-                    }
-                }
-            }
-        });
-        Self { url, task }
-    }
-}
-
-impl Drop for BinaryPostFixture {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-fn invalid_request(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-async fn serve(mut socket: TcpStream) -> io::Result<()> {
-    let mut bytes = Vec::new();
-    let mut buffer = [0; 4096];
-    let header_end = loop {
-        if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-            if end + 4 > MAX_HEADERS {
-                return Err(invalid_request("request headers too large"));
-            }
-            break end + 4;
-        }
-        if bytes.len() >= MAX_HEADERS {
-            return Err(invalid_request("request headers too large"));
-        }
-        let count = socket.read(&mut buffer).await?;
-        if count == 0 {
-            return Err(invalid_request("incomplete request headers"));
-        }
-        bytes.extend_from_slice(&buffer[..count]);
-    };
-    let headers = std::str::from_utf8(&bytes[..header_end])
-        .map_err(|_| invalid_request("invalid request headers"))?;
-    let mut lines = headers.split("\r\n");
-    let mut request = lines.next().unwrap_or_default().split_whitespace();
-    let method = request.next().unwrap_or_default();
-    let target = request.next().unwrap_or_default();
-    let mut content_length = None;
-    for line in lines.filter(|line| !line.is_empty()) {
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| invalid_request("invalid header"))?;
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(invalid_request("fixture requires Content-Length"));
-        }
-        if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() {
-                return Err(invalid_request("duplicate Content-Length"));
-            }
-            content_length = Some(
-                value
-                    .trim()
-                    .parse::<usize>()
-                    .map_err(|_| invalid_request("invalid Content-Length"))?,
-            );
-        }
-    }
-    let (status, content_type, response) = if method == "GET" {
-        (
-            "200 OK",
-            "text/html",
-            b"<!doctype html><title>POST fixture</title>".to_vec(),
-        )
-    } else if method == "POST" {
-        let (kind, size) = target
-            .strip_prefix("/post/")
-            .and_then(|path| path.split_once('/'))
-            .ok_or_else(|| invalid_request("invalid POST target"))?;
-        let size = size
-            .parse::<usize>()
-            .map_err(|_| invalid_request("invalid payload size"))?;
-        if !SIZES.contains(&size) || !matches!(kind, "text" | "binary") {
-            return Err(invalid_request("unexpected payload case"));
-        }
-        let content_length = content_length
-            .filter(|length| *length <= MAX_BODY)
-            .ok_or_else(|| invalid_request("missing or oversized Content-Length"))?;
-        // Own the path-derived values before extending the request buffer.
-        let expected = payload(kind, size);
-        let mut body = bytes.split_off(header_end);
-        if body.len() > content_length {
-            return Err(invalid_request("body exceeds Content-Length"));
-        }
-        let received = body.len();
-        body.resize(content_length, 0);
-        socket.read_exact(&mut body[received..]).await?;
-        let status = if body == expected {
-            "200 OK"
-        } else {
-            "422 Unprocessable Content"
+async fn post_fixture() -> HttpFixture {
+    HttpFixture::start(|request| async move {
+        let Some(case) = request.target.strip_prefix("/post/") else {
+            return Response::html("<!doctype html><title>POST fixture</title>");
         };
-        // Echo the actual bytes, not the expected body, for an independent JS comparison.
-        (status, "application/octet-stream", body)
-    } else {
-        return Err(invalid_request("unexpected method"));
-    };
-    let headers = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        response.len()
-    );
-    socket.write_all(headers.as_bytes()).await?;
-    socket.write_all(&response).await?;
-    socket.shutdown().await
+        let (kind, size) = case.split_once('/').unwrap();
+        let expected = payload(kind, size.parse().unwrap());
+        Response {
+            status: if request.body == expected {
+                "200 OK"
+            } else {
+                "422 Unprocessable Content"
+            },
+            headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+            // Echo the actual bytes, not the expected body, for an independent JS comparison.
+            body: request.body,
+            body_gate: None,
+        }
+    })
+    .await
 }
 
 fn payload(kind: &str, size: usize) -> Vec<u8> {
@@ -207,7 +86,7 @@ const POST_SCRIPT: &str = r"async ({ api, kind, size }) => {
 #[tokio::test]
 #[ignore = "requires Chrome; local binary POST integrity fixture"]
 async fn interception_preserves_text_and_binary_posts_for_xhr_and_fetch() {
-    let fixture = BinaryPostFixture::start().await;
+    let fixture = post_fixture().await;
     // Proxy credentials turn on Fetch interception; the loopback fixture
     // bypasses the (unreachable) proxy.
     for intercept in [false, true] {
