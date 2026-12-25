@@ -1,9 +1,6 @@
 //! Page domain protocol types.
 
-use super::Empty;
 use serde::{Deserialize, Serialize};
-
-pub(crate) type PageEnable = Empty;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,8 +57,7 @@ pub(crate) struct PageCaptureScreenshot {
     pub quality: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip: Option<PageViewport>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub capture_beyond_viewport: Option<bool>,
+    pub capture_beyond_viewport: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -69,8 +65,6 @@ pub(crate) struct PageCaptureScreenshotResult {
     #[serde(default)]
     pub data: String,
 }
-
-pub(crate) type PageGetFrameTree = Empty;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]

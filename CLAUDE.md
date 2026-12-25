@@ -27,7 +27,6 @@ cargo fmt --all --check
 cargo clippy --all-features --all-targets --locked -- -D warnings   # alias: cargo lint
 cargo test --all-features --locked
 cargo build --examples --locked
-cargo check --no-default-features --lib --locked
 cargo clippy --no-default-features --lib --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
 cargo +1.85.0 check --lib --all-features --locked
@@ -35,7 +34,7 @@ cargo semver-checks check-release --all-features   # needs cargo-semver-checks
 xvfb-run -a cargo test --all-features --locked --no-fail-fast --tests -- --ignored --test-threads=1
 ```
 
-Browser tests are modules of one binary, `tests/integration.rs`
+Browser tests are modules of one binary, `tests/integration/main.rs`
 (`tests/integration/*.rs`); add new ones there. Run one file with
 `cargo test --test integration -- --ignored page_coverage::`. Set
 `EOKA_TEST_CHROME_PATH` to the pinned Chrome (under

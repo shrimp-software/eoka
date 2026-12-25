@@ -31,12 +31,9 @@ async fn effect(page: &eoka::Page, selector: &str) -> (String, ActionOutcome, u6
 }
 
 async fn landed(page: &eoka::Page, path: &str) {
-    page.wait_until(Expectation::Url {
-        value: path.into(),
-        matching: eoka::TextMatch::Contains,
-    })
-    .await
-    .unwrap();
+    page.wait_until(Expectation::url_contains(path))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -113,9 +110,7 @@ async fn an_expected_click_keeps_its_verification() {
     let receipt = page
         .locator("#add")
         .click()
-        .expect(Expectation::Visible {
-            target: LocatorSpec::text("added"),
-        })
+        .expect(Expectation::visible(LocatorSpec::text("added")))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
@@ -138,9 +133,7 @@ async fn a_click_on_a_tab_a_popup_hid_shows_it_and_lands() {
     let started = std::time::Instant::now();
     page.locator("#add")
         .click()
-        .expect(Expectation::Visible {
-            target: LocatorSpec::text("added"),
-        })
+        .expect(Expectation::visible(LocatorSpec::text("added")))
         .await
         .unwrap();
     assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());

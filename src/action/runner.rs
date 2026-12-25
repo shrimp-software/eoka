@@ -17,10 +17,7 @@ use super::{
     *,
 };
 use crate::{
-    cdp::transport::CdpEvent,
-    error::classify::{cdp_failure, CdpFailure},
-    page::ActionInput,
-    util::LockExt,
+    cdp::transport::CdpEvent, error::classify::document_gone, page::ActionInput, util::LockExt,
     Error, ErrorCode, LocatorSpec, Page, Result,
 };
 
@@ -411,6 +408,7 @@ impl Page {
     ) -> Result<Option<Evidence>> {
         Ok(match verification {
             Verification::Properties { field, expected } => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
                 verify_properties(action, node, field.as_str(), expected).await?;
                 Some(field)
             }
@@ -548,7 +546,14 @@ impl Page {
                 break;
             }
         }
-        while !self.check_settling(&Expectation::DocumentReady).await? {
+        while !self
+            .settled(
+                &Expectation::DocumentReady,
+                &Seen::default(),
+                Instant::now(),
+            )
+            .await?
+        {
             pause_for_progress(events, self.session().session_id().as_str()).await;
         }
         Ok(())
@@ -576,14 +581,6 @@ impl Page {
             }
             perform::pause().await;
         }
-    }
-
-    /// Checks `expect` now; a `network_idle` expectation cannot hold yet.
-    pub(super) async fn check_expectation(&self, expect: &Expectation) -> Result<bool> {
-        Ok(self
-            .observe_expectation(expect, Instant::now())
-            .await?
-            .holds)
     }
 
     /// Checks an expectation and describes what the page showed, so a
@@ -702,31 +699,22 @@ impl Page {
     /// runs again inside the action's deadline instead of failing.
     async fn check_before_dispatch(&self, expect: &Expectation) -> Result<bool> {
         loop {
-            match self.check_expectation(expect).await {
-                Err(error)
-                    if matches!(
-                        cdp_failure(&error),
-                        Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
-                    ) =>
-                {
+            match self.observe_expectation(expect, Instant::now()).await {
+                Err(error) if document_gone(&error) => {
                     tracing::debug!(
                         "pre-dispatch expectation check raced a document change: {error}"
                     );
                     perform::pause().await;
                 }
-                result => return result,
+                result => return Ok(result?.holds),
             }
         }
     }
 
-    /// Checks an expectation after dispatch. Input often starts a navigation,
-    /// which destroys the context the check runs in; that means "not yet",
-    /// not failure, because the next document may satisfy it.
-    async fn check_settling(&self, expect: &Expectation) -> Result<bool> {
-        self.settled(expect, &Seen::default(), Instant::now()).await
-    }
-
-    /// [`Self::check_settling`], keeping what the check saw in `seen`.
+    /// Checks an expectation after dispatch, keeping what the check saw in
+    /// `seen`. Input often starts a navigation, which destroys the context the
+    /// check runs in; that means "not yet", not failure, because the next
+    /// document may satisfy it.
     async fn settled(&self, expect: &Expectation, seen: &Seen, since: Instant) -> Result<bool> {
         match self
             .observe_expectation(expect, since)
@@ -736,12 +724,7 @@ impl Page {
                 *seen.lock_unpoisoned() = observed.seen;
                 holds
             }) {
-            Err(error)
-                if matches!(
-                    cdp_failure(&error),
-                    Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
-                ) =>
-            {
+            Err(error) if document_gone(&error) => {
                 tracing::debug!("expectation check raced a document change: {error}");
                 Ok(false)
             }
@@ -799,7 +782,6 @@ impl Page {
 
 type Events = broadcast::Receiver<Arc<CdpEvent>>;
 
-/// The main frame before dispatch, which a navigation's commit replaces.
 /// How a deadline message names the target, with a hint when a text query
 /// looks like a CSS selector.
 fn describe_target(target: &LocatorSpec) -> String {
@@ -845,6 +827,7 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
     })
 }
 
+/// The main frame before dispatch, which a navigation's commit replaces.
 struct MainFrame {
     id: String,
     /// Its loader, when the renderer could report one.
@@ -857,36 +840,34 @@ struct MainFrame {
 /// out the deadline.
 async fn verify_properties(
     action: &Action,
-    node: Option<&Node>,
+    node: &Node,
     field: &str,
     expected: Value,
 ) -> Result<()> {
     let mut settled: Option<(Value, tokio::time::Instant)> = None;
     loop {
-        if let Some(node) = node {
-            let properties = node
-                .properties()
-                .await
-                .map_err(|error| perform::document_replaced(error, "after dispatch"))?;
-            if properties["connected"] != true {
-                return Err(Error::coded(
-                    ErrorCode::TargetStale,
-                    "target detached after dispatch",
-                ));
-            }
-            let actual = Node::property(&properties, field);
-            if actual == expected {
-                return Ok(());
-            }
-            if field == "value" {
-                match &settled {
-                    Some((value, since)) if *value == actual => {
-                        if since.elapsed() >= VALUE_SETTLE {
-                            return Err(value_mismatch(action, &expected, &actual));
-                        }
+        let properties = node
+            .properties()
+            .await
+            .map_err(|error| perform::document_replaced(error, "after dispatch"))?;
+        if properties["connected"] != true {
+            return Err(Error::coded(
+                ErrorCode::TargetStale,
+                "target detached after dispatch",
+            ));
+        }
+        let actual = Node::property(&properties, field);
+        if actual == expected {
+            return Ok(());
+        }
+        if field == "value" {
+            match &settled {
+                Some((value, since)) if *value == actual => {
+                    if since.elapsed() >= VALUE_SETTLE {
+                        return Err(value_mismatch(action, &expected, &actual));
                     }
-                    _ => settled = Some((actual, Instant::now())),
                 }
+                _ => settled = Some((actual, Instant::now())),
             }
         }
         perform::pause().await;
@@ -933,10 +914,10 @@ fn validate_timeout_ms(timeout_ms: u64, what: &str) -> Result<()> {
 fn value_mismatch(action: &Action, expected: &Value, actual: &Value) -> Error {
     let chars = |v: &Value| v.as_str().map_or(0, |s| s.chars().count());
     Error::value_mismatch(
-        action.target().map_or_else(
-            || "the focused control".into(),
-            |t| format!("{:?}", t.query),
-        ),
+        action
+            .target()
+            .map(|t| format!("{:?}", t.query))
+            .unwrap_or_default(),
         chars(expected),
         chars(actual),
     )
@@ -987,7 +968,6 @@ fn dialog_open(dialog: &crate::JavaScriptDialog, opened: bool) -> Error {
     )
 }
 
-/// The stable code an action failure reports for its underlying cause.
 /// Stamps the receipt with timing and dispatch state, and on failure wraps
 /// the cause in an action error carrying it. `held` is whether input is still
 /// held down.
@@ -1016,6 +996,7 @@ fn settle(
     Err(Error::action(action_code(&source), receipt, source))
 }
 
+/// The stable code an action failure reports for its underlying cause.
 fn action_code(source: &Error) -> ErrorCode {
     match source.code() {
         ErrorCode::ElementNotFound | ErrorCode::ElementNotVisible => ErrorCode::TargetUnavailable,
@@ -1368,19 +1349,15 @@ mod tests {
             }
             detail => panic!("unexpected detail {detail:?}"),
         }
-        // No target names the focused control; a non-string counts as empty.
-        let insert = Action::insert_text("x");
-        let error = value_mismatch(&insert, &serde_json::json!(null), &serde_json::json!("ab"));
-        match error.detail() {
+        // A non-string counts as empty.
+        let error = value_mismatch(&fill, &serde_json::json!("ab"), &serde_json::json!(null));
+        assert!(matches!(
+            error.detail(),
             crate::Detail::ValueMismatch {
-                selector,
-                expected_chars,
-                actual_chars,
-            } => {
-                assert_eq!(selector, "the focused control");
-                assert_eq!((*expected_chars, *actual_chars), (0, 2));
+                expected_chars: 2,
+                actual_chars: 0,
+                ..
             }
-            detail => panic!("unexpected detail {detail:?}"),
-        }
+        ));
     }
 }

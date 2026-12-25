@@ -29,11 +29,6 @@ pub(super) struct PathNode {
 }
 
 #[derive(serde::Deserialize)]
-pub(super) struct DescribedPath {
-    pub(super) node: PathNode,
-}
-
-#[derive(serde::Deserialize)]
 pub(super) struct BatchPlan {
     pub(super) paths: Vec<Vec<i64>>,
     pub(super) names: Vec<String>,
@@ -87,7 +82,7 @@ pub(super) async fn batched_backend_ids(node: &Node) -> Result<Option<Vec<i64>>>
     let Some(root) = root["result"]["objectId"].as_str() else {
         return Ok(None);
     };
-    let described: DescribedPath = node
+    let described: Described<PathNode> = node
         .session
         .send(
             "DOM.describeNode",

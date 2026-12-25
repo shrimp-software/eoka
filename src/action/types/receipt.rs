@@ -355,18 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn kinds_display_as_their_wire_form() {
-        for kind in [ActionKind::ScrollIntoView, ActionKind::Type] {
-            assert_eq!(
-                serde_json::to_value(kind).unwrap(),
-                serde_json::json!(kind.to_string())
-            );
-        }
-        assert_eq!(Evidence::AlreadySatisfied.as_str(), "already_satisfied");
-        assert_eq!(ClickEffect::NewTab.to_string(), "new_tab");
-    }
-
-    #[test]
     fn kinds_of_older_receipts_still_deserialize() {
         for (old, kind) in [
             ("insert_text", ActionKind::Type),

@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A direct mouse-wheel event reports the buttons held at the time, as Chrome
+  does for a wheel turned mid-drag.
+- `Target.*` and session replies that carry no id are errors. They used to
+  become an empty id that failed later, somewhere else.
+
+### Removed
+
+- The launch flag `--disable-translate`, which Chrome no longer has, and the
+  `navigator.cookieEnabled` evasion, which changed nothing on a supported
+  Chrome.
+- The explicit `Drop` impls of `RequestCapture` and `FrameResponseCapture`.
+  Dropping either still stops it.
+
 ## [0.27.2] - 2026-12-15
 
 ### Fixed

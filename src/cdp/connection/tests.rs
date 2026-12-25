@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::launch_chrome;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -156,19 +157,10 @@ async fn failed_network_monitor_is_recreated_on_the_next_setup() {
     connection.disconnect().await.unwrap();
 }
 
-async fn chrome() -> crate::Browser {
-    crate::Browser::launch_with(|config| {
-        config.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
-        config.cdp_timeout = Duration::from_secs(5);
-    })
-    .await
-    .unwrap()
-}
-
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn chrome_target_state_is_released_when_tabs_close_outside_eoka() {
-    let browser = chrome().await;
+    let browser = launch_chrome().await;
     let page = browser.new_page("about:blank").await.unwrap();
     let session = page.session().clone();
     let registry = Arc::clone(&session.targets);
@@ -218,7 +210,7 @@ async fn chrome_removed_out_of_process_frame_releases_its_target_state() {
             });
         }
     });
-    let browser = chrome().await;
+    let browser = launch_chrome().await;
     let page = browser
         .new_page(&format!("http://127.0.0.1:{port}/top"))
         .await

@@ -5,6 +5,18 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use support::{HttpFixture, Response};
 
+async fn header_echo() -> HttpFixture {
+    HttpFixture::start(|request| async move {
+        Response::html(
+            request
+                .headers
+                .get("x-fixture-secret")
+                .map_or("absent", String::as_str),
+        )
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn commands_on_a_closed_tab_fail_at_detachment_not_at_the_deadline() {
@@ -85,15 +97,7 @@ async fn launched_browsers_filter_cdp_only_in_stealth_mode() {
 #[tokio::test]
 #[ignore = "requires Chrome; local header fixture"]
 async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
-    let fixture = HttpFixture::start(|request| async move {
-        Response::html(
-            request
-                .headers
-                .get("x-fixture-secret")
-                .map_or("absent", String::as_str),
-        )
-    })
-    .await;
+    let fixture = header_echo().await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     support::set_network_domain(&page, true).await;
@@ -128,15 +132,7 @@ async fn clearing_headers_does_not_re_enable_disabled_network_capture() {
 #[tokio::test]
 #[ignore = "requires Chrome; local header fixture"]
 async fn headers_cleared_while_network_is_disabled_stay_cleared_after_re_enabling() {
-    let fixture = HttpFixture::start(|request| async move {
-        Response::html(
-            request
-                .headers
-                .get("x-fixture-secret")
-                .map_or("absent", String::as_str),
-        )
-    })
-    .await;
+    let fixture = header_echo().await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     page.set_extra_headers(std::collections::HashMap::from([(

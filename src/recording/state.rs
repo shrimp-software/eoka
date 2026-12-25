@@ -121,12 +121,8 @@ impl RecordingState {
                 if state.finished.load(Ordering::Acquire) {
                     break;
                 }
-                let error = if state
-                    .transport
-                    .upgrade()
-                    .is_none_or(|transport| transport.is_closed())
-                {
-                    Some(Error::transport("Recording connection disconnected"))
+                let error = if let Err(error) = state.check_loss() {
+                    Some(error)
                 } else {
                     match event.as_ref().map(|event| event.as_deref()) {
                         Ok(Ok(CdpEvent {

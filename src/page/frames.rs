@@ -6,9 +6,8 @@ use serde_json::{json, Value};
 
 use super::evaluate::decode_lenient;
 use super::{FrameInfo, FrameSession, Page, PointCheck};
-use crate::cdp::types::Quad;
 use crate::cdp::ObjectGroup;
-use crate::cdp::{Frame, FrameTree, RuntimeEvaluateResult, Session, TargetGetTargets};
+use crate::cdp::{Empty, Frame, FrameTree, RuntimeEvaluateResult, Session};
 use crate::error::classify::frame_discovery_raced;
 use crate::error::{Error, ErrorCode, Result};
 use crate::FrameId;
@@ -43,7 +42,6 @@ impl Drop for AttachedFrame {
 
 struct Entry {
     info: FrameInfo,
-    parent: Option<String>,
     session: Session,
     attachment: Option<Arc<AttachedFrame>>,
 }
@@ -79,7 +77,7 @@ impl Snapshot {
         let targets: Targets = page
             .session
             .transport()
-            .send("Target.getTargets", &TargetGetTargets {})
+            .send("Target.getTargets", &Empty {})
             .await?;
         let targets: Vec<_> = targets
             .target_infos
@@ -139,11 +137,10 @@ impl Snapshot {
                 Entry {
                     info: FrameInfo {
                         id: id.into(),
-                        parent_id: parent.clone().map(FrameId::from),
+                        parent_id: parent.map(FrameId::from),
                         url: tree.frame.full_url(),
                         name: tree.frame.name,
                     },
-                    parent,
                     session,
                     attachment,
                 },
@@ -267,7 +264,7 @@ impl Page {
             let size: [f64; 2] = decode_lenient(
                 entry
                     .session
-                    .evaluate_in_context("[innerWidth, innerHeight]", context, true)
+                    .evaluate("[innerWidth, innerHeight]", Some(context), true)
                     .await?,
             )?;
             if x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1] {
@@ -276,7 +273,7 @@ impl Page {
                     "Frame point is outside a viewport in its ancestor chain",
                 ));
             }
-            let Some(parent_id) = entry.parent.as_deref() else {
+            let Some(parent_id) = entry.info.parent_id.as_ref().map(FrameId::as_str) else {
                 return Ok((x, y));
             };
             let parent = snapshot.get(parent_id)?;
@@ -301,8 +298,7 @@ impl Page {
                 .send("DOM.getBoxModel", &json!({"objectId":object_id}))
                 .await?;
             let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
-            if !Quad(quad).is_finite()
-                || quad[2] <= quad[0]
+            if quad[2] <= quad[0]
                 || quad[5] <= quad[3]
                 || (quad[1] - quad[3]).abs() > 1e-6
                 || (quad[2] - quad[4]).abs() > 1e-6
@@ -328,8 +324,6 @@ impl Page {
             if geometry.unsupported
                 || geometry.width <= 0.0
                 || geometry.height <= 0.0
-                || !geometry.scale_x.is_finite()
-                || !geometry.scale_y.is_finite()
                 || geometry.scale_x <= 0.0
                 || geometry.scale_y <= 0.0
             {
@@ -410,7 +404,7 @@ impl Page {
         let context = entry.session.create_isolated_world(frame_id).await?;
         entry
             .session
-            .evaluate_in_context(expression, context, await_promise)
+            .evaluate(expression, Some(context), await_promise)
             .await
     }
 }

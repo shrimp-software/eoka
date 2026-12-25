@@ -106,7 +106,7 @@ pub(super) const AUTO_ID_MAX: u64 = i32::MAX as u64;
 
 /// The id after `current` in `min..=max`, wrapping to `min`.
 fn wrapping_next(current: u64, min: u64, max: u64) -> u64 {
-    if current >= max || current < min {
+    if current >= max {
         min
     } else {
         current + 1
@@ -366,7 +366,7 @@ impl Transport {
                 "Target.attachToTarget",
                 &super::types::TargetAttachToTarget {
                     target_id: target_id.to_owned(),
-                    flatten: Some(true),
+                    flatten: true,
                 },
             )
             .await?;
@@ -542,9 +542,6 @@ impl Transport {
         params: &C,
         completion: bool,
     ) -> Result<(String, CommandResponse)> {
-        if self.is_closed() {
-            return Err(Error::transport("CDP transport is closed"));
-        }
         let mut pending = self.pending.lock_unpoisoned();
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
@@ -675,27 +672,6 @@ impl Transport {
         self.send_impl(Some(session_id), method, params, None).await
     }
 
-    /// Send one session command with cancellation-aware dispatch observation.
-    ///
-    /// The token is claimed on first poll, before validation. Reuse/concurrent
-    /// use fails without dispatching another command. It is marked irrevocably
-    /// immediately before sink insertion, after writer lock and sink readiness.
-    /// Cancellation and errors never reset it; see [`CommandDispatch`].
-    pub(crate) async fn send_to_session_with_dispatch_str<C, R>(
-        &self,
-        session_id: &str,
-        method: &str,
-        params: &C,
-        dispatch: &CommandDispatch,
-    ) -> Result<R>
-    where
-        C: Serialize,
-        R: DeserializeOwned,
-    {
-        self.send_impl(Some(session_id), method, params, Some(dispatch))
-            .await
-    }
-
     pub(super) fn install_idle_route(&self, session: &str, state: &Arc<IdleState>) {
         self.idle_routes
             .lock_unpoisoned()
@@ -738,7 +714,7 @@ impl Transport {
         C: Serialize,
         R: DeserializeOwned,
     {
-        self.send_to_session_with_dispatch_str(session_id.as_str(), method, params, dispatch)
+        self.send_impl(Some(session_id.as_str()), method, params, Some(dispatch))
             .await
     }
 
@@ -751,8 +727,11 @@ impl Transport {
         session: &crate::SessionId,
         patterns: Option<Vec<Value>>,
     ) -> Result<()> {
-        self.set_request_interception_str(session.as_str(), patterns)
-            .await
+        let session = session.as_str();
+        let (method, params) = request_interception_command(self.answers_auth(session), patterns);
+        self.send_to_session_str::<_, Value>(session, method, &params)
+            .await?;
+        Ok(())
     }
 
     /// Claim request pauses for one session; duplicate ownership is rejected.
@@ -764,12 +743,26 @@ impl Transport {
         events: mpsc::Sender<RequestPause>,
         dropped: Arc<AtomicU64>,
     ) -> Result<()> {
-        self.install_request_route_str(session.as_str(), events, dropped)
+        let mut routes = self.request_routes.lock_unpoisoned();
+        // Check under the same lock used by shutdown to prevent late ownership.
+        if self.is_closed() {
+            return Err(Error::transport("CDP transport is closed"));
+        }
+        if routes.contains_key(session.as_str()) {
+            return Err(Error::coded(
+                crate::ErrorCode::Busy,
+                "Request interception already owned for this session",
+            ));
+        }
+        routes.insert(session.into(), RequestRoute { events, dropped });
+        Ok(())
     }
 
     /// Remove ownership of future pauses. Already-delivered pauses still need resolution.
     pub fn remove_request_route(&self, session: &crate::SessionId) {
-        self.remove_request_route_str(session.as_str());
+        self.request_routes
+            .lock_unpoisoned()
+            .remove(session.as_str());
     }
 
     /// Subscribe to CDP events. Each subscriber gets its own receiver; events
@@ -811,50 +804,6 @@ impl Transport {
             Some(credentials) => credentials.is_some(),
             None => self.request_base_auth,
         }
-    }
-
-    /// Configure manual request patterns while retaining proxy-auth interception.
-    /// Passing `None` restores the transport's base policy instead of blindly disabling Fetch.
-    /// Proxy authentication requires wildcard request-stage interception; consumers
-    /// must then apply their own narrower URL filters.
-    pub(crate) async fn set_request_interception_str(
-        &self,
-        session: &str,
-        patterns: Option<Vec<Value>>,
-    ) -> Result<()> {
-        let (method, params) = request_interception_command(self.answers_auth(session), patterns);
-        self.send_to_session_str::<_, Value>(session, method, &params)
-            .await?;
-        Ok(())
-    }
-
-    /// Claim request pauses for one session; duplicate ownership is rejected.
-    /// Full/closed queues fall back to automatic continuation and increment `dropped`.
-    /// The consumer must resolve delivered pauses, including during shutdown.
-    pub(crate) fn install_request_route_str(
-        &self,
-        session: &str,
-        events: mpsc::Sender<RequestPause>,
-        dropped: Arc<AtomicU64>,
-    ) -> Result<()> {
-        let mut routes = self.request_routes.lock_unpoisoned();
-        // Check under the same lock used by shutdown to prevent late ownership.
-        if self.is_closed() {
-            return Err(Error::transport("CDP transport is closed"));
-        }
-        if routes.contains_key(session) {
-            return Err(Error::coded(
-                crate::ErrorCode::Busy,
-                "Request interception already owned for this session",
-            ));
-        }
-        routes.insert(session.into(), RequestRoute { events, dropped });
-        Ok(())
-    }
-
-    /// Remove ownership of future pauses. Already-delivered pauses still need resolution.
-    pub(crate) fn remove_request_route_str(&self, session: &str) {
-        self.request_routes.lock_unpoisoned().remove(session);
     }
 
     pub(crate) fn install_response_route(

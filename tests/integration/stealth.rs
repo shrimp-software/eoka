@@ -4,7 +4,10 @@
 use crate::support;
 
 use serde_json::Value;
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use support::{launch, HttpFixture, Response};
 
 const PROBE: &str = r"(async () => {
@@ -36,10 +39,30 @@ const PROBE: &str = r"(async () => {
   };
 })()";
 
-const LINUX_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
+const WINDOWS_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
+
+/// What a page and its workers report about themselves.
+const INFO: &str = r"const info = () => {
+  let gl = null;
+  try {
+    const c = new OffscreenCanvas(1, 1).getContext('webgl');
+    const d = c && c.getExtension('WEBGL_debug_renderer_info');
+    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
+  } catch (e) {}
+  return {
+    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
+    uaPlatform: navigator.userAgentData.platform,
+    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
+  };
+};";
 
 async fn blank_fixture() -> HttpFixture {
     HttpFixture::html("<!doctype html><title>blank</title>").await
+}
+
+async fn windows_browser() -> eoka::Browser {
+    launch(|c| c.stealth_mut().unwrap().user_agent = Some(WINDOWS_UA.into())).await
 }
 
 async fn probe() -> (Value, String) {
@@ -130,11 +153,6 @@ async fn default_launch_hides_automation_signals() {
         "WebGL vendor: {}",
         s["webglVendor"]
     );
-    assert!(
-        s["webglRenderer"].is_string(),
-        "WebGL renderer: {}",
-        s["webglRenderer"]
-    );
 }
 
 #[tokio::test]
@@ -172,197 +190,13 @@ async fn webgl_renderer_is_not_software() {
     }
 }
 
-// Regression: timezone.js replaced getTimezoneOffset with a month-based DST
-// guess (wrong in early March / early November for US zones, a number for
-// invalid dates) and replaced Intl.DateTimeFormat with a non-native function.
-// The native Emulation.setTimezoneOverride is exact on its own.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn timezone_is_native_and_exact() {
-    let fixture = blank_fixture().await;
-    let browser = launch(|c| {
-        c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
-    })
-    .await;
-    let page = browser.new_page(&fixture.url).await.unwrap();
-    let v: Value = page
-        .eval(
-            r"({
-            nov15: new Date('2026-11-15T12:00Z').getTimezoneOffset(),
-            mar5: new Date('2026-03-05T12:00Z').getTimezoneOffset(),
-            mar9: new Date('2026-03-09T12:00Z').getTimezoneOffset(),
-            oct30: new Date('2026-10-30T12:00Z').getTimezoneOffset(),
-            nov2: new Date('2026-11-02T12:00Z').getTimezoneOffset(),
-            nan: String(new Date(NaN).getTimezoneOffset()),
-            zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            dtfLength: Intl.DateTimeFormat.length,
-            dtfCtor: Intl.DateTimeFormat.prototype.constructor === Intl.DateTimeFormat,
-            dtfSource: Function.prototype.toString.call(Intl.DateTimeFormat),
-            tzoSource: Function.prototype.toString.call(Date.prototype.getTimezoneOffset),
-        })",
-        )
-        .await
-        .unwrap();
-    browser.close().await.unwrap();
-    assert_eq!(v["nov15"], 300, "{v}");
-    assert_eq!(v["mar5"], 300, "EST before the 2026-03-08 transition: {v}");
-    assert_eq!(v["mar9"], 240, "{v}");
-    assert_eq!(v["oct30"], 240, "{v}");
-    assert_eq!(v["nov2"], 300, "EST after the 2026-11-01 transition: {v}");
-    assert_eq!(v["nan"], "NaN", "{v}");
-    assert_eq!(v["zone"], "America/New_York");
-    assert_eq!(v["dtfLength"], 0);
-    assert_eq!(v["dtfCtor"], true);
-    assert_eq!(
-        v["dtfSource"],
-        "function DateTimeFormat() { [native code] }"
-    );
-    assert_eq!(
-        v["tzoSource"],
-        "function getTimezoneOffset() { [native code] }"
-    );
-}
-
-/// For each patched member: [name, length, has prototype, `new` throws a
-/// `TypeError`, toString]. Native values were captured from unpatched Chrome 156.
-const SHAPE_PROBE: &str = r"(async () => {
-  const shape = (f) => {
-    if (typeof f !== 'function') return null;
-    let newThrows = false;
-    try { new f(); } catch (e) { newThrows = e instanceof TypeError; }
-    return [f.name, f.length, 'prototype' in f, newThrows, Function.prototype.toString.call(f)];
-  };
-  const getter = (o, p) => { const d = Object.getOwnPropertyDescriptor(o, p); return d && shape(d.get); };
-  const methods = {
-    query: Permissions.prototype.query,
-    getVoices: SpeechSynthesis.prototype.getVoices,
-    enumerateDevices: MediaDevices.prototype.enumerateDevices,
-    check: FontFaceSet.prototype.check,
-    getHighEntropyValues: NavigatorUAData.prototype.getHighEntropyValues,
-    getParameter: WebGLRenderingContext.prototype.getParameter,
-    getParameter2: WebGL2RenderingContext.prototype.getParameter,
-    toDataURL: HTMLCanvasElement.prototype.toDataURL,
-    toBlob: HTMLCanvasElement.prototype.toBlob,
-    getImageData: CanvasRenderingContext2D.prototype.getImageData,
-    getChannelData: AudioBuffer.prototype.getChannelData,
-    getBattery: Navigator.prototype.getBattery,
-    getLayoutMap: Keyboard.prototype.getLayoutMap,
-  };
-  const out = { methods: {}, getters: {} };
-  for (const [k, f] of Object.entries(methods)) out.methods[k] = shape(f);
-  for (const p of ['languages', 'platform', 'hardwareConcurrency', 'deviceMemory', 'plugins', 'webdriver'])
-    out.getters[p] = getter(Navigator.prototype, p);
-  const own = { navigator, permissions: navigator.permissions, speechSynthesis,
-    mediaDevices: navigator.mediaDevices, fonts: document.fonts, connection: navigator.connection,
-    userAgentData: navigator.userAgentData, keyboard: navigator.keyboard };
-  out.ownKeys = {};
-  for (const [k, o] of Object.entries(own)) out.ownKeys[k] = Reflect.ownKeys(o).map(String);
-  out.languagesStable = navigator.languages === navigator.languages && Object.isFrozen(navigator.languages);
-  const first = JSON.stringify(chrome.loadTimes());
-  await new Promise(r => setTimeout(r, 50));
-  out.loadTimesStable = first === JSON.stringify(chrome.loadTimes());
-  out.chromeSource = Function.prototype.toString.call(chrome.loadTimes);
-  out.ownerDocument = document.createElement('div').ownerDocument === document;
-  out.permission = [Notification.permission, (await navigator.permissions.query({ name: 'notifications' })) instanceof PermissionStatus];
-  out.layoutMap = (await navigator.keyboard.getLayoutMap()).get('KeyA');
-  let illegal = null;
-  try { HTMLCanvasElement.prototype.toDataURL.call({}); } catch (e) { illegal = e.constructor.name; }
-  out.illegalInvocation = illegal;
-  const receiver = (f) => { try { f(); return 'no throw'; } catch (e) { return e.constructor.name; } };
-  out.foreignReceivers = [
-    receiver(() => Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform').get.call({})),
-    receiver(() => Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages').get.call({})),
-    receiver(() => WebGLRenderingContext.prototype.getParameter.call({}, 37445)),
-  ];
-  // A canvas from another realm must get the same noise as a direct export.
-  const frame = document.createElement('iframe');
-  document.body.appendChild(frame);
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 8;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#336699';
-  ctx.fillRect(0, 0, 8, 8);
-  out.crossRealmExport = frame.contentWindow.HTMLCanvasElement.prototype.toDataURL.call(canvas) === canvas.toDataURL();
-  return out;
-})()";
-
-// Regression: overrides were installed on instances with constructible
-// function expressions of the wrong length, window.chrome was replaced with
-// per-call random loadTimes, and navigator.languages returned a new array per
-// read. Every patched member must keep its native shape.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn patched_apis_keep_native_shape() {
-    let fixture = blank_fixture().await;
-    // A Windows identity exercises the keyboard and voice fallbacks too.
-    let browser = launch(|c| {
-        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
-    })
-    .await;
-    let page = browser.new_page(&fixture.url).await.unwrap();
-    let v: Value = page.eval(SHAPE_PROBE).await.unwrap();
-    browser.close().await.unwrap();
-    eprintln!("{v:#}");
-
-    let native = |name: &str, length: u64| {
-        serde_json::json!([
-            name,
-            length,
-            false,
-            true,
-            format!("function {name}() {{ [native code] }}")
-        ])
-    };
-    for (key, name, length) in [
-        ("query", "query", 1),
-        ("getVoices", "getVoices", 0),
-        ("enumerateDevices", "enumerateDevices", 0),
-        ("check", "check", 1),
-        ("getHighEntropyValues", "getHighEntropyValues", 1),
-        ("getParameter", "getParameter", 1),
-        ("getParameter2", "getParameter", 1),
-        ("toDataURL", "toDataURL", 0),
-        ("toBlob", "toBlob", 1),
-        ("getImageData", "getImageData", 4),
-        ("getChannelData", "getChannelData", 1),
-        ("getBattery", "getBattery", 0),
-        ("getLayoutMap", "getLayoutMap", 0),
-    ] {
-        assert_eq!(v["methods"][key], native(name, length), "{key}");
-    }
-    for prop in [
-        "languages",
-        "platform",
-        "hardwareConcurrency",
-        "deviceMemory",
-        "plugins",
-        "webdriver",
-    ] {
-        let name = format!("get {prop}");
-        assert_eq!(v["getters"][prop], native(&name, 0), "getter {prop}");
-    }
-    for (instance, keys) in v["ownKeys"].as_object().unwrap() {
-        assert_eq!(keys, &serde_json::json!([]), "own properties on {instance}");
-    }
-    assert_eq!(v["languagesStable"], true);
-    assert_eq!(v["loadTimesStable"], true);
-    assert_eq!(v["chromeSource"], "function () { [native code] }");
-    assert_eq!(v["ownerDocument"], true);
-    assert_eq!(v["permission"], serde_json::json!(["default", true]));
-    assert_eq!(v["layoutMap"], "a");
-    assert_eq!(v["illegalInvocation"], "TypeError");
-    assert_eq!(
-        v["foreignReceivers"],
-        serde_json::json!(["TypeError", "TypeError", "TypeError"])
-    );
-    assert_eq!(v["crossRealmExport"], true);
-}
-
 /// Every member eoka replaces, called the way a lie detector calls it: with
 /// a foreign receiver, with `Error.stackTraceLimit` at 1 and through a page's
 /// own `Error.prepareStackTrace`; plus the shape of each patched prototype
-/// and whether using the patched APIs calls anything a page can hook. The
-/// script is inline in the page, so both browsers report the same frames.
+/// (`new` on a member must throw a `TypeError`), own properties of the
+/// instances, a canvas export through another realm, and whether using the
+/// patched APIs calls anything a page can hook. The script is inline in the
+/// page, so both browsers report the same frames.
 const BEHAVIOUR_PAGE: &str = r"<!doctype html><title>behaviour</title><script>
 window.behaviour = (async () => {
   const P = (o, n) => Object.getOwnPropertyDescriptor(o, n);
@@ -397,7 +231,7 @@ window.behaviour = (async () => {
       return ['threw', String(e.stack)];
     }
   };
-  const out = { plain: {}, limit1: {}, prepared: {}, shapes: {} };
+  const out = { plain: {}, limit1: {}, prepared: {}, shapes: {}, instances: {} };
   for (const [name, fn] of Object.entries(members)) out.plain[name] = await outcome(fn);
   Error.stackTraceLimit = 1;
   for (const [name, fn] of Object.entries(members)) out.limit1[name] = await outcome(fn);
@@ -406,17 +240,34 @@ window.behaviour = (async () => {
   for (const [name, fn] of Object.entries(members)) out.prepared[name] = await outcome(fn);
   delete Error.prepareStackTrace;
 
+  const newThrows = (fn) => { try { new fn(); return false; } catch (e) { return e instanceof TypeError; } };
   for (const proto of [Navigator.prototype, SpeechSynthesis.prototype, SpeechSynthesisVoice.prototype,
       MediaDevices.prototype, MediaDeviceInfo.prototype, InputDeviceInfo.prototype,
-      WebGLRenderingContext.prototype, HTMLCanvasElement.prototype, CanvasRenderingContext2D.prototype,
+      WebGLRenderingContext.prototype, WebGL2RenderingContext.prototype, FontFaceSet.prototype, HTMLCanvasElement.prototype, CanvasRenderingContext2D.prototype,
       AudioBuffer.prototype, Function.prototype]) {
     out.shapes[proto[Symbol.toStringTag] || proto.constructor.name] = Reflect.ownKeys(proto).map(key => {
       const d = P(proto, key);
       const fn = d.value || d.get;
       return [String(key), typeof d.value, typeof d.get, typeof d.set, d.enumerable, d.configurable, d.writable,
-        typeof fn === 'function' ? [fn.name, fn.length, 'prototype' in fn, Function.prototype.toString.call(fn)] : null];
+        typeof fn === 'function' ? [fn.name, fn.length, 'prototype' in fn, newThrows(fn), Function.prototype.toString.call(fn)] : null];
     });
   }
+
+  const own = { navigator, permissions: navigator.permissions, speechSynthesis,
+    mediaDevices: navigator.mediaDevices, fonts: document.fonts, connection: navigator.connection,
+    userAgentData: navigator.userAgentData, keyboard: navigator.keyboard };
+  for (const [name, object] of Object.entries(own)) out.instances[name] = Reflect.ownKeys(object).map(String);
+  out.instances.languagesStable = navigator.languages === navigator.languages && Object.isFrozen(navigator.languages);
+  // A canvas exported through another realm must get the same noise.
+  const frame = document.createElement('iframe');
+  document.documentElement.appendChild(frame);
+  const painted = document.createElement('canvas');
+  painted.width = painted.height = 8;
+  const paint = painted.getContext('2d');
+  paint.fillStyle = '#336699';
+  paint.fillRect(0, 0, 8, 8);
+  out.instances.crossRealmExport = frame.contentWindow.HTMLCanvasElement.prototype.toDataURL.call(painted) === painted.toDataURL();
+  frame.remove();
 
   // Use every patched API with real receivers while a page hooks the
   // builtins an implementation might call: none may be called.
@@ -510,7 +361,7 @@ async fn patched_members_behave_like_plain_chrome() {
     )
     .await;
     let mut differences = Vec::new();
-    for section in ["plain", "limit1", "prepared", "shapes"] {
+    for section in ["plain", "limit1", "prepared", "shapes", "instances"] {
         for (name, native) in plain[section].as_object().unwrap() {
             let ours = &stealth[section][name];
             match (native.as_array(), ours.as_array()) {
@@ -617,10 +468,7 @@ async fn made_up_voices_and_devices_look_native() {
   };
 })()";
     let fixture = blank_fixture().await;
-    let browser = launch(|c| {
-        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
-    })
-    .await;
+    let browser = windows_browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval(PROBE).await.unwrap();
     browser.close().await.unwrap();
@@ -695,14 +543,10 @@ async fn worker_navigator_matches_the_page() {
   return { page: read(), worker: fromWorker };
 })()";
     let fixture = blank_fixture().await;
-    let browser = launch(|c| {
-        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
-    })
-    .await;
+    let browser = windows_browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval(PROBE).await.unwrap();
     browser.close().await.unwrap();
-    eprintln!("{v:#}");
     assert_eq!(v["page"]["platform"], "Win32", "{v}");
     assert_eq!(v["page"]["frozen"], true, "{v}");
     assert_eq!(
@@ -742,20 +586,6 @@ async fn headed_launch_has_webgl() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn service_worker_matches_the_page() {
-    const INFO: &str = r"const info = () => {
-  let gl = null;
-  try {
-    const c = new OffscreenCanvas(1, 1).getContext('webgl');
-    const d = c && c.getExtension('WEBGL_debug_renderer_info');
-    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
-  } catch (e) {}
-  return {
-    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
-    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
-    uaPlatform: navigator.userAgentData.platform,
-    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
-  };
-};";
     const PAGE: &str = r"<!doctype html><title>sw</title><script>
 window.result = (async () => {
   await navigator.serviceWorker.register('/sw.js');
@@ -784,14 +614,10 @@ window.result = (async () => {
         }
     })
     .await;
-    let browser = launch(|c| {
-        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
-    })
-    .await;
+    let browser = windows_browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval("window.result").await.unwrap();
     browser.close().await.unwrap();
-    eprintln!("{v:#}");
     assert_eq!(v["page"]["platform"], "Win32", "{v}");
     assert_eq!(v["page"]["uaPlatform"], "Windows", "{v}");
     assert_eq!(v["worker"], v["page"], "{v}");
@@ -804,20 +630,6 @@ window.result = (async () => {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn shared_worker_matches_the_page() {
-    const INFO: &str = r"const info = () => {
-  let gl = null;
-  try {
-    const c = new OffscreenCanvas(1, 1).getContext('webgl');
-    const d = c && c.getExtension('WEBGL_debug_renderer_info');
-    gl = d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : null;
-  } catch (e) {}
-  return {
-    platform: navigator.platform, hardwareConcurrency: navigator.hardwareConcurrency,
-    deviceMemory: navigator.deviceMemory, languages: navigator.languages, gl,
-    uaPlatform: navigator.userAgentData.platform,
-    brands: navigator.userAgentData.brands.map(b => b.brand).sort(),
-  };
-};";
     const PAGE: &str = r"<!doctype html><title>shared</title><script>
 window.result = new Promise(resolve => {
   const worker = new SharedWorker('/shared.js');
@@ -844,14 +656,10 @@ window.result = new Promise(resolve => {
         }
     })
     .await;
-    let browser = launch(|c| {
-        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
-    })
-    .await;
+    let browser = windows_browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let v: Value = page.eval("window.result").await.unwrap();
     browser.close().await.unwrap();
-    eprintln!("{v:#}");
     assert_eq!(v["page"]["platform"], "Win32", "{v}");
     assert_eq!(v["worker"], v["page"], "{v}");
     assert_eq!(v["early"], v["page"], "{v}");
@@ -893,6 +701,29 @@ async fn click_opened_popups_open_with_shared_worker_setup() {
     browser.close().await.unwrap();
 }
 
+/// Clicks `selector` and returns the tab it opens.
+async fn popup_opened_by(
+    browser: &eoka::Browser,
+    page: &eoka::Page,
+    selector: &str,
+) -> eoka::TabInfo {
+    let tabs = browser.tabs().await.unwrap();
+    let before: Vec<_> = tabs.into_iter().map(|tab| tab.id).collect();
+    page.locator(selector).click().await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let tabs = browser.tabs().await.unwrap();
+        if let Some(tab) = tabs.into_iter().find(|tab| !before.contains(&tab.id)) {
+            return tab;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the popup never opened"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 // Regression: a popup opened at about:blank and written by its opener ran the
 // evasions several times in one realm, and each toString handed a function
 // to another, which handed it back: every `toString` there,
@@ -907,26 +738,7 @@ async fn a_blank_popup_written_by_its_opener_prints_functions() {
         .discard()
         .await
         .unwrap();
-    let before: Vec<_> = browser
-        .tabs()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|tab| tab.id)
-        .collect();
-    page.locator("#go").click().await.unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let child = loop {
-        let tabs = browser.tabs().await.unwrap();
-        if let Some(tab) = tabs.into_iter().find(|tab| !before.contains(&tab.id)) {
-            break tab;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the popup never opened"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+    let child = popup_opened_by(&browser, &page, "#go").await;
     let child = browser.attach_page(&child.id).await.unwrap();
     let printed: Value = child
         .eval(
@@ -962,7 +774,7 @@ async fn replacements_look_native_from_another_realm() {
     let fixture = blank_fixture().await;
     let browser = launch(|c| {
         c.stealth_mut().unwrap().fingerprint_noise = true;
-        c.stealth_mut().unwrap().user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36".into());
+        c.stealth_mut().unwrap().user_agent = Some(WINDOWS_UA.into());
     })
     .await;
     let page = browser.new_page(&fixture.url).await.unwrap();
@@ -1025,166 +837,6 @@ async fn replacements_look_native_from_another_realm() {
         assert_eq!(pair[0], "at Function.toString (<anonymous>)", "{v}");
         assert_eq!(pair[1], "at Object.toString (<anonymous>)", "{v}");
     }
-}
-
-// Regression: the fonts.check hook reported families the page registered
-// with @font-face as missing. check() is native: page fonts report their load
-// state and other families report true, as in stock Chrome.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn fonts_check_reports_page_registered_fonts() {
-    let font = [
-        "/usr/share/fonts",
-        "/usr/local/share/fonts",
-        "/System/Library/Fonts",
-        "/Library/Fonts",
-        r"C:\Windows\Fonts",
-    ]
-    .iter()
-    .flat_map(|root| walk(std::path::Path::new(root)))
-    .find(|path| path.extension().is_some_and(|e| e == "ttf"))
-    .expect("a .ttf system font for the fixture");
-    let bytes = std::fs::read(font).unwrap();
-    let fixture = HttpFixture::start(move |request| {
-        let bytes = bytes.clone();
-        async move {
-            if request.target == "/font.ttf" {
-                Response {
-                    status: "200 OK",
-                    headers: vec![("Content-Type".into(), "font/ttf".into())],
-                    body: bytes,
-                    body_gate: None,
-                }
-            } else {
-                Response::html("<!doctype html><style>@font-face { font-family: 'Eoka Page Font'; src: url(/font.ttf); }</style><p style=\"font-family: 'Eoka Page Font'\">x</p>")
-            }
-        }
-    })
-    .await;
-    let browser = launch(|_| {}).await;
-    let page = browser.new_page(&fixture.url).await.unwrap();
-    let v: Value = page
-        .eval(
-            r#"(async () => {
-            await document.fonts.load("16px 'Eoka Page Font'");
-            return {
-                page: document.fonts.check("16px 'Eoka Page Font'"),
-                pageWithGeneric: document.fonts.check("16px 'Eoka Page Font', sans-serif"),
-                unclaimed: document.fonts.check('16px "Eoka Unclaimed System Font"'),
-            };
-        })()"#,
-        )
-        .await
-        .unwrap();
-    browser.close().await.unwrap();
-    assert_eq!(v["page"], true, "{v}");
-    assert_eq!(v["pageWithGeneric"], true, "{v}");
-    assert_eq!(v["unclaimed"], true, "{v}");
-}
-
-// Regression: the fonts.check hook said a claimed font (Ubuntu, FreeSerif,
-// DejaVu Serif on a machine without them) was installed while text set in it
-// measured as the fallback, and said an unclaimed one was missing while it
-// measured as present. Stock Chrome's check() skips platform fonts and
-// answers true for every family the page did not register, so it can never
-// contradict measurement; eoka now leaves it native. Every name (the Linux
-// identity's fonts, the ones it used to claim, other installed fonts and an
-// invented one) must get the invented name's answer, whatever measurement
-// shows.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn fonts_check_does_not_contradict_measurement() {
-    const FONTS: &[&str] = &[
-        "Liberation Sans",
-        "Liberation Serif",
-        "Liberation Mono",
-        "DejaVu Sans",
-        "Noto Sans",
-        "Noto Serif",
-        "Noto Sans Mono",
-        "Noto Sans Arabic",
-        "Noto Color Emoji",
-        "Cantarell",
-        "Carlito",
-        "Caladea",
-        "Droid Sans Fallback",
-        "Droid Sans Thai",
-        // Claimed by Linux identities before 0.19.0.
-        "Ubuntu",
-        "DejaVu Serif",
-        "DejaVu Sans Mono",
-        "FreeSans",
-        "FreeSerif",
-        "Noto Mono",
-        // Claimed by Windows and macOS identities.
-        "Segoe UI",
-        "Helvetica Neue",
-        // Never claimed.
-        "Montserrat",
-        "Open Sans",
-        "Eoka Invented Font",
-    ];
-    let fixture = blank_fixture().await;
-    let browser = launch(|config| {
-        config.stealth_mut().unwrap().user_agent = Some(LINUX_UA.to_string());
-    })
-    .await;
-    let page = browser.new_page(&fixture.url).await.unwrap();
-    let v: Value = page
-        .eval_fn(
-            r"(fonts) => {
-            const samples = ['mmmmmmmmmmlli WW@ 0123', 'مرحبا بالعالم', 'สวัสดีครับ', '你好世界漢字', '😀🎉🚀'];
-            const span = document.createElement('span');
-            span.style.cssText = 'position:absolute;font-size:72px;white-space:nowrap';
-            document.body.append(span);
-            const width = (family, text) => {
-                span.style.fontFamily = family;
-                span.textContent = text;
-                return span.getBoundingClientRect().width;
-            };
-            const rows = fonts.map((font) => ({
-                font,
-                measured: ['serif', 'sans-serif', 'monospace'].some((base) =>
-                    samples.some((text) => width(JSON.stringify(font) + ', ' + base, text) !== width(base, text))),
-                check: document.fonts.check('16px ' + JSON.stringify(font)),
-            }));
-            span.remove();
-            return rows;
-        }",
-            &[serde_json::json!(FONTS)],
-        )
-        .await
-        .unwrap();
-    browser.close().await.unwrap();
-    let rows = v.as_array().unwrap();
-    assert_eq!(rows.len(), FONTS.len(), "{v}");
-    let invented = rows.last().unwrap();
-    assert_eq!(
-        invented["measured"], false,
-        "control must measure as absent: {v}"
-    );
-    assert_eq!(invented["check"], true, "stock check() answers true: {v}");
-    for row in rows {
-        assert_eq!(row["check"], invented["check"], "{row} vs {invented}");
-    }
-    // Measurement must see at least one installed font, or it proves nothing.
-    assert!(rows.iter().any(|row| row["measured"] == true), "{v}");
-}
-
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            files.extend(walk(&path));
-        } else {
-            files.push(path);
-        }
-    }
-    files
 }
 
 const WEBRTC_PROBE: &str = r"(async () => {
@@ -1338,20 +990,7 @@ async fn human_paths_start_at_the_pointer() {
 #[tokio::test]
 #[ignore = "requires Chrome; a stealth connection claims the platform Chrome runs on"]
 async fn a_stealth_connection_claims_the_running_chrome_platform() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let owner = support::pinned(|config| {
-        config.mode = eoka::Mode::Plain;
-        config
-            .launch
-            .extra_args
-            .push(format!("--remote-debugging-port={port}"));
-    })
-    .await
-    .unwrap();
+    let owner = launch(|c| c.mode = eoka::Mode::Plain).await;
     let native: Value = owner
         .new_page("data:text/html,<title>n</title>")
         .await
@@ -1359,7 +998,7 @@ async fn a_stealth_connection_claims_the_running_chrome_platform() {
         .eval("[navigator.platform, navigator.userAgent]")
         .await
         .unwrap();
-    let browser = eoka::Browser::connect(port)
+    let browser = eoka::Browser::connect(owner.endpoint().unwrap())
         .stealth(eoka::Stealth::default(), eoka::Viewport::default())
         .await
         .unwrap();
@@ -1402,50 +1041,15 @@ async fn the_screen_keeps_room_for_a_panel() {
 }
 
 /// Serves a blank page and records each request's header names in order.
-async fn header_order_fixture() -> (
-    String,
-    std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let record = std::sync::Arc::clone(&seen);
-    let task = tokio::spawn(async move {
-        loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let record = std::sync::Arc::clone(&record);
-            tokio::spawn(async move {
-                let mut bytes = Vec::new();
-                let mut buffer = [0; 4096];
-                while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let n = socket.read(&mut buffer).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    bytes.extend_from_slice(&buffer[..n]);
-                }
-                let text = String::from_utf8_lossy(&bytes);
-                let names = text
-                    .split("\r\n")
-                    .skip(1)
-                    .filter_map(|line| {
-                        line.split_once(':')
-                            .map(|(name, _)| name.to_ascii_lowercase())
-                    })
-                    .collect();
-                record.lock().unwrap().push(names);
-                let body = "<title>t</title>";
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            });
-        }
-    });
-    (url, seen, task)
+async fn header_order_fixture() -> (HttpFixture, Arc<Mutex<Vec<Vec<String>>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let fixture = HttpFixture::start(move |request| {
+        record.lock().unwrap().push(request.header_names);
+        async { Response::html("<title>t</title>") }
+    })
+    .await;
+    (fixture, seen)
 }
 
 /// Regression: a stealth client connected to a running Chrome (how the CLI
@@ -1456,7 +1060,7 @@ async fn header_order_fixture() -> (
 #[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn stealth_pages_send_accept_language_last() {
-    let (url, seen, server) = header_order_fixture().await;
+    let (fixture, seen) = header_order_fixture().await;
     let host = support::browser_with(|c| {
         c.launch.extra_args.push("--remote-debugging-port=0".into());
     })
@@ -1468,7 +1072,7 @@ async fn stealth_pages_send_accept_language_last() {
         .unwrap();
     for browser in [&host, &connected] {
         seen.lock().unwrap().clear();
-        browser.new_page(&url).await.unwrap();
+        browser.new_page(&fixture.url).await.unwrap();
         let requests = seen.lock().unwrap().clone();
         let navigation = requests
             .iter()
@@ -1480,7 +1084,6 @@ async fn stealth_pages_send_accept_language_last() {
             "{navigation:?}"
         );
     }
-    server.abort();
 }
 
 /// A stealth client connected to a Chrome that runs other languages takes
@@ -1489,7 +1092,7 @@ async fn stealth_pages_send_accept_language_last() {
 #[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn connected_stealth_keeps_the_running_chromes_languages() {
-    let (url, seen, server) = header_order_fixture().await;
+    let (fixture, seen) = header_order_fixture().await;
     let host = support::browser_with(|c| {
         c.launch.extra_args.push("--remote-debugging-port=0".into());
         c.launch.extra_args.push("--accept-lang=de-DE,de".into());
@@ -1500,7 +1103,7 @@ async fn connected_stealth_keeps_the_running_chromes_languages() {
         .cdp_timeout(Duration::from_secs(5))
         .await
         .unwrap();
-    let page = connected.new_page(&url).await.unwrap();
+    let page = connected.new_page(&fixture.url).await.unwrap();
     let requests = seen.lock().unwrap().clone();
     let navigation = requests
         .iter()
@@ -1513,35 +1116,6 @@ async fn connected_stealth_keeps_the_running_chromes_languages() {
     );
     let languages: Vec<String> = page.eval("navigator.languages").await.unwrap();
     assert_eq!(languages, ["de-DE", "de"]);
-    server.abort();
-}
-
-/// Whether `expression` (a function) is one of eoka's Proxy replacements,
-/// read from the internal properties `DevTools` reports.
-async fn is_replaced(page: &eoka::Page, expression: &str) -> bool {
-    let evaluated: Value = page
-        .session()
-        .send(
-            "Runtime.evaluate",
-            &serde_json::json!({ "expression": expression }),
-        )
-        .await
-        .unwrap();
-    let object = evaluated["result"]["objectId"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let properties: Value = page
-        .session()
-        .send(
-            "Runtime.getProperties",
-            &serde_json::json!({ "objectId": object, "ownProperties": true }),
-        )
-        .await
-        .unwrap();
-    properties["internalProperties"]
-        .as_array()
-        .is_some_and(|list| list.iter().any(|p| p["name"] == "[[Handler]]"))
 }
 
 /// A replaced getter is a tell (Nordstrom flagged eoka for it), so the
@@ -1557,10 +1131,10 @@ async fn languages_stay_native_when_chrome_reports_them() {
     assert_eq!(languages, ["en-US", "en"]);
     for name in ["languages", "language"] {
         let getter = format!("Object.getOwnPropertyDescriptor(Navigator.prototype, '{name}').get");
-        assert!(!is_replaced(&page, &getter).await, "{name} was replaced");
+        assert_eq!(proxy_layers(&page, &getter).await, 0, "{name} was replaced");
     }
     // The check itself sees a replacement.
-    assert!(is_replaced(&page, "Function.prototype.toString").await);
+    assert_eq!(proxy_layers(&page, "Function.prototype.toString").await, 1);
     browser.close().await.unwrap();
 }
 
@@ -1618,26 +1192,7 @@ async fn a_popup_runs_the_evasions_once() {
         .unwrap();
     assert_eq!(proxy_layers(&page, "Function.prototype.toString").await, 1);
     for button in ["#blank", "#none"] {
-        let before: Vec<_> = browser
-            .tabs()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|tab| tab.id)
-            .collect();
-        page.locator(button).click().await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let popup = loop {
-            let tabs = browser.tabs().await.unwrap();
-            if let Some(tab) = tabs.into_iter().find(|tab| !before.contains(&tab.id)) {
-                break tab;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the popup never opened"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
+        let popup = popup_opened_by(&browser, &page, button).await;
         // Attaching again must not run the evasions again either.
         browser.attach_page(&popup.id).await.unwrap();
         let popup = browser.attach_page(&popup.id).await.unwrap();

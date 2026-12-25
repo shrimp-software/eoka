@@ -1,80 +1,69 @@
-use crate::support;
+use crate::support::{self, HttpFixture, Response};
 use eoka::{Browser, Frame, FrameId, FrameResponseCaptureOptions, Page};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::Notify,
-};
+use tokio::sync::{Notify, Semaphore};
 
 const PAYLOAD: &[u8] = b"{\"cookie\":\"private-fixture-cookie\",\"success\":true}";
 const BINARY: &[u8] = &[0, 255, 1, 13, 10, 128, 192];
 
 struct Fixture {
-    url: String,
-    task: tokio::task::JoinHandle<()>,
+    server: HttpFixture,
     slow_started: Arc<Notify>,
-    release: Arc<Notify>,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+    release: Arc<Semaphore>,
 }
 
 impl Fixture {
     async fn start(isolated: bool) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
         let slow_started = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let (started, released) = (slow_started.clone(), release.clone());
-        let task = tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let (started, released) = (started.clone(), released.clone());
-                tokio::spawn(async move {
-                    let mut buffer = [0; 8192];
-                    let n = socket.read(&mut buffer).await.unwrap_or_default();
-                    let request = String::from_utf8_lossy(&buffer[..n]);
-                    let path = request.split_whitespace().nth(1).unwrap_or("/");
-                    if path.starts_with("/data") || path == "/slow" {
-                        let (content_type, payload) = if path.starts_with("/data-binary") {
-                            ("application/octet-stream", BINARY)
-                        } else {
-                            ("application/json", PAYLOAD)
-                        };
-                        let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nSet-Cookie: hidden=header-secret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len());
-                        let _ = socket.write_all(headers.as_bytes()).await;
-                        if path == "/slow" {
-                            started.notify_one();
-                            released.notified().await;
-                        }
-                        let _ = socket.write_all(payload).await;
-                        return;
-                    }
-                    let body = if path.starts_with("/inner") || path == "/sibling" {
-                        r#"<button onclick="fetch(this.dataset.path || '/data?token=query-secret').then(r=>r.arrayBuffer()).then(b=>parent.postMessage({bytes:Array.from(new Uint8Array(b)),remove:!document.body.hasAttribute('keep')},'*'))">fetch</button>"#.to_string()
-                    } else if path == "/outer" {
-                        let host = if isolated { "child.test" } else { "app.test" };
-                        format!(
-                            r#"<iframe src="http://{host}:{port}/inner"></iframe><iframe src="http://{host}:{port}/sibling"></iframe><script>onmessage=e=>parent.postMessage(e.data,'*')</script>"#
-                        )
+        let release = Arc::new(Semaphore::new(0));
+        let (started, gate) = (slow_started.clone(), release.clone());
+        let mut server = HttpFixture::start(move |request| {
+            let (started, gate) = (started.clone(), gate.clone());
+            async move {
+                let path = request.target.as_str();
+                if path.starts_with("/data") || path == "/slow" {
+                    let (content_type, payload) = if path.starts_with("/data-binary") {
+                        ("application/octet-stream", BINARY)
                     } else {
-                        let host = if isolated { "auth.test" } else { "app.test" };
-                        format!(
-                            r#"<iframe src="http://{host}:{port}/outer"></iframe><script>onmessage=e=>{{document.body.dataset.bytes=JSON.stringify(e.data.bytes);if(e.data.remove)document.querySelector('iframe').remove()}}</script>"#
-                        )
+                        ("application/json", PAYLOAD)
                     };
-                    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                    let _ = socket.write_all(response.as_bytes()).await;
-                });
+                    let slow = path == "/slow";
+                    if slow {
+                        started.notify_one();
+                    }
+                    return Response {
+                        status: "200 OK",
+                        headers: vec![
+                            ("Content-Type".into(), content_type.into()),
+                            ("Set-Cookie".into(), "hidden=header-secret".into()),
+                        ],
+                        body: payload.to_vec(),
+                        body_gate: slow.then_some(gate),
+                    };
+                }
+                let port = request.headers["host"].rsplit(':').next().unwrap();
+                if path.starts_with("/inner") || path == "/sibling" {
+                    Response::html(
+                        r#"<button onclick="fetch(this.dataset.path || '/data?token=query-secret').then(r=>r.arrayBuffer()).then(b=>parent.postMessage({bytes:Array.from(new Uint8Array(b)),remove:!document.body.hasAttribute('keep')},'*'))">fetch</button>"#,
+                    )
+                } else if path == "/outer" {
+                    let host = if isolated { "child.test" } else { "app.test" };
+                    Response::html(&format!(
+                        r#"<iframe src="http://{host}:{port}/inner"></iframe><iframe src="http://{host}:{port}/sibling"></iframe><script>onmessage=e=>parent.postMessage(e.data,'*')</script>"#
+                    ))
+                } else {
+                    let host = if isolated { "auth.test" } else { "app.test" };
+                    Response::html(&format!(
+                        r#"<iframe src="http://{host}:{port}/outer"></iframe><script>onmessage=e=>{{document.body.dataset.bytes=JSON.stringify(e.data.bytes);if(e.data.remove)document.querySelector('iframe').remove()}}</script>"#
+                    ))
+                }
             }
-        });
+        })
+        .await;
+        server.url = format!("http://app.test:{}/", server.port());
         Self {
-            url: format!("http://app.test:{port}/"),
-            task,
+            server,
             slow_started,
             release,
         }
@@ -82,16 +71,8 @@ impl Fixture {
 }
 
 async fn open(fixture: &Fixture) -> (Browser, Page, FrameId) {
-    let browser = support::pinned(|c| {
-        c.launch.extra_args.extend([
-            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
-            "--no-proxy-server".into(),
-            "--site-per-process".into(),
-        ]);
-    })
-    .await
-    .unwrap();
-    let page = browser.new_page(&fixture.url).await.unwrap();
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_page(&fixture.server.url).await.unwrap();
     let id = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some(frame) = page
@@ -268,7 +249,7 @@ async fn cancellation_releases_paused_responses_and_sessions() {
     .unwrap();
     let mut events = page.session().transport().subscribe();
     drop(capture);
-    fixture.release.notify_one();
+    fixture.release.add_permits(1);
     received(&page).await;
     let mut detached = false;
     while let Ok(event) = events.try_recv() {

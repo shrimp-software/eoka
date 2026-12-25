@@ -189,15 +189,8 @@ impl ChromePatcher {
 }
 
 fn random_string(len: usize) -> String {
-    (0..len)
-        .map(|_| {
-            let idx = fastrand::u8(0..36);
-            if idx < 10 {
-                (b'0' + idx) as char
-            } else {
-                (b'a' + idx - 10) as char
-            }
-        })
+    std::iter::repeat_with(fastrand::alphanumeric)
+        .take(len)
         .collect()
 }
 

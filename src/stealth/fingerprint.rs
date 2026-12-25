@@ -89,11 +89,7 @@ impl MediaDevicesSpec {
                 video_inputs: *choose(&[0, 0, 1]),
                 ..Self::default()
             },
-            _ => Self {
-                audio_inputs: 1,
-                audio_outputs: *choose(&[1, 2]),
-                video_inputs: 1,
-            },
+            _ => Self::default(),
         }
     }
 }

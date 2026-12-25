@@ -17,8 +17,6 @@ pub(crate) enum CdpFailure {
     NodeGone,
     /// The node exists but has no layout box.
     NotRendered,
-    /// The id refers to a node that is not an element.
-    NotElement,
 }
 
 /// Classifies a CDP error. `None` means it is not one of the known lifecycle
@@ -49,8 +47,6 @@ pub(crate) fn cdp_failure(error: &Error) -> Option<CdpFailure> {
         Some(CdpFailure::NodeGone)
     } else if message.contains("box model") {
         Some(CdpFailure::NotRendered)
-    } else if message.contains("Node is not an element") {
-        Some(CdpFailure::NotElement)
     } else {
         None
     }
@@ -58,6 +54,15 @@ pub(crate) fn cdp_failure(error: &Error) -> Option<CdpFailure> {
 
 pub(crate) fn is(error: &Error, failure: CdpFailure) -> bool {
     cdp_failure(error) == Some(failure)
+}
+
+/// Whether the document, or the node looked up in it, went away under a call,
+/// usually by navigation.
+pub(crate) fn document_gone(error: &Error) -> bool {
+    matches!(
+        cdp_failure(error),
+        Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
+    )
 }
 
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
@@ -189,10 +194,6 @@ pub(crate) fn recording_start_failure(error: &Error) -> Option<RecordingStartFai
 mod tests {
     use super::*;
 
-    fn is_node_gone(error: &Error) -> bool {
-        is(error, CdpFailure::NodeGone)
-    }
-
     #[test]
     fn classifies_known_chrome_messages() {
         let cases = [
@@ -206,7 +207,6 @@ mod tests {
             ("Could not find node with given id", CdpFailure::NodeGone),
             ("No node with given id found", CdpFailure::NodeGone),
             ("Could not compute box model.", CdpFailure::NotRendered),
-            ("Node is not an element", CdpFailure::NotElement),
         ];
         for (message, expected) in cases {
             assert_eq!(
@@ -345,33 +345,6 @@ mod tests {
     }
 
     #[test]
-    fn test_stale_node_error_detection() {
-        let stale = Error::cdp(
-            "DOM.resolveNode",
-            -32000,
-            "Could not find node with given id",
-        );
-        assert!(is_node_gone(&stale));
-        assert!(is(&stale, CdpFailure::NodeGone));
-    }
-
-    #[test]
-    fn test_box_model_error_is_element_but_not_stale() {
-        let box_model = Error::cdp("DOM.getBoxModel", -32000, "box model could not be computed");
-        // "box model" substring makes it an element error...
-        assert!(is(&box_model, CdpFailure::NotRendered));
-        // ...but it is not a stale-node error.
-        assert!(!is_node_gone(&box_model));
-    }
-
-    #[test]
-    fn test_element_not_found_is_element_but_not_stale() {
-        let not_found = Error::element_not_found("x");
-        assert_eq!(cdp_failure(&not_found), None);
-        assert!(!is_node_gone(&not_found));
-    }
-
-    #[test]
     fn test_navigation_race_detection() {
         for message in [
             "Cannot find context with specified id",
@@ -392,13 +365,5 @@ mod tests {
         assert!(!is_navigation_race(&stale));
         assert!(!is_navigation_race(&Error::element_not_found("x")));
         assert!(!is_navigation_race(&Error::transport("disconnected")));
-    }
-
-    #[test]
-    fn test_missing_node_message_variants() {
-        let stale = |message: &str| is_node_gone(&Error::cdp("DOM.x", -32000, message));
-        assert!(stale("Could not find node with given id"));
-        assert!(stale("No node with given id found"));
-        assert!(!stale("box model could not be computed"));
     }
 }

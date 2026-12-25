@@ -3,7 +3,7 @@
 //! code within seconds, never a hang, and what survives keeps working.
 
 use crate::support::{self, HttpFixture, Response};
-use eoka::{Browser, ErrorCode};
+use eoka::{Browser, ErrorCode, Page};
 use serde_json::{json, Value};
 use std::future::{Future, IntoFuture};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,47 @@ async fn prompt<T>(what: &str, future: impl Future<Output = T>) -> T {
     tokio::time::timeout(PROMPT, future)
         .await
         .unwrap_or_else(|_| panic!("{what} still pending after {PROMPT:?}"))
+}
+
+async fn text(page: &Page, selector: &str) -> String {
+    let element = page.locator(selector).element().await.unwrap();
+    element.text().await.unwrap()
+}
+
+type Pending = tokio::task::JoinHandle<eoka::Result<()>>;
+
+fn pending_wait(page: &Page) -> Pending {
+    let page = page.clone();
+    tokio::spawn(async move {
+        page.wait_until(eoka::Expectation::visible("#never"))
+            .timeout(NEVER)
+            .await
+            .map(drop)
+    })
+}
+
+fn pending_eval(page: &Page) -> Pending {
+    let page = page.clone();
+    tokio::spawn(async move { page.eval::<Value>("new Promise(() => {})").await.map(drop) })
+}
+
+/// Pending and later calls all report the lost connection.
+async fn assert_transport_dead(
+    browser: &Browser,
+    page: &Page,
+    element: &eoka::Element,
+    waiting: Pending,
+    evaluating: Pending,
+) {
+    for (name, task) in [("wait_for", waiting), ("eval", evaluating)] {
+        let error = prompt(name, task).await.unwrap().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Transport, "{name}: {error:?}");
+    }
+    let error = prompt("title", page.title()).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
+    let error = prompt("element text", element.text()).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
+    assert!(!browser.is_connected());
 }
 
 /// The pid of the Chrome browser process this test process launched: the
@@ -64,19 +105,8 @@ async fn killing_chrome_fails_pending_and_later_calls_promptly() {
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let element = page.locator("#p").element().await.unwrap();
-    let waiting = tokio::spawn({
-        let page = page.clone();
-        async move {
-            page.wait_until(eoka::Expectation::visible("#never"))
-                .timeout(NEVER)
-                .await
-                .map(drop)
-        }
-    });
-    let evaluating = tokio::spawn({
-        let page = page.clone();
-        async move { page.eval::<Value>("new Promise(() => {})").await.map(drop) }
-    });
+    let waiting = pending_wait(&page);
+    let evaluating = pending_eval(&page);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(browser.is_connected());
 
@@ -86,15 +116,7 @@ async fn killing_chrome_fails_pending_and_later_calls_promptly() {
         .unwrap();
     assert!(status.success());
 
-    for (name, task) in [("wait_for", waiting), ("eval", evaluating)] {
-        let error = prompt(name, task).await.unwrap().unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Transport, "{name}: {error:?}");
-    }
-    let error = prompt("title", page.title()).await.unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
-    let error = prompt("element text", element.text()).await.unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
-    assert!(!browser.is_connected());
+    assert_transport_dead(&browser, &page, &element, waiting, evaluating).await;
     let error = prompt("new_page", browser.new_page("about:blank"))
         .await
         .err()
@@ -111,15 +133,7 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let element = page.locator("#p").element().await.unwrap();
     let identity: Value = page.eval(IDENTITY).await.unwrap();
-    let waiting = tokio::spawn({
-        let page = page.clone();
-        async move {
-            page.wait_until(eoka::Expectation::visible("#never"))
-                .timeout(NEVER)
-                .await
-                .map(drop)
-        }
-    });
+    let waiting = pending_wait(&page);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // chrome://kill ends the renderer process, as the OOM killer would.
@@ -145,42 +159,19 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         .await
         .expect("goto after crash hung")
         .unwrap();
-    assert_eq!(
-        page.locator("#p")
-            .element()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "alive"
-    );
+    assert_eq!(text(&page, "#p").await, "alive");
     let error = prompt("old element", element.text()).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::TargetStale, "{error:?}");
     // The new renderer gets the same stealth setup.
     assert_eq!(page.eval::<Value>(IDENTITY).await.unwrap(), identity);
 
     // reload recovers a crashed tab too.
-    page.session()
-        .send::<_, Value>("Page.navigate", &json!({"url": "chrome://kill"}))
-        .await
-        .unwrap();
-    let error = prompt("title", page.title()).await.unwrap_err();
-    assert_eq!(error.code(), ErrorCode::TargetCrashed, "{error:?}");
+    kill_renderer(&page).await;
     tokio::time::timeout(Duration::from_secs(10), page.act(eoka::Action::reload()))
         .await
         .expect("reload after crash hung")
         .unwrap();
-    assert_eq!(
-        page.locator("#p")
-            .element()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "alive"
-    );
+    assert_eq!(text(&page, "#p").await, "alive");
 
     // So does history navigation.
     kill_renderer(&page).await;
@@ -188,16 +179,7 @@ async fn a_crashed_renderer_fails_pending_calls_and_the_tab_recovers() {
         .await
         .expect("back after crash hung")
         .unwrap();
-    assert_eq!(
-        page.locator("#p")
-            .element()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "alive"
-    );
+    assert_eq!(text(&page, "#p").await, "alive");
 
     // Navigating with headers needs the renderer to take the headers first:
     // it fails clearly, its cleanup recovers the tab, and goto works.
@@ -276,22 +258,13 @@ async fn a_crashed_tab_recovers_after_chrome_detaches_its_inspector() {
         .await
         .expect("goto after crash hung")
         .unwrap();
-    assert_eq!(
-        page.locator("#p")
-            .element()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "alive"
-    );
+    assert_eq!(text(&page, "#p").await, "alive");
     browser.close().await.unwrap();
 }
 
 /// End the page's renderer process, as the OOM killer would, and wait until
 /// eoka has seen the crash.
-async fn kill_renderer(page: &eoka::Page) {
+async fn kill_renderer(page: &Page) {
     page.session()
         .send::<_, Value>("Page.navigate", &json!({"url": "chrome://kill"}))
         .await
@@ -337,7 +310,7 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let element = page.locator("#target").element().await.unwrap();
     assert_eq!(element.text().await.unwrap(), "first");
-    let pid = |page: eoka::Page| async move {
+    let pid = |page: Page| async move {
         page.eval::<Value>("1").await.unwrap();
         let info: Value = page
             .session()
@@ -357,16 +330,7 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
 
     let second = fixture.url.replace("127.0.0.1", "localhost");
     page.goto(&second).await.unwrap();
-    assert_eq!(
-        page.locator("#target")
-            .element()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "second"
-    );
+    assert_eq!(text(&page, "#target").await, "second");
     assert!(page.locator("b").all().await.unwrap().len() >= 600);
     let after = pid(page.clone()).await;
     assert!(
@@ -399,7 +363,7 @@ struct Relay {
 }
 
 impl Relay {
-    async fn start(upstream: u16) -> Self {
+    async fn start(upstream: String) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let connections = Arc::new(Mutex::new(Vec::new()));
@@ -407,10 +371,9 @@ impl Relay {
             let connections = connections.clone();
             async move {
                 while let Ok((mut client, _)) = listener.accept().await {
+                    let upstream = upstream.clone();
                     let task = tokio::spawn(async move {
-                        let mut chrome = tokio::net::TcpStream::connect(("127.0.0.1", upstream))
-                            .await
-                            .unwrap();
+                        let mut chrome = tokio::net::TcpStream::connect(upstream).await.unwrap();
                         let _ = tokio::io::copy_bidirectional(&mut client, &mut chrome).await;
                     });
                     connections.lock().unwrap().push(task.abort_handle());
@@ -436,63 +399,25 @@ impl Relay {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let owner = support::browser_with(|c| {
-        c.mode = eoka::Mode::Plain;
-        c.launch
-            .extra_args
-            .push(format!("--remote-debugging-port={port}"));
-    })
-    .await;
-    let relay = Relay::start(port).await;
+    let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
+    let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
+    let relay = Relay::start(address.to_owned()).await;
     let browser = Browser::connect(relay.port).await.unwrap();
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let element = page.locator("#p").element().await.unwrap();
-    let waiting = tokio::spawn({
-        let page = page.clone();
-        async move {
-            page.wait_until(eoka::Expectation::visible("#never"))
-                .timeout(NEVER)
-                .await
-                .map(drop)
-        }
-    });
-    let evaluating = tokio::spawn({
-        let page = page.clone();
-        async move { page.eval::<Value>("new Promise(() => {})").await.map(drop) }
-    });
+    let waiting = pending_wait(&page);
+    let evaluating = pending_eval(&page);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     relay.cut();
 
-    for (name, task) in [("wait_for", waiting), ("eval", evaluating)] {
-        let error = prompt(name, task).await.unwrap().unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Transport, "{name}: {error:?}");
-    }
-    let error = prompt("title", page.title()).await.unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
-    let error = prompt("element text", element.text()).await.unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Transport, "{error:?}");
-    assert!(!browser.is_connected());
+    assert_transport_dead(&browser, &page, &element, waiting, evaluating).await;
     prompt("close", browser.close()).await.unwrap();
 
     // The browser on the other side is untouched.
     let page = owner.new_page(&fixture.url).await.unwrap();
-    assert_eq!(
-        page.locator("#p")
-            .element()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "alive"
-    );
+    assert_eq!(text(&page, "#p").await, "alive");
     owner.close().await.unwrap();
 }
 
@@ -531,16 +456,7 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
     .await
     .expect("navigation under an event flood hung")
     .unwrap();
-    assert_eq!(
-        page.locator("#done")
-            .element()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "slow"
-    );
+    assert_eq!(text(&page, "#done").await, "slow");
 
     // A wait that runs during a flood still sees the change after it.
     page.goto(&fixture.url).await.unwrap();
@@ -565,20 +481,38 @@ async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
 
 /// Set in the child process [`chrome_exits_cleanly_when_its_owner_is_killed`]
 /// starts: the profile its browser uses.
-#[cfg(target_os = "linux")]
 const OWNER_PROFILE: &str = "EOKA_TEST_OWNER_PROFILE";
 
+/// What [`chrome_is_running`] probes: Chrome's pid on Linux, so the lock is
+/// checked after the real exit; elsewhere its `DevTools` port.
 #[cfg(target_os = "linux")]
-fn process_is_running(pid: i32) -> bool {
+fn chrome_id(_profile: &str) -> String {
+    browser_pid().to_string()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn chrome_id(profile: &str) -> String {
+    let file = std::path::Path::new(profile).join("DevToolsActivePort");
+    let ports = std::fs::read_to_string(file).unwrap();
+    ports.lines().next().unwrap().trim().to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn chrome_is_running(pid: &str) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         stat.rsplit_once(") ")
             .is_some_and(|(_, rest)| !rest.starts_with('Z'))
     })
 }
 
-/// The owner of a launched Chrome is `SIGKILL`ed, so no `Drop` runs: Chrome still
-/// exits by itself, cleanly enough to release its profile, which launches again.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "linux"))]
+fn chrome_is_running(port: &str) -> bool {
+    std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok()
+}
+
+/// The owner of a launched Chrome is killed outright (`SIGKILL`, or
+/// `TerminateProcess` on Windows), so no `Drop` runs: Chrome still exits by
+/// itself, cleanly enough to release its profile, which launches again.
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn chrome_exits_cleanly_when_its_owner_is_killed() {
@@ -588,7 +522,7 @@ async fn chrome_exits_cleanly_when_its_owner_is_killed() {
         let browser =
             support::browser_with(|c| c.launch.profile = eoka::Profile::durable(&profile)).await;
         let _page = browser.new_page("about:blank").await.unwrap();
-        println!("CHROME_PID={}", browser_pid());
+        println!("CHROME_ID={}", chrome_id(&profile));
         tokio::time::sleep(NEVER * 10).await;
         return;
     }
@@ -612,111 +546,31 @@ async fn chrome_exits_cleanly_when_its_owner_is_killed() {
             .lines()
             .map_while(Result::ok)
             // libtest's "test ... " prefix shares the line.
-            .find_map(|line| line.split_once("CHROME_PID=")?.1.trim().parse::<i32>().ok())
+            .find_map(|line| Some(line.split_once("CHROME_ID=")?.1.trim().to_owned()))
     });
     let chrome = tokio::time::timeout(NEVER, chrome)
         .await
         .expect("the owner never launched Chrome")
         .unwrap()
         .expect("the owner exited without launching Chrome");
-    assert!(process_is_running(chrome));
+    assert!(chrome_is_running(&chrome));
 
     owner.kill().unwrap();
     owner.wait().unwrap();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while process_is_running(chrome) {
+    while chrome_is_running(&chrome) {
         assert!(
             std::time::Instant::now() < deadline,
             "Chrome {chrome} outlived its killed owner"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    #[cfg(target_os = "linux")]
     assert!(
         std::fs::symlink_metadata(profile.join("SingletonLock")).is_err(),
         "Chrome exited without releasing its profile lock"
     );
-    let browser = prompt(
-        "relaunch",
-        Box::pin(support::browser_with(|c| {
-            c.launch.profile = eoka::Profile::durable(&profile);
-        })),
-    )
-    .await;
-    browser.new_page("about:blank").await.unwrap();
-    browser.close().await.unwrap();
-    let _ = std::fs::remove_dir_all(&profile);
-}
-
-/// The owner of a launched Chrome is killed outright (`TerminateProcess` on
-/// Windows), so no `Drop` runs: Chrome still exits, and its profile launches
-/// again. Linux checks the same with Chrome's pid and lock in
-/// [`chrome_exits_cleanly_when_its_owner_is_killed`]; elsewhere the browser's
-/// `DevTools` port going dark shows it exited.
-#[cfg(not(target_os = "linux"))]
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn chrome_exits_when_its_owner_is_killed() {
-    const OWNER_PROFILE: &str = "EOKA_TEST_OWNER_PROFILE";
-    if let Ok(profile) = std::env::var(OWNER_PROFILE) {
-        let browser =
-            support::browser_with(|c| c.launch.profile = eoka::Profile::durable(&profile)).await;
-        let _page = browser.new_page("about:blank").await.unwrap();
-        println!("OWNER_READY");
-        tokio::time::sleep(NEVER * 10).await;
-        return;
-    }
-
-    let profile = std::env::temp_dir().join(format!("eoka-owner-killed-{}", std::process::id()));
-    let mut owner = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "failure_injection::chrome_exits_when_its_owner_is_killed",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(OWNER_PROFILE, &profile)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = std::io::BufReader::new(owner.stdout.take().unwrap());
-    let ready = tokio::task::spawn_blocking(move || {
-        use std::io::BufRead;
-        stdout
-            .lines()
-            .map_while(Result::ok)
-            .any(|line| line.contains("OWNER_READY"))
-    });
-    assert!(
-        tokio::time::timeout(NEVER, ready)
-            .await
-            .expect("the owner never launched Chrome")
-            .unwrap(),
-        "the owner exited without launching Chrome"
-    );
-    let port: u16 = std::fs::read_to_string(profile.join("DevToolsActivePort"))
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let listening = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
-    assert!(listening());
-
-    owner.kill().unwrap();
-    owner.wait().unwrap();
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while listening() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Chrome on port {port} outlived its killed owner"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
     let browser = prompt(
         "relaunch",
         Box::pin(support::browser_with(|c| {

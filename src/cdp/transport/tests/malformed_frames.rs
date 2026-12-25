@@ -37,19 +37,7 @@ async fn unreadable_frames_fail_pending_commands_and_native_completions_without_
     for frame in frames {
         let (transport, mut peer) = pending_test_peer().await;
         let transport = Arc::new(transport);
-        let session: Arc<str> = "native-owner".into();
-        let dispatch = CommandDispatch::new();
-        let (written, completion) = transport
-            .send_to_session_for_completion(
-                &session,
-                "Page.captureScreenshot",
-                &json!({}),
-                &dispatch,
-            )
-            .await
-            .unwrap();
-        written.unwrap();
-        peer.next().await.unwrap().unwrap();
+        let (dispatch, completion) = pending_capture(&transport, &mut peer, "native-owner").await;
         let command = tokio::spawn({
             let transport = transport.clone();
             async move {
@@ -112,8 +100,7 @@ async fn network_monitor(
     let attach = crate::cdp::network_idle::NetworkMonitor::start(transport, "target", true);
     let replies = async {
         for _ in 0..5 {
-            let message = peer.next().await.unwrap().unwrap();
-            let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            let command = next_command(peer).await;
             let result = match command["method"].as_str().unwrap() {
                 "Target.attachToTarget" => json!({"sessionId":"monitor"}),
                 "Page.getFrameTree" => {
@@ -122,13 +109,7 @@ async fn network_monitor(
                 "Page.enable" | "Page.setLifecycleEventsEnabled" | "Network.enable" => json!({}),
                 method => panic!("unexpected monitor setup command: {method}"),
             };
-            peer.send(Message::Text(
-                json!({"id":command["id"],"result":result})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
+            send_json(peer, json!({"id":command["id"],"result":result})).await;
         }
     };
     let (monitor, ()) = tokio::time::timeout(Duration::from_secs(2), async {

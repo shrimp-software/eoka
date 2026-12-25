@@ -1,6 +1,6 @@
 //! Input domain protocol types.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,10 +25,8 @@ pub(crate) struct InputDispatchMouseEvent {
     pub delta_y: Option<f64>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-// Variants serialize to the exact CDP event-type strings ("mousePressed", …),
-// so the shared `Mouse` prefix is intentional and must not be renamed.
 #[expect(
     clippy::enum_variant_names,
     reason = "variants are CDP's mouse event names"
@@ -40,10 +38,9 @@ pub(crate) enum MouseEventType {
     MouseWheel,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum MouseButton {
-    None,
     Left,
     Middle,
     Right,
@@ -51,14 +48,12 @@ pub(crate) enum MouseButton {
     Forward,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum KeyEventType {
     #[default]
     KeyDown,
     KeyUp,
-    RawKeyDown,
-    Char,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

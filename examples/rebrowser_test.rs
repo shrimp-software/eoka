@@ -27,11 +27,9 @@ async fn main() -> Result<()> {
         .new_page("https://bot-detector.rebrowser.net/")
         .await?;
 
-    // Wait for tests to complete
     println!("Waiting for tests to run...");
     settle(&page, Duration::from_secs(16)).await;
 
-    // Take screenshot
     let screenshot = page.screenshot().await?;
     std::fs::write("rebrowser.png", screenshot)?;
     println!("Screenshot saved to rebrowser.png");

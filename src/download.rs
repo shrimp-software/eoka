@@ -281,24 +281,12 @@ impl DownloadWatch {
             .filter(|info| info["type"] == "page" && info["browserContextId"] == context)
             .filter_map(|info| info["targetId"].as_str());
         for page in pages {
-            let attached = self
-                .transport
-                .send::<_, Value>(
-                    "Target.attachToTarget",
-                    &json!({"targetId": page, "flatten": true}),
-                )
-                .await?;
-            let Some(session) = attached["sessionId"].as_str() else {
-                continue;
-            };
+            let session = self.transport.attach_to_target(page).await?;
             let tree = self
                 .transport
-                .send_to_session_str::<_, Value>(session, "Page.getFrameTree", &json!({}))
+                .send_to_session_str::<_, Value>(&session, "Page.getFrameTree", &json!({}))
                 .await;
-            let _ = self
-                .transport
-                .send::<_, Value>("Target.detachFromTarget", &json!({"sessionId": session}))
-                .await;
+            let _ = self.transport.detach_session(&session).await;
             if tree.is_ok_and(|tree| frame_tree_has(&tree["frameTree"], frame)) {
                 return Ok(true);
             }

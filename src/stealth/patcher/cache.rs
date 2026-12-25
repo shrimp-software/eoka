@@ -335,15 +335,6 @@ impl ChromePatcher {
         Ok(())
     }
 
-    #[cfg(all(test, unix))]
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "same signature as the macOS build"
-    )]
-    pub(super) fn cache_directory(&self) -> Result<&Path> {
-        Ok(self.entry_directory())
-    }
-
     pub(super) fn cached_path(&self) -> Option<PathBuf> {
         // The key was derived when the patcher was built; refuse to answer
         // for a source that has since changed.
@@ -609,9 +600,6 @@ fn verify_binary(path: &Path, expected_len: u64, expected_hash: u64) -> Result<(
     }
     if metadata.len() != expected_len {
         return Err(invalid("length mismatch"));
-    }
-    if expected_len == 0 {
-        return Err(invalid("empty file"));
     }
     let file = File::open(path)?;
     // SAFETY: read-only map of a file inside a private cache directory owned

@@ -185,7 +185,6 @@ pub(crate) fn resolve_to_elf(path: &Path, explicit: bool) -> PathBuf {
             "/usr/lib/chromium-browser/chromium-browser",
             "/usr/lib/chromium/chromium",
             "/opt/google/chrome/chrome",
-            "/opt/google/chrome/google-chrome",
         ] {
             let candidate = Path::new(candidate);
             if is_elf(candidate) {
@@ -219,22 +218,12 @@ pub(crate) fn is_elf(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[test]
-    #[ignore = "reads the host's Chrome install"]
-    fn test_find_chrome() {
-        if let Ok(path) = find_chrome() {
-            println!("Found Chrome at: {path:?}");
-            assert!(path.exists());
-        }
-    }
-
     /// Verify that `find_chrome` returns an ELF binary, not a shell wrapper.
     /// Reads the host's Chrome install, so it is not a pure unit test.
-    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "reads the host's Chrome install"]
     fn test_find_chrome_returns_elf() {
@@ -246,7 +235,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn test_is_elf() {
         // /usr/bin/ls should be an ELF binary on any Linux
@@ -262,7 +250,6 @@ mod tests {
     /// CI installs Chrome for Testing as `/usr/bin/google-chrome` -> a shell
     /// wrapper that execs the `chrome` ELF beside it. Discovery must return
     /// that sibling ELF, not the script.
-    #[cfg(target_os = "linux")]
     #[test]
     fn symlinked_wrapper_resolves_to_sibling_elf() {
         use crate::cdp::transport::RuntimeDirectory;

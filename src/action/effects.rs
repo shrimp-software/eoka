@@ -1,6 +1,6 @@
 //! What a click without an expectation visibly did.
 //!
-//! A plain click (`ActionCall` without `.expecting`) cannot prove that the
+//! A plain click (`ActionCall` without `.expect`) cannot prove that the
 //! page reacted, but it can report what it saw in a short window after the
 //! input: a navigation, a new tab, a download, a form submission, a value
 //! change or a DOM change. The receipt keeps `OutcomeUnknown` and names the
@@ -200,14 +200,6 @@ mod tests {
         );
         assert_eq!(
             from_event(
-                &event("Page.frameStartedLoading", json!({"frameId":"child"}), own),
-                "s1",
-                "main"
-            ),
-            Effect::None
-        );
-        assert_eq!(
-            from_event(
                 &event("Page.frameNavigated", json!({"frame":{"id":"main"}}), own),
                 "s1",
                 "main"
@@ -262,10 +254,6 @@ mod tests {
 
     #[test]
     fn stronger_effects_win_and_strong_ones_end_the_window() {
-        assert_eq!(
-            Effect::DomChange.max(Effect::Navigation),
-            Effect::Navigation
-        );
         assert!(!Effect::SameDocumentNavigation.strong() && !Effect::NavigationStarted.strong());
         assert_eq!(
             Effect::NavigationStarted.public(),

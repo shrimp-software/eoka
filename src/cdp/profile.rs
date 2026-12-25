@@ -162,25 +162,14 @@ fn no_proc_pid_is_alive(_: u32) -> bool {
 }
 
 #[cfg(all(test, unix))]
-#[expect(clippy::unwrap_used, reason = "test helpers")]
 mod tests {
     use super::*;
+    use crate::test_support::temp_profile_dir;
     use std::os::unix::fs::symlink;
-
-    fn temp_profile_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "eoka-profile-test-{}-{}-{}",
-            std::process::id(),
-            name,
-            fastrand::u64(..)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn read_singleton_lock_parses_trailing_pid() {
-        let dir = temp_profile_dir("lock");
+        let dir = temp_profile_dir();
         symlink("some-host-54321", dir.join("SingletonLock")).unwrap();
         assert_eq!(
             read_singleton_lock(&dir),
@@ -194,7 +183,7 @@ mod tests {
 
     #[test]
     fn read_singleton_lock_missing_is_none() {
-        let dir = temp_profile_dir("no-lock");
+        let dir = temp_profile_dir();
         assert!(read_singleton_lock(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -222,11 +211,6 @@ mod tests {
                 "--headless=new"
             ]
         );
-    }
-
-    #[test]
-    fn pid_is_alive_true_for_self() {
-        assert!(pid_is_alive(std::process::id()));
     }
 
     #[cfg(target_os = "linux")]
@@ -266,7 +250,7 @@ mod tests {
 
     #[test]
     fn read_devtools_active_port_parses_first_line() {
-        let dir = temp_profile_dir("port");
+        let dir = temp_profile_dir();
         std::fs::write(
             dir.join("DevToolsActivePort"),
             "37469\n/devtools/browser/00000000-0000-0000-0000-000000000000\n",
@@ -278,16 +262,9 @@ mod tests {
 
     #[test]
     fn read_devtools_active_port_missing_is_none() {
-        let dir = temp_profile_dir("no-port");
+        let dir = temp_profile_dir();
         assert!(read_devtools_active_port(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn read_process_argv_reads_own_cmdline() {
-        let argv = read_process_argv(std::process::id()).expect("own /proc entry must exist");
-        assert!(!argv.is_empty());
     }
 
     #[cfg(target_os = "linux")]

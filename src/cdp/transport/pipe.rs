@@ -23,6 +23,7 @@ use crate::cdp::poll::poll_blocking;
 use crate::util::LockExt;
 use crate::{Error, Result};
 
+use super::process::startup_exit;
 use super::MAX_CDP_MESSAGE_BYTES;
 
 /// The two pipe ends of a started Chrome, after the startup handshake.
@@ -127,19 +128,12 @@ pub(super) fn handshake(
 
 /// The launch error for a Chrome that closed its pipe, with its stderr.
 fn exited(child: &mut Child, stderr: &StderrLines<std::result::Result<String, String>>) -> Error {
-    let status = child
-        .try_wait()
-        .ok()
-        .flatten()
-        .map_or_else(|| "still running".to_string(), |status| status.to_string());
     let detail = stderr
         .recv_timeout(Duration::from_millis(250))
         .ok()
         .and_then(std::result::Result::err)
         .unwrap_or_else(|| "Chrome closed its DevTools pipe".to_string());
-    Error::launch(format!(
-        "Failed waiting for Chrome's DevTools pipe: process {status}; {detail}"
-    ))
+    startup_exit(child, "Chrome's DevTools pipe", &detail)
 }
 
 /// Chrome sends nothing unasked before eoka subscribes to anything, so the
@@ -244,12 +238,8 @@ impl Sink<Message> for PipeSink {
                 this.buffer.extend_from_slice(text.as_bytes());
                 this.buffer.push(0);
             }
-            Message::Binary(bytes) => {
-                this.buffer.extend_from_slice(&bytes);
-                this.buffer.push(0);
-            }
             Message::Close(_) => this.close_after = true,
-            Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+            Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
         }
         Ok(())
     }

@@ -9,7 +9,6 @@ use std::time::Duration;
 #[tokio::main]
 #[expect(clippy::too_many_lines, reason = "a linear demo script")]
 async fn main() -> Result<()> {
-    // Initialize logging
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -17,7 +16,6 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    // Check for --visible flag
     let visible = std::env::args().any(|a| a == "--visible");
 
     println!("=== Eoka Detection Test ===\n");
@@ -32,9 +30,7 @@ async fn main() -> Result<()> {
     let page = browser.new_page("https://bot.sannysoft.com").await?;
     settle(&page, Duration::from_secs(6)).await;
 
-    let screenshot = page.screenshot().await?;
-    std::fs::write("sannysoft.png", screenshot)?;
-    println!("Screenshot saved to sannysoft.png");
+    save_screenshot(&page, "sannysoft.png").await?;
 
     // Check for WebDriver detection
     let webdriver_check: String = page.eval(
@@ -74,9 +70,7 @@ async fn main() -> Result<()> {
         .await?;
     settle(&page, Duration::from_secs(4)).await;
 
-    let screenshot = page.screenshot().await?;
-    std::fs::write("areyouheadless.png", screenshot)?;
-    println!("Screenshot saved to areyouheadless.png");
+    save_screenshot(&page, "areyouheadless.png").await?;
 
     let result_text = page.text().await?;
     if result_text.to_lowercase().contains("you are not") {
@@ -95,9 +89,7 @@ async fn main() -> Result<()> {
     page.goto("https://bot.incolumitas.com").await?;
     settle(&page, Duration::from_secs(10)).await; // This one takes longer
 
-    let screenshot = page.screenshot().await?;
-    std::fs::write("incolumitas.png", screenshot)?;
-    println!("Screenshot saved to incolumitas.png");
+    save_screenshot(&page, "incolumitas.png").await?;
 
     // Try to get the detection results
     let incolumitas_result: String = page.eval(
@@ -125,9 +117,7 @@ async fn main() -> Result<()> {
         .await?;
     settle(&page, Duration::from_secs(16)).await; // CreepJS takes a while to run all tests
 
-    let screenshot = page.screenshot().await?;
-    std::fs::write("creepjs.png", screenshot)?;
-    println!("Screenshot saved to creepjs.png");
+    save_screenshot(&page, "creepjs.png").await?;
 
     let creepjs_result: String = page.eval(
         r#"
@@ -151,9 +141,7 @@ async fn main() -> Result<()> {
     page.goto("https://pixelscan.net/").await?;
     settle(&page, Duration::from_secs(10)).await;
 
-    let screenshot = page.screenshot().await?;
-    std::fs::write("pixelscan.png", screenshot)?;
-    println!("Screenshot saved to pixelscan.png");
+    save_screenshot(&page, "pixelscan.png").await?;
 
     let pixelscan_result: String = page.eval(
         r#"
@@ -179,9 +167,7 @@ async fn main() -> Result<()> {
     page.goto("https://browserleaks.com/javascript").await?;
     settle(&page, Duration::from_secs(6)).await;
 
-    let screenshot = page.screenshot().await?;
-    std::fs::write("browserleaks.png", screenshot)?;
-    println!("Screenshot saved to browserleaks.png");
+    save_screenshot(&page, "browserleaks.png").await?;
 
     let browserleaks_result: String = page
         .eval(
@@ -203,19 +189,18 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "Check screenshot".to_string());
     println!("{browserleaks_result}");
 
-    // Clean up
     println!("\nClosing browser...");
     browser.close().await?;
 
     println!("\n=== Test Complete ===");
-    println!("\nScreenshots saved:");
-    println!("  - sannysoft.png");
-    println!("  - areyouheadless.png");
-    println!("  - incolumitas.png");
-    println!("  - creepjs.png");
-    println!("  - pixelscan.png");
-    println!("  - browserleaks.png");
 
+    Ok(())
+}
+
+async fn save_screenshot(page: &eoka::Page, name: &str) -> Result<()> {
+    let screenshot = page.screenshot().await?;
+    std::fs::write(name, screenshot)?;
+    println!("Screenshot saved to {name}");
     Ok(())
 }
 

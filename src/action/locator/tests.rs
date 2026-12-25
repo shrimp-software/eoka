@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::launch_chrome;
 use crate::TextMatch;
 use std::time::Duration;
 
@@ -38,15 +39,6 @@ async fn serve(page: fn(&str) -> String) -> String {
     base
 }
 
-async fn launch() -> crate::Browser {
-    crate::Browser::launch_with(|config| {
-        config.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
-        config.cdp_timeout = Duration::from_secs(5);
-    })
-    .await
-    .unwrap()
-}
-
 #[test]
 fn property_sorts_only_selected_values() {
     let properties = json!({"selected": ["b", "a", "c"], "files": ["b", "a"]});
@@ -78,16 +70,10 @@ fn world_mismatch_reads_only_the_exception_description() {
 
 #[test]
 fn only_node_and_backend_node_queries_are_pinned() {
-    let spec = |query| LocatorSpec {
-        query,
-        frame_id: None,
-        index: None,
-        within: None,
-    };
-    let backend = spec(LocatorQuery::BackendNode { id: 7.into() });
+    let backend = LocatorSpec::new(LocatorQuery::BackendNode { id: 7.into() });
     assert_eq!(pinned(&backend), Some(json!({"backendNodeId": 7})));
     assert!(is_pinned(&backend));
-    let node = spec(LocatorQuery::Node { id: 3.into() });
+    let node = LocatorSpec::new(LocatorQuery::Node { id: 3.into() });
     assert_eq!(pinned(&node), Some(json!({"nodeId": 3})));
     assert!(is_pinned(&node));
     for query in [
@@ -109,7 +95,7 @@ fn only_node_and_backend_node_queries_are_pinned() {
             matching: TextMatch::Contains,
         },
     ] {
-        let spec = spec(query);
+        let spec = LocatorSpec::new(query);
         assert_eq!(pinned(&spec), None);
         assert!(!is_pinned(&spec));
     }
@@ -136,7 +122,7 @@ fn cached_world(page: &Page) -> Option<i64> {
 #[ignore = "requires Chrome"]
 async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
     let base = serve(|path| format!("<p id=p>{}</p>", path.trim_start_matches('/'))).await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser.new_page(&format!("{base}/old")).await.unwrap();
     let old = page.locator("p").element().await.unwrap();
     assert_eq!(old.text().await.unwrap(), "old");
@@ -176,14 +162,9 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
         start.elapsed()
     );
     // A wait on the pinned node fails at once instead of polling.
-    let pinned = LocatorSpec {
-        query: LocatorQuery::BackendNode {
-            id: old.backend_node_id.into(),
-        },
-        frame_id: None,
-        index: None,
-        within: None,
-    };
+    let pinned = LocatorSpec::new(LocatorQuery::BackendNode {
+        id: old.backend_node_id.into(),
+    });
     let start = std::time::Instant::now();
     let error = page
         .wait_for_expectation(
@@ -267,14 +248,9 @@ async fn pinned_frame_element_works(page: &Page) {
     let receipt = button
         .click()
         .expect(crate::Expectation::Text {
-            target: LocatorSpec {
-                query: LocatorQuery::BackendNode {
-                    id: button.backend_node_id.into(),
-                },
-                frame_id: None,
-                index: None,
-                within: None,
-            },
+            target: LocatorSpec::new(LocatorQuery::BackendNode {
+                id: button.backend_node_id.into(),
+            }),
             value: "clicked".into(),
             matching: TextMatch::Exact,
         })
@@ -319,7 +295,7 @@ fn frames_router(path: &str) -> String {
 async fn chrome_a_pinned_node_resolves_in_its_own_frame_among_nested_and_sibling_frames() {
     let a = serve(frames_router).await;
     let b = serve(frames_router).await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     // Top a, child b, grandchild a: the top world can wrap the node but
     // cannot see its frame owner, which sits in b's document.
     let page = browser
@@ -349,7 +325,7 @@ async fn chrome_a_pinned_node_in_a_same_origin_frame_resolves_in_its_frame() {
         }
     })
     .await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser.new_page(&format!("{base}/")).await.unwrap();
     pinned_frame_element_works(&page).await;
     browser.close().await.unwrap();
@@ -362,7 +338,7 @@ async fn chrome_a_pinned_node_in_a_cross_origin_frame_resolves_in_its_frame() {
     // the frame stays in the page's process and session.
     let inner = serve(|_| inner_page()).await;
     let base = serve(|path| framed_page(path.strip_prefix("/?").unwrap_or_default())).await;
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser
         .new_page(&format!("{base}/?{inner}/"))
         .await
@@ -374,7 +350,7 @@ async fn chrome_a_pinned_node_in_a_cross_origin_frame_resolves_in_its_frame() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
-    let browser = launch().await;
+    let browser = launch_chrome().await;
     let page = browser
         .new_page("data:text/html,<p>a</p><p>b</p>")
         .await

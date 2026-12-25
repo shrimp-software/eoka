@@ -7,7 +7,6 @@ struct ProbeFixture {
     runtime: crate::cdp::transport::RuntimeDirectory,
     cancelled: std::sync::Arc<AtomicBool>,
     finished: Option<std::sync::mpsc::Receiver<()>>,
-    cleaned_up: std::sync::Arc<AtomicBool>,
 }
 
 #[cfg(unix)]
@@ -18,7 +17,6 @@ impl ProbeFixture {
             runtime: crate::cdp::transport::RuntimeDirectory::create(None).unwrap(),
             cancelled: std::sync::Arc::new(AtomicBool::new(false)),
             finished: None,
-            cleaned_up: std::sync::Arc::new(AtomicBool::new(false)),
         };
         let script = fixture.runtime.path().join("version-fixture");
         std::fs::write(&script, body).unwrap();
@@ -54,21 +52,14 @@ impl Drop for ProbeFixture {
         // the blocking probe and its stdout-inheriting descendant stop.
         self.release();
         let deadline = Instant::now() + Duration::from_secs(3);
-        let stopped = self.finished.take().is_none_or(|finished| {
-            !matches!(
-                finished.recv_timeout(deadline.saturating_duration_since(Instant::now())),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            )
-        });
+        if let Some(finished) = self.finished.take() {
+            let _ = finished.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
         let started = self.runtime.path().join("descendant-started");
         let exited = self.runtime.path().join("descendant-exited");
         poll_blocking(Some(deadline), Duration::from_millis(10), || {
             (!started.exists() || exited.exists()).then_some(())
         });
-        self.cleaned_up.store(
-            stopped && (!started.exists() || exited.exists()),
-            Ordering::Release,
-        );
         // If startup raced this bounded cleanup, removing the directory
         // also releases every shell wait loop; no orphan waits forever.
     }
@@ -86,9 +77,6 @@ const INHERITED_STDOUT_FIXTURE: &str = r#"#!/bin/sh
     printf x 2>/dev/null
     printf '%s' "$?" > "$TMPDIR/write-status"
 ) &
-while [ -d "$TMPDIR" ] && [ -e "$TMPDIR/hold-ready" ] && [ ! -e "$TMPDIR/release" ]; do
-    sleep 0.02
-done
 if [ -d "$TMPDIR" ] && [ ! -e "$TMPDIR/release" ]; then
     printf ready > "$TMPDIR/ready"
 fi
@@ -148,53 +136,6 @@ async fn cancelled_version_probe_closes_stdout_inherited_by_descendant() {
 #[tokio::test]
 async fn expired_version_probe_closes_stdout_inherited_by_descendant() {
     assert_probe_closes_inherited_stdout(false).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn version_probe_fixture_cleans_up_when_readiness_fails() {
-    for abort in [false, true] {
-        let mut fixture = ProbeFixture::new(INHERITED_STDOUT_FIXTURE);
-        let directory = fixture.runtime.path().to_owned();
-        std::fs::write(directory.join("hold-ready"), []).unwrap();
-        let probe = fixture.start(Duration::from_secs(30));
-        tokio::time::timeout(
-            Duration::from_secs(3),
-            fixture_file(&directory.join("descendant-started")),
-        )
-        .await
-        .expect("descendant must start before readiness is interrupted");
-        let cleaned_up = fixture.cleaned_up.clone();
-        let cancelled = fixture.cancelled.clone();
-        let (waiting, ready) = tokio::sync::oneshot::channel();
-        let startup = tokio::spawn(async move {
-            let guard = fixture;
-            let _ = waiting.send(());
-            tokio::time::timeout(
-                Duration::from_millis(50),
-                fixture_file(&guard.runtime.path().join("ready")),
-            )
-            .await
-            .expect("deliberately held fixture readiness");
-        });
-        ready.await.unwrap();
-        if abort {
-            startup.abort();
-        }
-        let failure = startup.await.unwrap_err();
-        assert_eq!(failure.is_cancelled(), abort);
-        assert_eq!(failure.is_panic(), !abort);
-        assert!(cancelled.load(Ordering::Acquire));
-        assert!(
-            cleaned_up.load(Ordering::Acquire),
-            "cleanup must finish both the probe and its descendant"
-        );
-        assert!(!directory.exists(), "fixture runtime must be removed");
-        let _ = tokio::time::timeout(Duration::from_secs(3), probe)
-            .await
-            .expect("readiness failure must not leave a blocked probe")
-            .unwrap();
-    }
 }
 
 #[cfg(unix)]

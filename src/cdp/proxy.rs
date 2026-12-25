@@ -225,9 +225,8 @@ impl Shared {
         )
     }
 
-    fn log(&self, line: Value) {
+    fn log(&self, mut line: Value) {
         if let Some(log) = &self.log {
-            let mut line = line;
             line["t"] = u64::try_from(self.started.elapsed().as_millis())
                 .unwrap_or(u64::MAX)
                 .into();
@@ -568,9 +567,8 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
         let page_targets = Arc::clone(&page_targets);
         let metrics_commands = Arc::clone(&metrics_commands);
         readers.spawn(async move {
-            while let Some(Ok(message)) = client_rx.next().await {
+            while let Some(Ok(mut message)) = client_rx.next().await {
                 let close = message.is_close();
-                let mut message = message;
                 if let Message::Text(text) = &message {
                     if let Ok(value) = serde_json::from_str::<Value>(text) {
                         if let Some(emulator) = &emulator {

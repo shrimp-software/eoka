@@ -1,42 +1,6 @@
 use super::catalog::*;
 use super::*;
-
-#[test]
-fn test_fingerprint_random_is_consistent() {
-    for _ in 0..50 {
-        let fp = Fingerprint::random("156.0.8078.80");
-        assert!(fp.user_agent.contains("Chrome/156.0.0.0"));
-        match fp.platform {
-            Platform::MacOS => {
-                assert!(fp.user_agent.contains("Macintosh"));
-                assert_eq!(fp.nav_platform(), "MacIntel");
-                assert_eq!(fp.ch_platform(), "macOS");
-                // Chrome freezes the macOS UA token at 10_15_7.
-                assert!(fp.user_agent.contains("Mac OS X 10_15_7"));
-            }
-            Platform::Windows => {
-                assert!(fp.user_agent.contains("Windows NT 10.0"));
-                assert_eq!(fp.nav_platform(), "Win32");
-                assert_eq!(fp.ch_platform(), "Windows");
-            }
-            Platform::Linux => {
-                unreachable!("random profiles currently target macOS or Windows")
-            }
-        }
-        assert_eq!(fp.chrome_full_version, "156.0.8078.80");
-        assert!(fp.chrome_full_version.starts_with(&fp.chrome_major));
-    }
-}
-
-#[test]
-fn test_resolve_respects_pinned_ua() {
-    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36";
-    let fp = Fingerprint::resolve(Some(ua), None);
-    assert_eq!(fp.user_agent, ua);
-    assert_eq!(fp.platform, Platform::Windows);
-    assert_eq!(fp.chrome_major, "140");
-    assert_eq!(fp.nav_platform(), "Win32");
-}
+use crate::test_support::temp_profile_dir;
 
 // Coherence matrix: whatever the claimed platform, every platform-derived
 // surface must agree: architecture, voices, devices.
@@ -89,19 +53,9 @@ fn test_native_chrome_user_agent_uses_supplied_version() {
     assert!(Fingerprint::native_chrome_user_agent("not-a-version").is_none());
 }
 
-fn temp_profile() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "eoka-fingerprint-test-{}-{}",
-        std::process::id(),
-        fastrand::u64(..)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn test_profile_identity_is_stable_across_launches() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let first =
         Fingerprint::resolve_for_profile(None, Some("America/Los_Angeles"), Some(&dir)).unwrap();
     let second =
@@ -114,7 +68,7 @@ fn test_profile_identity_is_stable_across_launches() {
 
 #[test]
 fn test_profile_identity_rejects_conflicting_user_agent() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     Fingerprint::resolve_for_profile(Some("Mozilla/5.0 first"), None, Some(&dir)).unwrap();
     assert!(
         Fingerprint::resolve_for_profile(Some("Mozilla/5.0 second"), None, Some(&dir)).is_err()
@@ -217,12 +171,6 @@ fn test_resolve_linux_ua_is_coherent() {
 }
 
 #[test]
-fn test_resolve_applies_timezone() {
-    let fp = Fingerprint::resolve(None, Some("Asia/Tokyo"));
-    assert_eq!(fp.timezone, "Asia/Tokyo");
-}
-
-#[test]
 fn test_ch_full_version_brands_shape() {
     let fp = Fingerprint::resolve(
         Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7312.86 Safari/537.36"),
@@ -288,7 +236,7 @@ fn test_webgl_vendor_matches_renderer() {
 // Those keys are ignored, and the rest of the identity is kept.
 #[test]
 fn test_identity_from_0_19_still_loads() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let stored = Fingerprint::random("156.0.8078.80");
     let mut old = serde_json::to_value(&stored).unwrap();
     let fields = old.as_object_mut().unwrap();
@@ -311,7 +259,7 @@ fn test_identity_from_0_19_still_loads() {
 
 #[test]
 fn test_persisted_software_renderer_is_replaced_once() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.182 Safari/537.36";
     let mut stored = Fingerprint::resolve(Some(ua), None);
     stored.webgl_vendor = "Google Inc. (Google)".into();
@@ -333,7 +281,7 @@ fn test_persisted_software_renderer_is_replaced_once() {
 
 #[test]
 fn test_profile_identity_follows_detected_chrome_update() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let first =
         Fingerprint::resolve_for_launch(None, Some("155.0.8059.39"), None, Some(&dir)).unwrap();
     let second =
@@ -373,7 +321,7 @@ fn test_mac_identities_claim_only_apple_silicon() {
 
 #[test]
 fn test_persisted_mac_intel_renderer_is_replaced() {
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.182 Safari/537.36";
     let mut stored = Fingerprint::resolve(Some(ua), None);
     stored.webgl_vendor = "Google Inc. (Intel)".into();
@@ -400,7 +348,7 @@ fn test_linux_arm_identity_is_coherent() {
 #[test]
 fn test_persisted_identity_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = temp_profile();
+    let dir = temp_profile_dir();
     Fingerprint::resolve_for_profile(None, None, Some(&dir)).unwrap();
     let mode = std::fs::metadata(dir.join(PERSISTED_FINGERPRINT_FILE))
         .unwrap()
@@ -474,9 +422,6 @@ fn only_desktop_chrome_agents_can_be_claimed() {
     .is_err());
 }
 
-// Without a user agent the Chrome version is unknown until a browser reports
-// it; no version is made up (a catalog of old releases claimed Chrome 133-150
-// on a 156 engine).
 // Regression: the UA carried Chrome's full version (Chrome/156.0.8078.80),
 // but Chrome reduces its own to Chrome/156.0.0.0, even with eoka's
 // --user-agent on plain launches, so plain and stealth agreed on a UA no

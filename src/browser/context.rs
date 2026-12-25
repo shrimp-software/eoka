@@ -4,7 +4,6 @@
 use std::future::{Future, IntoFuture};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::geo::{self, Geolocation};
@@ -204,8 +203,8 @@ impl<'a> NewContext<'a> {
     async fn create(self) -> Result<BrowserContext> {
         self.validate()?;
         let browser = self.browser;
-        let connection = &browser.connection;
-        let id: BrowserContextId = connection
+        let id: BrowserContextId = browser
+            .connection
             .create_browser_context(
                 self.proxy.as_ref().map(|proxy| proxy.server.as_str()),
                 self.proxy_bypass.as_deref(),
@@ -216,48 +215,35 @@ impl<'a> NewContext<'a> {
             Some(proxy) => ProxyRoute::Own(proxy.credentials()),
             None => ProxyRoute::Browser(browser.setup.config.proxy_credentials()),
         };
-        let base = browser.setup.for_context(route.clone(), None);
-        let worker_setups = Arc::clone(&browser.contexts);
-        // Registered at once, so the browser resumes the geo lookup's page.
-        worker_setups
-            .lock_unpoisoned()
-            .insert(id.as_str().to_owned(), base.clone());
-        // Disposed if this future is dropped before the context is handed
-        // over (a caller's timeout during the geo lookup).
-        let mut pending = PendingContext {
-            connection,
-            setups: &browser.contexts,
-            id: Some(id.as_str().to_owned()),
+        // Built before the geo lookup, so its `Drop` disposes of the context
+        // if this future is dropped meanwhile (a caller's timeout).
+        let mut context = BrowserContext {
+            id,
+            connection: browser.connection.clone(),
+            setup: browser.setup.for_context(route.clone(), None),
+            proxy: self.proxy.clone(),
+            worker_setups: Arc::clone(&browser.contexts),
+            download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            disposed: false,
+            shells: super::shells::Shells::default(),
         };
-        let identity = match self.identity(&base, &id).await {
-            Ok(identity) => identity,
+        // Registered at once, so the browser resumes the geo lookup's page.
+        context.register_setup();
+        match self.identity(&context.setup, &context.id).await {
+            Ok(Some(identity)) => {
+                context.setup = browser.setup.for_context(route, Some(identity));
+                context.register_setup();
+            }
+            Ok(None) => {}
             Err(error) => {
-                pending.id = None;
-                worker_setups.lock_unpoisoned().remove(id.as_str());
-                if let Err(dispose) = connection.dispose_browser_context(id.as_str()).await {
+                let id = context.id.clone();
+                if let Err(dispose) = context.close().await {
                     tracing::debug!("Failed to dispose context {id} after setup failed: {dispose}");
                 }
                 return Err(error);
             }
-        };
-        pending.id = None;
-        let setup = match identity {
-            Some(identity) => browser.setup.for_context(route, Some(identity)),
-            None => base,
-        };
-        worker_setups
-            .lock_unpoisoned()
-            .insert(id.as_str().to_owned(), setup.clone());
-        Ok(BrowserContext {
-            id,
-            connection: connection.clone(),
-            setup,
-            proxy: self.proxy,
-            worker_setups,
-            download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
-            disposed: AtomicBool::new(false),
-            shells: super::shells::Shells::default(),
-        })
+        }
+        Ok(context)
     }
 
     /// The context's own identity, or `None` to keep the browser's.
@@ -329,32 +315,6 @@ impl<'a> NewContext<'a> {
                 .geolocation
                 .or(defaults.map(|(_, geolocation)| geolocation)),
         })
-    }
-}
-
-/// A created context not yet handed over; dropping it while it holds the id
-/// disposes of the context in the background.
-struct PendingContext<'c> {
-    connection: &'c Connection,
-    setups: &'c ContextSetups,
-    id: Option<String>,
-}
-
-impl Drop for PendingContext<'_> {
-    fn drop(&mut self) {
-        let Some(id) = self.id.take() else {
-            return;
-        };
-        self.setups.lock_unpoisoned().remove(&id);
-        if self.connection.transport().is_closed() {
-            return;
-        }
-        let connection = self.connection.clone();
-        crate::util::spawn_detached(async move {
-            if let Err(error) = connection.dispose_browser_context(&id).await {
-                tracing::debug!("Failed to dispose abandoned browser context {id}: {error}");
-            }
-        });
     }
 }
 
@@ -435,12 +395,19 @@ pub struct BrowserContext {
     /// when it is disposed.
     worker_setups: ContextSetups,
     download_slot: Arc<tokio::sync::Semaphore>,
-    disposed: AtomicBool,
+    disposed: bool,
     /// Hidden pages [`fetch`](Self::fetch) sends requests from.
     shells: super::shells::Shells,
 }
 
 impl BrowserContext {
+    /// Gives the browser this context's setup, for the targets it resumes.
+    fn register_setup(&self) {
+        self.worker_setups
+            .lock_unpoisoned()
+            .insert(self.id.as_str().to_owned(), self.setup.clone());
+    }
+
     /// Chrome's id for this context (`browserContextId`).
     pub fn id(&self) -> &BrowserContextId {
         &self.id
@@ -540,8 +507,8 @@ impl BrowserContext {
     }
 
     /// Dispose of the context: its pages close and its storage is discarded.
-    pub async fn close(self) -> Result<()> {
-        self.disposed.store(true, Ordering::Release);
+    pub async fn close(mut self) -> Result<()> {
+        self.disposed = true;
         self.worker_setups
             .lock_unpoisoned()
             .remove(self.id.as_str());
@@ -566,7 +533,7 @@ impl Drop for BrowserContext {
         self.worker_setups
             .lock_unpoisoned()
             .remove(self.id.as_str());
-        if self.disposed.load(Ordering::Acquire) || self.connection.transport().is_closed() {
+        if self.disposed || self.connection.transport().is_closed() {
             return;
         }
         let connection = self.connection.clone();

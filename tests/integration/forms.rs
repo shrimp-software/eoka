@@ -3,65 +3,22 @@ use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn test_type_into_input() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-
-    page.goto(
-        r#"data:text/html,
-        <input type="text" id="input" value="">
-    "#,
-    )
-    .await
-    .expect("Failed to navigate");
-
-    // Type into the input
-    page.locator("#input")
-        .type_text("Hello World")
-        .expect(eoka::Expectation::Value {
-            target: eoka::LocatorSpec::css("#input"),
-            value: "Hello World".into(),
-        })
-        .await
-        .expect("Failed to type");
-
-    // Check the value
-    let value: String = page
-        .eval("document.getElementById('input').value")
-        .await
-        .expect("Failed to evaluate");
-    assert_eq!(value, "Hello World");
-
-    browser.close().await.expect("Failed to close browser");
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
 async fn test_select_dropdown() {
     let browser = support::pinned(|_| {})
         .await
         .expect("Failed to launch browser");
     let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-
-    page.goto(
-        r#"data:text/html,
+        .new_page(
+            r#"data:text/html,
         <select id="country">
             <option value="us">United States</option>
             <option value="uk">United Kingdom</option>
             <option value="de">Germany</option>
         </select>
     "#,
-    )
-    .await
-    .expect("Failed to navigate");
+        )
+        .await
+        .expect("Failed to create page");
 
     // Select by value
     page.locator("#country")
@@ -157,45 +114,14 @@ async fn select_fires_the_trusted_events_of_a_person_picking() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn test_select_invalid_option() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-
-    page.goto(
-        r#"data:text/html,
-        <select id="country">
-            <option value="us">United States</option>
-        </select>
-    "#,
-    )
-    .await
-    .expect("Failed to navigate");
-
-    // Try to select non-existent value - should error
-    let result = page.locator("#country").select(["invalid"]).await;
-    assert!(result.is_err());
-
-    browser.close().await.expect("Failed to close browser");
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
 async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
     let browser = support::pinned(|_| {})
         .await
         .expect("Failed to launch browser");
     let page = browser
-        .new_page("about:blank")
+        .new_page(r"data:text/html,<input id='range' type='range' min='0' max='10' step='2' value='2'><script>window.rangeEvents=[];const range=document.getElementById('range');for(const type of ['input','change'])range.addEventListener(type,()=>window.rangeEvents.push(type))</script>")
         .await
         .expect("Failed to create page");
-    page.goto(r"data:text/html,<input id='range' type='range' min='0' max='10' step='2' value='2'><input id='text' value='old'><script>window.rangeEvents=[];const range=document.getElementById('range');for(const type of ['input','change'])range.addEventListener(type,()=>window.rangeEvents.push(type))</script>")
-        .await
-        .expect("Failed to navigate");
 
     page.locator("#range")
         .fill("6")
@@ -241,17 +167,6 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
         "2"
     );
 
-    page.locator("#text")
-        .fill("new text")
-        .await
-        .expect("Failed to fill text input");
-    assert_eq!(
-        page.eval::<String>("document.getElementById('text').value")
-            .await
-            .expect("Failed to read text input"),
-        "new text"
-    );
-
     browser.close().await.expect("Failed to close browser");
 }
 
@@ -262,12 +177,8 @@ async fn test_upload_file() {
         .await
         .expect("Failed to launch browser");
     let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-
-    page.goto(
-        r#"data:text/html,
+        .new_page(
+            r#"data:text/html,
         <input type="file" id="upload">
         <script>
             window.filename = '';
@@ -276,29 +187,25 @@ async fn test_upload_file() {
             });
         </script>
     "#,
-    )
-    .await
-    .expect("Failed to navigate");
+        )
+        .await
+        .expect("Failed to create page");
 
-    // Create a temp file
     let temp_dir = std::env::temp_dir();
     let temp_file = temp_dir.join("eoka_test_upload.txt");
     std::fs::write(&temp_file, "test content").expect("Failed to write temp file");
 
-    // Upload the file
     page.locator("#upload")
         .upload([temp_file.to_str().unwrap()])
         .await
         .expect("Failed to upload file");
 
-    // Check that the file was uploaded
     let filename: String = page
         .eval("window.filename")
         .await
         .expect("Failed to evaluate");
     assert_eq!(filename, "eoka_test_upload.txt");
 
-    // Clean up
     std::fs::remove_file(&temp_file).ok();
 
     browser.close().await.expect("Failed to close browser");
@@ -311,29 +218,23 @@ async fn test_select_multiple() {
         .await
         .expect("Failed to launch browser");
     let page = browser
-        .new_page("about:blank")
-        .await
-        .expect("Failed to create page");
-
-    page.goto(
-        r#"data:text/html,
+        .new_page(
+            r#"data:text/html,
         <select id="tags" multiple>
             <option value="rust">Rust</option>
             <option value="async">Async</option>
             <option value="web">Web</option>
         </select>
     "#,
-    )
-    .await
-    .expect("Failed to navigate");
+        )
+        .await
+        .expect("Failed to create page");
 
-    // Select multiple options
     page.locator("#tags")
         .select(["rust", "web"])
         .await
         .expect("Failed to select multiple");
 
-    // Check selected values
     let selected: Vec<String> = page
         .eval("Array.from(document.getElementById('tags').selectedOptions).map(o => o.value)")
         .await

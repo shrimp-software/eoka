@@ -9,7 +9,6 @@
 //! ## Stealth Features
 //!
 //! - Blocks detectable commands like `Runtime.enable` (see [`CommandFilter`] for [`Transport::connect`])
-//! - Uses a single WebSocket transport over TCP
 
 mod command;
 pub(crate) mod connection;

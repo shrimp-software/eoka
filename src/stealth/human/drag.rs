@@ -166,8 +166,6 @@ impl Human<'_> {
         };
         let pacer = super::profile::Pacer::new(self.speed.motion(start, (x, y), None, None));
         release.follow(pacer).await?;
-        release.x = x;
-        release.y = y;
         Ok(release)
     }
 }

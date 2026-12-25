@@ -2,16 +2,8 @@
 //! closing removes: downloads nobody watched and Chrome's crash dumps never
 //! reach the user's Downloads folder or Chrome's own config directory.
 
-use crate::support::{HttpFixture, Response};
+use crate::support::{Directory, HttpFixture, Response};
 use std::path::{Path, PathBuf};
-
-struct Directory(PathBuf);
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// A page whose link serves `eoka-leak.txt` as an attachment.
 async fn attachment_site() -> HttpFixture {

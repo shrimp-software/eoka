@@ -42,7 +42,6 @@ function(text, mode) {
         if (!isControl(el)) {
             const own = textOf(el);
             for (let up = parentOf(el); up; up = parentOf(up)) {
-                if (up.localName === 'body' || up.localName === 'html') break;
                 if (isControl(up)) {
                     if (textOf(up) === own) target = up;
                     break;

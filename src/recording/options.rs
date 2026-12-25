@@ -1,4 +1,3 @@
-use super::error;
 use crate::cdp::types::PageStartScreenRecording;
 use crate::Error;
 
@@ -21,15 +20,15 @@ impl NativeRecordingOptions {
             .flatten()
             .any(|value| value == 0 || value > i32::MAX as u32)
         {
-            return Err(error::invalid_options(
-                "max_width and max_height must be positive CDP integers".into(),
+            return Err(Error::invalid_argument(
+                "max_width and max_height must be positive CDP integers",
             ));
         }
         if self.fps.is_some_and(|fps| {
             !fps.is_finite() || !(1.0..=120.0).contains(&fps) || fps.fract() != 0.0
         }) {
-            return Err(error::invalid_options(
-                "fps must be an integer in 1..=120 (native frameRate is an integer)".into(),
+            return Err(Error::invalid_argument(
+                "fps must be an integer in 1..=120 (native frameRate is an integer)",
             ));
         }
         #[expect(

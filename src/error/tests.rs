@@ -6,19 +6,13 @@ fn io() -> std::io::Error {
 }
 
 fn receipt(dispatch: crate::DispatchState) -> crate::ActionReceipt {
-    {
-        let mut receipt = crate::ActionReceipt::new(crate::ActionKind::Click, "t");
-        receipt.dispatch = dispatch;
-        receipt
-    }
+    let mut receipt = crate::ActionReceipt::new(crate::ActionKind::Click, "t");
+    receipt.dispatch = dispatch;
+    receipt
 }
 
-/// One case per former `Error` variant (and shape): `to_string()` reaches
-/// the eoka-tools wire, so each text is pinned byte for byte. The last field
-/// is the pre-struct `is_retryable`: `Coded` followed `is_transient`;
-/// `InvalidUrl`, `Serialization`, `EvaluationTooLarge`, `ChromeNotFound`,
-/// `ValueMismatch` and `RetryExhausted` were permanent; everything else
-/// (transport, CDP, element, io, patching) was transient.
+/// Each error's `to_string()` (it reaches the eoka-tools wire, so it is pinned
+/// byte for byte), code and `is_retryable`.
 #[expect(clippy::too_many_lines, reason = "a table of every error")]
 fn display_cases() -> Vec<(Error, &'static str, ErrorCode, bool)> {
     let serde_err = serde_json::from_str::<u8>("x").unwrap_err();
@@ -158,6 +152,14 @@ fn display_matches_every_former_variant_byte_for_byte() {
         assert_eq!(error.clone().to_string(), expected, "clone of {expected}");
         assert_eq!(error.code(), code, "{expected}");
         assert_eq!(error.is_retryable(), retryable, "{expected}");
+        // An action error carries its cause's code.
+        if !matches!(error.detail(), Detail::Action { .. }) {
+            assert_eq!(
+                code.has_detail(),
+                !matches!(error.detail(), Detail::Code(_)),
+                "{expected}"
+            );
+        }
     }
 }
 
@@ -261,35 +263,6 @@ fn javascript_exceptions_have_their_own_code() {
     assert!(error.cdp_context().is_none());
     assert!(error.raised_by_chrome());
     assert!(error.is_retryable());
-}
-
-/// The code is read from the detail, so every constructor's pair agrees.
-#[test]
-fn code_follows_detail() {
-    for (error, code) in [
-        (Error::cdp_msg("x"), ErrorCode::CdpError),
-        (Error::element_not_found("#a"), ErrorCode::ElementNotFound),
-        (
-            Error::element_not_visible("#a"),
-            ErrorCode::ElementNotVisible,
-        ),
-        (Error::value_mismatch("#a", 1, 2), ErrorCode::ValueMismatch),
-        (Error::too_large(1), ErrorCode::ResultTooLarge),
-        (Error::patching("scan", "x"), ErrorCode::Patching),
-        (
-            Error::retry_exhausted(2, Error::timeout("x")),
-            ErrorCode::RetryExhausted,
-        ),
-        (Error::timeout("x"), ErrorCode::Timeout),
-    ] {
-        assert_eq!(error.code(), code);
-        assert_eq!(error.detail().code(), code);
-        assert_eq!(
-            code.has_detail(),
-            !matches!(error.detail(), Detail::Code(_)),
-            "{code}"
-        );
-    }
 }
 
 #[test]

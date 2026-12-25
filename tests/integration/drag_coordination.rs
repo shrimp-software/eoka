@@ -15,11 +15,7 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
             .unwrap();
         page.eval("events=[]").no_await().discard().await.unwrap();
         let human = eoka::stealth::Human::new(&page).with_speed(HumanSpeed::Fast);
-        if horizontal {
-            human.drag_horizontal_by(120.0, 120.0, 80.0).await.unwrap();
-        } else {
-            human.drag_by(120.0, 120.0, 80.0).await.unwrap();
-        }
+        support::human_drag(&human, horizontal, 80.0).await.unwrap();
         human.finish_drag_cleanup().await.unwrap();
         let events: Vec<Value> = page.eval("events").no_await().await.unwrap();
         assert!(events
@@ -35,11 +31,7 @@ async fn drags_preserve_other_buttons_and_do_not_release_an_existing_left_press(
             .await
             .unwrap();
         page.eval("events=[]").no_await().discard().await.unwrap();
-        let result = if horizontal {
-            human.drag_horizontal_by(120.0, 120.0, 80.0).await
-        } else {
-            human.drag_by(120.0, 120.0, 80.0).await
-        };
+        let result = support::human_drag(&human, horizontal, 80.0).await;
         assert_eq!(result.unwrap_err().code(), eoka::ErrorCode::InputState);
         human.finish_drag_cleanup().await.unwrap();
         assert_eq!(

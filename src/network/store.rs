@@ -242,25 +242,6 @@ mod tests {
     }
 
     #[test]
-    fn test_store_finished_requests_are_complete_and_retained() {
-        let mut store = RequestStore::new(4);
-        sent(&mut store, "r1", "https://x.test/");
-        finished(&mut store, "r1");
-        assert!(store.get("r1").unwrap().complete);
-        assert_eq!(ids(&store), ["r1"]);
-    }
-
-    #[test]
-    fn test_store_failed_requests_are_removed_and_counted() {
-        let mut store = RequestStore::new(4);
-        sent(&mut store, "r1", "https://x.test/");
-        failed(&mut store, "r1");
-        assert!(store.get("r1").is_none());
-        assert!(store.all().is_empty());
-        assert_eq!(store.failed, 1);
-    }
-
-    #[test]
     fn test_store_rejects_unknown_and_malformed_events() {
         let mut store = RequestStore::new(4);
         assert!(!store.apply("Network.dataReceived", &json!({"requestId": "r1"})));

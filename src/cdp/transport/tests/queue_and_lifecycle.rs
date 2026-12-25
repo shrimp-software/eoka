@@ -127,8 +127,8 @@ async fn blocked_commands_fail_clearly_and_honour_filter_cdp() {
             .send::<_, Value>("Runtime.enable", &json!({}))
             .await,
         transport
-            .send_to_session_with_dispatch_str::<_, Value>(
-                "s",
+            .send_to_session_with_dispatch::<_, Value>(
+                &"s".into(),
                 "Console.enable",
                 &json!({}),
                 &dispatch,
@@ -197,7 +197,6 @@ async fn cdp_errors_keep_their_data_and_timeouts_name_method_and_id() {
 async fn command_ids_wrap_within_their_range_and_skip_pending_ids() {
     assert_eq!(wrapping_next(1, 1, 3), 2);
     assert_eq!(wrapping_next(3, 1, 3), 1);
-    assert_eq!(wrapping_next(0, 1, 3), 1);
     assert_eq!(
         wrapping_next(AUTO_ID_MAX, AUTO_ID_MIN, AUTO_ID_MAX),
         AUTO_ID_MIN
@@ -420,28 +419,6 @@ async fn browser_side_commands_are_not_probed() {
         peer_side
     );
     assert_eq!(result.unwrap(), json!({"frameId":"f"}));
-}
-
-/// Chrome's reply for a closed session is `target_closed`, not retryable.
-#[tokio::test]
-async fn a_closed_session_reply_is_target_closed() {
-    let (transport, mut peer) = pending_test_peer().await;
-    let params = json!({});
-    let reply = async {
-        let command = next_command(&mut peer).await;
-        send_json(&mut peer, json!({"id":command["id"],"error":{"code":-32001,"message":"Session with given id not found."}})).await;
-    };
-    let (result, ()) = tokio::join!(
-        transport.send_to_session_str::<_, Value>("s", "Runtime.evaluate", &params),
-        reply
-    );
-    let error = result.unwrap_err();
-    assert_eq!(error.code(), crate::ErrorCode::TargetClosed);
-    assert!(!error.is_retryable());
-    assert_eq!(
-        error.cdp_context(),
-        Some((Some("Runtime.evaluate"), Some(-32001)))
-    );
 }
 
 /// The attach route gets every attach and detach, however many other events

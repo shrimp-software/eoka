@@ -9,21 +9,8 @@ async fn explicit_and_live_debug_ports_ignore_stale_profile_discovery() {
             .local_addr()
             .unwrap()
             .port();
-        let profile = std::env::temp_dir().join(format!(
-            "eoka-port-fixture-{}-{}",
-            std::process::id(),
-            fastrand::u64(..)
-        ));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&profile)
-                .unwrap();
-        }
-        #[cfg(not(unix))]
-        std::fs::create_dir(&profile).unwrap();
+        let directory = support::Directory::new();
+        let profile = &directory.0;
         std::fs::write(
             profile.join("DevToolsActivePort"),
             "9\n/devtools/browser/stale\n",
@@ -32,7 +19,7 @@ async fn explicit_and_live_debug_ports_ignore_stale_profile_discovery() {
         let browser = support::pinned(|config| {
             config.mode = eoka::Mode::Plain;
             config.launch.headless = false;
-            config.launch.profile = eoka::Profile::durable(&profile);
+            config.launch.profile = eoka::Profile::durable(profile);
             config
                 .launch
                 .extra_args
@@ -56,7 +43,6 @@ async fn explicit_and_live_debug_ports_ignore_stale_profile_discovery() {
             assert!(eoka::cdp::discover_browser_ws("127.0.0.1", port).is_ok());
         }
         browser.close().await.unwrap();
-        std::fs::remove_dir_all(profile).unwrap();
     }
 }
 
@@ -85,14 +71,9 @@ fn files_named(root: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn an_ephemeral_stealth_launch_opens_no_debugging_port() {
-    use std::os::unix::fs::DirBuilderExt;
     for explicit in [false, true] {
-        // Short: Chrome's SingletonSocket path under it must fit a Unix socket.
-        let runtime = std::env::temp_dir().join(format!("eoka-pp-{}", fastrand::u32(..)));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&runtime)
-            .unwrap();
+        let directory = support::Directory::new();
+        let runtime = &directory.0;
         let browser = crate::support::launch(|config| {
             config.launch.runtime_dir = Some(runtime.clone());
             if explicit {
@@ -105,7 +86,7 @@ async fn an_ephemeral_stealth_launch_opens_no_debugging_port() {
         .await;
         let page = browser.new_page("about:blank").await.unwrap();
         assert_eq!(page.eval::<i32>("1 + 1").await.unwrap(), 2);
-        let ports = files_named(&runtime, "DevToolsActivePort");
+        let ports = files_named(runtime, "DevToolsActivePort");
         if explicit {
             let [file] = ports.as_slice() else {
                 panic!("one DevToolsActivePort expected, found {ports:?}");
@@ -122,6 +103,5 @@ async fn an_ephemeral_stealth_launch_opens_no_debugging_port() {
             assert!(ports.is_empty(), "Chrome opened a DevTools port: {ports:?}");
         }
         browser.close().await.unwrap();
-        std::fs::remove_dir_all(runtime).unwrap();
     }
 }

@@ -1,7 +1,6 @@
 async function (request) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25000);
-    let reader;
     try {
         let response;
         try {
@@ -36,12 +35,9 @@ async function (request) {
         if (request.maxBytes === 0) result.bodyOmitted = 'headers_only';
         else if (binary) result.bodyOmitted = 'binary';
         else if (response.type === 'opaque' || response.type === 'opaqueredirect') result.bodyOmitted = 'opaque';
-        if (result.bodyOmitted !== null) {
-            controller.abort();
-            return result;
-        }
+        if (result.bodyOmitted !== null) return result;
         if (response.body) {
-            reader = response.body.getReader();
+            const reader = response.body.getReader();
             const decoder = new TextDecoder();
             const buffer = new Uint8Array(request.maxBytes);
             while (true) {
@@ -53,7 +49,6 @@ async function (request) {
                 result.bytesRead += kept.byteLength;
                 if (value.byteLength > remaining) {
                     result.truncated = true;
-                    controller.abort();
                     break;
                 }
             }
@@ -66,8 +61,5 @@ async function (request) {
     } finally {
         clearTimeout(timer);
         controller.abort();
-        if (reader) {
-            try { await reader.cancel(); } catch {} finally { reader.releaseLock(); }
-        }
     }
 }

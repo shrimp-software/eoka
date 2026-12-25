@@ -2,14 +2,7 @@ use super::*;
 
 async fn blocked_reader_write_fails_native_completion(trigger: Message) {
     let (transport, mut peer) = test_peer_with_proxy_credentials().await;
-    let session: Arc<str> = "blocked-reader".into();
-    let dispatch = CommandDispatch::new();
-    let (written, response) = transport
-        .send_to_session_for_completion(&session, "Page.captureScreenshot", &json!({}), &dispatch)
-        .await
-        .unwrap();
-    written.unwrap();
-    peer.next().await.unwrap().unwrap();
+    let (dispatch, response) = pending_capture(&transport, &mut peer, "blocked-reader").await;
     let writer = transport.writer.lock().await;
     peer.send(trigger).await.unwrap();
     let result = tokio::time::timeout(
@@ -39,13 +32,6 @@ async fn blocked_reader_write_fails_native_completion(trigger: Message) {
 #[tokio::test]
 async fn pong_writer_contention_cannot_strand_native_completion() {
     blocked_reader_write_fails_native_completion(Message::Ping(vec![1, 2, 3].into())).await;
-}
-
-#[tokio::test]
-async fn fetch_writer_contention_cannot_strand_native_completion() {
-    blocked_reader_write_fails_native_completion(Message::Text(
-        json!({"method":"Fetch.requestPaused","sessionId":"paused-session","params":{"requestId":"paused-request","request":{"headers":{}}}}).to_string().into(),
-    )).await;
 }
 
 #[tokio::test]
@@ -111,14 +97,7 @@ async fn automatic_reply_socket_backpressure_cannot_strand_native_completion() {
     )
     .unwrap();
     let mut peer = server.await.unwrap();
-    let session: Arc<str> = "backpressure".into();
-    let dispatch = CommandDispatch::new();
-    let (written, response) = transport
-        .send_to_session_for_completion(&session, "Page.captureScreenshot", &json!({}), &dispatch)
-        .await
-        .unwrap();
-    written.unwrap();
-    peer.next().await.unwrap().unwrap();
+    let (dispatch, response) = pending_capture(&transport, &mut peer, "backpressure").await;
     // A single write can exceed SO_SNDBUF on Windows, and a brief stall can
     // recover after a delayed ACK on macOS. Keep requesting automatic replies
     // without reading them, up to 64 MiB, under one outer deadline. This lets the

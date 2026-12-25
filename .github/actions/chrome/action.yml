@@ -1,0 +1,29 @@
+name: Chrome for Testing
+description: Put the Chrome for Testing pinned in .github/chrome-version under RUNNER_TEMP/eoka-chrome.
+inputs:
+  platform:
+    description: Chrome for Testing platform (linux64, mac-arm64, win64)
+    default: linux64
+runs:
+  using: composite
+  steps:
+    - run: echo "CHROME_VERSION=$(cat .github/chrome-version)" >> "$GITHUB_ENV"
+      shell: bash
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/eoka-chrome
+        key: chrome-for-testing-${{ inputs.platform }}-${{ env.CHROME_VERSION }}
+    - shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/eoka-chrome"
+        if [ ! -d "$dir/chrome-$PLATFORM" ]; then
+          mkdir -p "$dir"
+          curl --fail --location --retry 3 \
+            "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/${PLATFORM}/chrome-${PLATFORM}.zip" \
+            --output "$dir/chrome.zip"
+          unzip -q "$dir/chrome.zip" -d "$dir"
+          rm "$dir/chrome.zip"
+        fi

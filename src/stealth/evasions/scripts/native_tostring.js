@@ -198,24 +198,22 @@ Object.defineProperty(Function.prototype, 'toString', {
 // original with the receiver. `make(original)` returns the implementation.
 const _eoka_patchMethod = (target, name, make, rejects) => {
     const desc = _eoka_getOwn(target, name);
-    if (!desc || typeof desc.value !== 'function') return false;
+    if (!desc || typeof desc.value !== 'function') return;
     const impl = make(desc.value);
     const fn = _eoka_proxy(desc.value, (_, receiver, args) => _eoka_apply(impl, receiver, args), rejects);
     _eoka_define(target, name, { ...desc, value: fn });
-    return true;
 };
 // Replaces an existing getter. The native getter runs first, so a foreign
 // receiver still throws natively; then `make(original)` supplies the value.
 const _eoka_patchGetter = (target, name, make) => {
     const desc = _eoka_getOwn(target, name);
-    if (!desc || typeof desc.get !== 'function') return false;
+    if (!desc || typeof desc.get !== 'function') return;
     const impl = make(desc.get);
     const get = _eoka_proxy(desc.get, (native, receiver) => {
         _eoka_apply(native, receiver, []);
         return _eoka_apply(impl, receiver, []);
     });
     _eoka_define(target, name, { ...desc, get });
-    return true;
 };
 
 // Objects of a native interface that the browser itself did not create (a

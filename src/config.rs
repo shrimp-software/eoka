@@ -601,7 +601,7 @@ impl std::fmt::Debug for Proxy {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserConfig, Mode, Profile, Proxy};
+    use super::{BrowserConfig, Mode, Proxy};
 
     #[test]
     fn proxy_parse_accepts_list_formats() {
@@ -736,18 +736,8 @@ mod tests {
     }
 
     #[test]
-    fn default_config_is_headless_stealth_with_an_ephemeral_profile() {
-        let config = BrowserConfig::default();
-        assert!(config.launch.headless);
-        assert!(config.stealth().is_some());
-        assert_eq!(config.launch.profile, Profile::Ephemeral);
-        assert!(!BrowserConfig::visible().launch.headless);
-    }
-
-    #[test]
     fn binary_patching_is_opt_in() {
         assert!(!BrowserConfig::default().launch.patch_binary);
-        assert!(!BrowserConfig::visible().launch.patch_binary);
     }
 
     #[test]

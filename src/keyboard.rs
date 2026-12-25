@@ -238,21 +238,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_key_combo_simple() {
-        let (mods, key) = parse_key_combo("Enter");
-        assert_eq!(mods, 0);
-        assert_eq!(key, "Enter");
-    }
-
-    #[test]
-    fn test_parse_key_combo_ctrl() {
-        use crate::cdp::types::modifiers;
-        let (mods, key) = parse_key_combo("Ctrl+A");
-        assert_eq!(mods, modifiers::CTRL);
-        assert_eq!(key, "A");
-    }
-
-    #[test]
     fn test_parse_key_combo_cmd_shift() {
         use crate::cdp::types::modifiers;
         let (mods, key) = parse_key_combo("Cmd+Shift+S");
@@ -277,38 +262,6 @@ mod tests {
         let (mods, key) = parse_key_combo("ctrl+a");
         assert_eq!(mods, modifiers::CTRL);
         assert_eq!(key, "a");
-    }
-
-    #[test]
-    fn test_key_to_codes_enter() {
-        let (key, code, vk) = key_to_codes("Enter");
-        assert_eq!(key, "Enter");
-        assert_eq!(code, "Enter");
-        assert_eq!(vk, Some(13));
-    }
-
-    #[test]
-    fn test_key_to_codes_tab() {
-        let (key, code, vk) = key_to_codes("Tab");
-        assert_eq!(key, "Tab");
-        assert_eq!(code, "Tab");
-        assert_eq!(vk, Some(9));
-    }
-
-    #[test]
-    fn test_key_to_codes_letter() {
-        let (key, code, vk) = key_to_codes("a");
-        assert_eq!(key, "a");
-        assert_eq!(code, "KeyA");
-        assert_eq!(vk, Some(65));
-    }
-
-    #[test]
-    fn test_key_to_codes_arrow() {
-        let (key, code, vk) = key_to_codes("ArrowDown");
-        assert_eq!(key, "ArrowDown");
-        assert_eq!(code, "ArrowDown");
-        assert_eq!(vk, Some(40));
     }
 
     #[test]

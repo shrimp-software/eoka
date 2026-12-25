@@ -74,20 +74,7 @@ async fn a_dropped_context_is_disposed() {
     let page = context.new_blank_page().await.unwrap();
     let target = page.target_id().to_owned();
     drop(context);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while browser
-        .tabs()
-        .await
-        .unwrap()
-        .iter()
-        .any(|tab| tab.id == target)
-    {
-        assert!(
-            Instant::now() < deadline,
-            "dropped context's page stayed open"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    support::wait_tab_gone(&browser, &target).await;
     browser.close().await.unwrap();
 }
 
@@ -149,11 +136,7 @@ async fn pages_of_one_browser_are_all_visible_and_act_side_by_side() {
     for page in [&first, &second] {
         assert!(!page.eval::<bool>("document.hidden").await.unwrap());
     }
-    let done = || eoka::Expectation::Text {
-        target: eoka::LocatorSpec::css("#go"),
-        value: "done".into(),
-        matching: eoka::TextMatch::Exact,
-    };
+    let done = || eoka::Expectation::text("#go", "done");
     let (a, b) = tokio::join!(
         first
             .locator("#go")
@@ -294,20 +277,7 @@ async fn clients_of_one_chrome_set_up_only_their_own_contexts() {
     let target = tokyo_page.target_id().to_owned();
     second.disconnect().await.unwrap();
     drop(tokyo);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while host
-        .tabs()
-        .await
-        .unwrap()
-        .iter()
-        .any(|tab| tab.id == target)
-    {
-        assert!(
-            Instant::now() < deadline,
-            "a gone client's context stayed open"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    support::wait_tab_gone(&host, &target).await;
     berlin.close().await.unwrap();
     first.disconnect().await.unwrap();
     host.close().await.unwrap();

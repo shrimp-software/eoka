@@ -50,12 +50,7 @@ impl DestinationWatch {
                 continue;
             };
             live.insert(id.to_owned());
-            if info["type"] == "page"
-                && info["openerId"] == self.origin.target_id().as_str()
-                && !self.existing.contains(id)
-            {
-                self.add_candidate(id)?;
-            }
+            self.consider(&info)?;
         }
         self.candidates.retain(|id, _| live.contains(id));
         if !live.contains(self.origin.target_id().as_str()) {
@@ -64,7 +59,17 @@ impl DestinationWatch {
         Ok(())
     }
 
-    fn add_candidate(&mut self, id: &str) -> Result<()> {
+    /// Adds the target `info` describes if it is a new child tab of the origin.
+    fn consider(&mut self, info: &Value) -> Result<()> {
+        let Some(id) = info["targetId"].as_str() else {
+            return Ok(());
+        };
+        if info["type"] != "page"
+            || info["openerId"] != self.origin.target_id().as_str()
+            || self.existing.contains(id)
+        {
+            return Ok(());
+        }
         if self.candidates.len() >= 32 && !self.candidates.contains_key(id) {
             return Err(Error::coded(
                 ErrorCode::AmbiguousDestination,
@@ -86,17 +91,7 @@ impl DestinationWatch {
                 Ok(CdpEvent { method, params, .. })
                     if method == "Target.targetCreated" || method == "Target.targetInfoChanged" =>
                 {
-                    let info = &params["targetInfo"];
-                    if info["type"] == "page"
-                        && info["openerId"] == self.origin.target_id().as_str()
-                    {
-                        if let Some(id) = info["targetId"]
-                            .as_str()
-                            .filter(|id| !self.existing.contains(*id))
-                        {
-                            self.add_candidate(id)?;
-                        }
-                    }
+                    self.consider(&params["targetInfo"])?;
                 }
                 Ok(CdpEvent { method, params, .. }) if method == "Target.targetDestroyed" => {
                     if let Some(id) = params["targetId"].as_str() {
@@ -231,7 +226,7 @@ fn lifecycle_error(error: &Error) -> Option<Observation> {
     match cdp_failure(error)? {
         CdpFailure::SessionGone => Some(Observation::Closed),
         CdpFailure::ContextLost => Some(Observation::Pending),
-        CdpFailure::NodeGone | CdpFailure::NotRendered | CdpFailure::NotElement => None,
+        CdpFailure::NodeGone | CdpFailure::NotRendered => None,
     }
 }
 

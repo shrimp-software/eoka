@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, master]
+    branches: [main]
     # labeled/unlabeled re-evaluate the downstream-breaking escape hatch.
     types: [opened, synchronize, reopened, labeled, unlabeled]
   # Pull requests and the merge queue run the same jobs: a PR that reaches
@@ -26,9 +26,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
-  # Backtraces keep file and line; full debuginfo only bloated the caches
-  # (4 GB for downstream) and the test archive.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Pull requests that change only Markdown or the license skip every build and
@@ -105,9 +102,7 @@ jobs:
       # patcher, cdp-proxy and recording are default features; the crate
       # must build and lint cleanly without them.
       - name: Without default features
-        run: |
-          cargo check --no-default-features --lib --locked
-          cargo clippy --no-default-features --lib --locked -- -D warnings
+        run: cargo clippy --no-default-features --lib --locked -- -D warnings
       - name: Rustdoc (no broken links)
         env:
           RUSTDOCFLAGS: -D warnings
@@ -169,16 +164,11 @@ jobs:
           }
 
   unit:
-    name: Unit (${{ matrix.os }})
+    name: Unit
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS and Windows run every test, browser ones included, in
-        # browser-platforms.
-        os: [ubuntu-latest]
+    # macOS and Windows run every test in browser-platforms.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
@@ -223,12 +213,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest
-      - run: echo "CHROME_VERSION=$(cat .github/chrome-version)" >> "$GITHUB_ENV"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/eoka-chrome
-          key: chrome-for-testing-linux64-${{ env.CHROME_VERSION }}
-      - name: Install Chrome for Testing and Xvfb
+      - uses: ./.github/actions/chrome
+      - name: Install Xvfb and the Chrome launcher
         run: |
           set -euo pipefail
           # The runner image already ships these; apt update alone took up to a minute.
@@ -239,14 +225,6 @@ jobs:
             "${apt[@]}" install -y "${packages[@]}"
           fi
           dir="$RUNNER_TEMP/eoka-chrome"
-          if [ ! -x "$dir/chrome-linux64/chrome" ]; then
-            mkdir -p "$dir"
-            curl --fail --location --retry 3 \
-              "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chrome-linux64.zip" \
-              --output "$dir/chrome.zip"
-            unzip -q "$dir/chrome.zip" -d "$dir"
-            rm "$dir/chrome.zip"
-          fi
           # Keep the launcher beside the ELF so the patcher finds Chrome's resources.
           printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/chrome" "$@"\n' > "$dir/chrome-linux64/google-chrome"
           chmod +x "$dir/chrome-linux64/google-chrome"
@@ -314,26 +292,15 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest
-      - run: echo "CHROME_VERSION=$(cat .github/chrome-version)" >> "$GITHUB_ENV"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/chrome
         with:
-          path: ${{ runner.temp }}/eoka-chrome
-          key: chrome-for-testing-${{ matrix.target.platform }}-${{ env.CHROME_VERSION }}
-      - name: Install Chrome for Testing
+          platform: ${{ matrix.target.platform }}
+      - name: Prepare Chrome for Testing
         env:
-          PLATFORM: ${{ matrix.target.platform }}
           CHROME: ${{ matrix.target.chrome }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/eoka-chrome"
-          if [ ! -f "$dir/$CHROME" ]; then
-            mkdir -p "$dir"
-            curl --fail --location --retry 3 \
-              "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/${PLATFORM}/chrome-${PLATFORM}.zip" \
-              --output "$dir/chrome.zip"
-            unzip -q "$dir/chrome.zip" -d "$dir"
-            rm "$dir/chrome.zip"
-          fi
           # Chrome's Windows sandbox reads its executable as an app container;
           # grant that read as Chrome's installer does (a cache restore does
           # not keep the grant).
@@ -434,8 +401,7 @@ jobs:
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BREAKING" = true ]; then
             allow=true
           fi
-          ALLOW_DOWNSTREAM=$allow
-          failed=$(jq -r --arg allow "$ALLOW_DOWNSTREAM" 'to_entries
+          failed=$(jq -r --arg allow "$allow" 'to_entries
             | map(select(.value.result != "success" and .value.result != "skipped"
                 and (.key != "downstream" or $allow != "true")))
             | map("\(.key): \(.value.result)") | .[]' <<<"$NEEDS")

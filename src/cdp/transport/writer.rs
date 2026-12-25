@@ -55,14 +55,6 @@ pub(super) async fn writer_loop(
         })
         .await;
         let Some(item) = next else { break };
-        // A sender that stopped waiting while this was queued withdrew it.
-        if item
-            .claim
-            .as_ref()
-            .is_some_and(|claim| claim.load(Ordering::Acquire) != DISPATCH_CLAIMED)
-        {
-            continue;
-        }
         let written =
             tokio::time::timeout(write_timeout, write_frame(&sink, item.message, item.claim)).await;
         let failure = match written {

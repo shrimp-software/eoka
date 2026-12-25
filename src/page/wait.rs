@@ -1,5 +1,5 @@
 use super::Page;
-use crate::error::classify::{cdp_failure, is_navigation_race, CdpFailure};
+use crate::error::classify::{document_gone, is_navigation_race};
 use crate::error::{Error, ErrorCode, Result};
 use crate::Expectation;
 use std::future::{Future, IntoFuture};
@@ -19,12 +19,7 @@ const POLL_BACKOFF: [Duration; 3] = [
 /// Operational failures such as a closed transport, an invalid query or an
 /// ambiguous target still end the wait.
 fn not_yet(error: &Error) -> bool {
-    error.code() == ErrorCode::ElementNotFound
-        || is_navigation_race(error)
-        || matches!(
-            cdp_failure(error),
-            Some(CdpFailure::ContextLost | CdpFailure::NodeGone)
-        )
+    error.code() == ErrorCode::ElementNotFound || is_navigation_race(error) || document_gone(error)
 }
 
 /// The one polling loop behind every wait: calls `check` (pausing per

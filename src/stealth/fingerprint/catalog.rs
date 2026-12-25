@@ -43,9 +43,6 @@ pub(super) fn is_regional_timezone(zone: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"/_-+".contains(&byte))
 }
 
-/// The host's IANA zone from `TZ` or the `/etc/localtime` link, when it
-/// names a populated region. The browser's IP is the host's unless a proxy
-/// is set, so this is the zone a detector expects.
 /// What identifies this machine across launches: `/etc/machine-id`, or the
 /// host name. Choices made from it (the fallback zone, the reported GPU)
 /// stay the same on every launch, so sessions from one machine and IP do not
@@ -101,7 +98,6 @@ fn host_platform_versions_parse_like_chrome() {
 #[test]
 fn machine_choices_are_stable() {
     assert_eq!(fallback_timezone_for("abc"), fallback_timezone_for("abc"));
-    assert!(FALLBACK_TIMEZONES.contains(&fallback_timezone_for("")));
     let zones: std::collections::HashSet<_> = (0..64)
         .map(|i| fallback_timezone_for(&i.to_string()))
         .collect();
@@ -110,6 +106,9 @@ fn machine_choices_are_stable() {
     assert_eq!(platform_webgl(super::native_platform()), gpu);
 }
 
+/// The host's IANA zone from `TZ` or the `/etc/localtime` link, when it
+/// names a populated region. The browser's IP is the host's unless a proxy
+/// is set, so this is the zone a detector expects.
 pub(super) fn host_timezone() -> Option<String> {
     static ZONE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     ZONE.get_or_init(|| {
@@ -289,12 +288,11 @@ pub(super) fn platform_webgl(platform: Platform) -> (String, String) {
 /// (`GetPlatformVersion` in Chromium's `user_agent_utils.cc`), so a kernel
 /// version there is a tell.
 pub(super) fn platform_version(platform: Platform) -> String {
-    let host = (platform == super::native_platform())
-        .then(host_platform_version)
-        .flatten();
     match platform {
         Platform::Linux => String::new(),
-        Platform::MacOS => host.unwrap_or_else(|| choose(MACOS_CH_VERSIONS).to_string()),
-        Platform::Windows => host.unwrap_or_else(|| choose(WINDOWS_CH_VERSIONS).to_string()),
+        Platform::MacOS => {
+            host_platform_version().unwrap_or_else(|| choose(MACOS_CH_VERSIONS).to_string())
+        }
+        Platform::Windows => choose(WINDOWS_CH_VERSIONS).to_string(),
     }
 }

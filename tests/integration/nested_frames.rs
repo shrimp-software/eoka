@@ -1,55 +1,31 @@
 use crate::support;
 use eoka::{Frame, FrameId, Page};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-struct Fixture {
-    url: String,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-impl Fixture {
-    async fn start(cross_site: bool) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let middle_host = if cross_site { "b.test" } else { "a.test" };
-        let inner_host = if cross_site { "c.test" } else { "a.test" };
-        let task = tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                tokio::spawn(async move {
-                    let mut data = [0; 8192];
-                    let n = socket.read(&mut data).await.unwrap_or(0);
-                    let request = String::from_utf8_lossy(&data[..n]);
-                    let path = request.split_whitespace().nth(1).unwrap_or("/");
-                    let html = match path {
-                        "/" => format!(r#"<style>body{{margin:0}} iframe{{position:absolute;left:60px;top:70px;width:500px;height:400px;border:5px solid black;padding:2px;}}</style><div id="open-host"><div id="closed-host"><iframe id="outer" src="http://{middle_host}:{port}/middle"></iframe></div></div>"#),
-                        "/middle" => format!(r#"<style>body{{margin:0}} iframe{{position:absolute;left:30px;top:40px;width:320px;height:200px;border:3px solid black;padding:4px;}}</style><input id="email" type="email"><script>window.pageOnly=123</script><iframe src="http://{inner_host}:{port}/inner"></iframe>"#),
-                        _ => r#"<style>body{margin:0}button{position:absolute;left:40px;top:40px;width:80px;height:60px}</style><button id="target">click</button><script>document.querySelector('button').onclick=e=>{document.body.dataset.clicked=JSON.stringify([e.clientX,e.clientY])}</script>"#.to_string(),
-                    };
-                    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
-                    let _ = socket.write_all(response.as_bytes()).await;
-                });
-            }
-        });
-        Self {
-            url: format!("http://a.test:{port}/"),
-            task,
-        }
-    }
+async fn fixture(cross_site: bool) -> support::HttpFixture {
+    let (middle_host, inner_host) = if cross_site {
+        ("b.test", "c.test")
+    } else {
+        ("a.test", "a.test")
+    };
+    let mut fixture = support::HttpFixture::start(move |request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        support::Response::html(&match request.target.as_str() {
+            "/" => format!(r#"<style>body{{margin:0}} iframe{{position:absolute;left:60px;top:70px;width:500px;height:400px;border:5px solid black;padding:2px;}}</style><div id="open-host"><div id="closed-host"><iframe id="outer" src="http://{middle_host}:{port}/middle"></iframe></div></div>"#),
+            "/middle" => format!(r#"<style>body{{margin:0}} iframe{{position:absolute;left:30px;top:40px;width:320px;height:200px;border:3px solid black;padding:4px;}}</style><input id="email" type="email"><script>window.pageOnly=123</script><iframe src="http://{inner_host}:{port}/inner"></iframe>"#),
+            _ => r#"<style>body{margin:0}button{position:absolute;left:40px;top:40px;width:80px;height:60px}</style><button id="target">click</button><script>document.querySelector('button').onclick=e=>{document.body.dataset.clicked=JSON.stringify([e.clientX,e.clientY])}</script>"#.to_string(),
+        })
+    })
+    .await;
+    fixture.url = format!("http://a.test:{}/", fixture.port());
+    fixture
 }
 
 #[tokio::test]
 #[ignore = "requires Chrome; uses only disposable local fixtures"]
 async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
     for isolated in [false, true] {
-        let fixture = Fixture::start(isolated).await;
+        let fixture = fixture(isolated).await;
         let browser = support::pinned(|config| {
             config.launch.extra_args.extend([
                 "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
@@ -580,7 +556,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
 #[ignore = "requires Chrome; uses only disposable local fixtures"]
 async fn frame_sessions_reach_every_frame_document_and_pin_its_nodes() {
     for isolated in [false, true] {
-        let fixture = Fixture::start(isolated).await;
+        let fixture = fixture(isolated).await;
         let browser = support::pinned(|config| {
             config.launch.extra_args.extend([
                 "--host-resolver-rules=MAP *.test 127.0.0.1".into(),

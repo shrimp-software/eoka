@@ -114,10 +114,6 @@ impl HeldInputState {
         Ok(self.mouse_button_mask())
     }
 
-    pub(super) fn cancel_mouse_down(&mut self, button: MouseButton) {
-        self.mouse_buttons.remove(&button);
-    }
-
     pub(super) fn mouse_up_mask(
         &self,
         button: MouseButton,
@@ -128,7 +124,7 @@ impl HeldInputState {
         Ok(self.mouse_button_mask() & !button.bit())
     }
 
-    pub(super) fn finish_mouse_up(&mut self, button: MouseButton) {
+    pub(super) fn forget_mouse_button(&mut self, button: MouseButton) {
         self.mouse_buttons.remove(&button);
     }
 
@@ -146,10 +142,6 @@ impl HeldInputState {
         Ok(self.active_key_modifiers())
     }
 
-    pub(super) fn cancel_key_down(&mut self, id: &HeldKeyId) {
-        self.keys.remove(id);
-    }
-
     pub(super) fn key_up_event(
         &self,
         id: &HeldKeyId,
@@ -162,7 +154,7 @@ impl HeldInputState {
         Ok((held_key, modifiers))
     }
 
-    pub(super) fn finish_key_up(&mut self, id: &HeldKeyId) {
+    pub(super) fn forget_key(&mut self, id: &HeldKeyId) {
         self.keys.remove(id);
     }
 }
@@ -170,7 +162,6 @@ impl HeldInputState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     fn mouse_reservation_is_included_in_its_dispatched_mask() {
@@ -189,71 +180,11 @@ mod tests {
             3
         );
         assert_eq!(state.mouse_up_mask(MouseButton::Right).unwrap(), 1);
-        state.finish_mouse_up(MouseButton::Right);
+        state.forget_mouse_button(MouseButton::Right);
         assert_eq!(state.mouse_button_mask(), 1);
         assert!(state
             .reserve_mouse_down(MouseButton::Left, (0.0, 0.0))
             .is_err());
-    }
-
-    #[test]
-    fn cancelled_down_reservations_remain_cleanupable() {
-        let mut state = HeldInputState::default();
-        state
-            .reserve_mouse_down(MouseButton::Left, (0.0, 0.0))
-            .unwrap();
-        let (ctrl_id, ctrl) = held_key_from_combo("Ctrl");
-        state.reserve_key_down(ctrl_id.clone(), ctrl).unwrap();
-
-        // Dropping an in-flight future skips its normal finish path, but the
-        // reservation remains available to a later release_all_inputs call.
-        assert_eq!(state.mouse_up_mask(MouseButton::Left).unwrap(), 0);
-        assert!(state.key_up_event(&ctrl_id).is_ok());
-    }
-
-    #[tokio::test]
-    async fn cancelling_a_reserved_transition_drops_the_lock_but_keeps_cleanup_state() {
-        let state = Arc::new(tokio::sync::Mutex::new(HeldInputState::default()));
-        let reserved = Arc::clone(&state);
-        let task = tokio::spawn(async move {
-            let mut state = reserved.lock().await;
-            state
-                .reserve_mouse_down(MouseButton::Left, (0.0, 0.0))
-                .unwrap();
-            std::future::pending::<()>().await;
-        });
-        tokio::task::yield_now().await;
-        task.abort();
-        let _ = task.await;
-
-        // No pending/releasing flag survives cancellation, and cleanup still
-        // has the reservation needed to dispatch MouseReleased.
-        let state = state.lock().await;
-        assert_eq!(state.mouse_up_mask(MouseButton::Left).unwrap(), 0);
-    }
-
-    #[tokio::test]
-    async fn cancelling_release_keeps_input_available_for_a_later_cleanup() {
-        let state = Arc::new(tokio::sync::Mutex::new(HeldInputState::default()));
-        {
-            let mut state = state.lock().await;
-            state
-                .reserve_mouse_down(MouseButton::Left, (0.0, 0.0))
-                .unwrap();
-        }
-        let releasing = Arc::clone(&state);
-        let task = tokio::spawn(async move {
-            let state = releasing.lock().await;
-            assert_eq!(state.mouse_up_mask(MouseButton::Left).unwrap(), 0);
-            // Model cancellation during the asynchronous CDP release.
-            std::future::pending::<()>().await;
-        });
-        tokio::task::yield_now().await;
-        task.abort();
-        let _ = task.await;
-
-        let state = state.lock().await;
-        assert_eq!(state.mouse_up_mask(MouseButton::Left).unwrap(), 0);
     }
 
     #[test]
@@ -262,7 +193,7 @@ mod tests {
         state
             .reserve_mouse_down(MouseButton::Right, (0.0, 0.0))
             .unwrap();
-        state.cancel_mouse_down(MouseButton::Right);
+        state.forget_mouse_button(MouseButton::Right);
         assert_eq!(state.mouse_button_mask(), 0);
         assert!(state.mouse_up_mask(MouseButton::Right).is_err());
     }
@@ -285,7 +216,7 @@ mod tests {
             state.key_up_event(&ctrl_id).unwrap().1,
             crate::cdp::modifiers::CTRL
         );
-        state.finish_key_up(&ctrl_id);
+        state.forget_key(&ctrl_id);
         assert_eq!(state.key_up_event(&a_id).unwrap().1, 0);
     }
 

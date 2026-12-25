@@ -9,6 +9,9 @@ use tokio::{
 pub struct Request {
     pub target: String,
     pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+    /// Lower-cased header names in the order they were sent.
+    pub header_names: Vec<String>,
 }
 
 pub struct Response {
@@ -61,10 +64,20 @@ impl HttpFixture {
                             }
                             let text = String::from_utf8_lossy(&bytes);
                             let target = text.split_whitespace().nth(1).unwrap().to_owned();
-                            let headers = text.split("\r\n").skip(1).filter_map(|line| {
+                            let headers: Vec<(String, String)> = text.split("\r\n").skip(1).filter_map(|line| {
                                 line.split_once(':').map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
                             }).collect();
-                            let response = handler(Request { target, headers }).await;
+                            let header_names = headers.iter().map(|(name, _)| name.clone()).collect();
+                            let headers: HashMap<String, String> = headers.into_iter().collect();
+                            let body_start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                            let mut body = bytes.split_off(body_start);
+                            let length = headers.get("content-length").map_or(0, |value| value.parse().unwrap());
+                            while body.len() < length {
+                                let n = socket.read(&mut buffer).await.unwrap_or(0);
+                                if n == 0 { return; }
+                                body.extend_from_slice(&buffer[..n]);
+                            }
+                            let response = handler(Request { target, headers, body, header_names }).await;
                             let mut headers = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n", response.status, response.body.len());
                             for (name, value) in response.headers { headers.push_str(&format!("{name}: {value}\r\n")); }
                             headers.push_str("\r\n");
@@ -101,6 +114,29 @@ impl Drop for HttpFixture {
     }
 }
 
+/// A private temporary directory, removed on drop. Its name is short because
+/// the path of Chrome's `SingletonSocket` under it must fit a Unix socket.
+pub struct Directory(pub std::path::PathBuf);
+
+impl Directory {
+    pub fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("eoka-rt-{:08x}", fastrand::u32(..)));
+        std::fs::create_dir(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Self(path)
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// [`eoka::Browser::launch_with`] on the pinned test Chrome when one is
 /// configured. A runner's own Chrome can be mid-update (macOS aborted it at
 /// launch with an invalid code signature), so only tests of discovery itself
@@ -129,6 +165,42 @@ pub async fn browser_with(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> e
 /// Fixture config: a short CDP timeout.
 pub async fn browser() -> eoka::Browser {
     browser_with(|_| {}).await
+}
+
+/// [`browser`] that resolves `*.test` to this machine and gives every site its
+/// own renderer.
+pub async fn site_isolated_browser() -> eoka::Browser {
+    browser_with(|c| {
+        c.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+            "--site-per-process".into(),
+        ]);
+    })
+    .await
+}
+
+/// Waits until `tab` is gone: Chrome acknowledges a close before the target
+/// is destroyed.
+pub async fn wait_tab_gone(browser: &eoka::Browser, tab: &eoka::TargetId) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while browser.tabs().await.unwrap().iter().any(|t| t.id == *tab) {
+        assert!(std::time::Instant::now() < deadline, "{tab} stayed open");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Drag right from (120, 120), on a straight track or freely.
+pub async fn human_drag(
+    human: &eoka::stealth::Human<'_>,
+    horizontal: bool,
+    distance: f64,
+) -> eoka::Result<()> {
+    if horizontal {
+        human.drag_horizontal_by(120.0, 120.0, distance).await
+    } else {
+        human.drag_by(120.0, 120.0, distance).await
+    }
 }
 
 /// Send `Network.enable` (`true`) or `Network.disable` straight to the page's session.

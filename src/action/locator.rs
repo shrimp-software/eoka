@@ -408,25 +408,30 @@ impl Node {
 
     pub(super) async fn properties(&self) -> Result<Value> {
         let mut properties = self.call(include_str!("properties.js"), vec![]).await?;
-        if let Some(observer) = &self.hover_observer {
-            let result: Value = self.session.send("Runtime.callFunctionOn", &json!({"objectId":observer,"functionDeclaration":"function(){return this.seen}","returnByValue":true})).await?;
-            properties["hovered"] = result["result"]["value"].clone();
+        if self.hover_observer.is_some() {
+            properties["hovered"] = json!(self.pointer_arrived().await?);
         }
         Ok(properties)
     }
 
-    /// Starts recording what the page does in this node's document once
-    /// trusted input arrives; see [`super::effects`].
-    pub(super) async fn arm_effects(&mut self) -> Result<()> {
+    /// Runs `script` on the node and returns the id of the object it returns,
+    /// kept in the node's object group.
+    async fn arm(&self, script: &str) -> Result<Option<String>> {
         let result: Value = self
             .session
             .send(
                 "Runtime.callFunctionOn",
                 &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
-            "functionDeclaration":super::effects::ARM}),
+            "functionDeclaration":script}),
             )
             .await?;
-        self.effect_probe = result["result"]["objectId"].as_str().map(Into::into);
+        Ok(result["result"]["objectId"].as_str().map(Into::into))
+    }
+
+    /// Starts recording what the page does in this node's document once
+    /// trusted input arrives; see [`super::effects`].
+    pub(super) async fn arm_effects(&mut self) -> Result<()> {
+        self.effect_probe = self.arm(super::effects::ARM).await?;
         Ok(())
     }
 
@@ -461,19 +466,10 @@ impl Node {
     }
 
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
-        let result: Value = self
-            .session
-            .send(
-                "Runtime.callFunctionOn",
-                &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
-            "functionDeclaration":ARM_HOVER}),
-            )
-            .await?;
         self.hover_observer = Some(
-            result["result"]["objectId"]
-                .as_str()
-                .ok_or_else(|| Error::cdp_msg("Could not arm hover observation"))?
-                .into(),
+            self.arm(ARM_HOVER)
+                .await?
+                .ok_or_else(|| Error::cdp_msg("Could not arm hover observation"))?,
         );
         Ok(())
     }
@@ -543,7 +539,7 @@ pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Opti
     let spec = &with_first_index(spec);
     in_one_document(page, |document| async move {
         match resolve(page, spec).await? {
-            Some(node) => Ok(Some(node.element(page, document).await?)),
+            Some(node) => Ok(Some(element(page, &node, &node.object, document).await?)),
             None => Ok(None),
         }
     })
@@ -580,7 +576,7 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
         return Ok(Vec::new());
     };
     if let Some(ids) = batched_backend_ids(&node).await? {
-        let elements = ids
+        return Ok(ids
             .into_iter()
             .map(|backend_node_id| Element {
                 page: page.clone(),
@@ -588,9 +584,7 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
                 frame_id: node.frame_id.clone(),
                 document,
             })
-            .collect();
-        drop(node);
-        return Ok(elements);
+            .collect());
     }
     // Indexed properties of the isolated-world array, in its object group so
     // dropping `node` releases them too. An empty array has none.
@@ -612,14 +606,12 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
         .collect();
     indexed.sort_unstable_by_key(|(index, _)| *index);
     // `node` stays alive, keeping the objects, until every id is described.
-    let elements = futures_util::future::try_join_all(
+    futures_util::future::try_join_all(
         indexed
             .into_iter()
             .map(|(_, object)| element(page, &node, object, document)),
     )
-    .await?;
-    drop(node);
-    Ok(elements)
+    .await
 }
 
 /// A handle pinned to the backend id of `object`, held by `node`'s frame,
@@ -644,14 +636,6 @@ async fn describe(session: &Session, object: &str) -> Result<i64> {
     described["node"]["backendNodeId"]
         .as_i64()
         .ok_or_else(|| Error::cdp("DOM.describeNode", -1, "No backendNodeId returned"))
-}
-
-impl Node {
-    /// A handle pinned to this node's backend id, in the page document
-    /// `document` counted before the node was found.
-    async fn element(&self, page: &Page, document: u64) -> Result<Element> {
-        element(page, self, &self.object, document).await
-    }
 }
 
 /// A fresh node with its own object group, on the session that owns

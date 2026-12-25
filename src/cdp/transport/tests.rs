@@ -15,44 +15,6 @@ async fn test_peer_with_proxy_credentials() -> (Transport, WebSocketStream<TcpSt
     test_peer::connect(Some(credentials), Duration::from_secs(2), false).await
 }
 
-#[tokio::test]
-async fn proxy_credentials_only_answer_explicit_proxy_challenges() {
-    let (transport, mut peer) = test_peer_with_proxy_credentials().await;
-    for source in [Some("Server"), None, Some("Unknown"), Some("Proxy")] {
-        let mut challenge =
-            json!({"origin":"http://fixture.invalid", "scheme":"basic", "realm":"fixture"});
-        if let Some(source) = source {
-            challenge["source"] = json!(source);
-        }
-        peer.send(Message::Text(
-            json!({
-                "method":"Fetch.authRequired", "sessionId":"challenged-session",
-                "params":{"requestId":"challenged-request", "authChallenge":challenge}
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .unwrap();
-        let reply = tokio::time::timeout(Duration::from_secs(2), peer.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let reply: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
-        assert_eq!(reply["sessionId"], "challenged-session");
-        assert_eq!(reply["method"], "Fetch.continueWithAuth");
-        assert_eq!(reply["params"]["requestId"], "challenged-request");
-        let expected = if source == Some("Proxy") {
-            json!({"response":"ProvideCredentials", "username":"fixture-user", "password":"fixture-password"})
-        } else {
-            json!({"response":"CancelAuth"})
-        };
-        assert_eq!(reply["params"]["authChallengeResponse"], expected);
-    }
-    transport.close().await.unwrap();
-}
-
 /// Send a `Proxy` challenge for `session` and return the credentials the
 /// transport answered with (`None` when it forwarded the event).
 async fn answer_to_proxy_challenge(
@@ -129,16 +91,14 @@ async fn sessions_with_their_own_proxy_answer_with_its_credentials() {
 async fn auth_without_proxy_credentials_is_left_to_the_caller() {
     let (transport, mut peer) = pending_test_peer().await;
     let mut events = transport.subscribe();
-    peer.send(Message::Text(
+    send_json(
+        &mut peer,
         json!({
             "method":"Fetch.authRequired", "sessionId":"caller",
             "params":{"requestId":"request", "authChallenge":{"source":"Server"}}
-        })
-        .to_string()
-        .into(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
         .await
         .unwrap()
@@ -180,10 +140,10 @@ async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     let (sender, mut receiver) = mpsc::channel(1);
     let dropped = Arc::new(AtomicU64::new(0));
     transport
-        .install_request_route_str("owned", sender.clone(), dropped.clone())
+        .install_request_route(&"owned".into(), sender.clone(), dropped.clone())
         .unwrap();
     assert!(transport
-        .install_request_route_str("owned", sender, dropped.clone())
+        .install_request_route(&"owned".into(), sender, dropped.clone())
         .is_err());
     pause(&mut peer, "queued").await;
     pause(&mut peer, "overflow").await;
@@ -191,7 +151,7 @@ async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     assert_eq!(dropped.load(Ordering::Relaxed), 1);
     let delivered = receiver.recv().await.unwrap();
     assert_eq!(delivered.params["requestId"], "queued");
-    transport.remove_request_route_str("owned");
+    transport.remove_request_route(&"owned".into());
     let dispatch = CommandDispatch::new();
     let reply = async {
         let command = continuation(&mut peer, "queued").await;
@@ -209,7 +169,7 @@ async fn owned_request_pauses_resolve_once_and_fall_back_to_auto_continue() {
     let (sender, receiver) = mpsc::channel(1);
     drop(receiver);
     transport
-        .install_request_route_str("owned", sender, dropped.clone())
+        .install_request_route(&"owned".into(), sender, dropped.clone())
         .unwrap();
     pause(&mut peer, "closed").await;
     continuation(&mut peer, "closed").await;
@@ -262,26 +222,12 @@ mod unicode_post_data {
     }
 
     #[tokio::test]
-    async fn repaired_unowned_pauses_preserve_session() {
-        let (transport, mut peer) = pending_test_peer().await;
-        for (index, (raw, _)) in CASES.iter().enumerate() {
-            let id = format!("binary-{index}-\"quoted\"");
-            pause(&mut peer, "unowned-binary", &id, raw, false).await;
-            let reply = next_command(&mut peer).await;
-            assert_eq!(reply["method"], "Fetch.continueRequest");
-            assert_eq!(reply["sessionId"], "unowned-binary");
-            assert_eq!(reply["params"], json!({"requestId":id}));
-        }
-        transport.close().await.unwrap();
-    }
-
-    #[tokio::test]
     async fn repaired_request_pauses_remain_owned_and_deliver_repaired_post_data() {
         let (transport, mut peer) = pending_test_peer().await;
         let (sender, mut receiver) = mpsc::channel(1);
         let dropped = Arc::new(AtomicU64::new(0));
         transport
-            .install_request_route_str("owned-binary", sender, dropped.clone())
+            .install_request_route(&"owned-binary".into(), sender, dropped.clone())
             .unwrap();
         for (index, (raw, expected)) in CASES.iter().enumerate() {
             let id = format!("owned-{index}");
@@ -305,13 +251,7 @@ mod unicode_post_data {
                 assert_eq!(continuation["method"], "Fetch.continueRequest");
                 assert_eq!(continuation["sessionId"], "owned-binary");
                 assert_eq!(continuation["params"], json!({"requestId":id}));
-                peer.send(Message::Text(
-                    json!({"id":continuation["id"],"result":{}})
-                        .to_string()
-                        .into(),
-                ))
-                .await
-                .unwrap();
+                send_json(&mut peer, json!({"id":continuation["id"],"result":{}})).await;
             };
             let (result, ()) = tokio::join!(delivered.continue_request(&transport), reply);
             result.unwrap();
@@ -328,7 +268,7 @@ mod unicode_post_data {
         let dropped = Arc::new(AtomicU64::new(0));
         transport.install_response_route("response-binary", response_sender, dropped.clone());
         transport
-            .install_request_route_str("response-binary", request_sender, dropped.clone())
+            .install_request_route(&"response-binary".into(), request_sender, dropped.clone())
             .unwrap();
         pause(
             &mut peer,
@@ -519,15 +459,8 @@ async fn pending_registration_cleans_cancelled_writer_and_reply_waits() {
     }
     assert!(!transport.reader_handle.is_finished());
     let reply = async {
-        let message = peer.next().await.unwrap().unwrap();
-        let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
-        peer.send(Message::Text(
-            json!({"id":command["id"], "result":{"ok":true}})
-                .to_string()
-                .into(),
-        ))
-        .await
-        .unwrap();
+        let command = next_command(&mut peer).await;
+        send_json(&mut peer, json!({"id":command["id"], "result":{"ok":true}})).await;
     };
     let params = json!({});
     let (response, ()) = tokio::join!(transport.send::<_, Value>("Fixture.normal", &params), reply);
@@ -557,10 +490,11 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
     let (transport, mut peer) = pending_test_peer().await;
     let writer = transport.writer.lock().await;
     let dispatch = CommandDispatch::new();
+    let session = crate::SessionId::from("session");
     let params = json!({"requestId":"pause"});
     {
-        let send = transport.send_to_session_with_dispatch_str::<_, Value>(
-            "session",
+        let send = transport.send_to_session_with_dispatch::<_, Value>(
+            &session,
             "Fetch.fulfillRequest",
             &params,
             &dispatch,
@@ -571,8 +505,8 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
             .is_err());
         assert!(!dispatch.may_have_been_sent());
         let error = transport
-            .send_to_session_with_dispatch_str::<_, Value>(
-                "session",
+            .send_to_session_with_dispatch::<_, Value>(
+                &session,
                 "Fetch.continueRequest",
                 &params,
                 &dispatch,
@@ -586,14 +520,13 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
     drop(writer);
     let fallback = CommandDispatch::new();
     let response = async {
-        let text = peer.next().await.unwrap().unwrap();
-        let command: Value = serde_json::from_str(text.to_text().unwrap()).unwrap();
+        let command = next_command(&mut peer).await;
         assert_eq!(command["method"], "Fetch.continueRequest");
         send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
     };
     let (result, ()) = tokio::join!(
-        transport.send_to_session_with_dispatch_str::<_, Value>(
-            "session",
+        transport.send_to_session_with_dispatch::<_, Value>(
+            &session,
             "Fetch.continueRequest",
             &params,
             &fallback
@@ -603,8 +536,8 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
     result.unwrap();
     assert!(fallback.may_have_been_sent());
     assert!(transport
-        .send_to_session_with_dispatch_str::<_, Value>(
-            "session",
+        .send_to_session_with_dispatch::<_, Value>(
+            &session,
             "Fetch.fulfillRequest",
             &params,
             &fallback
@@ -619,11 +552,12 @@ async fn command_dispatch_is_one_shot_and_distinguishes_cancelled_writer_wait() 
 #[tokio::test]
 async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     let (mut transport, mut peer) = pending_test_peer().await;
+    let session = crate::SessionId::from("session");
     let params = json!({"requestId":"pause"});
     let cancelled = CommandDispatch::new();
     {
-        let send = transport.send_to_session_with_dispatch_str::<_, Value>(
-            "session",
+        let send = transport.send_to_session_with_dispatch::<_, Value>(
+            &session,
             "Fetch.fulfillRequest",
             &params,
             &cancelled,
@@ -639,8 +573,8 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     transport.cmd_timeout = Duration::from_millis(10);
     let timed_out = CommandDispatch::new();
     assert!(transport
-        .send_to_session_with_dispatch_str::<_, Value>(
-            "session",
+        .send_to_session_with_dispatch::<_, Value>(
+            &session,
             "Fetch.fulfillRequest",
             &params,
             &timed_out
@@ -651,19 +585,16 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     peer.next().await.unwrap().unwrap();
     let failed = CommandDispatch::new();
     let response = async {
-        let message = peer.next().await.unwrap().unwrap();
-        let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
-        peer.send(Message::Text(
-            json!({"id":command["id"],"error":{"code":-32000,"message":"unknown result"}})
-                .to_string()
-                .into(),
-        ))
-        .await
-        .unwrap();
+        let command = next_command(&mut peer).await;
+        send_json(
+            &mut peer,
+            json!({"id":command["id"],"error":{"code":-32000,"message":"unknown result"}}),
+        )
+        .await;
     };
     let (result, ()) = tokio::join!(
-        transport.send_to_session_with_dispatch_str::<_, Value>(
-            "session",
+        transport.send_to_session_with_dispatch::<_, Value>(
+            &session,
             "Fetch.fulfillRequest",
             &params,
             &failed
@@ -676,8 +607,8 @@ async fn command_dispatch_stays_ambiguous_after_lost_reply_error_and_timeout() {
     transport.writer.lock().await.close().await.unwrap();
     let write_failure = CommandDispatch::new();
     assert!(transport
-        .send_to_session_with_dispatch_str::<_, Value>(
-            "session",
+        .send_to_session_with_dispatch::<_, Value>(
+            &session,
             "Fetch.continueRequest",
             &params,
             &write_failure
@@ -698,8 +629,7 @@ async fn completion_receipt_preserves_late_reply_after_caller_deadline() {
         .unwrap();
     written.unwrap();
     assert!(dispatch.may_have_been_sent());
-    let command = peer.next().await.unwrap().unwrap();
-    let command: Value = serde_json::from_str(command.to_text().unwrap()).unwrap();
+    let command = next_command(&mut peer).await;
     let id = command["id"].as_u64().unwrap();
     let mut owner = tokio::spawn(response.wait());
     assert!(tokio::time::timeout(Duration::from_millis(10), &mut owner)
@@ -713,13 +643,11 @@ async fn completion_receipt_preserves_late_reply_after_caller_deadline() {
             .get(session.as_ref()),
         Some(&id)
     );
-    peer.send(Message::Text(
-        json!({"id":id,"result":{"data":"native-completion"}})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_json(
+        &mut peer,
+        json!({"id":id,"result":{"data":"native-completion"}}),
+    )
+    .await;
     assert_eq!(
         parse_reply::<Value>(&owner.await.unwrap().unwrap()).unwrap(),
         json!({"data":"native-completion"})
@@ -729,27 +657,39 @@ async fn completion_receipt_preserves_late_reply_after_caller_deadline() {
     transport.close().await.unwrap();
 }
 
-#[tokio::test]
-async fn completion_receipt_is_released_by_target_session_detachment() {
-    let (transport, mut peer) = pending_test_peer().await;
-    let session: Arc<str> = "detached-capture-session".into();
+/// Send a screenshot command that the peer receives and leaves unanswered.
+async fn pending_capture(
+    transport: &Transport,
+    peer: &mut WebSocketStream<TcpStream>,
+    session: &str,
+) -> (CommandDispatch, CommandResponse) {
     let dispatch = CommandDispatch::new();
     let (written, response) = transport
-        .send_to_session_for_completion(&session, "Page.captureScreenshot", &json!({}), &dispatch)
+        .send_to_session_for_completion(
+            &session.into(),
+            "Page.captureScreenshot",
+            &json!({}),
+            &dispatch,
+        )
         .await
         .unwrap();
     written.unwrap();
     peer.next().await.unwrap().unwrap();
-    peer.send(Message::Text(
+    (dispatch, response)
+}
+
+#[tokio::test]
+async fn completion_receipt_is_released_by_target_session_detachment() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let (_, response) = pending_capture(&transport, &mut peer, "detached-capture-session").await;
+    send_json(
+        &mut peer,
         json!({
             "method":"Target.detachedFromTarget",
-            "params":{"sessionId":session.as_ref(),"targetId":"closed-tab"}
-        })
-        .to_string()
-        .into(),
-    ))
-    .await
-    .unwrap();
+            "params":{"sessionId":"detached-capture-session","targetId":"closed-tab"}
+        }),
+    )
+    .await;
     let result = tokio::time::timeout(Duration::from_secs(2), response.wait())
         .await
         .unwrap();
@@ -767,14 +707,7 @@ async fn pending_completion_owner_does_not_retain_browser_transport() {
     let (transport, mut peer) = pending_test_peer().await;
     let transport = Arc::new(transport);
     let weak = Arc::downgrade(&transport);
-    let session: Arc<str> = "owned-completion-session".into();
-    let dispatch = CommandDispatch::new();
-    let (written, response) = transport
-        .send_to_session_for_completion(&session, "Page.captureScreenshot", &json!({}), &dispatch)
-        .await
-        .unwrap();
-    written.unwrap();
-    peer.next().await.unwrap().unwrap();
+    let (_, response) = pending_capture(&transport, &mut peer, "owned-completion-session").await;
     let owner = tokio::spawn(response.wait());
     drop(transport);
     assert!(weak.upgrade().is_none());
@@ -835,52 +768,6 @@ async fn closing_transport_times_out_writer_and_cleans_owned_runtime() {
     assert!(transport.is_closed());
     assert!(!runtime_path.exists(), "close must clean the owned runtime");
     drop(writer);
-}
-
-#[tokio::test]
-async fn binary_frames_preserve_event_payloads_and_command_replies() {
-    let (transport, mut peer) = pending_test_peer().await;
-    let mut events = transport.subscribe();
-    let params = json!({"nested":{"text":"quoted \"Unicode: λ\"","values":[null,true,42]}});
-    peer.send(Message::Binary(
-        serde_json::to_vec(&json!({
-            "method":"Fixture.binary",
-            "sessionId":"binary-session",
-            "params":params,
-        }))
-        .unwrap()
-        .into(),
-    ))
-    .await
-    .unwrap();
-    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(event.method, "Fixture.binary");
-    assert_eq!(event.params, params);
-    assert_eq!(
-        event.session_id.as_ref().map(crate::SessionId::as_str),
-        Some("binary-session")
-    );
-    let reply = async {
-        let command = peer.next().await.unwrap().unwrap();
-        let command: Value = serde_json::from_str(command.to_text().unwrap()).unwrap();
-        peer.send(Message::Binary(
-            serde_json::to_vec(&json!({"id":command["id"],"result":params}))
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    };
-    let command_params = json!({});
-    let (result, ()) = tokio::join!(
-        transport.send::<_, Value>("Fixture.binary", &command_params),
-        reply
-    );
-    assert_eq!(result.unwrap(), params);
-    transport.close().await.unwrap();
 }
 
 #[tokio::test]

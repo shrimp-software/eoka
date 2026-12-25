@@ -37,6 +37,21 @@ async fn fixture() -> (Browser, Page) {
     (browser, page)
 }
 
+async fn reset(page: &Page) {
+    page.eval("document.querySelector('#field').value='';events=[]")
+        .no_await()
+        .discard()
+        .await
+        .unwrap();
+}
+
+async fn field(page: &Page) -> String {
+    page.eval("document.querySelector('#field').value")
+        .no_await()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; disposable local document"]
 async fn printable_keys_emit_native_text_once() {
@@ -55,21 +70,11 @@ async fn printable_keys_emit_native_text_once() {
         ("Shift+1", "!", "Digit1"),
         ("Shift+=", "+", "Equal"),
     ] {
-        page.eval("document.querySelector('#field').value='';events=[]")
-            .no_await()
-            .discard()
-            .await
-            .unwrap();
+        reset(&page).await;
         page.act(eoka::Action::press_key(key))
             .expect(value("#field", expected))
             .await
             .unwrap();
-        let value: String = page
-            .eval("document.querySelector('#field').value")
-            .no_await()
-            .await
-            .unwrap();
-        assert_eq!(value, expected, "key={key}");
         let events: Vec<Value> = page.eval("events").no_await().await.unwrap();
         assert_eq!(
             events
@@ -92,13 +97,6 @@ async fn printable_keys_emit_native_text_once() {
         .expect(value("#area", "\n"))
         .await
         .unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#area').value")
-            .no_await()
-            .await
-            .unwrap(),
-        "\n"
-    );
     page.eval("document.querySelector('#editor').focus();events=[]")
         .no_await()
         .discard()
@@ -108,13 +106,6 @@ async fn printable_keys_emit_native_text_once() {
         .expect(value("#editor", "o"))
         .await
         .unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#editor').textContent")
-            .no_await()
-            .await
-            .unwrap(),
-        "o"
-    );
     browser.close().await.unwrap();
 }
 
@@ -127,52 +118,22 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
     attached.keyboard().press("o").await.unwrap();
     attached.keyboard().up("Shift").await.unwrap();
     page.act(eoka::Action::press_key("o")).await.unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#field').value")
-            .no_await()
-            .await
-            .unwrap(),
-        "Oo"
-    );
+    assert_eq!(field(&page).await, "Oo");
     page.act(eoka::Action::press_key("ControlOrMeta+A"))
         .await
         .unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#field').value")
-            .no_await()
-            .await
-            .unwrap(),
-        "Oo"
-    );
+    assert_eq!(field(&page).await, "Oo");
     page.act(eoka::Action::press_key("Backspace"))
         .await
         .unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#field').value")
-            .no_await()
-            .await
-            .unwrap(),
-        ""
-    );
+    assert_eq!(field(&page).await, "");
     page.keyboard().down("o").await.unwrap();
     assert!(attached.keyboard().down("o").await.is_err());
     attached.release_all_inputs().await.unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#field').value")
-            .no_await()
-            .await
-            .unwrap(),
-        "o"
-    );
+    assert_eq!(field(&page).await, "o");
     page.eval("document.querySelector('#field').value='';events=[];document.addEventListener('keydown',event=>{if(event.key==='q')event.preventDefault()})").no_await().discard().await.unwrap();
     page.act(eoka::Action::press_key("q")).await.unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#field').value")
-            .no_await()
-            .await
-            .unwrap(),
-        ""
-    );
+    assert_eq!(field(&page).await, "");
     let events: Vec<Value> = page.eval("events").no_await().await.unwrap();
     assert_eq!(
         events
@@ -189,13 +150,7 @@ async fn held_modifiers_shortcuts_and_prevent_default_preserve_native_semantics(
         .type_text("ok")
         .await
         .unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#field').value")
-            .no_await()
-            .await
-            .unwrap(),
-        "zok"
-    );
+    assert_eq!(field(&page).await, "zok");
     browser.close().await.unwrap();
 }
 
@@ -284,11 +239,7 @@ async fn human_typing_sends_full_key_events_on_every_path() {
     };
     let expected = [per_char("KeyA"), per_char("KeyB")].concat();
 
-    page.eval("document.querySelector('#field').value='';events=[]")
-        .no_await()
-        .discard()
-        .await
-        .unwrap();
+    reset(&page).await;
     eoka::stealth::Human::new(&page)
         .type_text("ab")
         .await
@@ -300,11 +251,7 @@ async fn human_typing_sends_full_key_events_on_every_path() {
         "eoka::stealth::Human::new(&page).type_text"
     );
 
-    page.eval("document.querySelector('#field').value='';events=[]")
-        .no_await()
-        .discard()
-        .await
-        .unwrap();
+    reset(&page).await;
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "ab".into(),
@@ -350,11 +297,7 @@ async fn human_capitals_press_shift_around_the_key() {
         "keyup:b",
     ];
 
-    page.eval("document.querySelector('#field').value='';events=[]")
-        .no_await()
-        .discard()
-        .await
-        .unwrap();
+    reset(&page).await;
     eoka::stealth::Human::new(&page)
         .type_text("Ab")
         .await
@@ -366,11 +309,7 @@ async fn human_capitals_press_shift_around_the_key() {
         "eoka::stealth::Human::new(&page).type_text"
     );
 
-    page.eval("document.querySelector('#field').value='';events=[]")
-        .no_await()
-        .discard()
-        .await
-        .unwrap();
+    reset(&page).await;
     page.act(Action::Type {
         target: Some(LocatorSpec::css("#field")),
         text: "Ab".into(),
@@ -384,11 +323,7 @@ async fn human_capitals_press_shift_around_the_key() {
     assert_eq!(keys(&action), expected, "InputMode::Human");
 
     // A caller already holding Shift keeps it; typing does not press it again.
-    page.eval("document.querySelector('#field').value='';events=[]")
-        .no_await()
-        .discard()
-        .await
-        .unwrap();
+    reset(&page).await;
     page.keyboard().down("Shift").await.unwrap();
     eoka::stealth::Human::new(&page)
         .type_text("A")

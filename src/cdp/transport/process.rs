@@ -479,6 +479,18 @@ fn drain_chrome_stderr(
 /// How often the wait also checks cancellation, `DevToolsActivePort` and exit.
 const DEVTOOLS_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
+/// The launch error for a Chrome that stopped while eoka waited for `what`.
+pub(super) fn startup_exit(child: &mut Child, what: &str, stderr: &str) -> Error {
+    let status = child
+        .try_wait()
+        .ok()
+        .flatten()
+        .map_or_else(|| "still running".to_string(), |status| status.to_string());
+    Error::launch(format!(
+        "Failed waiting for {what}: process {status}; {stderr}"
+    ))
+}
+
 fn wait_for_chrome_devtools_url(
     child: &mut Child,
     rx: &std::sync::mpsc::Receiver<std::result::Result<String, String>>,
@@ -496,14 +508,7 @@ fn wait_for_chrome_devtools_url(
         match rx.recv_timeout(DEVTOOLS_CHECK_INTERVAL) {
             Ok(Ok(url)) => return Some(Ok(url)),
             Ok(Err(stderr)) => {
-                let status = child
-                    .try_wait()
-                    .ok()
-                    .flatten()
-                    .map_or_else(|| "still running".to_string(), |status| status.to_string());
-                return Some(Err(Error::launch(format!(
-                    "Failed waiting for Chrome DevTools URL: process {status}; {stderr}"
-                ))));
+                return Some(Err(startup_exit(child, "Chrome DevTools URL", &stderr)));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -525,15 +530,13 @@ fn wait_for_chrome_devtools_url(
             }
         }
 
-        if let Ok(Some(status)) = child.try_wait() {
+        if matches!(child.try_wait(), Ok(Some(_))) {
             let stderr = rx
                 .recv_timeout(Duration::from_millis(250))
                 .ok()
                 .and_then(std::result::Result::err)
                 .unwrap_or_else(|| "Chrome exited before printing DevTools URL".to_string());
-            return Some(Err(Error::launch(format!(
-                "Failed waiting for Chrome DevTools URL: process {status}; {stderr}"
-            ))));
+            return Some(Err(startup_exit(child, "Chrome DevTools URL", &stderr)));
         }
 
         None

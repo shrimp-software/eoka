@@ -7,9 +7,9 @@
 const _eoka_exec = RegExp.prototype.exec;
 const _eoka_matches = (re, text) => _eoka_apply(_eoka_exec, re, [text]) !== null;
 const _eoka_glSoftware = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i;
-const [_eoka_glNeeds, _eoka_glRefuses] = '__EOKA_PLATFORM__'.startsWith('Mac')
+const [_eoka_glNeeds, _eoka_glRefuses] = __EOKA_PLATFORM__.startsWith('Mac')
     ? [/^ANGLE \((Apple|Intel Inc\.|AMD|ATI Technologies Inc\.),/, /Direct3D|D3D1[12]|Mesa|Vulkan/]
-    : '__EOKA_PLATFORM__'.startsWith('Win')
+    : __EOKA_PLATFORM__.startsWith('Win')
         ? [/Direct3D|D3D1[12]/, null]
         : [null, /Direct3D|D3D1[12]|ANGLE \(Apple/];
 const _eoka_glFitsPlatform = (renderer) =>
@@ -26,6 +26,6 @@ for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
         if (typeof renderer === 'string' && !_eoka_matches(_eoka_glSoftware, renderer) && _eoka_glFitsPlatform(renderer)) {
             return value;
         }
-        return args[0] === 37445 ? '__EOKA_WEBGL_VENDOR__' : '__EOKA_WEBGL_RENDERER__';
+        return args[0] === 37445 ? __EOKA_WEBGL_VENDOR__ : __EOKA_WEBGL_RENDERER__;
     });
 }

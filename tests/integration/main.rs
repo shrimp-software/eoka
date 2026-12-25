@@ -1,0 +1,61 @@
+//! Chrome integration scenarios, built as one test binary so CI links once.
+//! Run with `cargo test --test integration -- --ignored --test-threads=1`;
+//! select a file with its module path, e.g. `-- --ignored page_coverage::`.
+
+#![expect(
+    clippy::float_cmp,
+    clippy::too_many_lines,
+    clippy::default_trait_access,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::case_sensitive_file_extension_comparisons,
+    clippy::format_push_string,
+    clippy::unreadable_literal,
+    reason = "browser scenarios assert exact values and fail loudly"
+)]
+
+mod support;
+
+mod actions;
+mod binary_post;
+mod canvas_consistency;
+mod cdp_lifecycle;
+mod cdp_proxy;
+mod click_effects;
+mod contexts;
+mod convenience_actions;
+mod cookie_state;
+mod dialogs;
+mod disk_leaks;
+mod document;
+mod drag;
+mod drag_cancellation;
+mod drag_coordination;
+mod edge_cases;
+mod failure_injection;
+mod fetch;
+mod forms;
+mod frame_response_capture;
+mod held_input;
+mod input;
+mod keyboard_text;
+mod lifecycle;
+mod locators;
+mod native_debug_port;
+mod nested_frames;
+mod network_idle;
+mod owned_shutdown;
+mod page_coverage;
+#[cfg(feature = "patcher")]
+mod patcher;
+mod proxy_auth;
+mod proxy_contexts;
+#[cfg(feature = "recording")]
+mod recording;
+mod reliability;
+mod request_capture;
+mod runtime_launch;
+mod shadow_click;
+mod stealth;
+mod temporary_headers;
+mod viewport;
