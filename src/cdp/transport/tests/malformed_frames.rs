@@ -106,7 +106,19 @@ async fn network_monitor(
                 "Page.getFrameTree" => {
                     json!({"frameTree":{"frame":{"id":"main","loaderId":"loader"}}})
                 }
-                "Page.enable" | "Page.setLifecycleEventsEnabled" | "Network.enable" => json!({}),
+                "Page.enable" | "Page.setLifecycleEventsEnabled" => json!({}),
+                "Network.enable" => {
+                    // Without explicit limits Chrome keeps every response body
+                    // for this session, which never reads one.
+                    for limit in [
+                        "maxPostDataSize",
+                        "maxTotalBufferSize",
+                        "maxResourceBufferSize",
+                    ] {
+                        assert_eq!(command["params"][limit], 0, "{limit}");
+                    }
+                    json!({})
+                }
                 method => panic!("unexpected monitor setup command: {method}"),
             };
             send_json(peer, json!({"id":command["id"],"result":result})).await;

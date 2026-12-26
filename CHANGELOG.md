@@ -15,6 +15,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A tab no longer keeps up to ~200 MB of response bodies in Chrome that
+  nothing reads: the session behind `Expectation::network_idle` asks for
+  events without body buffers. `RequestCapture` bodies are unaffected.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.

@@ -299,7 +299,12 @@ impl NetworkMonitor {
             try_join_all([
                 command("Page.enable", json!({})),
                 command("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
-                command("Network.enable", json!({"maxPostDataSize":0})),
+                // Chrome buffers response bodies per session, up to ~200 MB by
+                // default. This one reads events only; captures use the page's.
+                command(
+                    "Network.enable",
+                    json!({"maxPostDataSize":0,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
+                ),
             ]),
         )
         .await;
