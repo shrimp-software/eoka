@@ -75,6 +75,8 @@ impl Transport {
             let host = request.uri().host().unwrap_or_default();
             let port = request.uri().port_u16().unwrap_or(80);
             let socket = TcpStream::connect(format!("{host}:{port}")).await?;
+            // Nagle's algorithm would hold a command back until Chrome's side
+            // has acknowledged the one before.
             socket.set_nodelay(true)?;
             let stream = LinkStream::new(socket);
             tokio_tungstenite::client_async_with_config(request, stream, Some(ws_config())).await

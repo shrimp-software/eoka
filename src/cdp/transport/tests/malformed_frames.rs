@@ -132,6 +132,46 @@ async fn network_monitor(
     monitor.unwrap()
 }
 
+/// The monitor's commands are sent together, so a navigation can be reported
+/// before the monitor has read the older frame tree.
+#[tokio::test]
+async fn a_navigation_during_monitor_setup_is_not_undone_by_the_older_frame_tree() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let transport = Arc::new(transport);
+    let start = crate::cdp::network_idle::NetworkMonitor::start(&transport, "main", true);
+    let chrome = async {
+        let attach = next_command(&mut peer).await;
+        send_json(
+            &mut peer,
+            json!({"id":attach["id"],"result":{"sessionId":"monitor"}}),
+        )
+        .await;
+        let mut setup = Vec::new();
+        for _ in 0..4 {
+            setup.push(next_command(&mut peer).await);
+        }
+        assert_eq!(setup[0]["method"], "Page.getFrameTree");
+        // The navigation reaches the reader before the monitor's task runs.
+        send_json(
+            &mut peer,
+            json!({"method":"Page.frameNavigated","sessionId":"monitor",
+                   "params":{"frame":{"id":"main","loaderId":"newer"}}}),
+        )
+        .await;
+        send_json(
+            &mut peer,
+            json!({"id":setup[0]["id"],"result":{
+                "frameTree":{"frame":{"id":"main","loaderId":"older"}}}}),
+        )
+        .await;
+        for command in &setup[1..] {
+            send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
+        }
+    };
+    let (monitor, ()) = tokio::join!(start, chrome);
+    assert_eq!(monitor.unwrap().loader(), "newer");
+}
+
 async fn reader_barrier(
     peer: &mut WebSocketStream<TcpStream>,
     events: &mut broadcast::Receiver<Arc<CdpEvent>>,
