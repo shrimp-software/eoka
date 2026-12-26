@@ -26,15 +26,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- A suspended client of a shared Chrome (Ctrl-Z, a debugger) no longer stops
-  the others from opening pages: their `new_page` used to fail after 30s and
-  blame the page. A client lets go of new pages once it has been idle for 10s.
-  This needs a headless Chrome with its popup blocker on; one suspended sooner,
-  or in a headed Chrome, still blocks the others, and the error now names that
-  cause.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.
+- The error for a new page that does not answer names another possible cause:
+  a suspended client of the same Chrome, which stops every other client's new
+  pages.
 - A tab no longer keeps up to ~200 MB of response bodies in Chrome that
   nothing reads: the session behind `Expectation::network_idle` asks for
   events without body buffers. `RequestCapture` bodies are unaffected.

@@ -625,7 +625,7 @@ pub struct Browser {
     /// Setups of open contexts by `browserContextId`, for their popups,
     /// shared workers and [`attach_page`](Self::attach_page).
     contexts: ContextSetups,
-    /// Popups set up when they opened (see `set_up_new_targets`).
+    /// Popups set up when they opened (see `set_up_shared_workers`).
     popups: crate::cdp::connection::PopupTargets,
     /// Hidden pages [`fetch`](Self::fetch) sends requests from.
     shells: shells::Shells,
@@ -660,8 +660,6 @@ impl Browser {
                      DevTools pipe: add \"--remote-debugging-port=0\" to LaunchOptions::extra_args",
                 )
             })?;
-        // The proxy's clients reach Chrome on connections of their own.
-        self.connection.transport().always_hold_new_pages();
         let pages = (!self.setup.config.is_plain()).then(|| {
             let (connection, setups) = (self.connection.clone(), self.page_setups());
             let adopt: crate::cdp::proxy::Adopter = {
@@ -853,13 +851,13 @@ impl Browser {
     }
 
     /// Give shared workers and popups their context's identity as they
-    /// start (see `set_up_new_targets`). Plain browsers set up nothing.
+    /// start (see `set_up_shared_workers`). Plain browsers set up nothing.
     async fn set_up_new_targets(&self) -> Result<()> {
         let Some(children) = &self.setup.children else {
             return Ok(());
         };
         let contexts = Arc::clone(&self.contexts);
-        crate::cdp::connection::set_up_new_targets(
+        crate::cdp::connection::set_up_shared_workers(
             self.connection.transport(),
             Arc::clone(children),
             Arc::new(move |context: &str| {

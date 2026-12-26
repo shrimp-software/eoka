@@ -118,7 +118,8 @@ impl Transport {
         let pending: Arc<PendingMap> = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let completion_routes = Arc::new(CompletionRoutes::default());
         let sessions = Arc::new(Sessions::default());
-        let (closed, reason) = (Arc::new(AtomicBool::new(false)), CloseReason::default());
+        let closed = Arc::new(AtomicBool::new(false));
+        let reason = CloseReason::default();
         let lifecycle = LifecycleSink::default();
         let attach_routes = super::AttachRoutes::default();
         let (reader_events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
@@ -190,7 +191,6 @@ impl Transport {
             writer_handle,
             lifecycle,
             attach_routes,
-            new_pages: Arc::default(),
             shutdown_socket,
             next_id: AtomicU64::new(COMMAND_ID_MIN),
             pending,

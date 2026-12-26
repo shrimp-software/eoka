@@ -289,37 +289,24 @@ async fn the_child_listener_sets_up_attached_children_and_ends_with_its_route() 
         .unwrap();
 }
 
-/// What a client asks of new pages is browser-wide, so
-/// what a client leaves set when it stops running decides whether the others
-/// can open pages.
-mod new_pages {
+/// Another client's popup or shared worker must not run before that client
+/// has set it up, and a client's own must be set up first.
+mod new_targets {
     use super::*;
 
-    /// Wait for the next command that is not a reply to the listener's setup.
-    async fn next(commands: &mut mpsc::UnboundedReceiver<Value>) -> Value {
-        tokio::time::timeout(Duration::from_secs(20), commands.recv())
-            .await
-            .expect("a command")
-            .unwrap()
-    }
-
-    /// Connect a client with new-target setup to a Chrome started with
-    /// `command_line`, and wait for its setup.
-    async fn client(
-        command_line: &'static str,
-    ) -> (
+    /// A client with new-target setup whose own context is `own`.
+    async fn client() -> (
         Connection,
         mpsc::UnboundedReceiver<Value>,
         mpsc::UnboundedSender<Value>,
     ) {
-        let (connection, mut commands, inject) =
-            mock(move |command| match command["method"].as_str().unwrap() {
-                "Target.getBrowserContexts" => Ok(json!({"defaultBrowserContextId":"default"})),
-                "Target.attachToBrowserTarget" => Ok(json!({"sessionId":"workers"})),
-                "SystemInfo.getInfo" => Ok(json!({"commandLine": command_line})),
-                _ => attach_answer(command),
-            })
-            .await;
+        let (connection, mut commands, inject) = mock(|command| {
+            if command["method"] == "Target.getBrowserContexts" {
+                return Ok(json!({"defaultBrowserContextId":"default"}));
+            }
+            attach_answer(command)
+        })
+        .await;
         let setup = Arc::new(page::ChildSetup {
             frame: vec![("Setup.frame", json!({}))],
             own_proxy: false,
@@ -327,7 +314,7 @@ mod new_pages {
             worker: vec![("Setup.worker", json!({}))],
         });
         let own = Arc::clone(&setup);
-        set_up_new_targets(
+        set_up_shared_workers(
             connection.transport(),
             setup,
             Arc::new(move |context| (context == "own").then(|| Arc::clone(&own))),
@@ -335,226 +322,99 @@ mod new_pages {
         )
         .await
         .unwrap();
-        let mut attached = Vec::new();
-        while attached.len() < 2 {
-            let command = next(&mut commands).await;
-            if command["method"] == "Target.setAutoAttach" {
-                assert_eq!(command["params"]["waitForDebuggerOnStart"], true);
-                attached.push((
-                    command["sessionId"].clone(),
-                    command["params"]["filter"][0]["type"].clone(),
-                ));
-            }
+        for method in ["Target.getBrowserContexts", "Target.setAutoAttach"] {
+            assert_eq!(next(&mut commands).await["method"], method);
         }
-        // Only the shared workers' session asks for them.
-        attached.sort_by_key(|(session, _)| session.is_string());
-        assert_eq!(
-            attached,
-            [
-                (Value::Null, json!("page")),
-                (json!("workers"), json!("shared_worker"))
-            ]
-        );
-        assert_eq!(next(&mut commands).await["method"], "SystemInfo.getInfo");
-        // Its reply decides: wait until the client has seen it.
-        connection.version().await.unwrap();
-        next(&mut commands).await;
         (connection, commands, inject)
     }
 
-    /// Let 11 seconds pass for the client.
-    async fn idle() {
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(11)).await;
-        tokio::time::resume();
-    }
-
-    async fn use_page(connection: &Connection) {
-        connection
-            .transport()
-            .send_to_session_str::<_, Value>("page", "Input.test", &json!({}))
+    async fn next(commands: &mut mpsc::UnboundedReceiver<Value>) -> Value {
+        tokio::time::timeout(Duration::from_secs(30), commands.recv())
             .await
-            .unwrap();
+            .expect("a command")
+            .unwrap()
     }
 
-    /// The methods sent so far, with what each auto-attach says about holding.
-    async fn sent(
-        connection: &Connection,
+    /// Expect these commands next, as `(session, method)`.
+    async fn expect(
         commands: &mut mpsc::UnboundedReceiver<Value>,
-    ) -> Vec<String> {
-        // Commands are answered in order: this one is the last.
-        connection.transport().target_info("alive").await.unwrap();
-        let mut sent = Vec::new();
-        loop {
+        expected: &[(Option<&str>, &str)],
+    ) {
+        for expected in expected {
             let command = next(commands).await;
-            match command["method"].as_str().unwrap() {
-                "Target.getTargetInfo" => return sent,
-                "Target.setAutoAttach" => {
-                    assert!(command.get("sessionId").is_none(), "{command}");
-                    sent.push(format!(
-                        "hold={}",
-                        command["params"]["waitForDebuggerOnStart"]
-                    ));
-                }
-                method => sent.push(method.to_owned()),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn an_idle_headless_client_lets_go_and_holds_again_before_its_next_page_command() {
-        let (connection, mut commands, inject) = client("chrome --headless=new --mute-audio").await;
-        use_page(&connection).await;
-        assert_eq!(sent(&connection, &mut commands).await, ["Input.test"]);
-
-        idle().await;
-        until(|| connection.transport().new_pages().is_released()).await;
-        assert_eq!(sent(&connection, &mut commands).await, ["hold=false"]);
-
-        // Resuming another client's page is no use of this one's.
-        inject
-            .send(json!({"method":"Target.attachedToTarget","params":{
-                "sessionId":"theirs", "waitingForDebugger":true,
-                "targetInfo":{"targetId":"t","type":"page","browserContextId":"other"}}}))
-            .unwrap();
-        assert_eq!(
-            next(&mut commands).await["method"],
-            "Runtime.runIfWaitingForDebugger"
-        );
-        assert!(connection.transport().new_pages().is_released());
-
-        use_page(&connection).await;
-        use_page(&connection).await;
-        assert_eq!(
-            sent(&connection, &mut commands).await,
-            ["hold=true", "Input.test", "Input.test"]
-        );
-        connection.disconnect().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_client_whose_pages_may_open_popups_unasked_never_lets_go() {
-        for command_line in [
-            "chrome --ozone-override-screen-size=1920,1080",
-            "chrome --headless=new --disable-popup-blocking",
-            "",
-        ] {
-            let (connection, mut commands, _inject) = client(command_line).await;
-            idle().await;
-            assert!(
-                !connection.transport().release_new_pages(),
-                "{command_line}"
+            assert_eq!(
+                (
+                    command["sessionId"].as_str(),
+                    command["method"].as_str().unwrap()
+                ),
+                *expected
             );
-            assert!(sent(&connection, &mut commands).await.is_empty());
-            connection.disconnect().await.unwrap();
         }
     }
 
-    #[cfg(feature = "cdp-proxy")]
-    #[tokio::test]
-    async fn serving_the_cdp_proxy_holds_new_pages_for_good() {
-        let (connection, mut commands, _inject) = client("chrome --headless").await;
-        idle().await;
-        until(|| connection.transport().new_pages().is_released()).await;
-        connection.transport().always_hold_new_pages();
-        idle().await;
-        assert!(!connection.transport().release_new_pages());
-        assert_eq!(
-            sent(&connection, &mut commands).await,
-            ["hold=false", "hold=true"]
-        );
-        connection.disconnect().await.unwrap();
-    }
+    const RESUME: &str = "Runtime.runIfWaitingForDebugger";
 
-    /// `(target, context, opener reachable, waiting)` in, commands to its
-    /// session out.
     #[tokio::test]
     async fn a_popup_is_set_up_or_left_to_its_owner() {
-        let (connection, mut commands, inject) = client("chrome --headless").await;
-        let open = |target: &str, context: &str, reachable: bool, waiting: bool| {
+        let (connection, mut commands, inject) = client().await;
+        let open = |target: &str, context: &str, reachable: bool| {
             inject
                 .send(json!({"method":"Target.attachedToTarget","params":{
-                    "sessionId":format!("s-{target}"), "waitingForDebugger":waiting,
+                    "sessionId":format!("s-{target}"), "waitingForDebugger":true,
                     "targetInfo":{"targetId":target,"type":"page","browserContextId":context,
                         "openerId":"opener","canAccessOpener":reachable}}}))
                 .unwrap();
         };
-        // Open before this client connected: never touched.
-        open("old", "own", true, false);
-        open("theirs-linked", "other", true, true);
-        open("theirs", "other", false, true);
-        let command = next(&mut commands).await;
-        assert_eq!(
-            (command["sessionId"].as_str(), command["method"].as_str()),
-            (Some("s-theirs"), Some("Runtime.runIfWaitingForDebugger")),
-            "a popup its owner must release first was resumed"
-        );
-        open("ours", "own", true, true);
-        for method in [
-            "Setup.frame",
-            "Target.setAutoAttach",
-            "Runtime.runIfWaitingForDebugger",
-        ] {
-            let command = next(&mut commands).await;
-            assert_eq!(command["sessionId"], "s-ours");
-            assert_eq!(command["method"], method);
-        }
-        // Its owner never came.
-        let command = next(&mut commands).await;
-        assert_eq!(command["sessionId"], "s-theirs-linked");
-        assert_eq!(command["method"], "Runtime.runIfWaitingForDebugger");
+        open("theirs-linked", "other", true);
+        open("theirs", "other", false);
+        expect(&mut commands, &[(Some("s-theirs"), RESUME)]).await;
+        open("ours", "own", true);
+        let ours = Some("s-ours");
+        expect(
+            &mut commands,
+            &[
+                (ours, "Setup.frame"),
+                (ours, "Target.setAutoAttach"),
+                (ours, RESUME),
+                // Its owner never came.
+                (Some("s-theirs-linked"), RESUME),
+            ],
+        )
+        .await;
         connection.disconnect().await.unwrap();
     }
 
     #[tokio::test]
     async fn a_shared_worker_is_set_up_or_left_to_its_owner() {
-        let (connection, mut commands, inject) = client("chrome --headless").await;
-        idle().await;
-        until(|| connection.transport().new_pages().is_released()).await;
-        assert_eq!(sent(&connection, &mut commands).await, ["hold=false"]);
-        let start = |target: &str, context: &str| {
+        let (connection, mut commands, inject) = client().await;
+        let attached = |session: &str, target: &str, context: &str, waiting: bool| {
             inject
-                .send(json!({"method":"Target.attachedToTarget","sessionId":"workers","params":{
-                    "sessionId":format!("s-{target}"), "waitingForDebugger":true,
+                .send(json!({"method":"Target.attachedToTarget","params":{
+                    "sessionId":session, "waitingForDebugger":waiting,
                     "targetInfo":{"targetId":target,"type":"shared_worker","browserContextId":context}}}))
                 .unwrap();
         };
-        start("theirs", "other");
+        attached("s-theirs", "theirs", "other", true);
         let command = next(&mut commands).await;
         assert_eq!(command["method"], "Target.detachFromTarget");
-        assert_eq!(command["sessionId"], "workers");
         assert_eq!(command["params"]["sessionId"], "s-theirs");
-        assert!(connection.transport().new_pages().is_released());
-
-        start("ours", "own");
-        let mut order = Vec::new();
-        for _ in 0..6 {
-            let command = next(&mut commands).await;
-            order.push((
-                command["sessionId"].as_str().unwrap_or("-").to_owned(),
-                command["method"].as_str().unwrap().to_owned(),
-            ));
-        }
-        let order: Vec<_> = order
-            .iter()
-            .map(|(s, m)| (s.as_str(), m.as_str()))
-            .collect();
-        assert_eq!(
-            order,
-            [
-                ("-", "Target.setAutoAttach"),
-                ("s-ours", "Setup.worker"),
-                ("s-ours", "Runtime.runIfWaitingForDebugger"),
-                ("-", "Target.attachToTarget"),
-                ("session-ours", "Runtime.runIfWaitingForDebugger"),
-                ("-", "Target.detachFromTarget"),
-            ]
-        );
-        // Its owner never came.
-        assert_eq!(next(&mut commands).await["params"]["targetId"], "theirs");
-        let command = next(&mut commands).await;
-        assert_eq!(command["sessionId"], "session-theirs");
-        assert_eq!(command["method"], "Runtime.runIfWaitingForDebugger");
+        attached("s-ours", "ours", "own", true);
+        let ours = Some("s-ours");
+        expect(&mut commands, &[(ours, "Setup.worker"), (ours, RESUME)]).await;
+        // Its owner never came. Chrome reports the session that starts it
+        // here too, which must not count as another new worker.
+        expect(&mut commands, &[(None, "Target.attachToTarget")]).await;
+        attached("session-theirs", "theirs", "other", false);
+        expect(
+            &mut commands,
+            &[
+                (Some("session-theirs"), RESUME),
+                (None, "Target.detachFromTarget"),
+            ],
+        )
+        .await;
+        connection.transport().target_info("alive").await.unwrap();
+        expect(&mut commands, &[(None, "Target.getTargetInfo")]).await;
         connection.disconnect().await.unwrap();
     }
 }

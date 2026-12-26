@@ -196,28 +196,17 @@ instances. An evasion stays only if a probe shows it changes something on a
 supported Chrome (current stable and the two majors before). Timezone comes
 only from `Emulation.setTimezoneOverride`. Pages auto-attach their OOPIFs and
 workers (`Session::set_up_children`); every setup command is queued before
-`Runtime.runIfWaitingForDebugger`. Popups and shared workers belong to no page,
-so two browser-level sessions auto-attach to them (`set_up_new_targets`).
-Those listeners read `Transport::subscribe_attachments`, not the broadcast
-channel. Add an evasion as a script in
-`src/stealth/evasions/scripts/`, wire it in `build_evasion_script()`, and
-check it with `cargo run --example rebrowser_test` and `detection_test`.
-
-**New pages in a shared Chrome.** `waitForDebuggerOnStart` is browser-wide and
-Chrome waits for every client that asked, so a suspended client would stop the
-others from opening pages. It cannot simply be off: `noopener` and
-`target=_blank` popups are held by nothing else and would run with the host's
-identity. A client therefore lets go once it has sent its pages nothing for
-10s, and holds again ahead of its next page command (`transport/new_pages.rs`).
-It does so only in a headless Chrome with its popup blocker on, where no popup
-opens without a click in the last 5s, and never while `serve_cdp` runs. A
-client suspended sooner, or in a headed Chrome, still blocks the others.
-Popups that can reach their opener are released by the *first* client to
-resume them, and shared workers can be, so another client's are left to it for
-2s. A shared worker's owner starts it through a session attached after the
-pause, which no other client can hold up. `tests/integration/shared_chrome.rs` checks
-these Chrome behaviours directly (`chrome_*`): if one fails on a new Chrome,
-rethink this before changing the test.
+`Runtime.runIfWaitingForDebugger`. Shared workers get a browser-level
+auto-attach, which also holds new pages, so popups get their context's setup
+before they resume. In a shared Chrome another client's are left to it for 2s:
+resuming them can start them before their owner has set them up. Every such
+client holds every other's new pages, so a suspended one (SIGSTOP, a debugger)
+blocks them all; `waitForDebuggerOnStart: false` would avoid that, but then
+`noopener` and `target=_blank` popups run with the host's identity
+(`tests/integration/shared_chrome.rs`). Those listeners read
+`Transport::subscribe_attachments`, not the broadcast channel. Add an evasion
+as a script in `src/stealth/evasions/scripts/`, wire it in
+`build_evasion_script()`, and check it with `cargo run --example rebrowser_test` and `detection_test`.
 
 **Launch flags.** A flag stays only if its switch exists in Chrome and a check
 shows its effect. Notable: `CDPScreenshotNewSurface`, `RenderDocument`

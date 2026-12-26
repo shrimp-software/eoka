@@ -24,7 +24,6 @@ use tokio_tungstenite::WebSocketStream;
 mod connect;
 mod interception;
 mod link;
-mod new_pages;
 mod pending;
 #[cfg(unix)]
 mod pipe;
@@ -46,7 +45,6 @@ use interception::{
     ResponseRoutes,
 };
 use link::{Link, LinkStream};
-pub(crate) use new_pages::{attach_new_pages, NewPages, DETACH, RESUME};
 pub use pending::CommandDispatch;
 use pending::{
     crash_session, fail_pending, fail_session_pending, survives_crash, target_crashed,
@@ -227,7 +225,6 @@ pub struct Transport {
     writer_handle: tokio::task::JoinHandle<()>,
     lifecycle: LifecycleSink,
     attach_routes: AttachRoutes,
-    new_pages: Arc<NewPages>,
     /// Shuts the connection down without the writer lock, even under
     /// backpressure.
     shutdown_socket: Arc<ShutdownHandle>,
@@ -387,7 +384,7 @@ impl Transport {
 
     /// Detach a flattened session.
     pub(crate) async fn detach_session(&self, session_id: &str) -> Result<()> {
-        self.send::<_, Value>(DETACH, &json!({"sessionId": session_id}))
+        self.send::<_, Value>("Target.detachFromTarget", &json!({"sessionId": session_id}))
             .await
             .map(drop)
     }
@@ -578,8 +575,6 @@ impl Transport {
         params: &C,
         completion: bool,
     ) -> Result<(String, CommandResponse)> {
-        let page_use =
-            (session.is_some() && new_pages::uses_pages(method)).then(|| self.use_pages());
         let mut pending = self.pending.lock_unpoisoned();
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
@@ -623,7 +618,6 @@ impl Transport {
                 pending: Arc::clone(&self.pending),
                 completion,
                 id,
-                _page_use: page_use,
             },
             receiver,
             method: method.into(),

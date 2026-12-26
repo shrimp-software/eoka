@@ -1,9 +1,9 @@
-//! Several clients of one Chrome: none may make another wait, and each
-//! popup and shared worker starts with its own client's identity.
+//! Several clients of one Chrome: each popup and shared worker starts with its
+//! own client's identity.
 //!
 //! Part of this rests on Chrome behaviour no document promises (who releases
-//! a held popup, which popups wait for whom). The tests named `chrome_*` drive
-//! Chrome directly and fail if it changes; `set_up_new_targets` then needs
+//! a held popup, which popups wait for whom). The `chrome_*` test drives
+//! Chrome directly and fails if it changes; `set_up_shared_workers` then needs
 //! another look.
 
 use crate::support::{self, HttpFixture, Request, Response};
@@ -153,12 +153,12 @@ impl RawClient {
     }
 
     /// Attach to every new page and shared worker of the browser.
-    async fn attach_new_targets(&self, hold: bool) {
+    async fn attach_new_targets(&self) {
         let _: Value = self
             .transport
             .send(
                 "Target.setAutoAttach",
-                &json!({"autoAttach": true, "waitForDebuggerOnStart": hold, "flatten": true,
+                &json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
                     "filter": [{"type": "page"}, {"type": "shared_worker"}, {"exclude": true}]}),
             )
             .await
@@ -322,7 +322,7 @@ async fn a_client_leaves_other_clients_popups_to_them() {
     let endpoint = host.endpoint().unwrap().to_owned();
     let peer = client(&endpoint).await;
     let mut owner = RawClient::connect(&endpoint).await;
-    owner.attach_new_targets(true).await;
+    owner.attach_new_targets().await;
     let page = owner.open(&site.fixture.url).await;
     for kind in LINKED.into_iter().chain(UNLINKED) {
         owner.click(&page, kind).await;
@@ -381,7 +381,7 @@ async fn a_client_that_dies_while_its_popup_is_held_holds_nobody() {
     let browser = client(&endpoint).await;
     for kind in ["window", "noopener"] {
         let mut owner = RawClient::connect(&endpoint).await;
-        owner.attach_new_targets(true).await;
+        owner.attach_new_targets().await;
         let page = owner.open(&site.fixture.url).await;
         owner.click(&page, kind).await;
         owner.attached("page", true).await;
@@ -405,76 +405,13 @@ async fn a_client_that_dies_while_its_popup_is_held_holds_nobody() {
     host.close().await.unwrap();
 }
 
-/// A client whose process is suspended (its runtime runs nothing here) used
-/// to keep every other client from opening a page for as long as it lasted.
-#[test]
-#[ignore = "requires Chrome"]
-fn a_suspended_client_does_not_hold_other_clients_pages() {
-    let runtime = || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-    };
-    let (running, suspended) = (runtime(), runtime());
-    let (site, host) = running.block_on(async { (Site::start().await, host().await) });
-    let endpoint = host.endpoint().unwrap().to_owned();
-    let (paused, own, page) = suspended.block_on(async {
-        let browser = client(&endpoint).await;
-        let context = browser.new_context().country("DE").await.unwrap();
-        let page = context.new_blank_page().await.unwrap();
-        (browser, context, page)
-    });
-    let browser = running.block_on(client(&endpoint));
-
-    // Suspended once it has been idle; how long that takes is up to it.
-    let deadline = Instant::now() + Duration::from_secs(90);
-    loop {
-        suspended.block_on(async { tokio::time::sleep(Duration::from_secs(4)).await });
-        let opened = running.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), browser.new_page(&site.fixture.url)).await
-        });
-        if let Ok(page) = opened {
-            page.unwrap();
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "a suspended client still holds new pages"
-        );
-    }
-    // The running client's own popups are set up all the same.
-    running.block_on(async {
-        let context = browser.new_context().country("DE").await.unwrap();
-        let page = context.new_page(&site.fixture.url).await.unwrap();
-        check_new_targets(&site, &browser, &page).await;
-        context.close().await.unwrap();
-    });
-
-    // Running again, it holds its popups before the click that opens them.
-    // The site and host answer on their own runtime.
-    std::thread::scope(|scope| {
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        scope.spawn(|| running.block_on(stopped));
-        suspended.block_on(async {
-            page.goto(&site.fixture.url).await.unwrap();
-            check_new_targets(&site, &paused, &page).await;
-            // Idle again, then straight to a click.
-            tokio::time::sleep(Duration::from_secs(11)).await;
-            page.locator("#noopener").click().await.unwrap();
-            assert!(site.popup().await.starts_with("Europe/Berlin,"));
-            own.close().await.unwrap();
-        });
-        stop.send(()).unwrap();
-    });
-    running.block_on(host.close()).unwrap();
-}
-
-/// What the design rests on: which pages wait for a client that asked Chrome
-/// to hold new pages and never answers.
+/// What the design rests on: a client that holds new pages and never answers
+/// keeps a page that cannot reach its opener from running, but not one that
+/// can. Eoka resumes other clients' pages of the first kind at once and leaves
+/// the second kind to their owner.
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn chrome_holds_unlinked_pages_for_every_client_that_asks() {
+async fn chrome_waits_for_every_client_only_for_pages_without_an_opener() {
     let site = Site::start().await;
     let host = host().await;
     let endpoint = host.endpoint().unwrap().to_owned();
@@ -483,64 +420,14 @@ async fn chrome_holds_unlinked_pages_for_every_client_that_asks() {
     let page = context.new_page(&site.fixture.url).await.unwrap();
 
     let silent = RawClient::connect(&endpoint).await;
-    silent.attach_new_targets(true).await;
+    silent.attach_new_targets().await;
     for kind in LINKED {
         page.locator(format!("#{kind}")).click().await.unwrap();
         assert!(site.popup().await.starts_with("Europe/Berlin,"), "{kind}");
     }
-    let own: String = page.eval("identity()").await.unwrap();
-    let worker: String = page.eval("worker()").await.unwrap();
-    assert_eq!(worker, own, "shared worker");
     page.locator("#noopener").click().await.unwrap();
     assert_eq!(site.popup_within(Duration::from_secs(1)).await, None);
-    // Letting go does not release what is already held, a closed connection does.
-    silent.attach_new_targets(false).await;
-    assert_eq!(site.popup_within(Duration::from_millis(500)).await, None);
     drop(silent);
     assert!(site.popup().await.starts_with("Europe/Berlin,"));
-
-    let silent = RawClient::connect(&endpoint).await;
-    silent.attach_new_targets(true).await;
-    silent.attach_new_targets(false).await;
-    let page = context.new_page(&site.fixture.url).await.unwrap();
-    check_new_targets(&site, &browser, &page).await;
     host.close().await.unwrap();
-}
-
-/// An idle headless client lets go of new pages because none of its own can
-/// open a popup: Chrome allows that only for a few seconds after a click.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn chrome_blocks_popups_without_a_recent_click() {
-    let site = Site::start().await;
-    let browser = host().await;
-    let page = browser.new_page(&site.fixture.url).await.unwrap();
-    let click_all = |delay: u32| {
-        let ids = [LINKED, UNLINKED].concat();
-        format!(
-            "setTimeout(() => {{ for (const id of {ids:?}) document.getElementById(id).click(); \
-             window.tried = true }}, {delay})"
-        )
-    };
-    let tried = || async {
-        while !page.eval::<bool>("window.tried === true").await.unwrap() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
-    page.eval(&click_all(0)).discard().await.unwrap();
-    tried().await;
-    assert_eq!(site.popup_within(Duration::from_secs(1)).await, None);
-
-    page.eval("window.tried = false").discard().await.unwrap();
-    page.locator("body").click().await.unwrap();
-    page.eval(&click_all(6000)).discard().await.unwrap();
-    tried().await;
-    assert_eq!(site.popup_within(Duration::from_secs(1)).await, None);
-    assert_eq!(browser.tabs().await.unwrap().len(), 1);
-
-    // The same clicks do open popups right after a user's.
-    page.locator("body").click().await.unwrap();
-    page.eval(&click_all(0)).discard().await.unwrap();
-    site.popup().await;
-    browser.close().await.unwrap();
 }
