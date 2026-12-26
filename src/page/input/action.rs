@@ -330,9 +330,13 @@ impl ActionInput {
     ) -> Result<()> {
         let text = &*crate::util::line_feeds(text);
         if mode == crate::InputMode::Human && !text.is_empty() {
-            let pace = profile::fit_typing(text.chars().count(), dispatch.deadline());
-            for ch in text.chars() {
+            let end = profile::typing_end(dispatch.deadline());
+            let total = text.chars().count();
+            for (typed, ch) in text.chars().enumerate() {
                 before_insert().await?;
+                // Asked again for each character: a host slower than expected
+                // gets shorter pauses instead of missing the deadline.
+                let pace = profile::fit_typing(total - typed, end);
                 let (hold, gap) = HUMAN_SPEED.keystroke();
                 let (hold, gap) = (hold.mul_f64(pace), gap.mul_f64(pace));
                 type_char(

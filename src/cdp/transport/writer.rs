@@ -14,6 +14,7 @@ pub(super) struct WriterState {
     pub(super) write_timeout: Duration,
     pub(super) shutdown: SocketShutdownGuard,
     pub(super) failed: Arc<tokio::sync::Notify>,
+    pub(super) link: Option<Arc<Link>>,
 }
 
 pub(super) async fn writer_loop(
@@ -28,6 +29,7 @@ pub(super) async fn writer_loop(
         write_timeout,
         shutdown,
         failed,
+        link,
     } = state;
     let (mut replies_open, mut commands_open) = (true, true);
     loop {
@@ -55,8 +57,11 @@ pub(super) async fn writer_loop(
         })
         .await;
         let Some(item) = next else { break };
-        let written =
-            tokio::time::timeout(write_timeout, write_frame(&sink, item.message, item.claim)).await;
+        let written = tokio::time::timeout(
+            write_timeout,
+            write_frame(&sink, item.message, item.claim, link.as_deref()),
+        )
+        .await;
         let failure = match written {
             Ok(Ok(())) => {
                 if let Some(ack) = item.ack {
@@ -89,6 +94,7 @@ async fn write_frame(
     sink: &SharedSink,
     message: Message,
     claim: Option<Arc<AtomicU8>>,
+    link: Option<&Link>,
 ) -> std::result::Result<(), tokio_tungstenite::tungstenite::Error> {
     let mut sink = sink.lock().await;
     poll_fn(|cx| sink.poll_ready_unpin(cx)).await?;
@@ -104,6 +110,9 @@ async fn write_frame(
         {
             return Ok(());
         }
+    }
+    if let (Some(link), Message::Text(command)) = (link, &message) {
+        link.sending_command(command.len());
     }
     sink.start_send_unpin(message)?;
     sink.flush().await

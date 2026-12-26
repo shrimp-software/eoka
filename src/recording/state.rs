@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use super::read_ahead::ReadAhead;
 use super::{error, RecordingSlot, COMMAND_LIMIT};
 use crate::cdp::transport::CdpEvent;
 use crate::cdp::types::{Empty, IoClose, ScreenRecordingResult};
@@ -29,6 +30,7 @@ pub(super) struct Lifecycle {
     pub(super) stop_attempted: bool,
     pub(super) stopped: bool,
     pub(super) failure: Option<Error>,
+    pub(super) reads: ReadAhead,
 }
 
 impl Lifecycle {
@@ -40,6 +42,7 @@ impl Lifecycle {
             stop_attempted: false,
             stopped: false,
             failure: None,
+            reads: ReadAhead::new(),
         }
     }
 
@@ -204,6 +207,7 @@ impl RecordingState {
         if lifecycle.phase == Phase::Closed {
             return Ok(());
         }
+        lifecycle.reads.clear();
         let mut failure = None;
         if !lifecycle.start_dispatched {
             lifecycle.stopped = true;
