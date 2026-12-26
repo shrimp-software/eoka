@@ -19,4 +19,8 @@ for _ in $(seq 1 20); do
 done
 echo "::error::Chrome processes outlived the tests:"
 chromes
+# The command lines tell the process type and, by the profile, the test.
+if [ "${RUNNER_OS:-}" != Windows ]; then
+  ps -axo pid=,ppid=,etime=,stat=,args= | grep -i '[c]hrome' | cut -c1-600 || true
+fi
 exit 1
