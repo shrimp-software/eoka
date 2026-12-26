@@ -198,10 +198,15 @@ only from `Emulation.setTimezoneOverride`. Pages auto-attach their OOPIFs and
 workers (`Session::set_up_children`); every setup command is queued before
 `Runtime.runIfWaitingForDebugger`. Shared workers get a browser-level
 auto-attach, which also holds new pages, so popups get their context's setup
-before they resume. Those listeners read `Transport::subscribe_attachments`,
-not the broadcast channel. Add an evasion as a script in
-`src/stealth/evasions/scripts/`, wire it in `build_evasion_script()`, and
-check it with `cargo run --example rebrowser_test` and `detection_test`.
+before they resume. In a shared Chrome another client's are left to it for 2s:
+resuming them can start them before their owner has set them up. Every such
+client holds every other's new pages, so a suspended one (SIGSTOP, a debugger)
+blocks them all; `waitForDebuggerOnStart: false` would avoid that, but then
+`noopener` and `target=_blank` popups run with the host's identity
+(`tests/integration/shared_chrome.rs`). Those listeners read
+`Transport::subscribe_attachments`, not the broadcast channel. Add an evasion
+as a script in `src/stealth/evasions/scripts/`, wire it in
+`build_evasion_script()`, and check it with `cargo run --example rebrowser_test` and `detection_test`.
 
 **Launch flags.** A flag stays only if its switch exists in Chrome and a check
 shows its effect. Notable: `CDPScreenshotNewSurface`, `RenderDocument`

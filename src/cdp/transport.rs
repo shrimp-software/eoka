@@ -259,6 +259,10 @@ pub struct Transport {
     filter_cdp: bool,
 }
 
+/// Why a page that has loaded nothing since eoka attached may not answer.
+const HELD_PAGE: &str = "a script or JavaScript dialog may be blocking the page or, if it is \
+     new, another client of this Chrome is suspended while it holds new pages";
+
 /// When [`Transport::wait_probed`] probes a page, and for how long.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ProbeTiming {
@@ -466,6 +470,9 @@ impl Transport {
             if let Some(held) = probed.and_then(|session| self.held_by_navigation(session)) {
                 message.push_str(": ");
                 message.push_str(&held);
+            } else if session_id.is_some_and(|session| self.may_be_a_held_page(session)) {
+                message.push_str(": ");
+                message.push_str(HELD_PAGE);
             }
             Error::coded(crate::ErrorCode::Unresponsive, message)
         })??;
@@ -511,6 +518,11 @@ impl Transport {
                                  may be lost, or Chrome is stopped"
                             )
                         }
+                        None if self.may_be_a_held_page(session) => {
+                            format!(
+                                "CDP command {method} got no answer in {elapsed:?}: {HELD_PAGE}"
+                            )
+                        }
                         None => format!(
                             "CDP command {method} got no answer in {elapsed:?} and the page \
                              did not answer a liveness probe either: a script may be blocking \
@@ -521,6 +533,12 @@ impl Transport {
                 }
             }
         }
+    }
+
+    /// Whether `session`'s page has loaded nothing since eoka attached, in a
+    /// Chrome other clients may use.
+    fn may_be_a_held_page(&self, session: &str) -> bool {
+        self.link.is_some() && self.document_epoch(session) == 0
     }
 
     /// Why `session` may not answer: one of its navigations has not committed.

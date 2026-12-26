@@ -82,8 +82,8 @@ port (`--remote-debugging-port=0` in `extra_args`; see
 `browser.endpoint()` (its `DevTools` WebSocket URL) to the others, and each
 connects in stealth mode and works in its own context (`context.tabs()` lists
 only that context's tabs). A client gives its own
-contexts' popups and shared workers its identity and only resumes everyone
-else's; its contexts close when it disconnects, even if it is killed.
+contexts' popups and shared workers its identity and leaves everyone
+else's to them; its contexts close when it disconnects, even if it is killed.
 
 ```rust
 let browser = Browser::launch_with(|c| {
