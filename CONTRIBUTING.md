@@ -31,7 +31,7 @@ Set `EOKA_TEST_CHROME_PATH` to test a specific Chrome. All browser tests build
 into one binary, `tests/integration/main.rs`; run one file with
 `cargo test --test integration -- --ignored page_coverage::`. CI pins Chrome for
 Testing (`.github/chrome-version`, currently 156.0.8078.80), runs the browser
-tests with nextest in four shards and uploads a JUnit report. These local HTTP
+tests with nextest in two shards and uploads a JUnit report. These local HTTP
 fixtures check browser behavior; they do not establish detector bypass.
 
 ## Pull requests

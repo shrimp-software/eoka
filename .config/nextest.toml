@@ -1,15 +1,47 @@
 # flaky-result needs 0.9.131; an older nextest would ignore it and pass flakes.
 nextest-version = "0.9.131"
 
-# Browser tests share one display and Chrome install, so each CI shard runs
-# them one at a time. A test that passes only on its retry fails the run as
-# FLAKY: the retry tells a flake from a steady failure, it never turns red green.
+# Each test launches its own Chrome on its own profile and spends most of its
+# time waiting for it, so a runner runs one test per core. A test that passes
+# only on its retry fails the run as FLAKY: the retry tells a flake from a
+# steady failure, it never turns red green.
 [profile.ci]
-test-threads = 1
+test-threads = "num-cpus"
 retries = 1
 flaky-result = "fail"
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# These run alone. Headed windows on one display take focus from each other,
+# and some tests give an action well under a second, or assert on wall-clock
+# time or an input rate.
+[[profile.ci.overrides]]
+filter = """
+test(/^(failure_injection|network_idle)::/)
+| test(=keyboard_text::default_typing_speeds_up_to_fit_a_long_text_in_the_deadline)
+| test(=drag::native_pointer_event_semantics)
+| test(=input::human_pointer_moves_arrive_faster_than_frames)
+| test(=native_debug_port::explicit_and_live_debug_ports_ignore_stale_profile_discovery)
+| test(=owned_shutdown::owned_live_close_flushes_netlog_and_persistent_cookies)
+| test(=runtime_launch::persistent_profile_restarts_preserve_storage_and_caller_files)
+| test(=stealth::headed_launch_has_webgl)
+| test(=actions::queue_wait_consumes_the_same_deadline_and_does_not_dispatch)
+| test(=contexts::a_pool_hands_over_ready_browsers_and_refills)
+| test(=convenience_actions::unavailable_targets_are_errors_and_receive_no_input)
+| test(=page_coverage::a_verification_timeout_names_what_was_seen_and_selectors_take_one_line_locators)
+| test(=page_coverage::visibility_helpers_agree_with_rendering_and_preserve_transport_errors)
+| test(=reliability::bulk_input_is_explicit_and_partial_sequential_input_never_replays)
+| test(=temporary_headers::headers_clear_after_success_error_timeout_and_task_abort)
+"""
+threads-required = "num-test-threads"
+
+# Everything that reads a canvas, WebGL or a screenshot runs alone on macOS:
+# next to a second Chrome, the runner's GPU process handed back blank or
+# differing pixels, or no WebGL context at all.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = "test(/^(stealth|canvas_consistency|viewport)::/)"
+threads-required = "num-test-threads"
 
 [profile.ci.junit]
 path = "junit.xml"

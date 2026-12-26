@@ -13,12 +13,18 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- An empty `<li value="3">` no longer fails every text lookup on the page as an
-  invalid locator.
+- A tab no longer keeps up to ~200 MB of response bodies in Chrome that
+  nothing reads: the session behind `Expectation::network_idle` asks for
+  events without body buffers. `RequestCapture` bodies are unaffected.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
   become an empty id that failed later, somewhere else.
+- An empty `<li value="3">` no longer fails every text lookup on the page as an
+  invalid locator.
+- Windows: closing a browser no longer fails with "The process cannot access
+  the file because it is being used by another process" when a Chrome process
+  takes a moment to exit; removal of its private directory now waits for it.
 
 ### Removed
 

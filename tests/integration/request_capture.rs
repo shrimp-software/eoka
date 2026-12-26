@@ -74,6 +74,67 @@ async fn captures_requests_with_readable_bodies() {
     browser.close().await.unwrap();
 }
 
+/// The page's network-idle session keeps no bodies; a capture's own session
+/// still does, up to Chrome's per-response limit, and the page reads them all.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn captures_large_and_streamed_bodies() {
+    const LARGE: usize = 12 << 20;
+    const OVER_CHROME_LIMIT: usize = 40 << 20;
+    let server = support::HttpFixture::start(|request| async move {
+        let mut response = support::Response::html(PAGE);
+        match request.target.as_str() {
+            "/large" => response.body = vec![b'a'; LARGE],
+            "/evicted" => response.body = vec![b'a'; OVER_CHROME_LIMIT],
+            "/streamed" => {
+                response
+                    .headers
+                    .push(("Transfer-Encoding".into(), "chunked".into()));
+                response.body = [b"5\r\nfirst\r\n".repeat(1000), b"0\r\n\r\n".to_vec()].concat();
+            }
+            _ => {}
+        }
+        response
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let capture = page
+        .capture_requests(RequestCaptureOptions::default())
+        .await
+        .unwrap();
+    for (path, length, readable) in [
+        ("/streamed", 5000, true),
+        ("/large", LARGE, true),
+        ("/evicted", OVER_CHROME_LIMIT, false),
+    ] {
+        let read: usize = page
+            .eval(&format!(
+                "fetch('{path}').then(r => r.text()).then(t => t.length)"
+            ))
+            .await
+            .unwrap();
+        assert_eq!(read, length, "{path}");
+        let request = capture
+            .wait_for(|r| r.url.ends_with(path) && r.complete, WAIT)
+            .await
+            .unwrap();
+        match capture.response_body(&request.request_id).await {
+            Ok(ResponseBody::Text(body)) => {
+                assert!(readable, "{path}");
+                assert_eq!(body.len(), length, "{path}");
+            }
+            Err(error) => assert!(!readable, "{path}: {error}"),
+            other => panic!("unexpected body {other:?}"),
+        }
+    }
+    page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(50)))
+        .timeout(WAIT)
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
 /// Another page's traffic shares the transport but must not be recorded.
 #[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
