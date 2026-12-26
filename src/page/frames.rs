@@ -1,8 +1,11 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
+use futures_util::future::{join_all, BoxFuture};
+use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 
 use super::evaluate::decode_lenient;
 use super::{FrameInfo, FrameSession, Page, PointCheck};
@@ -10,6 +13,7 @@ use crate::cdp::ObjectGroup;
 use crate::cdp::{Empty, Frame, FrameTree, RuntimeEvaluateResult, Session};
 use crate::error::classify::frame_discovery_raced;
 use crate::error::{Error, ErrorCode, Result};
+use crate::util::LockExt;
 use crate::FrameId;
 
 #[derive(Deserialize)]
@@ -27,7 +31,25 @@ struct FrameTarget {
     parent_frame_id: Option<String>,
 }
 
+/// Out-of-process frames one capture attaches at a time.
+const CONCURRENT_ATTACHES: usize = 32;
+
+/// An attached session of an out-of-process frame, detached when dropped.
 pub(super) struct AttachedFrame(Session);
+
+impl AttachedFrame {
+    /// Attach on a task of its own: a caller that gives up before Chrome
+    /// replies still gets the session detached.
+    async fn attach(page: &Session, target_id: &str) -> Result<Arc<Self>> {
+        let (page, target_id) = (page.clone(), target_id.to_owned());
+        tokio::spawn(async move {
+            let session = page.attach_frame_target(&target_id).await?;
+            Ok(Arc::new(Self(session)))
+        })
+        .await
+        .map_err(|_| Error::cdp_msg("Frame attach task failed"))?
+    }
+}
 
 impl Drop for AttachedFrame {
     fn drop(&mut self) {
@@ -46,19 +68,20 @@ struct Entry {
     attachment: Option<Arc<AttachedFrame>>,
 }
 
-struct Snapshot {
-    entries: HashMap<String, Entry>,
-    order: Vec<String>,
-}
+/// A page's frames in tree order.
+struct Snapshot(Vec<Entry>);
 
 impl Snapshot {
     fn get(&self, id: &str) -> Result<&Entry> {
-        self.entries.get(id).ok_or_else(|| {
-            Error::coded(
-                ErrorCode::PreconditionFailed,
-                format!("Frame not in this page: {id}"),
-            )
-        })
+        self.0
+            .iter()
+            .find(|entry| entry.info.id.as_str() == id)
+            .ok_or_else(|| {
+                Error::coded(
+                    ErrorCode::PreconditionFailed,
+                    format!("Frame not in this page: {id}"),
+                )
+            })
     }
 
     async fn capture(page: &Page) -> Result<Self> {
@@ -74,31 +97,57 @@ impl Snapshot {
     }
 
     async fn capture_once(page: &Page) -> Result<Self> {
-        let targets: Targets = page
-            .session
-            .transport()
-            .send("Target.getTargets", &Empty {})
-            .await?;
-        let targets: Vec<_> = targets
-            .target_infos
-            .into_iter()
-            .filter(|t| t.r#type == "iframe")
-            .collect();
-        let iframe_targets: HashSet<_> = targets.iter().map(|t| t.target_id.as_str()).collect();
-        let root = page.session.get_frame_tree().await?;
-        let mut stack = vec![(root, None, page.session.clone(), None)];
-        let mut snapshot = Self {
-            entries: HashMap::new(),
-            order: Vec::new(),
+        let (targets, root) = futures_util::future::try_join(
+            page.session
+                .transport()
+                .send::<_, Targets>("Target.getTargets", &Empty {}),
+            page.session.get_frame_tree(),
+        )
+        .await?;
+        let walk = Walk {
+            page: &page.session,
+            targets: targets
+                .target_infos
+                .into_iter()
+                .filter(|t| t.r#type == "iframe")
+                .collect(),
+            seen: Mutex::default(),
+            attaches: Semaphore::new(CONCURRENT_ATTACHES),
         };
-        while let Some((mut tree, parent, mut session, mut attachment)) = stack.pop() {
+        walk.subtree(root, None, page.session.clone(), None)
+            .await
+            .map(Self)
+    }
+}
+
+/// One walk down a page's frames. Sibling subtrees are walked together.
+struct Walk<'a> {
+    page: &'a Session,
+    targets: Vec<FrameTarget>,
+    seen: Mutex<HashSet<String>>,
+    attaches: Semaphore,
+}
+
+impl Walk<'_> {
+    /// `tree`'s frame and everything below it, in tree order. `session` and
+    /// `attachment` are its parent's.
+    fn subtree(
+        &self,
+        mut tree: FrameTree,
+        parent: Option<FrameId>,
+        mut session: Session,
+        mut attachment: Option<Arc<AttachedFrame>>,
+    ) -> BoxFuture<'_, Result<Vec<Entry>>> {
+        async move {
             let id = tree.frame.id.clone();
-            if id.is_empty() || snapshot.entries.contains_key(&id) {
+            if id.is_empty() || !self.seen.lock_unpoisoned().insert(id.clone()) {
                 return Err(Error::cdp_msg("Invalid or duplicate frame in tree"));
             }
-            if iframe_targets.contains(id.as_str()) && *session.target_id() != id {
-                session = page.session.attach_frame_target(&id).await?;
-                attachment = Some(Arc::new(AttachedFrame(session.clone())));
+            if *session.target_id() != id && self.targets.iter().any(|t| t.target_id == id) {
+                let _slot = self.attaches.acquire().await;
+                let attached = AttachedFrame::attach(self.page, &id).await?;
+                session = attached.0.clone();
+                attachment = Some(attached);
                 tree = session.get_frame_tree().await?;
                 if tree.frame.id != id {
                     return Err(Error::coded(
@@ -107,46 +156,53 @@ impl Snapshot {
                     ));
                 }
             }
-            for target in targets
-                .iter()
-                .filter(|t| t.parent_frame_id.as_deref() == Some(id.as_str()))
-            {
-                if !tree
+            self.add_child_targets(&mut tree);
+            let id = FrameId::from(id);
+            // Every subtree is awaited, even past a failure: dropping one
+            // mid-attach would leave its cleanup to run behind a retry.
+            let below = join_all(tree.child_frames.into_iter().map(|child| {
+                self.subtree(child, Some(id.clone()), session.clone(), attachment.clone())
+            }))
+            .await;
+            let mut entries = vec![Entry {
+                info: FrameInfo {
+                    id,
+                    parent_id: parent,
+                    url: tree.frame.full_url(),
+                    name: tree.frame.name,
+                },
+                session,
+                attachment,
+            }];
+            for subtree in below {
+                entries.extend(subtree?);
+            }
+            Ok(entries)
+        }
+        .boxed()
+    }
+
+    /// Add the out-of-process children a session's own tree leaves out.
+    fn add_child_targets(&self, tree: &mut FrameTree) {
+        for target in &self.targets {
+            if target.parent_frame_id.as_deref() == Some(tree.frame.id.as_str())
+                && !tree
                     .child_frames
                     .iter()
                     .any(|child| child.frame.id == target.target_id)
-                {
-                    tree.child_frames.push(FrameTree {
-                        frame: Frame {
-                            id: target.target_id.clone(),
-                            name: None,
-                            url: target.url.clone(),
-                            url_fragment: None,
-                            loader_id: None,
-                        },
-                        child_frames: Vec::new(),
-                    });
-                }
-            }
-            for child in tree.child_frames.into_iter().rev() {
-                stack.push((child, Some(id.clone()), session.clone(), attachment.clone()));
-            }
-            snapshot.order.push(id.clone());
-            snapshot.entries.insert(
-                id.clone(),
-                Entry {
-                    info: FrameInfo {
-                        id: id.into(),
-                        parent_id: parent.map(FrameId::from),
-                        url: tree.frame.full_url(),
-                        name: tree.frame.name,
+            {
+                tree.child_frames.push(FrameTree {
+                    frame: Frame {
+                        id: target.target_id.clone(),
+                        name: None,
+                        url: target.url.clone(),
+                        url_fragment: None,
+                        loader_id: None,
                     },
-                    session,
-                    attachment,
-                },
-            );
+                    child_frames: Vec::new(),
+                });
+            }
         }
-        Ok(snapshot)
     }
 }
 
@@ -378,11 +434,10 @@ impl Page {
     /// [`LocatorSpec`](crate::LocatorSpec). This is a snapshot: reacquire it
     /// after navigation.
     pub async fn frames(&self) -> Result<Vec<FrameSession>> {
-        let mut snapshot = Snapshot::capture(self).await?;
+        let snapshot = Snapshot::capture(self).await?;
         Ok(snapshot
-            .order
-            .iter()
-            .filter_map(|id| snapshot.entries.remove(id))
+            .0
+            .into_iter()
             .map(|entry| FrameSession {
                 info: entry.info,
                 session: entry.session,
@@ -406,5 +461,210 @@ impl Page {
             .session
             .evaluate(expression, Some(context), await_promise)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::cdp::test_peer::{connect, next_command, send_json, Peer};
+    use crate::cdp::Connection;
+
+    /// A page on target `main` of a fake Chrome.
+    async fn page() -> (Page, Peer) {
+        let (transport, mut peer) = connect(None, Duration::from_secs(5), true).await;
+        let attach = tokio::spawn(async move {
+            let connection = Connection::new(transport);
+            connection.attach_to_target("main").await.unwrap()
+        });
+        let command = next_command(&mut peer).await;
+        reply(&mut peer, &command, json!({"sessionId":"s-main"})).await;
+        (Page::new(attach.await.unwrap(), Arc::default()), peer)
+    }
+
+    async fn reply(peer: &mut Peer, command: &Value, result: Value) {
+        send_json(peer, json!({"id":command["id"],"result":result})).await;
+    }
+
+    /// The next `count` commands, none of which is answered: they must all
+    /// be sent without waiting for one another.
+    async fn commands(peer: &mut Peer, method: &str, count: usize) -> Vec<Value> {
+        let mut commands = Vec::new();
+        while commands.len() < count {
+            let command = next_command(peer).await;
+            // Cleanup of an earlier capture may interleave.
+            if command["method"] != "Target.detachFromTarget" {
+                assert_eq!(command["method"], method, "{command}");
+                commands.push(command);
+            }
+        }
+        commands
+    }
+
+    fn tree(id: &str, children: &[Value]) -> Value {
+        json!({"frame":{"id":id,"url":format!("http://{id}/")},"childFrames":children})
+    }
+
+    /// Answer the first round trip: the iframe targets, given as
+    /// (id, parent), and the page's own frame tree.
+    async fn answer_discovery(peer: &mut Peer, iframes: &[(&str, &str)], root: Value) {
+        let infos: Vec<_> = iframes
+            .iter()
+            .map(|(id, parent)| {
+                json!({"targetId":id,"type":"iframe","url":format!("http://{id}/"),"parentFrameId":parent})
+            })
+            .collect();
+        for _ in 0..2 {
+            let command = next_command(peer).await;
+            let result = match command["method"].as_str().unwrap() {
+                "Target.getTargets" => json!({"targetInfos":infos}),
+                "Page.getFrameTree" => json!({"frameTree":root}),
+                other => panic!("unexpected {other}"),
+            };
+            reply(peer, &command, result).await;
+        }
+    }
+
+    /// Answer attaches last to first, then the frame trees they lead to.
+    async fn answer_attaches(peer: &mut Peer, count: usize, trees: &[Value]) {
+        for command in commands(peer, "Target.attachToTarget", count)
+            .await
+            .iter()
+            .rev()
+        {
+            let id = command["params"]["targetId"].as_str().unwrap();
+            reply(peer, command, json!({"sessionId":format!("s-{id}")})).await;
+        }
+        for command in commands(peer, "Page.getFrameTree", count)
+            .await
+            .iter()
+            .rev()
+        {
+            let id = command["sessionId"].as_str().unwrap().replace("s-", "");
+            let tree = trees.iter().find(|tree| tree["frame"]["id"] == *id);
+            reply(peer, command, json!({"frameTree":tree.unwrap()})).await;
+        }
+    }
+
+    async fn detached(peer: &mut Peer, count: usize) -> Vec<String> {
+        let mut sessions = Vec::new();
+        for _ in 0..count {
+            let command = next_command(peer).await;
+            assert_eq!(command["method"], "Target.detachFromTarget", "{command}");
+            sessions.push(command["params"]["sessionId"].as_str().unwrap().to_owned());
+            reply(peer, &command, json!({})).await;
+        }
+        sessions.sort();
+        sessions
+    }
+
+    #[tokio::test]
+    async fn siblings_attach_together_and_stay_in_tree_order() {
+        let (page, mut peer) = page().await;
+        let frames = tokio::spawn(async move { page.frames().await });
+        // `local` shares the page's process; `nested` is under `a`'s local child.
+        answer_discovery(
+            &mut peer,
+            &[("b", "main"), ("a", "main"), ("nested", "a-local")],
+            tree("main", &[tree("local", &[]), tree("a", &[])]),
+        )
+        .await;
+        let trees = [
+            tree("a", &[tree("a-local", &[])]),
+            tree("b", &[]),
+            tree("nested", &[]),
+        ];
+        answer_attaches(&mut peer, 2, &trees).await;
+        answer_attaches(&mut peer, 1, &trees).await;
+        let frames = frames.await.unwrap().unwrap();
+        let shape: Vec<_> = frames
+            .iter()
+            .map(|f| {
+                (
+                    f.info.id.as_str(),
+                    f.info.parent_id.as_ref().map_or("", FrameId::as_str),
+                    f.session().session_id().as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("main", "", "s-main"),
+                ("local", "main", "s-main"),
+                ("a", "main", "s-a"),
+                ("a-local", "a", "s-a"),
+                ("nested", "a-local", "s-nested"),
+                ("b", "main", "s-b"),
+            ]
+        );
+        drop(frames);
+        assert_eq!(detached(&mut peer, 3).await, ["s-a", "s-b", "s-nested"]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_vanishes_mid_attach_is_retried_without_leaking_the_others() {
+        let (page, mut peer) = page().await;
+        let frames = tokio::spawn(async move { page.frames().await });
+        let root = tree("main", &[]);
+        answer_discovery(&mut peer, &[("gone", "main"), ("a", "main")], root.clone()).await;
+        let attaches = commands(&mut peer, "Target.attachToTarget", 2).await;
+        send_json(
+            &mut peer,
+            json!({"id":attaches[0]["id"],"error":{"code":-32602,"message":"No target with given id found"}}),
+        )
+        .await;
+        reply(&mut peer, &attaches[1], json!({"sessionId":"s-first"})).await;
+        let trees = commands(&mut peer, "Page.getFrameTree", 1).await;
+        assert_eq!(trees[0]["sessionId"], "s-first");
+        reply(&mut peer, &trees[0], json!({"frameTree":tree("a", &[])})).await;
+        assert_eq!(detached(&mut peer, 1).await, ["s-first"]);
+
+        answer_discovery(&mut peer, &[("a", "main")], root).await;
+        answer_attaches(&mut peer, 1, &[tree("a", &[])]).await;
+        let frames = frames.await.unwrap().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1].info.id.as_str(), "a");
+    }
+
+    #[tokio::test]
+    async fn a_capture_dropped_mid_attach_detaches_what_chrome_attached() {
+        let (page, mut peer) = page().await;
+        let kept = page.clone();
+        let frames = tokio::spawn(async move { page.frames().await });
+        answer_discovery(&mut peer, &[("a", "main")], tree("main", &[])).await;
+        let attach = commands(&mut peer, "Target.attachToTarget", 1).await;
+        frames.abort();
+        assert!(frames.await.unwrap_err().is_cancelled());
+        reply(&mut peer, &attach[0], json!({"sessionId":"s-late"})).await;
+        assert_eq!(detached(&mut peer, 1).await, ["s-late"]);
+        drop(kept);
+    }
+
+    #[tokio::test]
+    async fn attaches_are_bounded() {
+        let (page, mut peer) = page().await;
+        let frames = tokio::spawn(async move { page.frames().await });
+        let ids: Vec<_> = (0..=CONCURRENT_ATTACHES).map(|i| format!("f{i}")).collect();
+        let iframes: Vec<_> = ids.iter().map(|id| (id.as_str(), "main")).collect();
+        answer_discovery(&mut peer, &iframes, tree("main", &[])).await;
+        let attaches = commands(&mut peer, "Target.attachToTarget", CONCURRENT_ATTACHES).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), next_command(&mut peer))
+                .await
+                .is_err()
+        );
+        // A finished frame makes room for the last one.
+        reply(&mut peer, &attaches[0], json!({"sessionId":"s-f0"})).await;
+        let trees = commands(&mut peer, "Page.getFrameTree", 1).await;
+        reply(&mut peer, &trees[0], json!({"frameTree":tree("f0", &[])})).await;
+        let last = commands(&mut peer, "Target.attachToTarget", 1).await;
+        assert_eq!(
+            last[0]["params"]["targetId"],
+            format!("f{CONCURRENT_ATTACHES}")
+        );
+        frames.abort();
     }
 }

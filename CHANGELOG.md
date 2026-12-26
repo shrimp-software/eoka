@@ -4,8 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Reading a page's frames attaches its cross-site iframes together, up to 32
+  at a time, instead of one after another: over a slow link a page with 20 of
+  them reads about nine times faster. Closed shadow roots are looked up
+  together too.
+
 ### Fixed
 
+- A frame read given up while Chrome was attaching to an iframe left that
+  session attached.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
