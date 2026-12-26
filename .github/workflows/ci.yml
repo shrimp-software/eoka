@@ -5,9 +5,8 @@ on:
     branches: [main]
     # labeled/unlabeled re-evaluate the downstream-breaking escape hatch.
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  # Pull requests and the merge queue run the same jobs: a PR that reaches
-  # the queue has already passed the browser suites on Linux, macOS and
-  # Windows and downstream eoka-tools, so the queue only checks the merge.
+  # Pull requests run every job but macOS, whose runners take minutes to
+  # arrive; the merge queue runs macOS too, so no change merges untested there.
   merge_group:
   # Merged commits are checked too; Publish runs only after this succeeds.
   # macOS is left out unless its caches need a rebuild (see `changes`).
@@ -36,28 +35,33 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
-      platforms: ${{ steps.platforms.outputs.os }}
+      platforms: ${{ steps.platforms.outputs.include }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           fetch-depth: 0
-      # The merge queue just tested the commit a push to main carries, and
-      # GitHub is short of macOS runners, so main skips macOS. Only main writes
-      # the caches pull requests restore, though, so a push that changes what
-      # they hold still runs it.
+      # GitHub is short of macOS runners, so only the merge queue (and a
+      # manual run) tests macOS. Only main writes the caches those runs
+      # restore, though, so a push that changes what they hold runs it too.
       - id: platforms
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          os='["macos-latest", "windows-2025"]'
-          if [ "$EVENT_NAME" = push ] &&
+          macos=2
+          if [ "$EVENT_NAME" = pull_request ]; then
+            macos=0
+          elif [ "$EVENT_NAME" = push ] &&
             git diff --quiet "$BEFORE" HEAD -- Cargo.toml Cargo.lock .github/chrome-version .github/actions; then
-            os='["windows-2025"]'
+            macos=0
           fi
-          echo "os=$os" >> "$GITHUB_OUTPUT"
+          # Two macOS shards, not more: the account gets five macOS runners at
+          # once, and with three per run most of the wait was for a runner.
+          jq -nc --argjson macos "$macos" '
+            [{os: "macos-latest", shards: $macos}, {os: "windows-2025", shards: 4}]
+            | map(. + {shard: range(1; .shards + 1)}) | "include=\(tojson)"' -r >> "$GITHUB_OUTPUT"
       - id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -297,21 +301,18 @@ jobs:
   # Every test, the browser suite included, on macOS and Windows against
   # the pinned Chrome for Testing for that platform.
   browser-platforms:
-    name: Browser (${{ matrix.os }} ${{ matrix.shard }}/2)
+    name: Browser (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.shards }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      # Two shards, not more: the account gets five macOS runners at once, and
-      # with three per run most of the wait was for a runner.
       # macos-latest follows GitHub's current macOS image (macos-26 now;
       # arm64), so CI never sits on a deprecated one: macos-15 support ends
       # 2027-11-29.
       matrix:
-        shard: [1, 2]
-        os: ${{ fromJSON(needs.changes.outputs.platforms) }}
+        include: ${{ fromJSON(needs.changes.outputs.platforms) }}
     defaults:
       run:
         shell: bash
@@ -358,7 +359,7 @@ jobs:
           # Chrome keeps the macOS runner's three cores busy with two tests;
           # a third made input miss its deadline and saved nothing.
           NEXTEST_TEST_THREADS: ${{ runner.os == 'macOS' && '2' || 'num-cpus' }}
-        run: cargo nextest run --profile ci --all-features --locked --run-ignored all -E "$FILTER" --partition "hash:${{ matrix.shard }}/2"
+        run: cargo nextest run --profile ci --all-features --locked --run-ignored all -E "$FILTER" --partition "hash:${{ matrix.shard }}/${{ matrix.shards }}"
       - name: No Chrome left running
         if: success() || failure()
         run: .github/scripts/leftover-chrome.sh
