@@ -316,7 +316,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &platform-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
         with:
@@ -372,6 +372,50 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # GitHub cancels a job that gets no runner within 15 minutes, which macOS
+  # jobs often don't. Ask once more for just those, so a change whose tests
+  # never ran isn't thrown out of the merge queue.
+  unstarted:
+    name: Find macOS jobs that got no runner
+    needs: browser-platforms
+    if: always() && !cancelled() && needs.browser-platforms.result == 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      include: ${{ steps.jobs.outputs.include }}
+    steps:
+      - id: jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+        run: |
+          set -euo pipefail
+          # A job that had a runner was cancelled by its time limit: that fails.
+          gh api "$JOBS" --jq '.jobs[]
+            | select(.conclusion == "cancelled" and (.runner_name // "") != "") | .name' > timed-out
+          if [ -s timed-out ]; then cat timed-out; exit 1; fi
+          gh api "$JOBS" --jq '[.jobs[]
+            | select(.conclusion == "cancelled" and (.runner_name // "") == "")
+            | .name | capture("^Browser \\((?<os>macos-latest) (?<shard>[0-9]+)/(?<shards>[0-9]+)\\)$")
+            | .shard |= tonumber | .shards |= tonumber]
+            | "include=\(tojson)"' | tee -a "$GITHUB_OUTPUT"
+
+  browser-again:
+    name: Browser again (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: unstarted
+    if: always() && !cancelled() && needs.unstarted.result == 'success' && needs.unstarted.outputs.include != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.unstarted.outputs.include) }}
+    defaults:
+      run:
+        shell: bash
+    steps: *platform-steps
+
   # Builds and tests eoka-tools main against this checkout.
   downstream:
     name: Downstream eoka-tools
@@ -413,7 +457,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, lint, cross-lint, build-checks, semver, public-api, unit, browser-build, browser, browser-platforms, downstream]
+    needs: [changes, lint, cross-lint, build-checks, semver, public-api, unit, browser-build, browser, browser-platforms, unstarted, browser-again, downstream]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -442,7 +486,12 @@ jobs:
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BREAKING" = true ]; then
             allow=true
           fi
-          failed=$(jq -r --arg allow "$allow" 'to_entries
+          # `cancelled` means no test failed: some jobs never got a runner, and
+          # `browser-again` ran exactly those.
+          failed=$(jq -r --arg allow "$allow" '
+            if .["browser-platforms"].result == "cancelled" and .["browser-again"].result == "success"
+              then del(.["browser-platforms"]) else . end
+            | to_entries
             | map(select(.value.result != "success" and .value.result != "skipped"
                 and (.key != "downstream" or $allow != "true")))
             | map("\(.key): \(.value.result)") | .[]' <<<"$NEEDS")
