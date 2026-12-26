@@ -234,14 +234,14 @@ jobs:
 
   # Real Chrome for Testing (the pin in .github/chrome-version) on Linux.
   browser:
-    name: Browser ${{ matrix.shard }}/3
+    name: Browser ${{ matrix.shard }}/4
     needs: browser-build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
@@ -281,7 +281,7 @@ jobs:
           NEXTEST_TEST_THREADS: 8
         run: |
           xvfb-run -a cargo nextest run --profile ci --archive-file nextest.tar.zst \
-            --workspace-remap . --run-ignored only --partition "hash:${{ matrix.shard }}/3"
+            --workspace-remap . --run-ignored only --partition "hash:${{ matrix.shard }}/4"
       - name: No Chrome left running
         if: success() || failure()
         run: .github/scripts/leftover-chrome.sh
