@@ -13,12 +13,18 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- A frame read given up while Chrome was attaching to an iframe left that
-  session attached.
+- A tab no longer keeps up to ~200 MB of response bodies in Chrome that
+  nothing reads: the session behind `Expectation::network_idle` asks for
+  events without body buffers. `RequestCapture` bodies are unaffected.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
   become an empty id that failed later, somewhere else.
+- Windows: closing a browser no longer fails with "The process cannot access
+  the file because it is being used by another process" when a Chrome process
+  takes a moment to exit; removal of its private directory now waits for it.
+- A frame read given up while Chrome was attaching to an iframe left that
+  session attached.
 
 ### Removed
 
