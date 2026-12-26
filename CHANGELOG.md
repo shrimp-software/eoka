@@ -25,6 +25,9 @@ All notable changes to this project will be documented in this file.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.
+- Human typing that has to hurry to fit its deadline now adjusts as it goes, so
+  a slow machine shortens its pauses instead of timing out with part of the
+  text typed.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - A remote Chrome that stops answering without closing its connection (a lost
