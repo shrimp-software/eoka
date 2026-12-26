@@ -127,11 +127,11 @@ async fn destroyed_and_confirmed_closed_targets_release_their_state() {
 async fn failed_network_monitor_is_recreated_on_the_next_setup() {
     let (connection, mut commands, inject) = mock(attach_answer).await;
     let session = connection.attach_to_target("page").await.unwrap();
-    session.monitor_network(true).await.unwrap();
+    connection.monitor_network("page", true).await.unwrap();
     let first = session.target.monitor.lock().await.clone().unwrap();
     assert!(!first.failed());
     // An existing healthy monitor is reused.
-    session.monitor_network(true).await.unwrap();
+    connection.monitor_network("page", true).await.unwrap();
     assert!(Arc::ptr_eq(
         &first,
         session.target.monitor.lock().await.as_ref().unwrap()
@@ -143,7 +143,7 @@ async fn failed_network_monitor_is_recreated_on_the_next_setup() {
         .unwrap();
     until(|| first.failed()).await;
     drop(first);
-    session.monitor_network(true).await.unwrap();
+    connection.monitor_network("page", true).await.unwrap();
     let second = session.target.monitor.lock().await.clone().unwrap();
     assert!(!second.failed());
     let mut methods = Vec::new();
