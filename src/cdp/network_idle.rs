@@ -3,6 +3,7 @@
 use super::Transport;
 use crate::util::LockExt;
 use crate::{Error, Result};
+use futures_util::future::{join, try_join_all};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -286,9 +287,28 @@ impl NetworkMonitor {
             state: Arc::new(IdleState::new(target.into(), String::new(), fresh)),
         };
         transport.install_idle_route(&monitor.session, &monitor.state);
-        let tree: Value = transport
-            .send_to_session_str(&monitor.session, "Page.getFrameTree", &json!({}))
-            .await?;
+        // Sent together, so a remote Chrome costs one round trip.
+        let session = &monitor.session;
+        let command = |method, params| async move {
+            transport
+                .send_to_session_str::<_, Value>(session, method, &params)
+                .await
+        };
+        let (tree, enabled) = join(
+            command("Page.getFrameTree", json!({})),
+            try_join_all([
+                command("Page.enable", json!({})),
+                command("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
+                // Chrome buffers response bodies per session, up to ~200 MB by
+                // default. This one reads events only; captures use the page's.
+                command(
+                    "Network.enable",
+                    json!({"maxPostDataSize":0,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
+                ),
+            ]),
+        )
+        .await;
+        let tree = tree?;
         {
             let frame = &tree["frameTree"]["frame"];
             let mut state = monitor.state.state.lock_unpoisoned();
@@ -296,20 +316,16 @@ impl NetworkMonitor {
                 .as_str()
                 .ok_or_else(|| Error::cdp_msg("Network idle monitor is missing its frame"))?
                 .into();
-            state.loader = frame["loaderId"]
+            let loader = frame["loaderId"]
                 .as_str()
-                .ok_or_else(|| Error::cdp_msg("Network idle monitor is missing its loader"))?
-                .into();
+                .ok_or_else(|| Error::cdp_msg("Network idle monitor is missing its loader"))?;
+            // Events follow the tree on the wire: a loader one of them already
+            // set is newer than the tree's.
+            if state.loader.is_empty() {
+                state.loader = loader.into();
+            }
         }
-        for (method, params) in [
-            ("Page.enable", json!({})),
-            ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
-            ("Network.enable", json!({"maxPostDataSize":0})),
-        ] {
-            transport
-                .send_to_session_str::<_, Value>(&monitor.session, method, &params)
-                .await?;
-        }
+        enabled?;
         {
             // Navigation during setup may have started requests before Network.enable.
             // An attached document only becomes trusted after a subsequent navigation.
@@ -327,6 +343,11 @@ impl NetworkMonitor {
     /// See [`IdleState::is_quiet`].
     pub(crate) fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
         self.state.is_quiet(idle, since)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loader(&self) -> String {
+        self.state.state.lock_unpoisoned().loader.clone()
     }
 
     pub(crate) fn closed(&self) {

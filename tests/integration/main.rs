@@ -58,4 +58,5 @@ mod runtime_launch;
 mod shadow_click;
 mod stealth;
 mod temporary_headers;
+mod text_matching;
 mod viewport;

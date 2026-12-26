@@ -254,7 +254,7 @@ fn decode(message: &Message) -> std::result::Result<Envelope, String> {
 
 /// Queue an automatic reply on the writer's priority lane without waiting;
 /// false once the writer has stopped.
-fn queue_automatic(replies: &WriteQueue, message: Message) -> bool {
+pub(super) fn queue_automatic(replies: &WriteQueue, message: Message) -> bool {
     replies
         .send(WriteItem {
             message,
