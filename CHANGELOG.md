@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
   blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
   (stealth), which shows on a remote Chrome. A page that fails to attach no
   longer keeps part of its setup.
+- The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
+  the network to acknowledge the one before it.
 
 ### Fixed
 
