@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A tab no longer keeps up to ~200 MB of response bodies in Chrome that
+  nothing reads: the session behind `Expectation::network_idle` asks for
+  events without body buffers. `RequestCapture` bodies are unaffected.
+- A direct mouse-wheel event reports the buttons held at the time, as Chrome
+  does for a wheel turned mid-drag.
 - A remote Chrome that stops answering without closing its connection (a lost
   route, a stopped container) no longer costs 10s or more per call. After 30s
   without a byte while a reply is owed, calls that only read or run script fail
@@ -13,8 +18,6 @@ All notable changes to this project will be documented in this file.
   connection and its pages are kept, and calls work again once the browser
   answers. Idle connections send nothing, and a Chrome eoka launched is not
   watched.
-- A direct mouse-wheel event reports the buttons held at the time, as Chrome
-  does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
   become an empty id that failed later, somewhere else.
 - Windows: closing a browser no longer fails with "The process cannot access
