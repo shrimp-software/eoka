@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A tab no longer keeps up to ~200 MB of response bodies in Chrome that
+  nothing reads: the session behind `Expectation::network_idle` asks for
+  events without body buffers. `RequestCapture` bodies are unaffected.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
