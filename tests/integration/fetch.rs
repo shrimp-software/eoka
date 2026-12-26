@@ -349,7 +349,9 @@ async fn browser_fetch_never_closes_a_tab_with_a_request_running() {
         }
     })
     .await;
-    let browser = Arc::new(support::browser().await);
+    // The held requests run while 30 more tabs open.
+    let browser = support::browser_with(|c| c.cdp_timeout = Duration::from_secs(60)).await;
+    let browser = Arc::new(browser);
     let page = browser.new_blank_page().await.unwrap();
     let transport = page.session().transport();
     let port = server.port().to_owned();
