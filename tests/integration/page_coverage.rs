@@ -831,7 +831,7 @@ async fn the_url_and_url_expectations_include_the_fragment() {
         .locator("#route")
         .click()
         .expect(Expectation::url_contains("#/dashboard"))
-        .timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(5))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);

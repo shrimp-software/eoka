@@ -91,20 +91,33 @@ impl Drop for RuntimeDirectory {
     }
 }
 
+/// How long removal waits for processes that are still exiting.
+const REMOVAL_GRACE: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(windows) { 5 } else { 1 });
+
 fn remove_dir_if_exists(path: &Path) -> std::io::Result<()> {
-    // A process that is still exiting can add files while the tree is removed.
-    let mut retries = 9;
+    let deadline = std::time::Instant::now() + REMOVAL_GRACE;
     loop {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty && retries > 0 => {
-                retries -= 1;
+            Err(error) if held_by_exiting_process(&error) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+/// A process that is still exiting can add files while the tree is removed.
+/// On Windows it also keeps its open files: `ERROR_SHARING_VIOLATION` (32), or
+/// `ERROR_ACCESS_DENIED` (5) for a file already marked for deletion.
+fn held_by_exiting_process(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)))
 }
 
 /// Hold the owner lock of a directory this process just created.
@@ -274,6 +287,28 @@ fn chrome_holds_profile(profile: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_waits_for_a_file_another_process_is_closing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = root();
+        let mut runtime = RuntimeDirectory::create(Some(&root)).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(runtime.path().join("held"))
+            .unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        runtime.cleanup().unwrap();
+        closing.join().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn root() -> PathBuf {
         let root = std::env::temp_dir().join(format!("eoka-sweep-test-{:016x}", fastrand::u64(..)));

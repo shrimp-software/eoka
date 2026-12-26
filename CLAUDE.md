@@ -51,9 +51,12 @@ scripts resolve to their ELF executable; keep that regression.
 Pull requests, the merge queue and pushes to main run the same jobs: fast
 checks (fmt, clippy, Linux unit tests, semver, public-API snapshot, examples,
 no-default-features, rustdoc, MSRV, cargo-deny), the browser suites (nextest,
-four Linux shards and three each on macOS and Windows, one retry reported as
-FLAKY) and downstream eoka-tools. Wait for CI OK on the PR before queueing; a
-`downstream-breaking` label lets a PR merge with downstream red. CI pins
+two shards each on Linux, macOS and Windows, one test per core, one retry
+reported as FLAKY) and downstream eoka-tools. A browser test that asserts on
+wall-clock time or needs window focus goes in the run-alone list in
+`.config/nextest.toml`. Wait for CI OK on the PR before queueing; a
+`downstream-breaking` label lets a PR merge with downstream red. Pushes to main
+skip macOS, which the queue just tested, unless the caches it writes change. CI pins
 Chrome for Testing in `.github/chrome-version`.
 
 `patcher`, `cdp-proxy` and `recording` are default features; gate new code of
