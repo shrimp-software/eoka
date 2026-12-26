@@ -1019,7 +1019,8 @@ impl Browser {
     /// [`FetchRequest::referrer`](crate::FetchRequest::referrer), or of the
     /// URL itself: a document eoka serves to that tab, so the site sees no
     /// page load and nothing renders. The first request to an origin opens
-    /// its tab; later ones reuse it. These tabs are not in [`tabs`](Self::tabs).
+    /// its tab; later ones reuse it while it is among the 16 origins used last.
+    /// These tabs are not in [`tabs`](Self::tabs).
     /// The request is otherwise as [`Page::fetch`] sends it, including its
     /// limits and CORS when the referrer's origin differs from the URL's.
     /// `url` must be an absolute `http(s)` URL.
@@ -1102,10 +1103,10 @@ impl Browser {
 
     /// List all open tabs
     pub async fn tabs(&self) -> Result<Vec<TabInfo>> {
-        let targets = self.connection.get_targets().await?;
+        let targets = self.shells.other_targets(&self.connection).await?;
         Ok(targets
             .into_iter()
-            .filter(|t| t.r#type == "page" && !self.shells.contains(&t.target_id))
+            .filter(|t| t.r#type == "page")
             .map(|t| TabInfo {
                 id: t.target_id.into(),
                 title: t.title,

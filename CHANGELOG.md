@@ -16,6 +16,10 @@ All notable changes to this project will be documented in this file.
 - Windows: closing a browser no longer fails with "The process cannot access
   the file because it is being used by another process" when a Chrome process
   takes a moment to exit; removal of its private directory now waits for it.
+- `Browser::fetch` and `BrowserContext::fetch` no longer keep a hidden tab
+  (~11 MB) open for every site ever requested. Past the 16 sites used last,
+  idle ones close: 335 MB instead of 1,219 MB after 100 sites. Cookies stay,
+  and a return to a closed site costs the ~0.1 s of its first request again.
 
 ### Removed
 

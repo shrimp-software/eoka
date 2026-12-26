@@ -627,7 +627,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:97
+docs/network.md:99
 
 ```rust,no_run
 #![allow(unused)]

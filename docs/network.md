@@ -79,7 +79,9 @@ The request leaves from a hidden tab at the referrer's origin (or the URL's own,
 without one). eoka serves that tab an empty document itself, so the site sees
 no page load and nothing renders: the first request to an origin opens a tab
 (~0.1 s), later ones cost only the round trip (1.6 ms against a local server,
-where loading a 5,000-item page takes 82 ms). `Origin`, `Referer` and
+where loading a 5,000-item page takes 82 ms). The 16 origins used last keep
+their tabs; others close once idle, and a return to one opens a tab again, with
+the same cookies. `Origin`, `Referer` and
 `Sec-Fetch-Site` are what that page's own requests would carry, and CORS
 applies when the two origins differ. A cross-origin request carries cookies
 (`FetchCredentials::Include`, the default), so the response must name the
