@@ -82,8 +82,15 @@ port (`--remote-debugging-port=0` in `extra_args`; see
 `browser.endpoint()` (its `DevTools` WebSocket URL) to the others, and each
 connects in stealth mode and works in its own context (`context.tabs()` lists
 only that context's tabs). A client gives its own
-contexts' popups and shared workers its identity and only resumes everyone
-else's; its contexts close when it disconnects, even if it is killed.
+contexts' popups and shared workers its identity and leaves everyone
+else's to them; its contexts close when it disconnects, even if it is killed.
+
+A client that is suspended (Ctrl-Z, a debugger) does not stop the others from
+opening pages if Chrome is headless and the client had been idle for 10
+seconds. Suspended earlier, or in a headed Chrome, it does until it runs again
+or exits. Click in a context's pages only through the client that
+owns it (or its `serve_cdp`): once that client is idle, a popup that another
+one opens without an opener can run before it has its identity.
 
 ```rust
 let browser = Browser::launch_with(|c| {

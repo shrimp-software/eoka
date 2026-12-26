@@ -81,6 +81,8 @@ pub(super) struct PendingRegistration {
     pub(super) pending: Arc<PendingMap>,
     pub(super) completion: Option<(Arc<CompletionRoutes>, Arc<str>)>,
     pub(super) id: u64,
+    /// Counts a session's command as using this client's pages until dropped.
+    pub(super) _page_use: Option<new_pages::PageUse>,
 }
 
 impl Drop for PendingRegistration {

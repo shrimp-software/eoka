@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::Session;
+use crate::cdp::transport::{attach_new_pages, NewPages, DETACH, RESUME};
 use crate::cdp::types::*;
 use crate::cdp::Transport;
 use crate::util::LockExt;
@@ -612,55 +613,106 @@ pub(super) async fn child_listener(
     }
 }
 
-/// Give every shared worker in the browser the worker identity. Shared
-/// workers belong to no page, so only browser-level auto-attach reaches
-/// them; it pauses each one until its setup is sent.
+/// Give every shared worker and popup in the browser its context's identity
+/// before its own scripts run. Neither belongs to a page, so only
+/// browser-level auto-attach reaches them.
 ///
-/// With browser-level auto-attach on, Chrome also holds every new page (a
-/// click-opened popup included, whatever `waitForDebuggerOnStart` says)
-/// until an attached client resumes it, and a filter that excludes pages
-/// leaves nobody to do so: the opener's click never completes. Pages are
-/// therefore attached too. A popup (a page with an opener: `window.open`, a
-/// `target=_blank` link) gets its context's identity on that session before
-/// it resumes, as an out-of-process iframe would: nothing else sets it up, and
-/// it would otherwise report the host's languages, timezone and CPU count.
-/// Other pages are resumed at once (eoka sets up the pages it opens); the
-/// extra session stays idle and ends with the page.
+/// A popup (a page with an opener: `window.open`, a `target=_blank` link) gets
+/// its setup on the auto-attached session, as an out-of-process iframe would:
+/// nothing else sets it up, and it would otherwise report the host's
+/// languages, timezone and CPU count. Other pages are resumed at once (eoka
+/// sets up the pages it opens); the extra session stays idle and ends with
+/// the page.
 ///
-/// Targets in a context another client created are only resumed: that
-/// client gives them their identity, and Chrome starts a target once every
-/// client holding it has resumed it.
-pub(crate) async fn set_up_shared_workers(
+/// Chrome holds a new page in two ways, and a shared worker in a third. Other
+/// clients of the same Chrome see all of them (the `chrome_*` tests in
+/// `tests/integration/shared_chrome.rs` fail if one changes):
+///
+/// - A page without access to its opener (`noopener`, and any
+///   `createTarget`) waits for every client whose auto-attach says
+///   `waitForDebuggerOnStart`. Each one must resume it, and one that does not
+///   run holds everyone's, so eoka asks for this only while it may need it
+///   (see [`NewPages`]).
+/// - A popup that can reach its opener is held whenever anyone has
+///   browser-level auto-attach, whatever `waitForDebuggerOnStart` says, and
+///   the *first* client to resume it releases it. Resuming another client's
+///   popup would let it run before its owner set it up, so that is left to
+///   its owner; the opener's click waits meanwhile.
+/// - A shared worker waits for every attached client, but resuming it before
+///   it reaches that point starts it at once ([`leave_shared_worker`]).
+///
+/// Shared workers use a second browser-level session, since theirs must
+/// always be held: a page can start one at any time.
+pub(crate) async fn set_up_new_targets(
     transport: &Arc<Transport>,
     setup: Arc<ChildSetup>,
     contexts: ContextChildSetups,
     popups: PopupTargets,
 ) -> Result<()> {
-    let default_context = transport
-        .send::<_, serde_json::Value>("Target.getBrowserContexts", &serde_json::json!({}))
-        .await?["defaultBrowserContextId"]
-        .as_str()
-        .map(str::to_owned);
-    let owner = TargetOwner {
-        browser: setup,
-        default_context,
-        contexts,
+    let none = serde_json::json!({});
+    let (browser_contexts, workers) = futures_util::future::try_join(
+        transport.send::<_, serde_json::Value>("Target.getBrowserContexts", &none),
+        transport.send::<_, TargetAttachToTargetResult>("Target.attachToBrowserTarget", &none),
+    )
+    .await?;
+    let targets = NewTargets {
+        workers: workers.session_id.clone(),
+        owner: TargetOwner {
+            browser: setup,
+            default_context: browser_contexts["defaultBrowserContextId"]
+                .as_str()
+                .map(str::to_owned),
+            contexts,
+        },
+        popups,
+        pages: HashMap::new(),
+        released: false,
     };
     // Subscribe first: attach events can arrive before the reply.
     let events = transport.subscribe_attachments();
-    transport
-        .send::<_, serde_json::Value>(
+    let (attach_pages, attach_workers) = (attach_new_pages(true), auto_attach(&["shared_worker"]));
+    futures_util::future::try_join(
+        transport.send::<_, serde_json::Value>("Target.setAutoAttach", &attach_pages),
+        transport.send_to_session_str::<_, serde_json::Value>(
+            &workers.session_id,
             "Target.setAutoAttach",
-            &auto_attach(&["shared_worker", "page"]),
-        )
-        .await?;
-    tokio::spawn(shared_worker_listener(
+            &attach_workers,
+        ),
+    )
+    .await?;
+    tokio::spawn(new_target_listener(
         events,
         Arc::downgrade(transport),
-        owner,
-        popups,
+        Arc::clone(transport.new_pages()),
+        targets,
     ));
+    // Nobody else can use a Chrome driven over its pipe.
+    if transport.browser_endpoint().is_some() {
+        tokio::spawn(allow_idle_release(Arc::downgrade(transport)));
+    }
     Ok(())
+}
+
+/// Let `transport` release new pages while it is idle, if no popup can open
+/// then: a headless Chrome has no user to click in it, and blocks popups
+/// nobody clicked for.
+async fn allow_idle_release(transport: Weak<Transport>) {
+    let Some(transport) = transport.upgrade() else {
+        return;
+    };
+    let info = transport
+        .send::<_, serde_json::Value>("SystemInfo.getInfo", &serde_json::json!({}))
+        .await
+        .unwrap_or_default();
+    let has = |switch: &str| {
+        info["commandLine"].as_str().is_some_and(|line| {
+            line.split_whitespace()
+                .any(|arg| arg.split('=').next() == Some(switch))
+        })
+    };
+    if has("--headless") && !has("--disable-popup-blocking") {
+        transport.new_pages().release_when_idle();
+    }
 }
 
 /// Which of this browser's identities a new target gets, by its context.
@@ -689,105 +741,221 @@ impl TargetOwner {
     }
 }
 
-async fn shared_worker_listener(
-    mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
-    transport: Weak<Transport>,
+/// The browser-level listener's state.
+struct NewTargets {
+    /// The browser session shared workers attach under.
+    workers: String,
     owner: TargetOwner,
     popups: PopupTargets,
-) {
-    use crate::cdp::CdpEvent;
-    let parents: Parents = Arc::default();
-    loop {
-        match events.recv().await.as_deref() {
-            Some(CdpEvent {
-                method,
-                params,
-                session_id: None,
-            }) if method == "Target.attachedToTarget"
-                && params["targetInfo"]["type"] == "shared_worker" =>
-            {
-                let Some(child) = params["sessionId"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                let Some(transport) = transport.upgrade() else {
-                    break;
+    /// The auto-attached session of each open page, by target id.
+    pages: HashMap<String, String>,
+    /// Whether new pages have ever been released (see `NewPages`).
+    released: bool,
+}
+
+impl NewTargets {
+    /// Set up or resume the target `event` attached, if it is a new one.
+    fn attached(&mut self, event: &crate::cdp::CdpEvent, transport: Arc<Transport>) {
+        let info = &event.params["targetInfo"];
+        let Some(session) = event.params["sessionId"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let kind = info["type"].as_str().unwrap_or_default();
+        match (
+            event.session_id.as_ref().map(crate::SessionId::as_str),
+            kind,
+        ) {
+            (Some(source), "shared_worker") if source == self.workers => {
+                let Some(target) = info["targetId"].as_str().map(str::to_owned) else {
+                    return;
                 };
                 // A worker of a context with its own identity gets that one.
-                match owner.setup_for(&params["targetInfo"]) {
-                    Some(setup) => tokio::spawn(set_up_child(
-                        transport,
-                        child,
-                        ChildKind::Worker,
-                        setup,
-                        Arc::clone(&parents),
-                    )),
-                    None => tokio::spawn(resume(transport, child)),
-                };
-            }
-            Some(CdpEvent {
-                method,
-                params,
-                session_id: None,
-            }) if method == "Target.attachedToTarget" && params["targetInfo"]["type"] == "page" => {
-                let Some(page) = params["sessionId"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                let Some(transport) = transport.upgrade() else {
-                    break;
-                };
-                // Every Target.attachToTarget eoka sends reports here too, for
-                // a page that is already running: only a paused new page is
-                // set up, or its live document runs the evasions again.
-                if params["waitingForDebugger"] != true {
-                    continue;
-                }
-                let info = &params["targetInfo"];
-                let popup = info["openerId"]
-                    .as_str()
-                    .is_some_and(|opener| !opener.is_empty());
-                match (owner.setup_for(info), info["targetId"].as_str()) {
-                    (Some(setup), Some(target)) if popup => {
-                        popups
-                            .lock_unpoisoned()
-                            .insert(target.to_owned(), page.clone());
-                        tokio::spawn(set_up_popup(transport, page, setup));
-                    }
-                    _ => {
-                        tokio::spawn(resume(transport, page));
-                    }
+                if let Some(setup) = self.owner.setup_for(info) {
+                    tokio::spawn(set_up_shared_worker(transport, session, target, setup));
+                } else {
+                    let workers = self.workers.clone();
+                    tokio::spawn(leave_shared_worker(transport, workers, session, target));
                 }
             }
-            Some(CdpEvent {
-                method,
-                params,
-                session_id: None,
-            }) if method == "Target.detachedFromTarget" => {
-                // Only the setup session's detach ends the popup's identity;
-                // another session's leaves its evasion script in place.
-                if let (Some(target), Some(session)) =
-                    (params["targetId"].as_str(), params["sessionId"].as_str())
-                {
-                    let mut popups = popups.lock_unpoisoned();
-                    if popups.get(target).is_some_and(|setup| setup == session) {
-                        popups.remove(target);
-                    }
-                }
+            (None, "page") => {
+                let held = event.params["waitingForDebugger"] == true;
+                self.page_attached(info, session, held, transport);
             }
-            Some(_) => {}
-            None => break,
+            _ => {}
+        }
+    }
+
+    fn page_attached(
+        &mut self,
+        info: &serde_json::Value,
+        session: String,
+        held: bool,
+        transport: Arc<Transport>,
+    ) {
+        let Some(target) = info["targetId"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let known = self.pages.contains_key(&target);
+        if !known {
+            self.pages.insert(target.clone(), session.clone());
+        }
+        let popup = info["openerId"]
+            .as_str()
+            .is_some_and(|opener| !opener.is_empty());
+        // Every Target.attachToTarget eoka sends reports here too, for a page
+        // that is already running, as did each page open before this client
+        // connected: only a new page is set up, or its live document runs the
+        // evasions again. A popup that opens while new pages are released is
+        // new without waiting.
+        let unheld_popup = self.released && !known && popup;
+        if !held && !unheld_popup {
+            return;
+        }
+        match self.owner.setup_for(info) {
+            Some(setup) if popup => {
+                self.popups
+                    .lock_unpoisoned()
+                    .insert(target, session.clone());
+                tokio::spawn(set_up_popup(transport, session, setup));
+            }
+            None if popup && info["canAccessOpener"] == true => {
+                tokio::spawn(resume_unclaimed(Arc::downgrade(&transport), session));
+            }
+            _ => {
+                tokio::spawn(resume(transport, session));
+            }
+        }
+    }
+
+    /// Only the setup session's detach ends the popup's identity; another
+    /// session's leaves its evasion script in place.
+    fn detached(&mut self, params: &serde_json::Value) {
+        let (Some(target), Some(session)) =
+            (params["targetId"].as_str(), params["sessionId"].as_str())
+        else {
+            return;
+        };
+        for sessions in [&mut self.pages, &mut *self.popups.lock_unpoisoned()] {
+            if sessions.get(target).is_some_and(|setup| setup == session) {
+                sessions.remove(target);
+            }
         }
     }
 }
 
-/// Let a paused target run. It starts once every client holding it has
-/// resumed it, so another client's target still waits for its own setup.
+async fn new_target_listener(
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
+    transport: Weak<Transport>,
+    new_pages: Arc<NewPages>,
+    mut targets: NewTargets,
+) {
+    use futures_util::future::{select, Either};
+    loop {
+        let next = {
+            let (event, idle) = (events.recv(), new_pages.idle());
+            match select(std::pin::pin!(event), std::pin::pin!(idle)).await {
+                Either::Left((Some(event), _)) => Some(event),
+                Either::Left((None, _)) => break,
+                Either::Right(((), _)) => None,
+            }
+        };
+        let Some(transport) = transport.upgrade() else {
+            break;
+        };
+        match next {
+            None => targets.released |= transport.release_new_pages(),
+            Some(event) if event.method == "Target.attachedToTarget" => {
+                targets.attached(&event, transport);
+            }
+            Some(event) if event.method == "Target.detachedFromTarget" => {
+                targets.detached(&event.params);
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// How long another client has to set up its own popup or shared worker. One
+/// that is running takes milliseconds.
+const CLAIM: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Resume another client's popup, which that client would have done by now:
+/// one that never attaches to its popups leaves the opener's click waiting.
+async fn resume_unclaimed(transport: Weak<Transport>, session: String) {
+    tokio::time::sleep(CLAIM).await;
+    if let Some(transport) = transport.upgrade() {
+        resume(transport, session).await;
+    }
+}
+
+/// Give a paused shared worker its context's identity, then start it.
+///
+/// It would wait for every attached client; [`start_shared_worker`] keeps a
+/// suspended one from holding it. Both are polled in order, so its commands
+/// are queued after the setup's.
+async fn set_up_shared_worker(
+    transport: Arc<Transport>,
+    session: String,
+    target: String,
+    setup: Arc<ChildSetup>,
+) {
+    let set_up = set_up_child(
+        Arc::clone(&transport),
+        session,
+        ChildKind::Worker,
+        setup,
+        Parents::default(),
+    );
+    futures_util::future::join(set_up, start_shared_worker(&transport, &target)).await;
+}
+
+/// Leave another client's shared worker to it. Detaching keeps the worker
+/// waiting for its owner, while resuming it here can start it at once, before
+/// the owner has set it up. With no owner attached nobody would start it, so
+/// that is done once an owner would have.
+async fn leave_shared_worker(
+    transport: Arc<Transport>,
+    workers: String,
+    session: String,
+    target: String,
+) {
+    let left = transport
+        .send_to_session_str::<_, serde_json::Value>(
+            &workers,
+            DETACH,
+            &serde_json::json!({ "sessionId": session }),
+        )
+        .await;
+    if let Err(error) = left {
+        tracing::debug!("leaving a shared worker failed: {error}");
+    }
+    let transport = {
+        let waiting = Arc::downgrade(&transport);
+        drop(transport);
+        tokio::time::sleep(CLAIM).await;
+        waiting.upgrade()
+    };
+    if let Some(transport) = transport {
+        start_shared_worker(&transport, &target).await;
+    }
+}
+
+/// Start a shared worker whoever still holds it: Chrome lets a session
+/// attached after the pause do that. A worker that runs is unaffected.
+async fn start_shared_worker(transport: &Arc<Transport>, target: &str) {
+    // Fails for a worker that has already gone.
+    let Ok(session) = transport.attach_to_target(target).await else {
+        return;
+    };
+    resume(Arc::clone(transport), session.clone()).await;
+    let _ = transport.detach_session(&session).await;
+}
+
+/// Let a paused target run. A target that waits for every client holding it
+/// still waits for its own client's setup.
 async fn resume(transport: Arc<Transport>, session: String) {
     let _ = transport
-        .send_to_session_str::<_, serde_json::Value>(
-            &session,
-            "Runtime.runIfWaitingForDebugger",
-            &serde_json::json!({}),
-        )
+        .send_to_session_str::<_, serde_json::Value>(&session, RESUME, &serde_json::json!({}))
         .await;
 }
 
@@ -840,7 +1008,7 @@ async fn set_up_child(
         queue.push(("Target.setAutoAttach", &attach_grandchildren));
     }
     // Always resume, or the child never starts.
-    queue.push(("Runtime.runIfWaitingForDebugger", &resume));
+    queue.push((RESUME, &resume));
     // Every command is queued before any reply is awaited, in order. A paused
     // service worker answers nothing until it is resumed, then runs the queued
     // commands before its own script, so awaiting each reply would deadlock.
