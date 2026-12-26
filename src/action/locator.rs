@@ -3,11 +3,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures_util::future::{join, select, Either};
 use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
 use crate::util::LockExt;
-use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
+use crate::{
+    cdp::Session, error::classify, page::FrameListing, Element, Error, ErrorCode, Page, Result,
+};
 
 mod batch;
 mod closed;
@@ -18,6 +21,9 @@ mod world;
 use batch::*;
 use closed::*;
 use world::*;
+
+/// Reads an element's state; see [`Node::properties`].
+pub(super) const PROPERTIES: &str = include_str!("properties.js");
 
 /// A read-only observation of a resolved control, without its input value.
 #[derive(Debug, Clone)]
@@ -186,10 +192,9 @@ impl Locator {
     /// Inspect the current match without dispatching input or generating a selector.
     pub async fn state(&self) -> Result<Option<ControlState>> {
         self.live()?;
-        let Some(node) = resolve(&self.page, &self.spec).await? else {
+        let Some((_, properties)) = resolve_read(&self.page, &self.spec).await? else {
             return Ok(None);
         };
-        let properties = node.properties().await?;
         Ok(Some(ControlState {
             connected: properties["connected"] == true,
             visible: properties["visible"] == true,
@@ -361,7 +366,14 @@ pub(super) struct Node {
     /// Keeps an out-of-process frame's session attached while the node lives.
     frame: Option<crate::FrameSession>,
     hover_observer: Option<String>,
-    effect_probe: Option<String>,
+    /// Records what the page does in the node's document once trusted input
+    /// arrives; see [`super::effects`].
+    pub(super) effect_probe: Option<String>,
+    /// Whether finding the node also reads its properties; see [`resolve_read`].
+    read: bool,
+    /// The document of the world with this token, which an open search that
+    /// missed returned.
+    document: Option<(u64, String)>,
 }
 
 impl Node {
@@ -377,6 +389,8 @@ impl Node {
             frame,
             hover_observer: None,
             effect_probe: None,
+            read: false,
+            document: None,
         }
     }
 
@@ -407,7 +421,7 @@ impl Node {
     }
 
     pub(super) async fn properties(&self) -> Result<Value> {
-        let mut properties = self.call(include_str!("properties.js"), vec![]).await?;
+        let mut properties = self.call(PROPERTIES, vec![]).await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
         }
@@ -416,7 +430,7 @@ impl Node {
 
     /// Runs `script` on the node and returns the id of the object it returns,
     /// kept in the node's object group.
-    async fn arm(&self, script: &str) -> Result<Option<String>> {
+    pub(super) async fn arm(&self, script: &str) -> Result<Option<String>> {
         let result: Value = self
             .session
             .send(
@@ -426,13 +440,6 @@ impl Node {
             )
             .await?;
         Ok(result["result"]["objectId"].as_str().map(Into::into))
-    }
-
-    /// Starts recording what the page does in this node's document once
-    /// trusted input arrives; see [`super::effects`].
-    pub(super) async fn arm_effects(&mut self) -> Result<()> {
-        self.effect_probe = self.arm(super::effects::ARM).await?;
-        Ok(())
     }
 
     /// What the armed probe has recorded so far, or `None` without one.
@@ -505,10 +512,9 @@ impl Drop for Node {
 }
 
 pub(crate) async fn is_visible(page: &Page, spec: &LocatorSpec) -> Result<bool> {
-    let Some(node) = resolve(page, spec).await? else {
-        return Ok(false);
-    };
-    Ok(node.properties().await?["visible"] == true)
+    Ok(resolve_read(page, spec)
+        .await?
+        .is_some_and(|(_, properties)| properties["visible"] == true))
 }
 
 /// Calls `body` on the element `spec` pins, in the isolated world, and
@@ -521,8 +527,9 @@ pub(crate) async fn call_on(
     args: Vec<Value>,
 ) -> Result<Value> {
     let params = pinned(spec).ok_or_else(|| Error::cdp_msg("element reads need a pinned node"))?;
-    resolve_pinned(page, spec, params, false)
+    resolve_pinned(page, spec, params, false, false)
         .await?
+        .0
         .call(body, args)
         .await
 }
@@ -572,7 +579,7 @@ pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<
 }
 
 async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Result<Vec<Element>> {
-    let Some(node) = query(page, spec, Pick::All).await? else {
+    let Some((node, _)) = query(page, spec, Pick::All, false).await? else {
         return Ok(Vec::new());
     };
     if let Some(ids) = batched_backend_ids(&node).await? {
@@ -690,7 +697,16 @@ where
     let mut last = None;
     loop {
         let world = isolated_world(&node.session, frame_id).await?;
-        match attempt(world).await? {
+        let attempted = if world.fresh {
+            // Named by the command ahead of the attempt, which checks the name.
+            let (named, attempted) =
+                join(name_world(&node.session, frame_id, world), attempt(world)).await;
+            named?;
+            attempted?
+        } else {
+            attempt(world).await?
+        };
+        match attempted {
             Attempt::Done(value) => return Ok(value),
             Attempt::Stale(error) => {
                 forget_isolated_world(&node.session, frame_id);
@@ -764,10 +780,34 @@ pub(super) fn is_pinned(spec: &LocatorSpec) -> bool {
 }
 
 pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<Node>> {
+    Ok(find(page, spec, false).await?.map(|(node, _)| node))
+}
+
+/// [`resolve`], with the node's properties read as it is found: the read
+/// goes out right behind the search and costs no round trip of its own.
+pub(super) async fn resolve_read(page: &Page, spec: &LocatorSpec) -> Result<Option<(Node, Value)>> {
+    Ok(match find(page, spec, true).await? {
+        Some((node, Some(properties))) => Some((node, properties)),
+        // The read did not run, so this one tells why.
+        Some((node, None)) => {
+            let properties = node.properties().await?;
+            Some((node, properties))
+        }
+        None => None,
+    })
+}
+
+/// A node that was found, and its properties if they were read with it.
+type Found = (Node, Option<Value>);
+
+async fn find(page: &Page, spec: &LocatorSpec, read: bool) -> Result<Option<Found>> {
     if let Some(params) = pinned(spec) {
-        return resolve_pinned(page, spec, params, true).await.map(Some);
+        return resolve_pinned(page, spec, params, true, read)
+            .await
+            .map(Some);
     }
-    query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
+    let pick = spec.index.map_or(Pick::Strict, Pick::Index);
+    Box::pin(query(page, spec, pick, read)).await
 }
 
 /// The frame whose owner element (`iframe` or `frame`) `spec` matches.
@@ -837,12 +877,14 @@ async fn resolve_pinned(
     spec: &LocatorSpec,
     params: Value,
     connected: bool,
-) -> Result<Node> {
+    read: bool,
+) -> Result<Found> {
     let (mut node, frame_id) = start(page, spec).await?;
+    node.read = read;
     let found = match pinned_object(&node, &frame_id, &params, connected).await? {
-        Pinned::Here(object) => Some((object, None)),
+        Pinned::Here(object, properties) => Some((object, properties, None)),
         Pinned::Frame(frame) => match pinned_object(&node, &frame, &params, connected).await? {
-            Pinned::Here(object) => Some((object, Some(frame))),
+            Pinned::Here(object, properties) => Some((object, properties, Some(frame))),
             Pinned::Frame(_) | Pinned::Elsewhere => None,
         },
         Pinned::Elsewhere if spec.frame_id.is_none() => {
@@ -850,18 +892,18 @@ async fn resolve_pinned(
         }
         Pinned::Elsewhere => None,
     };
-    let (object, frame) = found.ok_or_else(stale)?;
+    let (object, properties, frame) = found.ok_or_else(stale)?;
     node.object = object;
     if frame.is_some() {
         node.frame_id = frame;
     }
-    Ok(node)
+    Ok((node, properties))
 }
 
 /// Where a pinned node resolved from one frame's isolated world.
 enum Pinned {
-    /// In this frame: the node's object.
-    Here(String),
+    /// In this frame: the node's object, and its properties if asked for.
+    Here(String, Option<Value>),
     /// In a child frame's document, reached through this one (same origin).
     Frame(String),
     /// Not reachable from this frame: another frame's or a replaced document.
@@ -874,7 +916,7 @@ async fn child_frame_object(
     node: &Node,
     params: &Value,
     connected: bool,
-) -> Result<Option<(String, Option<String>)>> {
+) -> Result<Option<(String, Option<Value>, Option<String>)>> {
     fn collect(tree: &crate::cdp::FrameTree, frames: &mut Vec<String>) {
         for child in &tree.child_frames {
             frames.push(child.frame.id.clone());
@@ -885,7 +927,9 @@ async fn child_frame_object(
     collect(&node.session.get_frame_tree().await?, &mut frames);
     for frame in frames {
         match pinned_object(node, &frame, params, connected).await {
-            Ok(Pinned::Here(object)) => return Ok(Some((object, Some(frame)))),
+            Ok(Pinned::Here(object, properties)) => {
+                return Ok(Some((object, properties, Some(frame))));
+            }
             Ok(Pinned::Frame(_) | Pinned::Elsewhere) => {}
             // A frame this session cannot reach, such as one that just went
             // away or lives in another process.
@@ -911,6 +955,11 @@ async fn pinned_object(
         params["executionContextId"] = json!(world.context);
         let session = node.session.clone();
         let group = node.group.clone();
+        let check = if node.read {
+            check_and_read()
+        } else {
+            CHECK_WORLD
+        };
         async move {
             let resolved = match session.send::<_, Value>("DOM.resolveNode", &params).await {
                 Err(error) if classify::is_stale_world(&error) => {
@@ -947,12 +996,12 @@ async fn pinned_object(
                     "Runtime.callFunctionOn",
                     &json!({
                         "objectId":object,"returnByValue":true,
-                        "functionDeclaration":CHECK_WORLD,
+                        "functionDeclaration":check,
                         "arguments":[{"value":world.token},{"value":WORLD_MISMATCH}],
                     }),
                 )
                 .await;
-            let state = match checked {
+            let mut state = match checked {
                 // The object was just created in this world, so losing it
                 // means the world went too.
                 Err(error) if classify::is(&error, classify::CdpFailure::ContextLost) => {
@@ -976,7 +1025,8 @@ async fn pinned_object(
             if connected && state["connected"] != true {
                 return Err(stale());
             }
-            Ok(Attempt::Done(Pinned::Here(object)))
+            let properties = Some(state["properties"].take()).filter(|read| !read.is_null());
+            Ok(Attempt::Done(Pinned::Here(object, properties)))
         }
     })
     .await
@@ -1033,16 +1083,47 @@ pub(super) enum Pick {
 /// follow in tree order, same-process and out-of-process alike, and the
 /// first frame with a match answers alone: a strict query is ambiguous only
 /// within that frame.
-pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
+///
+/// The closed roots and the list of child frames are asked for together, but
+/// no frame is entered before the closed roots have missed.
+async fn query(page: &Page, spec: &LocatorSpec, pick: Pick, read: bool) -> Result<Option<Found>> {
     super::types::validate_query(&spec.query)?;
     if let Some(scope) = &spec.within {
-        return query_within(page, scope, spec, pick).await;
+        return query_within(page, scope, spec, pick, read).await;
     }
-    let (node, frame_id) = start(page, spec).await?;
-    match query_frame(node, &frame_id, spec, pick, None).await {
-        Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
-        result => result,
+    let (mut node, frame_id) = start(page, spec).await?;
+    node.read = read;
+    let node = match query_open(node, &frame_id, spec, pick, None).await? {
+        Looked::Found(node, properties) => return Ok(Some((node, properties))),
+        Looked::Missed(node) => node,
+    };
+    Box::pin(query_beyond(page, node, &frame_id, spec, pick)).await
+}
+
+/// [`query`] once the open DOM has missed: the closed shadow roots, then the
+/// child frames unless `spec` names a frame.
+async fn query_beyond(
+    page: &Page,
+    node: Node,
+    frame_id: &str,
+    spec: &LocatorSpec,
+    pick: Pick,
+) -> Result<Option<Found>> {
+    let read = node.read;
+    let closed = std::pin::pin!(query_closed(node, frame_id, spec, pick, None));
+    if spec.frame_id.is_some() {
+        return closed.await;
     }
+    let listing = std::pin::pin!(FrameListing::read(page));
+    let (closed, listing) = match select(closed, listing).await {
+        Either::Left((Ok(None), listing)) => (None, listing.await),
+        Either::Left((closed, _)) => return closed,
+        Either::Right((listing, closed)) => (closed.await?, listing),
+    };
+    if closed.is_some() {
+        return Ok(closed);
+    }
+    query_child_frames(page, listing, spec, pick, read).await
 }
 
 /// Runs `spec` inside the one element `scope` matches, in that element's
@@ -1053,15 +1134,17 @@ async fn query_within(
     scope: &LocatorSpec,
     spec: &LocatorSpec,
     pick: Pick,
-) -> Result<Option<Node>> {
+    read: bool,
+) -> Result<Option<Found>> {
     if spec.frame_id.is_some() || is_pinned(spec) {
         return Err(Error::invalid_argument(format!(
             "{spec}: a scoped locator takes its scope's frame and cannot pin a node"
         )));
     }
-    let Some(node) = Box::pin(resolve(page, scope)).await? else {
+    let Some(mut node) = Box::pin(resolve(page, scope)).await? else {
         return Ok(None);
     };
+    node.read = read;
     // An iframe's descendants are its document's, which lives in its own
     // frame (and maybe its own process).
     match shown_frame(&node).await? {
@@ -1072,7 +1155,8 @@ async fn query_within(
             inner.within = None;
             inner.frame_id = Some(id.as_str().into());
             let result = async {
-                let (node, frame_id) = start(page, &inner).await?;
+                let (mut node, frame_id) = start(page, &inner).await?;
+                node.read = read;
                 query_frame(node, &frame_id, spec, pick, None).await
             }
             .await;
@@ -1096,10 +1180,17 @@ async fn query_within(
 }
 
 /// The first of the page's child frames, in tree order, where `spec` matches.
-async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
-    for frame in page.frames().await?.into_iter().skip(1) {
+async fn query_child_frames(
+    page: &Page,
+    listing: Result<FrameListing>,
+    spec: &LocatorSpec,
+    pick: Pick,
+    read: bool,
+) -> Result<Option<Found>> {
+    for frame in page.listed_frames(listing).await?.into_iter().skip(1) {
         let frame_id = frame.info.id.as_str().to_owned();
-        let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
+        let mut node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
+        node.read = read;
         match query_frame(node, &frame_id, spec, pick, None).await {
             Ok(None) => {}
             // A frame that went away or navigated while it was searched.
@@ -1116,109 +1207,226 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
 /// roots when the open DOM has no match. With `scope` (an object in the
 /// frame's isolated world), only that element's descendants match.
 async fn query_frame(
+    node: Node,
+    frame_id: &str,
+    spec: &LocatorSpec,
+    pick: Pick,
+    scope: Option<&str>,
+) -> Result<Option<Found>> {
+    match query_open(node, frame_id, spec, pick, scope).await? {
+        Looked::Found(node, properties) => Ok(Some((node, properties))),
+        Looked::Missed(node) => Box::pin(query_closed(node, frame_id, spec, pick, scope)).await,
+    }
+}
+
+/// What a search of one frame's open DOM came to.
+enum Looked {
+    Found(Node, Option<Value>),
+    /// The node, still without an object, to search the closed roots with.
+    Missed(Node),
+}
+
+/// The part of [`query_frame`] that searches the open DOM.
+async fn query_open(
     mut node: Node,
     frame_id: &str,
     spec: &LocatorSpec,
     pick: Pick,
     scope: Option<&str>,
-) -> Result<Option<Node>> {
-    let query = serde_json::to_value(&spec.query)?;
-    let pick = match pick {
-        Pick::All => Value::Null,
-        Pick::Strict => json!({ "index": null }),
-        Pick::Index(index) => json!({ "index": index }),
-    };
-    for closed in [false, true] {
-        let Some(result) = in_world(&node, frame_id, |world| {
-            run_query(&node, world, &query, &pick, scope, closed, false)
-        })
-        .await?
-        else {
-            // No closed shadow roots: the open search was the whole search.
-            return Ok(None);
-        };
-        if let Some(exception) = result.get("exceptionDetails") {
-            let description = exception["exception"]["description"].as_str().unwrap_or("");
-            if description.contains(AMBIGUOUS) {
-                let matches = description
-                    .split_once(" (")
-                    .and_then(|(_, rest)| rest.split_once(' '))
-                    .map_or("several", |(count, _)| count);
-                return Err(Error::coded(
-                    ErrorCode::AmbiguousTarget,
-                    format!("{spec} matched {matches} elements; pick one with .first() or .nth(i)"),
-                ));
-            }
-            // Any other exception means the query itself is invalid, such
-            // as a CSS selector that does not parse.
-            return Err(Error::invalid_argument(invalid_query(spec)));
+) -> Result<Looked> {
+    let search = Search::new(spec, pick, scope)?;
+    let (reply, properties, token) = in_world(&node, frame_id, |world| {
+        let look = run_query(&node, world, &search, &[]);
+        async move {
+            Ok(match look.await? {
+                Attempt::Done((reply, properties)) => {
+                    Attempt::Done((reply, properties, world.token))
+                }
+                Attempt::Stale(error) => Attempt::Stale(error),
+            })
         }
-        // A miss is `null`, which has no object id.
-        if let Some(object) = result["result"]["objectId"].as_str() {
-            node.object = object.into();
-            return Ok(Some(node));
-        }
+    })
+    .await?;
+    let object = picked(spec, &reply)?;
+    if reply["result"]["description"] == MISSED {
+        node.document = object.map(|document| (token, document));
+        return Ok(Looked::Missed(node));
     }
-    Ok(None)
+    Ok(match object {
+        Some(object) => {
+            node.object = object;
+            Looked::Found(node, properties)
+        }
+        None => Looked::Missed(node),
+    })
 }
 
-/// One `Runtime.callFunctionOn` of `resolve.js` in `world`. With `closed`,
-/// the document's closed shadow roots are resolved into the world first and
-/// passed in; `None` when it has none, so the query need not run again.
+/// The part of [`query_frame`] that searches again with the closed shadow
+/// roots, if there are any.
+async fn query_closed(
+    mut node: Node,
+    frame_id: &str,
+    spec: &LocatorSpec,
+    pick: Pick,
+    scope: Option<&str>,
+) -> Result<Option<Found>> {
+    let search = Search::new(spec, pick, scope)?;
+    let look = in_world(&node, frame_id, |world| {
+        let (node, search) = (&node, &search);
+        async move {
+            let roots = match closed_shadow_roots(node, world).await {
+                Ok(roots) if roots.is_empty() => return Ok(Attempt::Done(None)),
+                Ok(roots) => roots,
+                Err(error) if classify::is_stale_world(&error) => {
+                    return Ok(Attempt::Stale(Some(error)))
+                }
+                Err(error) => return Err(error),
+            };
+            Ok(match run_query(node, world, search, &roots).await? {
+                Attempt::Done(look) => Attempt::Done(Some(look)),
+                Attempt::Stale(error) => Attempt::Stale(error),
+            })
+        }
+    })
+    .await?;
+    // No closed shadow roots: the open search was the whole search.
+    let Some((reply, properties)) = look else {
+        return Ok(None);
+    };
+    let object = picked(spec, &reply)?;
+    if reply["result"]["description"] == MISSED {
+        return Ok(None);
+    }
+    Ok(object.map(|object| {
+        node.object = object;
+        (node, properties)
+    }))
+}
+
+/// The object a search returned, or the error of a query that is ambiguous
+/// or invalid.
+fn picked(spec: &LocatorSpec, reply: &Value) -> Result<Option<String>> {
+    if let Some(exception) = reply.get("exceptionDetails") {
+        let description = exception["exception"]["description"].as_str().unwrap_or("");
+        if description.contains(AMBIGUOUS) {
+            let matches = description
+                .split_once(" (")
+                .and_then(|(_, rest)| rest.split_once(' '))
+                .map_or("several", |(count, _)| count);
+            return Err(Error::coded(
+                ErrorCode::AmbiguousTarget,
+                format!("{spec} matched {matches} elements; pick one with .first() or .nth(i)"),
+            ));
+        }
+        // Any other exception means the query itself is invalid, such
+        // as a CSS selector that does not parse.
+        return Err(Error::invalid_argument(invalid_query(spec)));
+    }
+    Ok(reply["result"]["objectId"].as_str().map(str::to_owned))
+}
+
+/// The arguments of `resolve.js`.
+struct Search<'a> {
+    query: Value,
+    pick: Value,
+    scope: Option<&'a str>,
+}
+
+impl<'a> Search<'a> {
+    fn new(spec: &LocatorSpec, pick: Pick, scope: Option<&'a str>) -> Result<Self> {
+        Ok(Self {
+            query: serde_json::to_value(&spec.query)?,
+            pick: match pick {
+                Pick::All => Value::Null,
+                Pick::Strict => json!({ "index": null }),
+                Pick::Index(index) => json!({ "index": index }),
+            },
+            scope,
+        })
+    }
+
+    /// The parameters of a `Runtime.callFunctionOn` that runs the search in
+    /// `world` with these `closed` shadow roots. `body` gets `search`, a
+    /// function that runs it, and `group`, the last argument.
+    fn call(&self, world: World, closed: &[String], group: Option<&str>, body: &str) -> Value {
+        static FUNCTION: OnceLock<String> = OnceLock::new();
+        let function = FUNCTION.get_or_init(|| {
+            include_str!("resolve.js")
+                .replace(
+                    "TEXT_CANDIDATES",
+                    include_str!("../page/text_candidates.js"),
+                )
+                .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
+        });
+        let scope = self.scope.map_or_else(
+            || json!({ "value": null }),
+            |object| json!({ "objectId": object }),
+        );
+        let mut arguments = vec![
+            json!({"value":self.query}),
+            json!({"value":self.pick}),
+            scope,
+            json!({"value":group}),
+        ];
+        arguments.extend(closed.iter().map(|root| json!({"objectId":root})));
+        json!({
+            "functionDeclaration":format!(
+                "function(query,pick,scope,group,...closed){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}const search=()=>({function})(query,pick,scope,closed);{body}}}",
+                world.token
+            ),
+            "arguments":arguments,
+            "executionContextId":world.context,
+        })
+    }
+}
+
+/// How Chrome describes the document, which a search that matches nothing
+/// returns: an element's description starts with its tag name.
+const MISSED: &str = "#document";
+
+/// One search in `world`: the reply, which holds the match or, on a miss, the
+/// document; and the match's properties if the node asks for them. That read
+/// is sent right behind the search, which leaves the match for it in the
+/// isolated world.
 async fn run_query(
     node: &Node,
     world: World,
-    query: &Value,
-    pick: &Value,
-    scope: Option<&str>,
-    closed: bool,
-    by_value: bool,
-) -> Result<Attempt<Option<Value>>> {
-    static FUNCTION: OnceLock<String> = OnceLock::new();
-    let function = FUNCTION.get_or_init(|| {
-        include_str!("resolve.js")
-            .replace(
-                "TEXT_CANDIDATES",
-                include_str!("../page/text_candidates.js"),
-            )
-            .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
-    });
-    let roots = if closed {
-        match closed_shadow_roots(node, world).await {
-            Ok(roots) if roots.is_empty() => return Ok(Attempt::Done(None)),
-            Ok(roots) => roots,
-            Err(error) if classify::is_stale_world(&error) => {
-                return Ok(Attempt::Stale(Some(error)))
-            }
-            Err(error) => return Err(error),
-        }
-    } else {
-        Vec::new()
-    };
-    let scope = scope.map_or_else(
-        || json!({ "value": null }),
-        |object| json!({ "objectId": object }),
+    search: &Search<'_>,
+    closed: &[String],
+) -> Result<Attempt<(Value, Option<Value>)>> {
+    let group = node.read.then_some(node.group.as_str());
+    let mut params = search.call(
+        world,
+        closed,
+        group,
+        "const found=search();if(group&&found)(globalThis.__eoka_found??=new Map()).set(group,found);return found??document",
     );
-    let mut arguments = vec![json!({"value":query}), json!({"value":pick}), scope];
-    arguments.extend(roots.iter().map(|root| json!({"objectId":root})));
-    let params = json!({
-        "functionDeclaration":format!(
-            "function(query,pick,scope,...closed){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return ({function})(query,pick,scope,closed)}}",
-            world.token
-        ),
-        "arguments":arguments,
-        "executionContextId":world.context,
-        "objectGroup":node.group,
-        "returnByValue":by_value,
-    });
-    match node
-        .session
-        .send::<_, Value>("Runtime.callFunctionOn", &params)
-        .await
-    {
+    params["objectGroup"] = json!(node.group);
+    let send = |params| async move {
+        node.session
+            .send::<_, Value>("Runtime.callFunctionOn", &params)
+            .await
+    };
+    let (reply, properties) = if node.read {
+        let read = send(json!({
+            "functionDeclaration":format!(
+                "function(group){{if(globalThis.__eoka_world!=={})return null;const found=globalThis.__eoka_found?.get(group);globalThis.__eoka_found?.delete(group);return found?({PROPERTIES}).call(found):null}}",
+                world.token
+            ),
+            "arguments":[{"value":node.group}],
+            "executionContextId":world.context,
+            "returnByValue":true,
+        }));
+        let (reply, properties) = join(send(params), read).await;
+        let properties = properties.and_then(|reply| call_value(&reply)).ok();
+        (reply, properties.filter(|read| !read.is_null()))
+    } else {
+        (send(params).await, None)
+    };
+    match reply {
         Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
         Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
-        result => result.map(|reply| Attempt::Done(Some(reply))),
+        result => result.map(|reply| Attempt::Done((reply, properties))),
     }
 }
 
@@ -1235,13 +1443,24 @@ pub(super) struct Miss {
 /// loaded, and which elements of the same kind look like what was meant.
 pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
     let (node, frame_id) = start(page, spec).await?;
-    let query = serde_json::to_value(&spec.query)?;
-    let pick = json!({ "similar": true });
+    let mut search = Search::new(spec, Pick::All, None)?;
+    search.pick = json!({ "similar": true });
     let reply = in_world(&node, &frame_id, |world| {
-        run_query(&node, world, &query, &pick, None, false, true)
+        let mut params = search.call(world, &[], None, "return search()");
+        params["returnByValue"] = json!(true);
+        let session = node.session.clone();
+        async move {
+            match session
+                .send::<_, Value>("Runtime.callFunctionOn", &params)
+                .await
+            {
+                Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
+                Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
+                result => result.map(Attempt::Done),
+            }
+        }
     })
-    .await?
-    .unwrap_or_default();
+    .await?;
     let value = &reply["result"]["value"];
     // Suggestions from the whole page would point outside a scope.
     let similar = value["similar"]

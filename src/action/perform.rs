@@ -1,6 +1,7 @@
 use super::{
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, Node},
+    effects,
+    locator::{is_pinned, resolve_read, Node, PROPERTIES},
     Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
@@ -8,8 +9,9 @@ use crate::{
     page::{classify_navigation, ActionInput, NavigationStart},
     Error, ErrorCode, Page, Result,
 };
+use futures_util::future::join;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 use tokio::time::Instant;
 
 const FOCUS: &str = "function(){this.focus()}";
@@ -24,7 +26,7 @@ const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('
 /// Whether the target's box is unchanged one animation frame later (or a
 /// second later when no frame comes: real sites sometimes drew none for a
 /// whole action deadline on a visible tab), or `"hidden"` at once in a hidden
-/// tab, which renders no frames.
+/// tab, which renders no frames. See [`settled`].
 const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);setTimeout(check,1000)})}";
 /// The values of enabled options matching `t` by value (with `byValue`),
 /// else by exact trimmed label.
@@ -47,6 +49,10 @@ const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){con
 /// Whether the target is a file input that accepts `n` files.
 const UPLOAD_VALID: &str =
     "function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}";
+
+/// A target that matched, and its properties as read with it, or `None` for a
+/// locator that matched nothing.
+pub(super) type Match = Option<(Node, Value)>;
 
 pub(super) enum Verification {
     Properties {
@@ -79,33 +85,47 @@ pub(super) async fn mutation(
     super::locator::call_value(&result)
 }
 
-/// With `document` (an element handle's), a target resolved after the page
-/// left that document is stale: a new renderer may have reused its node id.
-///
-/// `wait` is how long a target that matches nothing is waited for (`None`:
-/// fail at once). That wait restarts when the page navigates and lasts while
-/// the document is still loading, so late elements still resolve, but a
-/// typo fails in seconds rather than at the action deadline. A target that
-/// exists but is not actionable yet waits out the deadline.
+/// How an action's target is prepared.
+pub(super) struct Preparation {
+    /// How long a target that matches nothing is waited for (`None`: fail at
+    /// once). That wait restarts when the page navigates and lasts while the
+    /// document is still loading, so late elements still resolve, but a typo
+    /// fails in seconds rather than at the action deadline. A target that
+    /// exists but is not actionable yet waits out the deadline.
+    pub(super) wait: Option<Duration>,
+    /// An element handle's document. A target resolved after the page left it
+    /// is stale: a new renderer may have reused its node id.
+    pub(super) document: Option<u64>,
+    /// Whether to arm the click's effect probe; see [`effects`].
+    pub(super) probe: bool,
+    /// The target's first lookup, made ahead by the caller.
+    pub(super) first: Option<Result<Match>>,
+}
+
+/// Waits until the target can take the action; returns it with its properties
+/// as last read.
 pub(super) async fn prepare(
     page: &Page,
     action: &Action,
     input: &mut ActionInput,
     dispatch: &Dispatch,
-    wait: Option<Duration>,
-    document: Option<u64>,
-) -> Result<Option<Node>> {
+    preparation: &mut Preparation,
+) -> Result<Match> {
     let Some(target) = action.target() else {
         return Ok(None);
     };
+    let (wait, document) = (preparation.wait, preparation.document);
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
     loop {
-        let resolved = resolve(page, target).await?;
+        let resolved = match preparation.first.take() {
+            Some(resolved) => resolved?,
+            None => resolve_read(page, target).await?,
+        };
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
-        let Some(node) = resolved else {
+        let Some((mut node, mut props)) = resolved else {
             dispatch.note("preparation: target not found");
             let Some(grace) = wait else {
                 return Err(Error::element_not_found("Action target"));
@@ -127,7 +147,6 @@ pub(super) async fn prepare(
             continue;
         };
         missing = None;
-        let props = node.properties().await?;
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
@@ -167,9 +186,7 @@ pub(super) async fn prepare(
             }
             dispatch
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
-            // One frame apart: animations advance before rAF callbacks, so a moving
-            // target reports a different box in the next frame's callback.
-            let stable = node.call(STABLE_BOX, vec![]).await?;
+            let (stable, current) = settled(&mut node, preparation.probe).await?;
             if stable == "hidden" {
                 // A tab another tab hid (a popup opened in front of it) draws
                 // nothing until shown; switch to it, as a user would.
@@ -178,7 +195,6 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
-            let current = node.properties().await?;
             let blocker = blocker(&stable, pointer, &current);
             dispatch.note_blocker(blocker.as_ref().map(|(_, why)| why.clone()));
             if let Some((note, _)) = blocker {
@@ -189,10 +205,36 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
+            props = current;
         }
         dispatch.note("input dispatch");
-        return Ok(Some(node));
+        return Ok(Some((node, props)));
     }
+}
+
+/// What [`STABLE_BOX`] says of the target, and its properties as the frame it
+/// waits for ends. Animations advance before rAF callbacks, so a moving
+/// target reports a different box in the next frame's callback. With `probe`
+/// the effect probe is armed by a command of its own meanwhile.
+async fn settled(node: &mut Node, probe: bool) -> Result<(Value, Value)> {
+    static SETTLED: OnceLock<String> = OnceLock::new();
+    let script = SETTLED.get_or_init(|| {
+        format!("async function(){{const stable=await ({STABLE_BOX}).call(this);return [stable,({PROPERTIES}).call(this)]}}")
+    });
+    let armed = async {
+        if probe {
+            node.arm(effects::ARM).await
+        } else {
+            Ok(None)
+        }
+    };
+    let (armed, read) = join(armed, node.call(script, vec![])).await;
+    match armed {
+        Ok(armed) => node.effect_probe = armed,
+        Err(error) => tracing::debug!(%error, "click effect probe not armed"),
+    }
+    let mut read = read?;
+    Ok((read[0].take(), read[1].take()))
 }
 
 /// What keeps a pointer action from its target after the frame wait: the
@@ -270,9 +312,11 @@ async fn click_to_focus(
     if node.properties().await?["focused"] == true {
         return Ok(());
     }
-    let (_, (x, y)) = aimed_point(page, node, true, true).await?;
-    let size = target_size(node).await?;
-    input.human_move(dispatch, x, y, size, false).await?;
+    let props = node.properties().await?;
+    let (_, (x, y)) = aimed_point(page, node, &props, true, true).await?;
+    input
+        .human_move(dispatch, x, y, target_size(&props), false)
+        .await?;
     reach(page, node, input, dispatch, x, y).await?;
     crate::stealth::human::profile::pre_press().await;
     input.click(dispatch, x, y, 1, true).await?;
@@ -409,14 +453,19 @@ pub(super) async fn aim_offset(node: &Node) -> Result<(f64, f64)> {
 }
 
 /// The target's width and height, the size Fitts's law aims at.
-pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
-    let rect = &node.properties().await?["rect"];
-    Ok(rect[2].as_f64().zip(rect[3].as_f64()))
+fn target_size(props: &Value) -> Option<(f64, f64)> {
+    let rect = &props["rect"];
+    rect[2].as_f64().zip(rect[3].as_f64())
 }
 
-/// The viewport point of the target's centre, where non-human input goes.
-pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
-    let props = node.properties().await?;
+/// The viewport point of the target's centre, where non-human input goes,
+/// from properties just read.
+async fn point(
+    page: &Page,
+    node: &Node,
+    props: &Value,
+    require_enabled: bool,
+) -> Result<(f64, f64)> {
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
         return Err(actionability_changed("target no longer receives input"));
     }
@@ -436,10 +485,11 @@ pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Re
 async fn aimed_point(
     page: &Page,
     node: &Node,
+    props: &Value,
     require_enabled: bool,
     human: bool,
 ) -> Result<((f64, f64), (f64, f64))> {
-    let (cx, cy) = point(page, node, require_enabled).await?;
+    let (cx, cy) = point(page, node, props, require_enabled).await?;
     let (ox, oy) = if human {
         aim_offset(node).await?
     } else {
@@ -526,11 +576,12 @@ async fn type_into(
 pub(super) async fn perform(
     page: &Page,
     action: &Action,
-    node: Option<&Node>,
+    target: Option<&(Node, Value)>,
     input: &mut ActionInput,
     dispatch: &Dispatch,
 ) -> Result<Verification> {
-    let required = || node.ok_or_else(|| Error::cdp_msg("Action target missing"));
+    let prepared = || target.ok_or_else(|| Error::cdp_msg("Action target missing"));
+    let required = || prepared().map(|(node, _)| node);
     let property = |field, expected| Verification::Properties { field, expected };
     // A navigation with headers holds the same per-target lock through its
     // temporary headers guard, so it must not take it twice.
@@ -545,7 +596,8 @@ pub(super) async fn perform(
             if !dx.is_finite() || !dy.is_finite() {
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
-            let (x, y) = point(page, required()?, true).await?;
+            let node = required()?;
+            let (x, y) = point(page, node, &node.properties().await?, true).await?;
             input.drag(dispatch, x, y, *dx, *dy).await?;
             Ok(Verification::Explicit)
         }
@@ -555,17 +607,21 @@ pub(super) async fn perform(
             ..
         } => {
             let human = *pace == Some(Pace::Human);
-            let node = required()?;
-            let ((cx, cy), (x, y)) = aimed_point(page, node, true, human).await?;
+            // Read as the frame the preparation waited for ended, and
+            // checked again once the pointer is there.
+            let (node, props) = prepared()?;
+            let ((cx, cy), (x, y)) = aimed_point(page, node, props, true, human).await?;
             if human {
-                let size = target_size(node).await?;
-                input.human_move(dispatch, x, y, size, false).await?;
+                input
+                    .human_move(dispatch, x, y, target_size(props), false)
+                    .await?;
                 crate::stealth::human::profile::pre_press().await;
             } else {
                 input.move_to(dispatch, x, y).await?;
             }
             reach(page, node, input, dispatch, x, y).await?;
-            let (checked_x, checked_y) = point(page, node, true).await?;
+            let checked = node.properties().await?;
+            let (checked_x, checked_y) = point(page, node, &checked, true).await?;
             if (cx - checked_x).abs() > 0.5 || (cy - checked_y).abs() > 0.5 {
                 return Err(actionability_changed("target moved before input"));
             }
@@ -577,7 +633,10 @@ pub(super) async fn perform(
         }
         Action::Fill {
             value, input_mode, ..
-        } => fill(page, required()?, input, dispatch, value, mode(*input_mode)).await,
+        } => {
+            let (node, props) = prepared()?;
+            fill(page, node, props, input, dispatch, value, mode(*input_mode)).await
+        }
         Action::Type {
             target: Some(_),
             text,
@@ -636,12 +695,14 @@ pub(super) async fn perform(
         Action::Hover { pace, .. } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
-            let (_, (x, y)) = aimed_point(page, node, false, human).await?;
+            let props = node.properties().await?;
+            let (_, (x, y)) = aimed_point(page, node, &props, false, human).await?;
             if human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.
-                let size = target_size(node).await?;
-                input.human_move(dispatch, x, y, size, true).await?;
+                input
+                    .human_move(dispatch, x, y, target_size(&props), true)
+                    .await?;
             }
             input.hover(dispatch, x, y).await?;
             Ok(property(Evidence::Hovered, json!(true)))
@@ -819,7 +880,8 @@ async fn pick_from_popup(
     else {
         return Ok(false);
     };
-    let (_, (x, y)) = aimed_point(page, node, true, false).await?;
+    let props = node.properties().await?;
+    let (_, (x, y)) = aimed_point(page, node, &props, true, false).await?;
     input.move_to(dispatch, x, y).await?;
     input.click(dispatch, x, y, 1, false).await?;
     if node.call(POPUP_OPEN, vec![]).await? != true {
@@ -851,12 +913,12 @@ fn native_format(kind: &str) -> &'static str {
 async fn fill(
     page: &Page,
     node: &Node,
+    props: &Value,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     value: &str,
     mode: crate::InputMode,
 ) -> Result<Verification> {
-    let props = node.properties().await?;
     let expected = if props["fillMode"] == "native" {
         let normalized = node
             .call(include_str!("normalize_fill.js"), vec![json!(value)])

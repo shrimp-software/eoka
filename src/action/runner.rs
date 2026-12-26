@@ -3,7 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use futures_util::future::Either;
+use futures_util::future::{join, Either};
 use serde_json::Value;
 use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::time::Instant;
@@ -12,8 +12,8 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve, Node},
-    perform::{self, Verification},
+    locator::{resolve_read, Node},
+    perform::{self, Preparation, Verification},
     *,
 };
 use crate::{
@@ -125,8 +125,7 @@ impl Page {
         };
         let seen = Seen::default();
         let execution = async {
-            let mut destination_watch = self
-                .admit(&action, &options, exploratory, &mut cleanup)
+            self.admit(&action, &options, exploratory, &mut cleanup)
                 .await?;
             dispatch.note("preparation");
             cleanup.input = Some(ActionInput::acquire(self.session()).await?);
@@ -139,22 +138,21 @@ impl Page {
             } else {
                 Vec::new()
             };
+            let (mut destination_watch, first) = self.look_ahead(&action, &options).await?;
             let main_frame = self.main_frame(&action).await?;
             let mut events = self.session().transport().subscribe();
             // A plain click reports what it visibly did; see `effects`.
             let probe =
                 exploratory && options.expect.is_none() && matches!(action, Action::Click { .. });
-            let (node, verification) = self
-                .prepare_and_perform(
-                    &action,
-                    (options.target == TargetWait::Wait)
-                        .then(|| Duration::from_millis(options.missing_target_ms)),
-                    probe,
-                    &dispatch,
-                    document,
-                    &mut cleanup,
-                )
-                .await?;
+            let preparation = Preparation {
+                wait: (options.target == TargetWait::Wait)
+                    .then(|| Duration::from_millis(options.missing_target_ms)),
+                document,
+                probe,
+                first,
+            };
+            let performed = self.prepare_and_perform(&action, preparation, &dispatch, &mut cleanup);
+            let (node, verification) = performed.await?;
 
             receipt.already_satisfied = matches!(verification, Verification::Noop);
             dispatch.note("verification");
@@ -196,7 +194,7 @@ impl Page {
         };
         let result = tokio::time::timeout(
             Duration::from_millis(options.timeout_ms.min(MAX_ACTION_TIMEOUT_MS)),
-            self.watch_dialogs(execution, &dispatch),
+            self.watch_dialogs(Box::pin(execution), &dispatch),
         )
         .await
         .unwrap_or_else(|_| Ok(Err(deadline_error(&dispatch, &seen, target.as_deref()))));
@@ -236,16 +234,15 @@ impl Page {
         }
     }
 
-    /// Checks the request, waits for this page's action gate, refuses an
-    /// expectation that already holds, and starts watching for a new tab when
-    /// the destination may be one.
+    /// Checks the request, waits for this page's action gate and refuses an
+    /// expectation that already holds.
     async fn admit(
         &self,
         action: &Action,
         options: &ActionOptions,
         exploratory: bool,
         cleanup: &mut Cleanup,
-    ) -> Result<Option<DestinationWatch>> {
+    ) -> Result<()> {
         validate_timeout_ms(options.timeout_ms, "action")?;
         action.validate()?;
         if action.requires_expectation() && options.expect.is_none() && !exploratory {
@@ -256,7 +253,7 @@ impl Page {
         }
         cleanup.gate = Some(cleanup.state.admit().await?);
         let Some(expect) = &options.expect else {
-            return Ok(None);
+            return Ok(());
         };
         validate_expectation(expect, 0)?;
         // The expectation is checked only once a new document has loaded
@@ -273,22 +270,45 @@ impl Page {
                 "choose a condition that proves a new result",
             ));
         }
-        if options.destination == Destination::Current
-            || matches!(expect, Expectation::DownloadStarted)
-        {
-            return Ok(None);
-        }
-        Ok(Some(
-            DestinationWatch::begin(self, options.destination).await?,
-        ))
+        Ok(())
+    }
+
+    /// Starts watching for a new tab when the destination may be one, and
+    /// looks the action's target up meanwhile for [`perform::prepare`].
+    /// Nothing is sent before both are back: the tabs open now are not the
+    /// action's, and a lookup changes nothing.
+    async fn look_ahead(
+        &self,
+        action: &Action,
+        options: &ActionOptions,
+    ) -> Result<(Option<DestinationWatch>, Option<Result<perform::Match>>)> {
+        let watch = async {
+            if options.destination == Destination::Current
+                || matches!(options.expect, None | Some(Expectation::DownloadStarted))
+            {
+                return Ok(None);
+            }
+            DestinationWatch::begin(self, options.destination)
+                .await
+                .map(Some)
+        };
+        let target = async {
+            match action.target() {
+                Some(target) => Some(resolve_read(self, target).await),
+                None => None,
+            }
+        };
+        let (watch, target) = join(watch, target).await;
+        Ok((watch?, target))
     }
 
     /// The page's main frame. A crashed renderer cannot answer, but navigation
     /// loads a new one; a page target's main frame id is its target id.
     async fn main_frame(&self, action: &Action) -> Result<MainFrame> {
         // Chrome answers nothing renderer-side while a navigation is pending,
-        // and a new navigation replaces it.
-        if action.is_navigation() && self.navigation_pending() {
+        // and a new navigation replaces it. Only a navigation needs the
+        // loader; an action with a target has already read the page.
+        if action.target().is_some() || (action.is_navigation() && self.navigation_pending()) {
             return Ok(MainFrame {
                 id: self.target_id().as_str().to_owned(),
                 loader: None,
@@ -321,31 +341,22 @@ impl Page {
             .is_some()
     }
 
-    /// Prepares the target and performs the action. `wait_for_target` is how
-    /// long a target that matches nothing is waited for (`None`: not at all).
-    /// While nothing has been sent and it is set, a preparation that raced a document
+    /// Prepares the target and performs the action. While nothing has been
+    /// sent and the target is waited for, a preparation that raced a document
     /// change or lost actionability starts over.
     async fn prepare_and_perform(
         &self,
         action: &Action,
-        wait_for_target: Option<Duration>,
-        probe: bool,
+        mut preparation: Preparation,
         dispatch: &Dispatch,
-        document: Option<u64>,
         cleanup: &mut Cleanup,
     ) -> Result<(Option<Node>, Verification)> {
         loop {
             let attempt = async {
-                let mut node = perform::prepare(
-                    self,
-                    action,
-                    cleanup.input()?,
-                    dispatch,
-                    wait_for_target,
-                    document,
-                )
-                .await?;
-                if let Some(node) = node.as_mut() {
+                let input = cleanup.input()?;
+                let prepared = perform::prepare(self, action, input, dispatch, &mut preparation);
+                let mut target = prepared.await?;
+                if let Some((node, _)) = target.as_mut() {
                     // Hover verifies by it; a press into a cross-site frame
                     // waits on it (see `perform::reach`).
                     if matches!(action, Action::Hover { .. })
@@ -358,24 +369,17 @@ impl Page {
                         node.arm_hover().await?;
                     }
                 }
-                if probe {
-                    if let Some(node) = node.as_mut() {
-                        if let Err(error) = node.arm_effects().await {
-                            tracing::debug!(%error, "click effect probe not armed");
-                        }
-                    }
-                }
                 let verification =
-                    perform::perform(self, action, node.as_ref(), cleanup.input()?, dispatch)
+                    perform::perform(self, action, target.as_ref(), cleanup.input()?, dispatch)
                         .await?;
 
-                Ok((node, verification))
+                Ok((target.map(|(node, _)| node), verification))
             }
             .await;
             match attempt {
                 Ok(result) => return Ok(result),
                 Err(error)
-                    if wait_for_target.is_some()
+                    if preparation.wait.is_some()
                         && dispatch.state() == DispatchState::NotSent
                         && perform::retryable_preparation(action, &error) =>
                 {
@@ -666,13 +670,12 @@ impl Page {
                 false,
             ),
         };
-        let Some(node) = resolve(self, target).await? else {
+        let Some((_, properties)) = resolve_read(self, target).await? else {
             return Ok(Observed::new(
                 matches!(expect, Expectation::Hidden { .. }),
                 format!("{target} was not found"),
             ));
         };
-        let properties = node.properties().await?;
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
             return Ok(Observed::new(false, format!("{target} was not visible")));
         }

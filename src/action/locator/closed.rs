@@ -54,15 +54,22 @@ impl TreeNode {
 /// as objects in the world (and the node's object group). Child frames'
 /// documents are left to their own worlds.
 pub(super) async fn closed_shadow_roots(node: &Node, world: World) -> Result<Vec<String>> {
-    let document: Value = node
-        .session
-        .send(
-            "Runtime.evaluate",
-            &json!({"expression":"document","contextId":world.context,"objectGroup":node.group}),
-        )
-        .await?;
-    let Some(document) = document["result"]["objectId"].as_str() else {
-        return Ok(Vec::new());
+    let evaluated: Value;
+    let document = match &node.document {
+        Some((token, document)) if *token == world.token => document.as_str(),
+        _ => {
+            evaluated = node
+                .session
+                .send(
+                    "Runtime.evaluate",
+                    &json!({"expression":"document","contextId":world.context,"objectGroup":node.group}),
+                )
+                .await?;
+            let Some(document) = evaluated["result"]["objectId"].as_str() else {
+                return Ok(Vec::new());
+            };
+            document
+        }
     };
     let key = (
         node.session.session_id().as_str().to_owned(),

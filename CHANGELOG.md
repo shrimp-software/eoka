@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- A click makes half as many round trips to Chrome, which counts when the
+  browser is remote: with a `visible` expectation it takes 9 where it took 18,
+  and other actions save a few. A match and its state are read together, a
+  search that misses asks for closed shadow roots and child frames at once, and
+  the stability wait returns the state it settled on. The checks before input,
+  and their order, are the same: no input is sent ahead of an answer it
+  depends on.
+
 ### Fixed
 
 - A tab no longer keeps up to ~200 MB of response bodies in Chrome that

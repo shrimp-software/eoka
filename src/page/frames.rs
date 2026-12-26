@@ -46,6 +46,25 @@ struct Entry {
     attachment: Option<Arc<AttachedFrame>>,
 }
 
+/// What a walk of a page's frames starts from. Reading it attaches to nothing.
+pub(crate) struct FrameListing {
+    targets: Targets,
+    root: FrameTree,
+}
+
+impl FrameListing {
+    pub(crate) async fn read(page: &Page) -> Result<Self> {
+        let (targets, root) = futures_util::future::try_join(
+            page.session
+                .transport()
+                .send("Target.getTargets", &Empty {}),
+            page.session.get_frame_tree(),
+        )
+        .await?;
+        Ok(Self { targets, root })
+    }
+}
+
 struct Snapshot {
     entries: HashMap<String, Entry>,
     order: Vec<String>,
@@ -62,8 +81,22 @@ impl Snapshot {
     }
 
     async fn capture(page: &Page) -> Result<Self> {
+        Self::from_listing(page, FrameListing::read(page).await).await
+    }
+
+    /// Walks the frames of `listing`, reading a new one if they changed.
+    async fn from_listing(page: &Page, listing: Result<FrameListing>) -> Result<Self> {
+        let mut first = Some(listing);
         for attempt in 0..3 {
-            match Self::capture_once(page).await {
+            let listing = match first.take() {
+                Some(listing) => listing,
+                None => FrameListing::read(page).await,
+            };
+            let walked = match listing {
+                Ok(listing) => Self::walk(page, listing).await,
+                Err(error) => Err(error),
+            };
+            match walked {
                 Err(error) if frame_discovery_raced(&error) && attempt < 2 => {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
@@ -73,19 +106,14 @@ impl Snapshot {
         unreachable!()
     }
 
-    async fn capture_once(page: &Page) -> Result<Self> {
-        let targets: Targets = page
-            .session
-            .transport()
-            .send("Target.getTargets", &Empty {})
-            .await?;
+    async fn walk(page: &Page, listing: FrameListing) -> Result<Self> {
+        let FrameListing { targets, root } = listing;
         let targets: Vec<_> = targets
             .target_infos
             .into_iter()
             .filter(|t| t.r#type == "iframe")
             .collect();
         let iframe_targets: HashSet<_> = targets.iter().map(|t| t.target_id.as_str()).collect();
-        let root = page.session.get_frame_tree().await?;
         let mut stack = vec![(root, None, page.session.clone(), None)];
         let mut snapshot = Self {
             entries: HashMap::new(),
@@ -378,7 +406,15 @@ impl Page {
     /// [`LocatorSpec`](crate::LocatorSpec). This is a snapshot: reacquire it
     /// after navigation.
     pub async fn frames(&self) -> Result<Vec<FrameSession>> {
-        let mut snapshot = Snapshot::capture(self).await?;
+        self.listed_frames(FrameListing::read(self).await).await
+    }
+
+    /// [`Self::frames`] from a listing read ahead.
+    pub(crate) async fn listed_frames(
+        &self,
+        listing: Result<FrameListing>,
+    ) -> Result<Vec<FrameSession>> {
+        let mut snapshot = Snapshot::from_listing(self, listing).await?;
         Ok(snapshot
             .order
             .iter()

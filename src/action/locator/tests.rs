@@ -355,7 +355,7 @@ async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
         .new_page("data:text/html,<p>a</p><p>b</p>")
         .await
         .unwrap();
-    let node = query(&page, &LocatorSpec::css("p"), Pick::All)
+    let (node, _) = query(&page, &LocatorSpec::css("p"), Pick::All, false)
         .await
         .unwrap()
         .unwrap();

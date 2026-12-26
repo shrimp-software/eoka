@@ -12,6 +12,15 @@ pub(super) const ARM_HOVER: &str = "function(){const target=this;const state={se
 /// frame's document.
 pub(super) const CHECK_WORLD: &str = "function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}const view=this.ownerDocument.defaultView;return {connected:this.isConnected===true,own:this.ownerDocument===document,framed:view!==null&&view!==window}}";
 
+/// [`CHECK_WORLD`], with the node's properties when it is connected and in
+/// this world's document.
+pub(super) fn check_and_read() -> &'static str {
+    static CHECK: OnceLock<String> = OnceLock::new();
+    CHECK.get_or_init(|| {
+        format!("function(token,stale){{const state=({CHECK_WORLD}).call(this,token,stale);if(state.own&&state.connected)state.properties=({PROPERTIES}).call(this);return state}}")
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct World {
     pub(super) context: i64,
@@ -37,7 +46,8 @@ pub(super) fn worlds() -> MutexGuard<'static, HashMap<(String, String), World>> 
     WORLDS.get_or_init(Default::default).lock_unpoisoned()
 }
 
-/// The cached eoka isolated world for a frame, created on first use.
+/// The cached eoka isolated world for a frame. A new one is `fresh`: it has no
+/// token and is not cached until [`name_world`] has run.
 ///
 /// Creating a world per poll grew Chrome's world list on every 25ms retry.
 /// A navigation destroys the world; callers detect that through the token
@@ -51,28 +61,38 @@ pub(super) async fn isolated_world(session: &Session, frame_id: &str) -> Result<
     if let Some(world) = worlds().get(&key).copied() {
         return Ok(world);
     }
-    let context = session.create_isolated_world(frame_id).await?;
-    let token = fastrand::u64(1..u64::MAX >> 11);
+    Ok(World {
+        context: session.create_isolated_world(frame_id).await?,
+        token: fastrand::u64(1..u64::MAX >> 11),
+        fresh: true,
+    })
+}
+
+/// Sets the token inside a fresh world and caches the world.
+pub(super) async fn name_world(session: &Session, frame_id: &str, world: World) -> Result<()> {
+    let name = format!("globalThis.__eoka_world={}", world.token);
     session
         .send::<_, Value>(
             "Runtime.evaluate",
-            &json!({"expression":format!("globalThis.__eoka_world={token}"),"contextId":context}),
+            &json!({"expression":name,"contextId":world.context}),
         )
         .await?;
-    let world = World {
-        context,
-        token,
-        fresh: false,
-    };
+    let key = (
+        session.session_id().as_str().to_owned(),
+        frame_id.to_owned(),
+    );
     let mut cache = worlds();
     if cache.len() >= 512 {
         cache.clear();
     }
-    cache.insert(key, world);
-    Ok(World {
-        fresh: true,
-        ..world
-    })
+    cache.insert(
+        key,
+        World {
+            fresh: false,
+            ..world
+        },
+    );
+    Ok(())
 }
 
 pub(super) fn forget_isolated_world(session: &Session, frame_id: &str) {
