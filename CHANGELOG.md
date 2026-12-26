@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A tab no longer keeps up to ~200 MB of response bodies in Chrome that
+  nothing reads: the session behind `Expectation::network_idle` asks for
+  events without body buffers. `RequestCapture` bodies are unaffected.
 - `Expectation::network_idle` no longer times out because of a finished fetch
   whose body the page never reads, as with fire-and-forget telemetry. Chrome
   reports no end for one answered with `Cache-Control: no-store`; it now ends
