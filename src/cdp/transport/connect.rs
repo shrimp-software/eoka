@@ -75,6 +75,7 @@ impl Transport {
             let host = request.uri().host().unwrap_or_default();
             let port = request.uri().port_u16().unwrap_or(80);
             let socket = TcpStream::connect(format!("{host}:{port}")).await?;
+            socket.set_nodelay(true)?;
             let stream = LinkStream::new(socket);
             tokio_tungstenite::client_async_with_config(request, stream, Some(ws_config())).await
         };
@@ -124,16 +125,11 @@ impl Transport {
         let (commands, command_queue) = mpsc::unbounded_channel();
         let (replies, reply_queue) = mpsc::unbounded_channel();
 
-        let pending_clone = Arc::clone(&pending);
         let response_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let reader_responses = Arc::clone(&response_routes);
         let request_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let reader_requests = Arc::clone(&request_routes);
         let idle_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let reader_idle = Arc::clone(&idle_routes);
         let request_base_auth = proxy_auth.is_some();
         let session_auth = super::interception::SessionAuth::default();
-        let reader_session_auth = Arc::clone(&session_auth);
         // Construct the guard before spawning: abort-before-first-poll must
         // still shut down the socket while Transport retains the writer.
         let writer_failed = Arc::new(tokio::sync::Notify::new());
@@ -145,7 +141,6 @@ impl Transport {
             attach_routes: Arc::clone(&attach_routes),
             sessions: Arc::clone(&sessions),
             writer_failed: Arc::clone(&writer_failed),
-            link: link.clone(),
         };
         let writer_state = writer::WriterState {
             closed: Arc::clone(&closed),
@@ -161,19 +156,26 @@ impl Transport {
             command_queue,
             writer_state,
         ));
-        let reader_handle = tokio::spawn(Self::reader_loop(
+        let probes = replies.clone();
+        let reader = Self::reader_loop(
             source,
-            pending_clone,
+            Arc::clone(&pending),
             completion_state,
             reader_events,
             replies,
-            reader_idle,
+            Arc::clone(&idle_routes),
             FetchInterceptor {
-                responses: reader_responses,
-                requests: reader_requests,
+                responses: Arc::clone(&response_routes),
+                requests: Arc::clone(&request_routes),
                 proxy_auth,
-                session_auth: reader_session_auth,
+                session_auth: Arc::clone(&session_auth),
             },
+        );
+        let reader_handle = tokio::spawn(link::watch_while(
+            reader,
+            link.clone(),
+            Arc::clone(&pending),
+            probes,
         ));
 
         Ok(Self {

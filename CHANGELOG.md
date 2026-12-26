@@ -6,12 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- A connection to a remote Chrome that dies without closing (a lost route, a
-  tunnel whose far side is gone) is noticed after 30s without a byte while a
-  reply is owed. Pending and later calls then fail at once with `transport` and
-  `is_connected()` turns `false`. Before, every later call waited 10 to 30s and
-  failed `unresponsive`, blaming the page. Idle connections send nothing, and
-  a Chrome eoka launched is not watched.
+- A remote Chrome that stops answering without closing its connection (a lost
+  route, a stopped container) no longer costs 10s or more per call. After 30s
+  without a byte while a reply is owed, calls that only read or run script fail
+  at once with `unresponsive`, naming the connection instead of the page. The
+  connection and its pages are kept, and calls work again once the browser
+  answers. Idle connections send nothing, and a Chrome eoka launched is not
+  watched.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to

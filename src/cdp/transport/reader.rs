@@ -92,25 +92,17 @@ impl Transport {
             attach_routes,
             sessions,
             writer_failed,
-            link,
         } = completion_state;
         // Automatic replies use their own id range, disjoint from commands and
         // within `i32`: Chrome silently drops commands with ids outside it.
         let mut auto_id: u64 = AUTO_ID_MAX;
-        let mut lost = std::pin::pin!(async {
-            match &link {
-                Some(link) => link.lost(&pending, &replies).await,
-                None => std::future::pending().await,
-            }
-        });
 
         let exit_reason = loop {
-            let message =
-                match read_frame(&mut source, &writer_failed, lost.as_mut(), &replies).await {
-                    Ok(Some(message)) => message,
-                    Ok(None) => continue,
-                    Err(reason) => break reason,
-                };
+            let message = match read_frame(&mut source, &writer_failed, &replies).await {
+                Ok(Some(message)) => message,
+                Ok(None) => continue,
+                Err(reason) => break reason,
+            };
             let mut event = match decode(&message).map(Incoming::from_message) {
                 Ok(Incoming::Event(event)) => event,
                 Ok(Incoming::Reply { id, result }) => {
@@ -192,24 +184,24 @@ impl Transport {
 }
 
 /// The next text or binary frame. `Ok(None)` for control frames the reader
-/// has handled; `Err` carries the reason the reader must stop, `lost` included.
+/// has handled; `Err` carries the reason the reader must stop.
 async fn read_frame(
     source: &mut WsSource,
     writer_failed: &tokio::sync::Notify,
-    lost: std::pin::Pin<&mut impl std::future::Future<Output = String>>,
     replies: &WriteQueue,
 ) -> std::result::Result<Option<Message>, String> {
     // `next()` is cancel-safe: a partly read frame stays buffered.
     let next = match futures_util::future::select(
         std::pin::pin!(source.next()),
-        futures_util::future::select(std::pin::pin!(writer_failed.notified()), lost),
+        std::pin::pin!(writer_failed.notified()),
     )
     .await
     {
-        Either::Left((next, _)) => next,
+        futures_util::future::Either::Left((next, _)) => next,
         // The writer recorded its reason; it replaces this after the loop.
-        Either::Right((Either::Left(_), _)) => return Err("CDP writer stopped".to_string()),
-        Either::Right((Either::Right((reason, _)), _)) => return Err(reason),
+        futures_util::future::Either::Right(((), _)) => {
+            return Err("CDP writer stopped".to_string());
+        }
     };
     match next {
         Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => Ok(Some(message)),

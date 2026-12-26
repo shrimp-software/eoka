@@ -1,12 +1,15 @@
-//! Notices a connection to a remote Chrome that died without closing.
+//! Notices a browser that has gone silent on a connection that looks open.
 //!
 //! A network that goes away (a lost route, a suspended host, a tunnel whose
-//! far side is gone) sends no TCP reset, so the socket looks open and every
-//! command waits out its own deadline. While Chrome owes a reply, this counts
-//! seconds without a single received byte, asks the browser itself to answer,
-//! and gives the connection up when it stays silent. An idle connection is
-//! never probed.
+//! far side is gone) sends no TCP reset, so every command waits out its own
+//! deadline. While Chrome owes a reply, this counts seconds without a single
+//! received byte and asks the browser itself to answer. Once it stays silent,
+//! commands that only want an answer fail at once. The connection and its
+//! sessions are kept, and the first byte to arrive ends the silence: only the
+//! socket itself says that a connection is over. An idle connection is never
+//! probed.
 
+use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -18,12 +21,18 @@ use super::*;
 /// Silence is counted in ticks, not read off a clock: a machine that slept or
 /// a paused process then loses one tick, not the whole allowance.
 const TICK: Duration = Duration::from_secs(1);
-/// Quiet ticks before the browser is asked to answer.
-const PROBE_AFTER: u32 = 5;
-/// Quiet ticks before the connection counts as lost. TCP retries a lost packet
-/// after about 13s and then 26s, so a network that is back by then recovers, as
-/// does a Chrome that was stopped for less.
-const LOST_AFTER: u32 = 30;
+/// Quiet ticks before the browser is asked for an answer, and between two
+/// requests until it counts as silent.
+const PROBE_EVERY: u32 = 5;
+/// Quiet ticks before commands are refused. TCP retries a lost packet after
+/// about 13s and then 26s, so calls ride out an outage that ends by then.
+const SILENT_AFTER: u32 = 30;
+/// Quiet ticks up to which a silent browser is asked at every tick, so a tunnel
+/// that dropped the earlier requests is noticed as soon as it works again.
+const EAGER_UNTIL: u32 = 600;
+/// Ticks between two requests after that. A container paused for days must not
+/// find its socket buffers filled by them.
+const LATE_PROBE_EVERY: u32 = 60;
 /// Slowest upload waited for. A probe queues behind a large command still on
 /// its way, so silence counts only once the command had time to arrive.
 const SLOW_UPLOAD_BYTES_PER_TICK: usize = 32 * 1024;
@@ -38,13 +47,13 @@ pub(super) struct Link {
 
 #[derive(Default)]
 struct Traffic {
-    /// Bytes arrived since the last tick, a part of a frame included.
-    heard: bool,
+    /// Ticks since a byte arrived, a part of a frame included.
+    quiet: u32,
     /// A command was written and nothing has arrived since. Its caller may
     /// have stopped waiting, but Chrome still answers it.
     owed: bool,
-    /// The browser was asked to answer and has not yet.
-    probing: bool,
+    /// A command was refused since the last tick.
+    refused: bool,
     /// Ticks that large commands may still need to arrive.
     upload_ticks: usize,
 }
@@ -52,9 +61,8 @@ struct Traffic {
 impl Link {
     fn heard(&self) {
         let mut traffic = self.traffic.lock_unpoisoned();
-        traffic.heard = true;
+        traffic.quiet = 0;
         traffic.owed = false;
-        traffic.probing = false;
     }
 
     /// A command of `bytes` is about to be written.
@@ -68,7 +76,27 @@ impl Link {
 
     /// Whether the browser has left a probe unanswered so far.
     pub(super) fn is_doubtful(&self) -> bool {
-        self.traffic.lock_unpoisoned().probing
+        self.traffic.lock_unpoisoned().quiet >= PROBE_EVERY
+    }
+
+    /// Refuse `method` while the browser is silent, if it is a command to
+    /// refuse. It has not been sent then, and works again after the silence.
+    pub(super) fn check(&self, method: &str) -> Result<()> {
+        let mut traffic = self.traffic.lock_unpoisoned();
+        let quiet = traffic.quiet;
+        if quiet < SILENT_AFTER || !only_asks(method) {
+            return Ok(());
+        }
+        traffic.refused = true;
+        drop(traffic);
+        Err(Error::coded(
+            crate::ErrorCode::Unresponsive,
+            format!(
+                "CDP command {method} was not sent: the browser has sent nothing for {quiet}s, \
+                 not even an answer to a ping. The connection to it may be lost, or Chrome is \
+                 stopped; calls work again once it answers"
+            ),
+        ))
     }
 
     /// Whether Chrome still owes a reply. Once it owes none, every command
@@ -78,41 +106,79 @@ impl Link {
         let mut traffic = self.traffic.lock_unpoisoned();
         let awaits = pending || traffic.owed;
         if !awaits {
+            traffic.quiet = 0;
             traffic.upload_ticks = 0;
         }
         awaits
     }
 
-    /// End a tick: whether it was quiet, with nothing left to upload.
-    fn was_quiet(&self) -> bool {
+    /// End a tick; whether to ask the browser for an answer. A refused call
+    /// asks at the next tick, so a caller who tries again soon gets through.
+    pub(super) fn tick(&self) -> bool {
         let mut traffic = self.traffic.lock_unpoisoned();
-        let uploading = traffic.upload_ticks > 0;
-        traffic.upload_ticks = traffic.upload_ticks.saturating_sub(1);
-        !std::mem::take(&mut traffic.heard) && !uploading
+        if traffic.upload_ticks > 0 {
+            traffic.upload_ticks -= 1;
+            return false;
+        }
+        traffic.quiet = traffic.quiet.saturating_add(1);
+        let every = match traffic.quiet {
+            ..SILENT_AFTER => PROBE_EVERY,
+            SILENT_AFTER..EAGER_UNTIL => 1,
+            _ => LATE_PROBE_EVERY,
+        };
+        std::mem::take(&mut traffic.refused) || traffic.quiet % every == 0
     }
 
-    /// Resolves once the connection is lost, with the reason.
-    pub(super) async fn lost(&self, pending: &PendingMap, writer: &WriteQueue) -> String {
+    /// Count the silence and probe for its end, for as long as this is polled.
+    async fn watch(&self, pending: &PendingMap, writer: &WriteQueue) -> Infallible {
         loop {
             self.command_sent.notified().await;
-            // What arrived while nobody watched is no answer to this command.
-            self.traffic.lock_unpoisoned().heard = false;
-            let mut quiet = 0;
             while self.awaits_reply(pending) {
                 tokio::time::sleep(TICK).await;
-                quiet = if self.was_quiet() { quiet + 1 } else { 0 };
-                if quiet == PROBE_AFTER {
-                    self.traffic.lock_unpoisoned().probing = true;
+                if self.tick() {
                     probe(writer);
-                }
-                if quiet == LOST_AFTER {
-                    return format!(
-                        "the browser sent nothing for {quiet}s, not even an answer to a ping"
-                    );
                 }
             }
         }
     }
+}
+
+/// Run the `reader`, watching its link alongside. The watch never ends; it
+/// stops with the reader.
+pub(super) async fn watch_while(
+    reader: impl std::future::Future<Output = ()>,
+    link: Option<Arc<Link>>,
+    pending: Arc<PendingMap>,
+    writer: WriteQueue,
+) {
+    let Some(link) = link else {
+        drop(writer);
+        return reader.await;
+    };
+    let watch = std::pin::pin!(link.watch(&pending, &writer));
+    futures_util::future::select(std::pin::pin!(reader), watch).await;
+}
+
+/// Commands worth nothing once their caller has stopped waiting: questions, and
+/// script the caller would run again. Everything else is sent and waited for as
+/// ever, because it should take effect once the browser is back: releasing a
+/// held button, letting a paused request go, closing a tab, a navigation.
+fn only_asks(method: &str) -> bool {
+    matches!(
+        method,
+        "Runtime.evaluate"
+            | "Runtime.callFunctionOn"
+            | "Runtime.getProperties"
+            | "Page.captureScreenshot"
+            | "Page.createIsolatedWorld"
+            | "Page.getFrameTree"
+            | "Page.getLayoutMetrics"
+            | "Page.getNavigationHistory"
+            | "Page.printToPDF"
+            | "Target.getTargetInfo"
+            | "Target.getTargets"
+    ) || method.starts_with("DOM.")
+        || method.starts_with("Accessibility.")
 }
 
 /// Ask for a byte from the other end, in two ways: a proxy may ignore pings,

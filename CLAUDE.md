@@ -163,8 +163,9 @@ commands until it reloads (`pending::survives_crash` lists the browser-side
 ones). A renderer-side command waiting 5s sends a `Runtime.evaluate("0")`
 probe; no answer in 5s fails it with `unresponsive`. A connected Chrome
 (never a launched one) that owes a reply and sends no byte for 5s gets a
-WebSocket ping and a `Browser.getVersion`; 30s of silence closes the transport
-(`transport/link.rs`). The reader counts
+WebSocket ping and a `Browser.getVersion`; after 30s of silence, commands that
+only read are refused until a byte arrives, and the socket is never closed for
+it (`transport/link.rs`). The reader counts
 main-frame navigations per session (`document_epoch`); an `Element` is
 `target_stale` once it changes, since a new renderer reuses node ids. Command
 ids use 1..=999,999,999 and automatic replies 1e9..=i32::MAX (DevTools drops

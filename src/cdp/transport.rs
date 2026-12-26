@@ -147,7 +147,6 @@ struct ReaderCompletionState {
     /// not wake a pending read on every platform (Windows), so the reader also
     /// stops on this.
     writer_failed: Arc<tokio::sync::Notify>,
-    link: Option<Arc<Link>>,
 }
 
 /// Target lifecycle notifications for the connection's per-target state.
@@ -442,6 +441,9 @@ impl Transport {
         };
         let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
         self.check_filter(method)?;
+        if let Some(link) = self.link.as_ref().filter(|_| !self.is_closed()) {
+            link.check(method)?;
+        }
         let session = session_id.map(Arc::<str>::from);
         let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
         let id = response.registration.id;
