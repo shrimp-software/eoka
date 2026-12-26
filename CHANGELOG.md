@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Opening or attaching to a page sends its setup commands together. A new
+  blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
+  (stealth), which shows on a remote Chrome. A page that fails to attach no
+  longer keeps part of its setup.
+- The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
+  the network to acknowledge the one before it.
 - Text locators and text waits no longer read the page's text once per nesting
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the
@@ -16,6 +22,9 @@ All notable changes to this project will be documented in this file.
 - A tab no longer keeps up to ~200 MB of response bodies in Chrome that
   nothing reads: the session behind `Expectation::network_idle` asks for
   events without body buffers. `RequestCapture` bodies are unaffected.
+- Waits, reads and actions in an iframe no longer fail with "Frame not in this
+  page" or "No frame for given id found" while the iframe moves to another
+  process, as a cross-site frame does when it loads.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
