@@ -1,11 +1,18 @@
 use super::{
-    held_key_from_combo, key_event, mouse_event, release_held, type_char, HeldInputState,
-    MouseButton, MouseEventType, Session, Sink,
+    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, type_char,
+    typed_key, HeldInputState, MouseButton, MouseEventType, Session, Sink, Unanswered,
 };
-use crate::action::dispatch::Dispatch;
+use crate::action::{dispatch::Dispatch, key_guard::KeyGuard};
 use crate::error::Result;
 use crate::stealth::human::profile::{self, HumanSpeed};
-use std::time::Duration;
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::sync::OwnedMutexGuard;
 
 /// Pause between the pointer moves of a drag.
@@ -14,14 +21,37 @@ const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 /// The profile engine human actions use.
 const HUMAN_SPEED: HumanSpeed = HumanSpeed::Normal;
 
+/// Time between two characters when typing on a clock. Chrome draws a
+/// frame (17ms) before a page's timers run, and the page gets that turn
+/// between characters. A round trip longer than this makes the clock worth it.
+pub(crate) const KEY_CLOCK: Duration = Duration::from_millis(20);
+
+/// Characters typed between two that a page took too long over for the clock
+/// to be the right one.
+const STEADY: usize = 16;
+
+/// The slowest clock: a page that needs more is typed into without one.
+const SLOWEST_KEY_CLOCK: Duration = Duration::from_millis(60);
+
+/// Most commands without an answer while typing on a clock, three to a
+/// character.
+const MAX_UNANSWERED: usize = 48;
+
 pub(crate) struct ActionInput {
     session: Session,
     state: OwnedMutexGuard<HeldInputState>,
+    /// Checks keys in the page while typing on a clock.
+    pub(crate) guard: Option<Arc<KeyGuard>>,
 }
 
 impl ActionInput {
     pub(crate) fn has_held_input(&self) -> bool {
         !self.state.keys.is_empty() || !self.state.mouse_buttons.is_empty()
+    }
+
+    /// Whether [`Self::cleanup`] has anything to do.
+    pub(crate) fn needs_cleanup(&self) -> bool {
+        self.has_held_input() || self.guard.is_some()
     }
 
     pub(crate) fn session(&self) -> &Session {
@@ -45,6 +75,7 @@ impl ActionInput {
         Ok(Self {
             session: session.clone(),
             state,
+            guard: None,
         })
     }
 
@@ -321,7 +352,7 @@ impl ActionInput {
         Ok(())
     }
 
-    pub(crate) async fn text<F: std::future::Future<Output = Result<()>>>(
+    pub(crate) async fn text<F: Future<Output = Result<()>>>(
         &mut self,
         dispatch: &Dispatch,
         text: &str,
@@ -346,19 +377,7 @@ impl ActionInput {
                 tokio::time::sleep(gap).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
-            // Real keystrokes at machine speed: a page sees keydown, keypress
-            // and keyup around each input event, as it does from a keyboard.
-            for ch in text.chars() {
-                before_insert().await?;
-                type_char(
-                    &self.session,
-                    &mut self.state,
-                    Sink::Tracked(dispatch),
-                    ch,
-                    Duration::ZERO,
-                )
-                .await?;
-            }
+            self.machine_text(dispatch, text, before_insert).await?;
         } else {
             before_insert().await?;
             Sink::Tracked(dispatch)
@@ -371,6 +390,102 @@ impl ActionInput {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Real keystrokes at machine speed: a page sees keydown, keypress and
+    /// keyup around each input event, as it does from a keyboard. With a
+    /// guard, all but the last character go out on a clock; the last one
+    /// follows alone, as it is often what submits a form and leaves the page.
+    async fn machine_text<F: Future<Output = Result<()>>>(
+        &mut self,
+        dispatch: &Dispatch,
+        text: &str,
+        mut before_insert: impl FnMut() -> F,
+    ) -> Result<()> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut rest = chars.as_slice();
+        let mut clock = KEY_CLOCK;
+        while let (Some(guard), Some((_, most))) = (self.guard.clone(), rest.split_last()) {
+            if most.is_empty() || clock > SLOWEST_KEY_CLOCK {
+                self.remove_guard().await;
+                break;
+            }
+            futures_util::future::try_join(before_insert(), guard.start()).await?;
+            let typed = self.clocked_text(dispatch, most, &guard, clock).await?;
+            rest = rest.get(typed..).unwrap_or_default();
+            // Cut short: the check above tells whether the page only needed
+            // more time, now and then or for every character.
+            if typed < STEADY {
+                clock = clock * 3 / 2;
+            }
+        }
+        for &ch in rest {
+            before_insert().await?;
+            type_char(
+                &self.session,
+                &mut self.state,
+                Sink::Tracked(dispatch),
+                ch,
+                Duration::ZERO,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Type `chars` one `clock` apart without waiting for Chrome's answers,
+    /// until `guard` drops a key. Returns how many were typed. The last one
+    /// sent counts as held until every answer is in: an action cancelled
+    /// before that releases it, which Chrome answers after the keys ahead.
+    async fn clocked_text(
+        &mut self,
+        dispatch: &Dispatch,
+        chars: &[char],
+        guard: &Arc<KeyGuard>,
+        clock: Duration,
+    ) -> Result<usize> {
+        dispatch.announce(false).await?;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let unanswered = Unanswered::new(dispatch);
+        let mut keys = 0;
+        let mut held = None;
+        for &ch in chars {
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            if let Some(id) = held.take() {
+                self.state.forget_key(&id);
+            }
+            let sink = Sink::Queued(&unanswered);
+            type_char(&self.session, &mut self.state, sink, ch, Duration::ZERO).await?;
+            keys += 1 + usize::from(crate::keyboard::char_key(ch).2);
+            let (id, key) = typed_key(&char_key_events(ch, 0).0);
+            self.state
+                .reserve_key_down(id.clone(), key)
+                .map_err(crate::Error::input_state)?;
+            held = Some(id);
+            let (guard, stopped) = (guard.clone(), stopped.clone());
+            unanswered.send(async move {
+                if guard.stopped().await? {
+                    stopped.store(true, Ordering::Release);
+                }
+                Ok(())
+            })?;
+            tokio::time::sleep(clock).await;
+            unanswered.drain(MAX_UNANSWERED).await?;
+        }
+        unanswered.drain(0).await?;
+        if let Some(id) = held {
+            self.state.forget_key(&id);
+        }
+        guard.finish(keys).await
+    }
+
+    async fn remove_guard(&mut self) {
+        if let Some(guard) = &self.guard {
+            guard.remove().await;
+            self.guard = None;
+        }
     }
 
     pub(crate) async fn drag(
@@ -400,6 +515,9 @@ impl ActionInput {
 
     /// Release whatever this action still holds; stops at the first failure.
     pub(crate) async fn cleanup(&mut self) -> Result<()> {
-        release_held(&self.session, &mut self.state, Sink::Direct, false).await
+        let released = release_held(&self.session, &mut self.state, Sink::Direct, false).await;
+        // After the release, which Chrome answers behind any key on its way.
+        self.remove_guard().await;
+        released
     }
 }

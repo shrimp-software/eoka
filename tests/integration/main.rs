@@ -27,6 +27,7 @@ mod convenience_actions;
 mod cookie_state;
 mod dialogs;
 mod disk_leaks;
+mod distant_typing;
 mod document;
 mod drag;
 mod drag_cancellation;

@@ -2,11 +2,10 @@
 //! connection drops, the event buffer overflows. Each ends in a clear error
 //! code within seconds, never a hang, and what survives keeps working.
 
-use crate::support::{self, HttpFixture, Response};
+use crate::support::{self, HttpFixture, Relay, Response};
 use eoka::{Browser, ErrorCode, Page};
 use serde_json::{json, Value};
 use std::future::{Future, IntoFuture};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What the stealth setup gives every document of a tab.
@@ -355,53 +354,12 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
     browser.close().await.unwrap();
 }
 
-/// A TCP relay to Chrome's debugging port that can be cut.
-struct Relay {
-    port: u16,
-    connections: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
-    accept: tokio::task::JoinHandle<()>,
-}
-
-impl Relay {
-    async fn start(upstream: String) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let connections = Arc::new(Mutex::new(Vec::new()));
-        let accept = tokio::spawn({
-            let connections = connections.clone();
-            async move {
-                while let Ok((mut client, _)) = listener.accept().await {
-                    let upstream = upstream.clone();
-                    let task = tokio::spawn(async move {
-                        let mut chrome = tokio::net::TcpStream::connect(upstream).await.unwrap();
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut chrome).await;
-                    });
-                    connections.lock().unwrap().push(task.abort_handle());
-                }
-            }
-        });
-        Self {
-            port,
-            connections,
-            accept,
-        }
-    }
-
-    /// Drop every relayed connection, as a network failure would.
-    fn cut(&self) {
-        self.accept.abort();
-        for connection in self.connections.lock().unwrap().drain(..) {
-            connection.abort();
-        }
-    }
-}
-
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
     let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
-    let relay = Relay::start(address.to_owned()).await;
+    let relay = Relay::start(address.to_owned(), Duration::ZERO).await;
     let browser = Browser::connect(relay.port).await.unwrap();
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();

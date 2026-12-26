@@ -1,5 +1,6 @@
 use super::{
     dispatch::Dispatch,
+    key_guard::KeyGuard,
     locator::{is_pinned, resolve, Node},
     Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -9,7 +10,7 @@ use crate::{
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 const FOCUS: &str = "function(){this.focus()}";
@@ -457,7 +458,7 @@ pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
     values
 }
 
-fn actionability_changed(message: &str) -> Error {
+pub(super) fn actionability_changed(message: &str) -> Error {
     Error::coded(ErrorCode::ActionabilityChanged, message)
 }
 
@@ -510,13 +511,38 @@ async fn require_focused_editable(node: &Node) -> Result<()> {
     Ok(())
 }
 
+/// The shortest text worth a [`KeyGuard`], which costs as many round trips as
+/// typing two characters.
+const MIN_GUARDED: usize = 6;
+
+/// Whether the browser is so far away that typing on a clock is faster than
+/// waiting for each answer. The page may be busy once, so a slow answer is
+/// asked for again.
+async fn distant(node: &Node) -> Result<bool> {
+    for _ in 0..2 {
+        let asked = Instant::now();
+        require_focused_editable(node).await?;
+        if asked.elapsed() < crate::page::KEY_CLOCK {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 async fn type_into(
+    page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
 ) -> Result<()> {
+    if mode == crate::InputMode::Sequential
+        && text.chars().nth(MIN_GUARDED - 1).is_some()
+        && distant(node).await?
+    {
+        input.guard = KeyGuard::new(page, node).await?.map(Arc::new);
+    }
     input
         .text(dispatch, text, mode, || require_focused_editable(node))
         .await
@@ -589,7 +615,7 @@ pub(super) async fn perform(
             } else {
                 mutation(node, dispatch, FOCUS, vec![], true).await?;
             }
-            type_into(node, input, dispatch, text, mode(*input_mode)).await?;
+            type_into(page, node, input, dispatch, text, mode(*input_mode)).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -887,10 +913,10 @@ async fn fill(
         if !empty {
             input.select_all(dispatch).await?;
         }
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     } else {
         mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     }
     Ok(Verification::Properties {
         field: Evidence::Value,

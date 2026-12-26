@@ -5,6 +5,12 @@ use super::MouseButton;
 use crate::cdp::{MouseEventType, Session};
 use crate::error::Result;
 use crate::keyboard::{key_for_modifiers, key_text};
+use crate::util::LockExt;
+use futures_util::{
+    future::{BoxFuture, FutureExt},
+    stream::{FuturesOrdered, StreamExt},
+};
+use std::{future::Future, sync::Mutex};
 
 pub(crate) async fn held_mouse_move(
     session: &Session,
@@ -41,10 +47,9 @@ const MOVES_IN_FLIGHT: usize = 8;
 pub(crate) async fn paced_moves(
     session: &Session,
     state: &mut HeldInputState,
-    sink: Sink<'_>,
+    sink: Sink<'_, '_>,
     mut pacer: crate::stealth::human::profile::Pacer,
 ) -> Result<()> {
-    use futures_util::stream::{FuturesOrdered, StreamExt};
     let buttons = state.mouse_button_mask();
     let send = |(x, y): (f64, f64)| async move {
         sink.send(
@@ -265,7 +270,7 @@ pub(crate) async fn coordinated_type_char(
 pub(super) async fn type_char(
     session: &Session,
     state: &mut HeldInputState,
-    sink: Sink<'_>,
+    sink: Sink<'_, '_>,
     ch: char,
     hold: std::time::Duration,
 ) -> Result<()> {
@@ -435,12 +440,59 @@ pub(super) fn char_key_events(
 /// Where input events go: straight to the session, or through an action's
 /// tracked dispatch (which records whether a primary command may have run).
 #[derive(Clone, Copy)]
-pub(crate) enum Sink<'a> {
+pub(crate) enum Sink<'a, 'd> {
     Direct,
     Tracked(&'a crate::action::dispatch::Dispatch),
+    /// Sent in order, the answers collected later.
+    Queued(&'a Unanswered<'d>),
 }
 
-impl Sink<'_> {
+/// Input events sent without waiting for Chrome's answers.
+pub(crate) struct Unanswered<'d> {
+    dispatch: &'d crate::action::dispatch::Dispatch,
+    answers: Mutex<FuturesOrdered<BoxFuture<'d, Result<()>>>>,
+}
+
+impl<'d> Unanswered<'d> {
+    pub(super) fn new(dispatch: &'d crate::action::dispatch::Dispatch) -> Self {
+        Self {
+            dispatch,
+            answers: Mutex::default(),
+        }
+    }
+
+    /// Send a command now and keep its answer for later. The first poll of
+    /// `command` hands it to the connection's writer.
+    pub(super) fn send(&self, command: impl Future<Output = Result<()>> + Send + 'd) -> Result<()> {
+        let mut command = command.boxed();
+        if let Some(answer) = (&mut command).now_or_never() {
+            return answer;
+        }
+        self.answers.lock_unpoisoned().push_back(command);
+        Ok(())
+    }
+
+    /// Take the answers that are in, and wait for more while over `limit` are
+    /// not.
+    pub(super) async fn drain(&self, limit: usize) -> Result<()> {
+        let mut answers = std::mem::take(&mut *self.answers.lock_unpoisoned());
+        while !answers.is_empty() {
+            let answer = if answers.len() > limit {
+                answers.next().await
+            } else {
+                match answers.next().now_or_never() {
+                    Some(answer) => answer,
+                    None => break,
+                }
+            };
+            answer.transpose()?;
+        }
+        *self.answers.lock_unpoisoned() = answers;
+        Ok(())
+    }
+}
+
+impl Sink<'_, '_> {
     /// Send one input event. `preparation` marks a tracked command that
     /// cannot change page state (pointer moves before the real input).
     pub(super) async fn send(
@@ -460,6 +512,16 @@ impl Sink<'_> {
                 .send(session, method, serde_json::to_value(event)?, preparation)
                 .await
                 .map(drop),
+            Sink::Queued(unanswered) => {
+                let (session, method) = (session.clone(), method.to_owned());
+                let (dispatch, event) = (unanswered.dispatch, serde_json::to_value(event)?);
+                unanswered.send(async move {
+                    dispatch
+                        .send_announced(&session, &method, event, preparation)
+                        .await
+                        .map(drop)
+                })
+            }
         }
     }
 }
@@ -470,7 +532,7 @@ impl Sink<'_> {
 pub(super) async fn release_held(
     session: &Session,
     state: &mut HeldInputState,
-    sink: Sink<'_>,
+    sink: Sink<'_, '_>,
     keep_going: bool,
 ) -> Result<()> {
     let mut first_error = None;

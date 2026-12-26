@@ -40,7 +40,7 @@ impl Drop for Cleanup {
         if self.dispatch.state() == DispatchState::NotSent {
             input.discard_unsent_reservations();
         }
-        if !input.has_held_input() {
+        if !input.needs_cleanup() {
             return;
         }
         let gate = self.gate.take();

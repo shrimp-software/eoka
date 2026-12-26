@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `InputMode::Sequential` typing into a distant browser no longer waits three
+  round trips per character: when a check takes longer than 20ms, characters
+  go out 20ms apart and the check of the target runs in the page, which drops
+  the keys still on their way once the page moves focus, replaces the target
+  or opens a dialog. Typing into a local browser, into a frame, on a page with
+  a visible frame and human typing are unchanged.
+- The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
+  the network to acknowledge the one before it.
+
 ### Fixed
 
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome

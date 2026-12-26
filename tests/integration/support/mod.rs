@@ -1,5 +1,9 @@
 use std::time::Duration;
-use std::{collections::HashMap, future::Future, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Mutex},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::Semaphore,
@@ -214,4 +218,78 @@ pub async fn set_network_domain(page: &eoka::Page, enabled: bool) {
         ("Network.disable", serde_json::json!({}))
     };
     let _: serde_json::Value = page.session().send(method, &params).await.unwrap();
+}
+
+/// A TCP relay to Chrome's debugging port that holds everything back for a
+/// while in each direction, as a distant browser does, and can be cut.
+pub struct Relay {
+    pub port: u16,
+    connections: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Relay {
+    pub async fn start(upstream: String, delay: Duration) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(Mutex::new(Vec::new()));
+        let accept = tokio::spawn({
+            let connections = connections.clone();
+            async move {
+                while let Ok((client, _)) = listener.accept().await {
+                    let upstream = upstream.clone();
+                    let task = tokio::spawn(async move {
+                        let chrome = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                        let (from_client, to_client) = client.into_split();
+                        let (from_chrome, to_chrome) = chrome.into_split();
+                        tokio::select! {
+                            () = delayed(from_client, to_chrome, delay) => {}
+                            () = delayed(from_chrome, to_client, delay) => {}
+                        }
+                    });
+                    connections.lock().unwrap().push(task.abort_handle());
+                }
+            }
+        });
+        Self {
+            port,
+            connections,
+            accept,
+        }
+    }
+
+    /// Drop every relayed connection, as a network failure would.
+    pub fn cut(&self) {
+        self.accept.abort();
+        for connection in self.connections.lock().unwrap().drain(..) {
+            connection.abort();
+        }
+    }
+}
+
+/// Copies `from` to `to`, each chunk `delay` after it arrived.
+async fn delayed(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    delay: Duration,
+) {
+    let (queue, mut due) = tokio::sync::mpsc::unbounded_channel();
+    let read = async move {
+        let mut buffer = vec![0; 1 << 16];
+        while let Ok(n @ 1..) = from.read(&mut buffer).await {
+            let chunk = (tokio::time::Instant::now() + delay, buffer[..n].to_vec());
+            if queue.send(chunk).is_err() {
+                break;
+            }
+        }
+    };
+    let write = async move {
+        while let Some((at, chunk)) = due.recv().await {
+            tokio::time::sleep_until(at).await;
+            if to.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::join!(read, write);
 }
