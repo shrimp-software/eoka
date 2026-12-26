@@ -4,8 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Text locators and text waits no longer read the page's text once per nesting
+  level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
+  instead of 480ms, and one that matches 90ms instead of 520ms. They match the
+  same elements.
+
 ### Fixed
 
+- An empty `<li value="3">` no longer fails every text lookup on the page as an
+  invalid locator.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
