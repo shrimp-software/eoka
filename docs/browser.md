@@ -233,6 +233,14 @@ crashed tab fails its calls with `target_crashed` and recovers on navigation;
 a tab closed underneath you (by the site, the user or a crash of its window)
 fails with `target_closed`; the rest of the browser keeps working.
 
+A network that dies without closing the connection (a lost route, a host that
+vanished) is noticed too on a browser you connected to. When a command is owed a
+reply and nothing arrives for 5s, eoka pings the browser; after 30s without a
+single byte the connection counts as lost, with the same `Transport` error. A
+Chrome that is itself stopped (`SIGSTOP`, a paused container) for longer than
+that while a command waits is given up as well. An idle connection is never
+pinged, and a Chrome eoka launched is exempt.
+
 A page whose main thread is stuck (a script that never yields, an open
 `alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.
 After a command has waited 5s, eoka sends the page a trivial
