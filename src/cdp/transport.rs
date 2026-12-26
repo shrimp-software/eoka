@@ -19,10 +19,11 @@ use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
-use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::WebSocketStream;
 
 mod connect;
 mod interception;
+mod link;
 mod pending;
 #[cfg(unix)]
 mod pipe;
@@ -43,6 +44,7 @@ use interception::{
     request_interception_command, FetchInterceptor, RequestRoute, RequestRoutes, ResponseRoute,
     ResponseRoutes,
 };
+use link::{Link, LinkStream};
 pub use pending::CommandDispatch;
 use pending::{
     crash_session, fail_pending, fail_session_pending, survives_crash, target_crashed,
@@ -60,7 +62,7 @@ pub(crate) use runtime::RuntimeDirectory;
 use shutdown::{ShutdownHandle, SocketShutdownGuard};
 
 /// A connected WebSocket stream.
-type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type WsStream = WebSocketStream<LinkStream>;
 /// Write half of the connection to Chrome: a WebSocket or the `DevTools` pipe.
 type WsSink = std::pin::Pin<
     Box<dyn futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Send>,
@@ -246,6 +248,9 @@ pub struct Transport {
     /// How long a renderer command waits before its page is probed, and how
     /// long the probe may take before the page counts as unresponsive.
     pub(super) probe: ProbeTiming,
+    /// Traffic of the WebSocket to a Chrome eoka did not start; `None` for its
+    /// own, whose exit closes the connection.
+    link: Option<Arc<Link>>,
     /// Reader task handle — checked for exit before sending commands.
     reader_handle: tokio::task::JoinHandle<()>,
     /// When true, refuse "detectable" commands (`Runtime.enable`, etc.) with an
@@ -253,6 +258,10 @@ pub struct Transport {
     /// browser session and need full DevTools-equivalent control.
     filter_cdp: bool,
 }
+
+/// Why a page that has loaded nothing since eoka attached may not answer.
+const HELD_PAGE: &str = "a script or JavaScript dialog may be blocking the page or, if it is \
+     new, another client of this Chrome is suspended while it holds new pages";
 
 /// When [`Transport::wait_probed`] probes a page, and for how long.
 #[derive(Debug, Clone, Copy)]
@@ -436,6 +445,9 @@ impl Transport {
         };
         let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
         self.check_filter(method)?;
+        if let Some(link) = self.link.as_ref().filter(|_| !self.is_closed()) {
+            link.check(method)?;
+        }
         let session = session_id.map(Arc::<str>::from);
         let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
         let id = response.registration.id;
@@ -458,6 +470,9 @@ impl Transport {
             if let Some(held) = probed.and_then(|session| self.held_by_navigation(session)) {
                 message.push_str(": ");
                 message.push_str(&held);
+            } else if session_id.is_some_and(|session| self.may_be_a_held_page(session)) {
+                message.push_str(": ");
+                message.push_str(HELD_PAGE);
             }
             Error::coded(crate::ErrorCode::Unresponsive, message)
         })??;
@@ -496,6 +511,18 @@ impl Transport {
                         Some(held) => {
                             format!("CDP command {method} got no answer in {elapsed:?}: {held}")
                         }
+                        None if self.link.as_ref().is_some_and(|link| link.is_doubtful()) => {
+                            format!(
+                                "CDP command {method} got no answer in {elapsed:?} and the \
+                                 browser did not answer a ping either: the connection to it \
+                                 may be lost, or Chrome is stopped"
+                            )
+                        }
+                        None if self.may_be_a_held_page(session) => {
+                            format!(
+                                "CDP command {method} got no answer in {elapsed:?}: {HELD_PAGE}"
+                            )
+                        }
                         None => format!(
                             "CDP command {method} got no answer in {elapsed:?} and the page \
                              did not answer a liveness probe either: a script may be blocking \
@@ -506,6 +533,12 @@ impl Transport {
                 }
             }
         }
+    }
+
+    /// Whether `session`'s page has loaded nothing since eoka attached, in a
+    /// Chrome other clients may use.
+    fn may_be_a_held_page(&self, session: &str) -> bool {
+        self.link.is_some() && self.document_epoch(session) == 0
     }
 
     /// Why `session` may not answer: one of its navigations has not committed.

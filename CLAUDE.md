@@ -161,7 +161,11 @@ fail a dispatched action. Pending commands fail with `target_crashed` on
 `Inspector.targetCrashed`, and a crashed session refuses renderer-side
 commands until it reloads (`pending::survives_crash` lists the browser-side
 ones). A renderer-side command waiting 5s sends a `Runtime.evaluate("0")`
-probe; no answer in 5s fails it with `unresponsive`. The reader counts
+probe; no answer in 5s fails it with `unresponsive`. A connected Chrome
+(never a launched one) that owes a reply and sends no byte for 5s gets a
+WebSocket ping and a `Browser.getVersion`; after 30s of silence, commands that
+only read are refused until a byte arrives, and the socket is never closed for
+it (`transport/link.rs`). The reader counts
 main-frame navigations per session (`document_epoch`); an `Element` is
 `target_stale` once it changes, since a new renderer reuses node ids. Command
 ids use 1..=999,999,999 and automatic replies 1e9..=i32::MAX (DevTools drops
@@ -194,10 +198,15 @@ only from `Emulation.setTimezoneOverride`. Pages auto-attach their OOPIFs and
 workers (`Session::set_up_children`); every setup command is queued before
 `Runtime.runIfWaitingForDebugger`. Shared workers get a browser-level
 auto-attach, which also holds new pages, so popups get their context's setup
-before they resume. Those listeners read `Transport::subscribe_attachments`,
-not the broadcast channel. Add an evasion as a script in
-`src/stealth/evasions/scripts/`, wire it in `build_evasion_script()`, and
-check it with `cargo run --example rebrowser_test` and `detection_test`.
+before they resume. In a shared Chrome another client's are left to it for 2s:
+resuming them can start them before their owner has set them up. Every such
+client holds every other's new pages, so a suspended one (SIGSTOP, a debugger)
+blocks them all; `waitForDebuggerOnStart: false` would avoid that, but then
+`noopener` and `target=_blank` popups run with the host's identity
+(`tests/integration/shared_chrome.rs`). Those listeners read
+`Transport::subscribe_attachments`, not the broadcast channel. Add an evasion
+as a script in `src/stealth/evasions/scripts/`, wire it in
+`build_evasion_script()`, and check it with `cargo run --example rebrowser_test` and `detection_test`.
 
 **Launch flags.** A flag stays only if its switch exists in Chrome and a check
 shows its effect. Notable: `CDPScreenshotNewSurface`, `RenderDocument`

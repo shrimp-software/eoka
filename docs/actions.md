@@ -379,6 +379,9 @@ Network idle uses a private CDP session installed before a new page navigates.
 It waits for the top document to load and for its fetch/XHR requests, including
 response bodies, to remain idle for the requested interval. It includes requests
 already running when the wait starts and is independent of request capture.
+Chrome reports no end for a `Cache-Control: no-store` reply whose body the page
+never reads; such a request ends when `Content-Length` bytes have arrived, and
+without a usable `Content-Length` it stays active until Chrome drops it.
 Workers, subframes, and WebSockets are outside this scope. A previously untracked
 tab attached with `attach_page` needs a full navigation or reload before this
 wait can succeed; changing only the URL fragment is insufficient. Disconnection

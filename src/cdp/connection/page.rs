@@ -627,9 +627,16 @@ pub(super) async fn child_listener(
 /// Other pages are resumed at once (eoka sets up the pages it opens); the
 /// extra session stays idle and ends with the page.
 ///
-/// Targets in a context another client created are only resumed: that
-/// client gives them their identity, and Chrome starts a target once every
-/// client holding it has resumed it.
+/// A target in a context another client created gets its identity from that
+/// client, and must not run before. Chrome does not always wait for its owner
+/// (`tests/integration/shared_chrome.rs` checks each case):
+///
+/// - A page that cannot reach its opener starts once every client holding it
+///   has resumed it, so it is resumed at once.
+/// - A popup that can reach its opener starts as soon as the *first* client
+///   resumes it, so it is left to its owner ([`resume_unclaimed`]).
+/// - A shared worker waits for every client attached to it, but one resumed
+///   early enough starts at once, so it is let go ([`leave_shared_worker`]).
 pub(crate) async fn set_up_shared_workers(
     transport: &Arc<Transport>,
     setup: Arc<ChildSetup>,
@@ -712,17 +719,23 @@ async fn shared_worker_listener(
                 let Some(transport) = transport.upgrade() else {
                     break;
                 };
+                let info = &params["targetInfo"];
                 // A worker of a context with its own identity gets that one.
-                match owner.setup_for(&params["targetInfo"]) {
-                    Some(setup) => tokio::spawn(set_up_child(
+                if let Some(setup) = owner.setup_for(info) {
+                    tokio::spawn(set_up_child(
                         transport,
                         child,
                         ChildKind::Worker,
                         setup,
                         Arc::clone(&parents),
-                    )),
-                    None => tokio::spawn(resume(transport, child)),
-                };
+                    ));
+                } else if let (true, Some(target)) = (
+                    // Not for the session `leave_shared_worker` itself attaches.
+                    params["waitingForDebugger"] == true,
+                    info["targetId"].as_str().map(str::to_owned),
+                ) {
+                    tokio::spawn(leave_shared_worker(transport, child, target));
+                }
             }
             Some(CdpEvent {
                 method,
@@ -752,6 +765,9 @@ async fn shared_worker_listener(
                             .insert(target.to_owned(), page.clone());
                         tokio::spawn(set_up_popup(transport, page, setup));
                     }
+                    (None, _) if popup && info["canAccessOpener"] == true => {
+                        tokio::spawn(resume_unclaimed(Arc::downgrade(&transport), page));
+                    }
                     _ => {
                         tokio::spawn(resume(transport, page));
                     }
@@ -779,8 +795,43 @@ async fn shared_worker_listener(
     }
 }
 
-/// Let a paused target run. It starts once every client holding it has
-/// resumed it, so another client's target still waits for its own setup.
+/// How long another client has to set up its own popup or shared worker. One
+/// that is running takes milliseconds.
+const CLAIM: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Resume another client's popup once that client would have: the click that
+/// opened it waits until someone does, and not every client attaches to its
+/// popups.
+async fn resume_unclaimed(transport: Weak<Transport>, session: String) {
+    tokio::time::sleep(CLAIM).await;
+    if let Some(transport) = transport.upgrade() {
+        resume(transport, session).await;
+    }
+}
+
+/// Leave another client's shared worker to it: detached from here, the worker
+/// waits for its owner alone. With no owner attached nobody would start it, so
+/// that is done, through a new session, once an owner would have. A worker
+/// that already runs is unaffected.
+async fn leave_shared_worker(transport: Arc<Transport>, session: String, target: String) {
+    if let Err(error) = transport.detach_session(&session).await {
+        tracing::debug!("leaving a shared worker failed: {error}");
+    }
+    let waiting = Arc::downgrade(&transport);
+    drop(transport);
+    tokio::time::sleep(CLAIM).await;
+    let Some(transport) = waiting.upgrade() else {
+        return;
+    };
+    // Fails for a worker that has already gone.
+    if let Ok(session) = transport.attach_to_target(&target).await {
+        resume(Arc::clone(&transport), session.clone()).await;
+        let _ = transport.detach_session(&session).await;
+    }
+}
+
+/// Let a paused target run. A target that waits for every client holding it
+/// still waits for its own client's setup.
 async fn resume(transport: Arc<Transport>, session: String) {
     let _ = transport
         .send_to_session_str::<_, serde_json::Value>(
