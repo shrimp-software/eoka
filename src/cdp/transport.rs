@@ -19,10 +19,11 @@ use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
-use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::WebSocketStream;
 
 mod connect;
 mod interception;
+mod link;
 mod pending;
 #[cfg(unix)]
 mod pipe;
@@ -43,6 +44,7 @@ use interception::{
     request_interception_command, FetchInterceptor, RequestRoute, RequestRoutes, ResponseRoute,
     ResponseRoutes,
 };
+use link::{Link, LinkStream};
 pub use pending::CommandDispatch;
 use pending::{
     crash_session, fail_pending, fail_session_pending, survives_crash, target_crashed,
@@ -60,7 +62,7 @@ pub(crate) use runtime::RuntimeDirectory;
 use shutdown::{ShutdownHandle, SocketShutdownGuard};
 
 /// A connected WebSocket stream.
-type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type WsStream = WebSocketStream<LinkStream>;
 /// Write half of the connection to Chrome: a WebSocket or the `DevTools` pipe.
 type WsSink = std::pin::Pin<
     Box<dyn futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Send>,
@@ -246,6 +248,9 @@ pub struct Transport {
     /// How long a renderer command waits before its page is probed, and how
     /// long the probe may take before the page counts as unresponsive.
     pub(super) probe: ProbeTiming,
+    /// Traffic of the WebSocket to a Chrome eoka did not start; `None` for its
+    /// own, whose exit closes the connection.
+    link: Option<Arc<Link>>,
     /// Reader task handle — checked for exit before sending commands.
     reader_handle: tokio::task::JoinHandle<()>,
     /// When true, refuse "detectable" commands (`Runtime.enable`, etc.) with an
@@ -436,6 +441,9 @@ impl Transport {
         };
         let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
         self.check_filter(method)?;
+        if let Some(link) = self.link.as_ref().filter(|_| !self.is_closed()) {
+            link.check(method)?;
+        }
         let session = session_id.map(Arc::<str>::from);
         let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
         let id = response.registration.id;
@@ -495,6 +503,13 @@ impl Transport {
                     let message = match self.held_by_navigation(session) {
                         Some(held) => {
                             format!("CDP command {method} got no answer in {elapsed:?}: {held}")
+                        }
+                        None if self.link.as_ref().is_some_and(|link| link.is_doubtful()) => {
+                            format!(
+                                "CDP command {method} got no answer in {elapsed:?} and the \
+                                 browser did not answer a ping either: the connection to it \
+                                 may be lost, or Chrome is stopped"
+                            )
                         }
                         None => format!(
                             "CDP command {method} got no answer in {elapsed:?} and the page \
