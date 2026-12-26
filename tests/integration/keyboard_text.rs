@@ -343,16 +343,17 @@ async fn human_capitals_press_shift_around_the_key() {
 async fn default_typing_speeds_up_to_fit_a_long_text_in_the_deadline() {
     let (browser, page) = fixture().await;
     // 400 characters take ~95s at a person's pace; a stealth page's default
-    // typing shortens the gaps so the fill still lands inside 6s.
+    // typing shortens the gaps so the fill still lands inside 15s. Less
+    // would test how fast the machine sends 800 key events.
     let text = "word ".repeat(80);
     let started = std::time::Instant::now();
     let receipt = page
         .locator("#area")
         .fill(text.as_str())
-        .timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(15))
         .await
         .unwrap();
     assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
-    assert!(started.elapsed() < std::time::Duration::from_secs(6));
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
     browser.close().await.unwrap();
 }
