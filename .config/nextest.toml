@@ -14,7 +14,8 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 # These run alone. Headed windows on one display take focus from each other,
 # and some tests give an action well under a second, or assert on wall-clock
-# time or an input rate.
+# time or an input rate. They run first (`priority`): scattered through the
+# run, each one left the other slots idle while the last test there finished.
 [[profile.ci.overrides]]
 filter = """
 test(/^(failure_injection|network_idle)::/)
@@ -34,6 +35,7 @@ test(/^(failure_injection|network_idle)::/)
 | test(=temporary_headers::headers_clear_after_success_error_timeout_and_task_abort)
 """
 threads-required = "num-test-threads"
+priority = 100
 
 # Everything that reads a canvas, WebGL or a screenshot runs alone on macOS:
 # next to a second Chrome, the runner's GPU process handed back blank or
@@ -42,6 +44,7 @@ threads-required = "num-test-threads"
 platform = 'cfg(target_os = "macos")'
 filter = "test(/^(stealth|canvas_consistency|viewport)::/)"
 threads-required = "num-test-threads"
+priority = 100
 
 [profile.ci.junit]
 path = "junit.xml"
