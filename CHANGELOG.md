@@ -15,6 +15,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Waits, reads and actions in an iframe no longer fail with "Frame not in this
+  page" or "No frame for given id found" while the iframe moves to another
+  process, as a cross-site frame does when it loads.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to

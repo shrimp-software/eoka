@@ -11,7 +11,8 @@ pub(crate) enum CdpFailure {
     /// The session or target is gone (tab closed, detached).
     SessionGone,
     /// The JavaScript context or a remote object in it was destroyed, usually
-    /// by navigation. Retrying in the new document can succeed.
+    /// by navigation, or its frame moved to another process. Retrying in the
+    /// new document can succeed.
     ContextLost,
     /// A node id no longer refers to a node in the document.
     NodeGone,
@@ -41,6 +42,7 @@ pub(crate) fn cdp_failure(error: &Error) -> Option<CdpFailure> {
         "Could not find object",
         "Cannot find object",
         "Node with given id does not belong to the document",
+        "No frame for given id found",
     ]) {
         Some(CdpFailure::ContextLost)
     } else if any(&["Could not find node", "No node with given id"]) {
@@ -204,6 +206,7 @@ mod tests {
                 "Cannot find context with specified id",
                 CdpFailure::ContextLost,
             ),
+            ("No frame for given id found", CdpFailure::ContextLost),
             ("Could not find node with given id", CdpFailure::NodeGone),
             ("No node with given id found", CdpFailure::NodeGone),
             ("Could not compute box model.", CdpFailure::NotRendered),

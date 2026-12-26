@@ -73,6 +73,21 @@ impl Snapshot {
         unreachable!()
     }
 
+    /// A snapshot holding the frame `id`. The target list and the frame tree
+    /// are two reads: a frame that moves to another process between them is in
+    /// neither, so a snapshot without it is taken again. A frame that is
+    /// really gone stays missing and fails in [`Self::get`].
+    async fn containing(page: &Page, id: &str) -> Result<Self> {
+        for _ in 0..2 {
+            let snapshot = Self::capture(page).await?;
+            if snapshot.entries.contains_key(id) {
+                return Ok(snapshot);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Self::capture(page).await
+    }
+
     async fn capture_once(page: &Page) -> Result<Self> {
         let targets: Targets = page
             .session
@@ -208,7 +223,7 @@ const OWNER_HIT_TEST: &str = r"function(x, y) {
 
 impl Page {
     pub(crate) async fn frame_target_id(&self, frame_id: &str) -> Result<String> {
-        let snapshot = Snapshot::capture(self).await?;
+        let snapshot = Snapshot::containing(self, frame_id).await?;
         Ok(snapshot
             .get(frame_id)?
             .session
@@ -255,7 +270,7 @@ impl Page {
         if !x.is_finite() || !y.is_finite() {
             return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
-        let snapshot = Snapshot::capture(self).await?;
+        let snapshot = Snapshot::containing(self, frame_id).await?;
         let mut id = frame_id;
         let (mut x, mut y) = (x, y);
         loop {
@@ -399,12 +414,86 @@ impl Page {
         expression: &str,
         await_promise: bool,
     ) -> Result<RuntimeEvaluateResult> {
-        let snapshot = Snapshot::capture(self).await?;
+        let snapshot = Snapshot::containing(self, frame_id).await?;
         let entry = snapshot.get(frame_id)?;
         let context = entry.session.create_isolated_world(frame_id).await?;
         entry
             .session
             .evaluate(expression, Some(context), await_promise)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::cdp::test_peer::{self, next_command, send_json, Peer};
+    use crate::{Expectation, LocatorSpec};
+
+    /// A page with one iframe, `child`, that is moving to its own process:
+    /// the page's frame tree has already dropped it, and Chrome lists its
+    /// target only from the `listed_from`th `Target.getTargets` on.
+    async fn page_with_moving_frame(listed_from: usize) -> (Page, tokio::task::JoinHandle<()>) {
+        let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(5), false).await;
+        let chrome = tokio::spawn(async move { serve(&mut peer, listed_from).await });
+        let connection = crate::cdp::Connection::new(transport);
+        let session = connection.attach_to_target("top").await.unwrap();
+        let page = Page::new(session, Arc::new(crate::BrowserConfig::plain()));
+        (page, chrome)
+    }
+
+    async fn serve(peer: &mut Peer, listed_from: usize) {
+        let mut listings = 0;
+        loop {
+            let command = next_command(peer).await;
+            let session = command["sessionId"].as_str().unwrap_or_default();
+            let result = match command["method"].as_str().unwrap() {
+                "Target.attachToTarget" => json!({"sessionId": command["params"]["targetId"]}),
+                "Target.getTargets" => {
+                    listings += 1;
+                    let child = json!({
+                        "targetId": "child", "type": "iframe", "url": "http://b.test/",
+                        "parentFrameId": "top",
+                    });
+                    json!({"targetInfos": if listings < listed_from { vec![] } else { vec![child] }})
+                }
+                "Page.getFrameTree" => {
+                    json!({"frameTree": {"frame": {"id": session, "url": "http://a.test/"}}})
+                }
+                "Page.createIsolatedWorld" => json!({"executionContextId": 1}),
+                "Runtime.callFunctionOn" if command["params"]["returnByValue"] == true => {
+                    json!({"result": {"value": true}})
+                }
+                "Runtime.callFunctionOn" => json!({"result": {"objectId": "iframe"}}),
+                "DOM.describeNode" => json!({"node": {"frameId": "child"}}),
+                _ => json!({"result": {}}),
+            };
+            send_json(peer, json!({"id": command["id"], "result": result})).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_missed_while_it_changes_process_is_looked_up_again() {
+        let (page, chrome) = page_with_moving_frame(2).await;
+        assert_eq!(page.frame_target_id("child").await.unwrap(), "child");
+        chrome.abort();
+    }
+
+    #[tokio::test]
+    async fn a_wait_inside_a_moving_iframe_polls_and_an_unknown_frame_still_fails() {
+        let (page, chrome) = page_with_moving_frame(usize::MAX).await;
+        let scoped = LocatorSpec::css("button").within("iframe");
+        let waited = page
+            .wait_until(Expectation::visible(scoped))
+            .timeout(Duration::from_millis(300))
+            .await;
+        assert_eq!(waited.unwrap_err().code(), ErrorCode::Timeout);
+        // Nothing shows this frame, so a wait on it does not run out its time.
+        let pinned = LocatorSpec::css("button").in_frame("gone");
+        let waited = page.wait_until(Expectation::visible(pinned)).await;
+        assert_eq!(waited.unwrap_err().code(), ErrorCode::PreconditionFailed);
+        chrome.abort();
     }
 }
