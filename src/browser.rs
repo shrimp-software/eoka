@@ -9,6 +9,8 @@ pub(crate) mod discovery;
 mod geo;
 mod launch;
 mod pool;
+#[cfg(test)]
+mod setup_tests;
 mod shells;
 mod start;
 
@@ -19,8 +21,12 @@ pub use start::{Connect, Launch};
 
 use launch::{prepare_browser_launch, LaunchCancellation, PreparedChrome};
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+
+use futures_util::future::{join, join_all};
 
 use crate::cdp::types::{EmulationSetUserAgentOverride, UserAgentBrandVersion, UserAgentMetadata};
 use crate::cdp::{Connection, Transport};
@@ -316,14 +322,42 @@ impl SessionSetup {
         )
     }
 
-    /// Set up a session with evasion scripts, viewport emulation and proxy
-    /// auth: new pages, attached pages and pages a CDP-proxy client opens.
+    /// Attach to a page and set it up, starting its network monitor alongside:
+    /// new pages, attached pages and pages a CDP-proxy client opens. Returns
+    /// once every setup command succeeded. A failure detaches the session,
+    /// which drops whatever setup did apply, and reports the first command
+    /// that failed in the order they were sent.
+    async fn attach(
+        &self,
+        connection: &Connection,
+        target_id: &str,
+        fresh: bool,
+        preset: bool,
+    ) -> Result<crate::cdp::Session> {
+        let attached = async {
+            let session = connection.attach_to_target(target_id).await?;
+            let applied = self.apply(&session, fresh, preset).await;
+            Ok::<_, Error>((session, applied))
+        };
+        let (attached, monitored) =
+            join(attached, connection.monitor_network(target_id, fresh)).await;
+        let (session, applied) = attached?;
+        if let Err(error) = monitored.and(applied) {
+            let _ = session.detach().await;
+            return Err(error);
+        }
+        Ok(session)
+    }
+
+    /// Give a session evasion scripts, viewport emulation and proxy auth.
     /// Live sessions retain existing viewport metrics and skip evasion injection.
     /// `preset` marks a popup the browser-level listener already set up, whose
     /// evasion script and child setup must not be added a second time.
+    ///
+    /// The commands do not depend on each other's replies, so all are sent at
+    /// once: a remote Chrome costs one round trip, not one per command.
     async fn apply(&self, session: &crate::cdp::Session, fresh: bool, preset: bool) -> Result<()> {
-        session.monitor_network(fresh).await?;
-        session.page_enable().await?;
+        let mut commands: Vec<SetupCommand<'_>> = vec![Box::pin(session.page_enable())];
 
         // Intercept only to answer configured proxy auth challenges.
         if self.own_proxy {
@@ -332,69 +366,88 @@ impl SessionSetup {
                 .set_session_proxy_auth(session.session_id().as_str(), self.proxy_auth.clone());
         }
         if self.proxy_auth.is_some() {
-            session
-                .transport()
-                .set_request_interception(session.session_id(), None)
-                .await?;
+            commands.push(Box::pin(
+                session
+                    .transport()
+                    .set_request_interception(session.session_id(), None),
+            ));
         }
 
         if self.config.ignore_cert_errors {
-            session.set_ignore_cert_errors(true).await?;
+            commands.push(Box::pin(session.set_ignore_cert_errors(true)));
         }
 
         if !self.config.is_plain() {
             let viewport = self.config.viewport;
-            session
-                .set_viewport(
-                    viewport.width,
-                    viewport.height,
-                    viewport.device_scale_factor,
-                )
-                .await?;
+            commands.push(Box::pin(session.set_viewport(
+                viewport.width,
+                viewport.height,
+                viewport.device_scale_factor,
+            )));
             if let (Some(fp), Some(children)) = (&self.fingerprint, &self.children) {
-                session
-                    .set_user_agent_full(ua_override_for(fp, self.native_languages.as_deref()))
-                    .await?;
-                session
-                    .held_input()
-                    .lock()
-                    .await
-                    .claim_platform(fp.platform);
+                commands.push(Box::pin(async move {
+                    session
+                        .set_user_agent_full(ua_override_for(fp, self.native_languages.as_deref()))
+                        .await?;
+                    session
+                        .held_input()
+                        .lock()
+                        .await
+                        .claim_platform(fp.platform);
+                    Ok(())
+                }));
                 // Native ICU override: makes `Date.toString()`, `getHours()` and
                 // friends consistent with the claimed timezone (a JS shim alone
                 // leaves them reporting the host timezone).
                 // There is no script fallback: a page that kept the host
                 // timezone would contradict the identity, so failing is safer.
-                session.set_timezone_override(&fp.timezone).await?;
+                commands.push(Box::pin(session.set_timezone_override(&fp.timezone)));
                 if let Some(locale) = locale_override(fp) {
-                    match session.set_locale_override(locale).await {
-                        // Attaching to a page eoka already set up (with this
-                        // context's locale) from another session.
-                        Err(error)
-                            if !fresh
-                                && crate::error::classify::locale_override_in_effect(&error) => {}
-                        result => result?,
-                    }
+                    commands.push(Box::pin(async move {
+                        match session.set_locale_override(locale).await {
+                            // Attaching to a page eoka already set up (with this
+                            // context's locale) from another session.
+                            Err(error)
+                                if !fresh
+                                    && crate::error::classify::locale_override_in_effect(
+                                        &error,
+                                    ) =>
+                            {
+                                Ok(())
+                            }
+                            result => result,
+                        }
+                    }));
                 }
                 if let Some(geolocation) = self.geolocation {
-                    session
-                        .set_geolocation_override(&geolocation_params(geolocation))
-                        .await?;
+                    commands.push(Box::pin(async move {
+                        session
+                            .set_geolocation_override(&geolocation_params(geolocation))
+                            .await
+                    }));
                 }
                 if !preset {
-                    session.set_up_children(Arc::clone(children)).await?;
+                    commands.push(Box::pin(session.set_up_children(Arc::clone(children))));
                 }
             }
             if !preset && !self.evasion_script.is_empty() {
-                session
-                    .add_script_to_evaluate_on_new_document(&self.evasion_script)
-                    .await?;
+                commands.push(Box::pin(async {
+                    session
+                        .add_script_to_evaluate_on_new_document(&self.evasion_script)
+                        .await
+                        .map(drop)
+                }));
             }
         }
 
-        Ok(())
+        // Every reply is awaited even after a failure: dropping `set_up_children`
+        // midway would leave children paused with no listener to resume them.
+        join_all(commands).await.into_iter().collect()
     }
 }
+
+/// One command of [`SessionSetup::apply`].
+type SetupCommand<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
 /// Which setup a page gets: its context's, else the browser's.
 #[derive(Clone)]
@@ -433,12 +486,8 @@ impl PageSetups {
             return Ok(());
         }
         let (setup, preset) = self.for_target(&info["targetInfo"]);
-        let session = connection.attach_to_target(&target_id).await?;
-        if let Err(error) = setup.apply(&session, fresh, preset).await {
-            // Leave no half-set-up page behind: detaching drops the session's
-            // overrides and scripts, and forgetting the target lets a later
-            // attach retry.
-            let _ = session.detach().await;
+        if let Err(error) = setup.attach(&connection, &target_id, fresh, preset).await {
+            // Forgetting the target lets a later attach retry.
             connection.forget_target(&target_id).await;
             return Err(error);
         }
@@ -520,13 +569,7 @@ async fn open_page(
     let target_id = connection
         .create_target("about:blank", browser_context, new_window, background)
         .await?;
-    let opened = async {
-        let session = connection.attach_to_target(&target_id).await?;
-        setup.apply(&session, true, false).await?;
-        Ok::<_, Error>(session)
-    }
-    .await;
-    match opened {
+    match setup.attach(connection, &target_id, true, false).await {
         Ok(session) => Ok(Page::new(session, Arc::clone(&setup.config))),
         Err(error) => {
             discard_target(connection, &target_id).await;
@@ -1128,8 +1171,7 @@ impl Browser {
             .await
             .map_err(|error| no_such_tab(error, target_id))?;
         let (setup, preset) = self.page_setups().for_target(&info["targetInfo"]);
-        let session = self.connection.attach_to_target(id).await?;
-        setup.apply(&session, false, preset).await?;
+        let session = setup.attach(&self.connection, id, false, preset).await?;
         Ok(Page::new(session, Arc::clone(&setup.config)))
     }
 

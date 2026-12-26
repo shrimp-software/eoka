@@ -406,3 +406,65 @@ async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
     .expect("dropping the node must release the array and its element objects");
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn closed_roots_resolve_together_in_document_order() {
+    use crate::cdp::test_peer::{connect, next_command, send_json};
+    let (transport, mut peer) = connect(None, Duration::from_secs(5), true).await;
+    let roots = tokio::spawn(async move {
+        let connection = crate::cdp::Connection::new(transport);
+        let session = connection.attach_to_target("main").await.unwrap();
+        let node = Node::new(session, None, None);
+        let world = World {
+            context: 7,
+            token: 1,
+            fresh: true,
+        };
+        closed_shadow_roots(&node, world).await
+    });
+    let command = next_command(&mut peer).await;
+    send_json(
+        &mut peer,
+        json!({"id":command["id"],"result":{"sessionId":"closed-roots"}}),
+    )
+    .await;
+    let command = next_command(&mut peer).await;
+    assert_eq!(command["method"], "Runtime.evaluate");
+    send_json(
+        &mut peer,
+        json!({"id":command["id"],"result":{"result":{"objectId":"document"}}}),
+    )
+    .await;
+    let command = next_command(&mut peer).await;
+    assert_eq!(command["method"], "DOM.describeNode");
+    let children: Vec<_> = [11, 12, 13]
+        .iter()
+        .map(|id| {
+            json!({"backendNodeId":id + 100,"shadowRoots":[
+                {"backendNodeId":id,"shadowRootType":"closed","children":[]}
+            ],"children":[]})
+        })
+        .collect();
+    send_json(
+        &mut peer,
+        json!({"id":command["id"],"result":{"node":{"backendNodeId":1,"children":children}}}),
+    )
+    .await;
+    // All three are sent before any is answered.
+    let mut resolves = Vec::new();
+    for _ in 0..3 {
+        resolves.push(next_command(&mut peer).await);
+    }
+    for command in resolves.iter().rev() {
+        assert_eq!(command["method"], "DOM.resolveNode");
+        let id = &command["params"]["backendNodeId"];
+        // The second was removed since the scan.
+        let reply = if *id == 12 {
+            json!({"id":command["id"],"error":{"code":-32000,"message":"No node with given id found"}})
+        } else {
+            json!({"id":command["id"],"result":{"object":{"objectId":format!("root-{id}")}}})
+        };
+        send_json(&mut peer, reply).await;
+    }
+    assert_eq!(roots.await.unwrap().unwrap(), ["root-11", "root-13"]);
+}
