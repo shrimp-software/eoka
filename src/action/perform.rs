@@ -1,5 +1,6 @@
 use super::{
     dispatch::Dispatch,
+    key_guard::KeyGuard,
     locator::{is_pinned, resolve, Node},
     Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -9,7 +10,7 @@ use crate::{
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 const FOCUS: &str = "function(){this.focus()}";
@@ -457,7 +458,7 @@ pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
     values
 }
 
-fn actionability_changed(message: &str) -> Error {
+pub(super) fn actionability_changed(message: &str) -> Error {
     Error::coded(ErrorCode::ActionabilityChanged, message)
 }
 
@@ -510,15 +511,45 @@ async fn require_focused_editable(node: &Node) -> Result<()> {
     Ok(())
 }
 
+/// Characters typed one at a time before a [`KeyGuard`] is considered: they
+/// time the connection, and a page that moves on at once (a one-time code's
+/// boxes) never gets one.
+const UNGUARDED: usize = 2;
+
+/// The shortest rest of a text worth a [`KeyGuard`], which costs as many round
+/// trips as typing two characters.
+const MIN_GUARDED: usize = 6;
+
+/// The slowest answer a [`KeyGuard`] is used with, well inside the time it
+/// lasts in the page.
+const SLOWEST_GUARDED: Duration = Duration::from_secs(1);
+
 async fn type_into(
+    page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
 ) -> Result<()> {
+    let text = crate::util::line_feeds(text);
+    let mut rest = text.chars();
+    if mode == crate::InputMode::Sequential && text.chars().count() >= UNGUARDED + MIN_GUARDED {
+        let mut distant = true;
+        for ch in rest.by_ref().take(UNGUARDED) {
+            let asked = Instant::now();
+            require_focused_editable(node).await?;
+            distant &= (crate::page::KEY_CLOCK..SLOWEST_GUARDED).contains(&asked.elapsed());
+            input.machine_char(dispatch, ch).await?;
+        }
+        if distant {
+            input.guard = KeyGuard::new(page, node).await?.map(Arc::new);
+        }
+    }
     input
-        .text(dispatch, text, mode, || require_focused_editable(node))
+        .text(dispatch, rest.as_str(), mode, || {
+            require_focused_editable(node)
+        })
         .await
 }
 
@@ -589,7 +620,7 @@ pub(super) async fn perform(
             } else {
                 mutation(node, dispatch, FOCUS, vec![], true).await?;
             }
-            type_into(node, input, dispatch, text, mode(*input_mode)).await?;
+            type_into(page, node, input, dispatch, text, mode(*input_mode)).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -887,10 +918,10 @@ async fn fill(
         if !empty {
             input.select_all(dispatch).await?;
         }
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     } else {
         mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     }
     Ok(Verification::Properties {
         field: Evidence::Value,

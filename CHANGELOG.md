@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `InputMode::Sequential` typing into a distant browser no longer waits three
+  round trips per character: when the first two characters show that a check
+  takes over 20ms, the others go out 20ms apart and the check of the target
+  runs in the page, which drops the keys still on their way once the page moves
+  focus, replaces the target or opens a dialog. Typing into a local browser, of
+  fewer than eight characters or on a page with a frame, and human typing, are
+  unchanged.
+- The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
+  the network to acknowledge the one before it.
+
 ### Fixed
 
 - A tab no longer keeps up to ~200 MB of response bodies in Chrome that

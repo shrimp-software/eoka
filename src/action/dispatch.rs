@@ -85,6 +85,13 @@ impl Dispatch {
         params: Value,
         preparation: bool,
     ) -> Result<Value> {
+        self.announce(preparation).await?;
+        self.send_announced(session, method, params, preparation)
+            .await
+    }
+
+    /// Tell the observer that a command is about to be sent.
+    pub(crate) async fn announce(&self, preparation: bool) -> Result<()> {
         // Preparation intent is one fact per action: announce it before the
         // first preparation command only (a human move sends one per mouse
         // tick). Every primary command is announced.
@@ -103,6 +110,17 @@ impl Dispatch {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// [`Self::send`] for a command that [`Self::announce`] has covered.
+    pub(crate) async fn send_announced(
+        &self,
+        session: &Session,
+        method: &str,
+        params: Value,
+        preparation: bool,
+    ) -> Result<Value> {
         let token = Arc::new(CommandDispatch::new());
         let acknowledged = Arc::new(AtomicBool::new(false));
         if preparation {

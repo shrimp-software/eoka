@@ -68,7 +68,9 @@ impl Transport {
         }
         let (stream, _resp) = tokio::time::timeout(
             timeout,
-            connect_async_with_config(ws_url, Some(ws_config()), false),
+            // Without Nagle's algorithm, which holds a command back until
+            // Chrome's side has acknowledged the one before.
+            connect_async_with_config(ws_url, Some(ws_config()), true),
         )
         .await
         .map_err(|_| Error::timeout("WebSocket connection exceeded its deadline"))?
