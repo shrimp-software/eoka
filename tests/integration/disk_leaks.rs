@@ -26,14 +26,17 @@ async fn attachment_site() -> HttpFixture {
 }
 
 /// Files under `root` whose path contains `part`, polled until one appears.
+/// Skips a download Chrome is still writing (`Unconfirmed <n>.crdownload`).
 #[cfg(not(windows))]
 async fn wait_for_file(root: &Path, part: &str) -> PathBuf {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Some(found) = files(root).into_iter().find(|path| {
-            path.components()
-                .any(|component| component.as_os_str() == part)
+            path.extension().is_none_or(|ext| ext != "crdownload")
+                && path
+                    .components()
+                    .any(|component| component.as_os_str() == part)
         }) {
             return found;
         }

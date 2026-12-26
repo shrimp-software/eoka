@@ -197,14 +197,14 @@ jobs:
 
   # Real Chrome for Testing (the pin in .github/chrome-version) on Linux.
   browser:
-    name: Browser ${{ matrix.shard }}/4
+    name: Browser ${{ matrix.shard }}/2
     needs: browser-build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
@@ -241,7 +241,7 @@ jobs:
           EOKA_TEST_CHROME_PATH: ${{ runner.temp }}/eoka-chrome/chrome-linux64/chrome
         run: |
           xvfb-run -a cargo nextest run --profile ci --archive-file nextest.tar.zst \
-            --workspace-remap . --run-ignored only --partition "hash:${{ matrix.shard }}/4"
+            --workspace-remap . --run-ignored only --partition "hash:${{ matrix.shard }}/2"
       - name: No Chrome left running
         if: success() || failure()
         run: .github/scripts/leftover-chrome.sh
@@ -257,17 +257,17 @@ jobs:
   # Every test, the browser suite included, on macOS and Windows against
   # the pinned Chrome for Testing for that platform.
   browser-platforms:
-    name: Browser (${{ matrix.target.os }} ${{ matrix.shard }}/3)
+    name: Browser (${{ matrix.target.os }} ${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.target.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      # One serial run took ~10 minutes of tests after a 40s build; three
-      # shards bring a red queue entry back in about four.
+      # Two shards, not more: the account gets five macOS runners at once, and
+      # with three per run most of the wait was for a runner.
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
         target:
           # Follows GitHub's current macOS image (macos-26 now; arm64), so CI
           # never sits on a deprecated one: macos-15 support ends 2027-11-29.
@@ -321,7 +321,10 @@ jobs:
       - name: Run every test
         env:
           FILTER: ${{ matrix.target.filter || 'all()' }}
-        run: cargo nextest run --profile ci --all-features --locked --run-ignored all -E "$FILTER" --partition "hash:${{ matrix.shard }}/3"
+          # Chrome keeps the macOS runner's three cores busy with two tests;
+          # a third made input miss its deadline and saved nothing.
+          NEXTEST_TEST_THREADS: ${{ runner.os == 'macOS' && '2' || 'num-cpus' }}
+        run: cargo nextest run --profile ci --all-features --locked --run-ignored all -E "$FILTER" --partition "hash:${{ matrix.shard }}/2"
       - name: No Chrome left running
         if: success() || failure()
         run: .github/scripts/leftover-chrome.sh
@@ -362,9 +365,12 @@ jobs:
           ref: ${{ steps.downstream.outputs.ref }}
           path: downstream
           persist-credentials: false
-      - uses: ./.github/actions/rust
+      # No cargo cache: this one grew to 6.4 GB, which took longer to restore
+      # than a clean build takes and pushed other jobs' caches out of the
+      # repository's 10 GB.
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          workspaces: downstream
+          toolchain: stable
       - run: .github/scripts/downstream.sh downstream
 
   # The only check branch protection requires, and what Publish waits for on

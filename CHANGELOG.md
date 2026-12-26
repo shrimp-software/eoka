@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
   does for a wheel turned mid-drag.
 - `Target.*` and session replies that carry no id are errors. They used to
   become an empty id that failed later, somewhere else.
+- Windows: closing a browser no longer fails with "The process cannot access
+  the file because it is being used by another process" when a Chrome process
+  takes a moment to exit; removal of its private directory now waits for it.
 
 ### Removed
 
