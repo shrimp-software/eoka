@@ -659,3 +659,121 @@ async fn ancestors(page: &eoka::Page, frame_id: &eoka::FrameId) -> Vec<eoka::Fra
     }
     chain
 }
+
+/// Six sites' frames, each around a frame of yet another site.
+async fn many_sites() -> support::HttpFixture {
+    let mut fixture = support::HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        let frame = |host: &str, path: &str| {
+            format!(r#"<iframe src="http://{host}.test:{port}/{path}"></iframe>"#)
+        };
+        let path = request.target.trim_start_matches('/').to_owned();
+        support::Response::html(&match path.strip_prefix("middle") {
+            Some(index) => frame(&format!("inner{index}"), &format!("inner{index}")),
+            None if path.is_empty() => (0..6)
+                .map(|index| frame(&format!("site{index}"), &format!("middle{index}")))
+                .collect(),
+            None => format!("<p>{path}</p>"),
+        })
+    })
+    .await;
+    fixture.url = format!("http://top.test:{}/", fixture.port());
+    fixture
+}
+
+fn paths(frames: &[eoka::FrameSession]) -> Vec<String> {
+    frames
+        .iter()
+        .map(|f| f.info.url.rsplit('/').next().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; uses only disposable local fixtures"]
+async fn repeated_and_racing_frame_reads_keep_order_identity_and_no_sessions() {
+    let fixture = many_sites().await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let mut expected = vec![String::new()];
+    for index in 0..6 {
+        expected.extend([format!("middle{index}"), format!("inner{index}")]);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while paths(&page.frames().await.unwrap()) != expected {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("every frame loads");
+
+    let mut events = page.session().transport().subscribe();
+    let sessions = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let attached = std::sync::Arc::clone(&sessions);
+    // Sessions the reads attach report on the browser session; a frame's
+    // auto-attached one reports on its parent's.
+    let counter = tokio::spawn(async move {
+        let mut total = 0;
+        while let Ok(event) = events.recv().await {
+            let session = event.params["sessionId"].as_str().map(str::to_owned);
+            if let (None, Some(session)) = (&event.session_id, session) {
+                match event.method.as_str() {
+                    "Target.attachedToTarget" => {
+                        total += 1;
+                        attached.lock().unwrap().insert(session);
+                    }
+                    "Target.detachedFromTarget" => {
+                        attached.lock().unwrap().remove(&session);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        total
+    });
+
+    let identity = "[navigator.userAgent, navigator.webdriver, navigator.hardwareConcurrency, navigator.languages.join(), Intl.DateTimeFormat().resolvedOptions().timeZone]";
+    let own: Value = page.eval(identity).await.unwrap();
+    for _ in 0..100 {
+        assert_eq!(paths(&page.frames().await.unwrap()), expected);
+    }
+    for frame in page.frames().await.unwrap() {
+        let seen: Value = page
+            .eval(identity)
+            .frame(Frame::Id(frame.info.id.clone()))
+            .await
+            .unwrap();
+        assert_eq!(seen, own, "{}", frame.info.url);
+    }
+
+    // A frame goes, comes or navigates to another site during each read.
+    for round in 0..18 {
+        let change = match round % 3 {
+            0 => "document.querySelector('iframe').remove()".to_owned(),
+            1 => format!(
+                "document.body.append(Object.assign(document.createElement('iframe'), {{src: location.href.replace('top', 'new{round}') + 'middle{round}'}}))"
+            ),
+            _ => format!(
+                "document.querySelector('iframe').src = location.href.replace('top', 'moved{round}') + 'middle{round}'"
+            ),
+        };
+        page.eval(&format!("setTimeout(() => {{ {change} }})"))
+            .discard()
+            .await
+            .unwrap();
+        let frames = page.frames().await.unwrap();
+        for (index, frame) in frames.iter().enumerate().skip(1) {
+            let parent = frame.info.parent_id.as_ref().unwrap();
+            assert!(frames[..index].iter().any(|f| f.info.id == *parent));
+        }
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !sessions.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("every session a read attached is detached");
+    browser.close().await.unwrap();
+    assert!(counter.await.unwrap() > 1000, "the reads were not counted");
+}

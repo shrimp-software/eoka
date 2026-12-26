@@ -654,3 +654,46 @@ async fn scoped_locators_search_one_element_and_its_shadow_roots() {
     assert_eq!(stale.code(), eoka::ErrorCode::TargetStale);
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn waits_survive_an_iframe_moving_to_another_process() {
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(&match request.target.strip_prefix("/pay/") {
+            Some(round) => format!("<button>Pay {round}</button>"),
+            None => "<iframe></iframe>".to_owned(),
+        })
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let port = server.port();
+    let page = browser
+        .new_page(&format!("http://a.test:{port}/"))
+        .await
+        .unwrap();
+    let frame = page.frames().await.unwrap()[1].info.id.clone();
+    // Each round moves the frame into or out of its own process while a wait
+    // or a click is looking it up, by its owner element and by its id.
+    for round in 0..16 {
+        let pay = LocatorSpec::text(format!("Pay {round}"));
+        let host = if round % 2 == 0 { "b.test" } else { "a.test" };
+        let scoped = if round % 4 < 2 {
+            pay.within("iframe")
+        } else {
+            pay.in_frame(frame.clone())
+        };
+        page.eval(&format!(
+            "document.querySelector('iframe').src = 'http://{host}:{port}/pay/{round}'"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        let found = if round % 8 < 4 {
+            page.wait_until(Expectation::visible(scoped)).await
+        } else {
+            page.locator(scoped).click().await.map(drop)
+        };
+        found.unwrap_or_else(|error| panic!("round {round}: {error}"));
+    }
+    browser.close().await.unwrap();
+}

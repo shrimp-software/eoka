@@ -3,7 +3,9 @@
 
 use crate::support;
 use eoka::{FetchRequest, SessionCookie};
+use serde_json::json;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 type Seen = Arc<Mutex<Vec<support::Request>>>;
 
@@ -234,4 +236,183 @@ async fn page_fetch_is_out_of_page_scripts_reach() {
     assert_eq!(from_page.status, 200, "page scripts' fetch is not used");
     assert_eq!(requests_to(&seen, "/api").len(), 1);
     browser.close().await.unwrap();
+}
+
+/// The origins of the pages Chrome has open in `context` (the default one
+/// for `None`), hidden tabs included.
+async fn open_origins(transport: &eoka::cdp::Transport, context: Option<&str>) -> Vec<String> {
+    let default: serde_json::Value = transport
+        .send("Target.getBrowserContexts", &json!({}))
+        .await
+        .unwrap();
+    let context = context.map_or_else(|| default["defaultBrowserContextId"].clone(), Into::into);
+    let targets: serde_json::Value = transport
+        .send("Target.getTargets", &json!({}))
+        .await
+        .unwrap();
+    let targets = targets["targetInfos"].as_array().unwrap();
+    targets
+        .iter()
+        .filter(|t| t["type"] == "page" && t["browserContextId"] == context)
+        .filter_map(|t| t["url"].as_str()?.strip_prefix("http://"))
+        .map(|url| url.trim_end_matches('/').to_owned())
+        .collect()
+}
+
+/// Waits until `context` has at most `most` pages of a site open.
+async fn wait_open(
+    transport: &eoka::cdp::Transport,
+    context: Option<&str>,
+    most: usize,
+) -> Vec<String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let open = open_origins(transport, context).await;
+        if open.len() <= most {
+            return open;
+        }
+        assert!(std::time::Instant::now() < deadline, "still open: {open:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `path` at the `n`th of many sites the fixture on `port` serves.
+fn at_site(port: &str, n: usize, path: &str) -> FetchRequest {
+    FetchRequest::get(format!("http://s{n}.localhost:{port}{path}"))
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn browser_fetch_closes_idle_tabs_and_keeps_what_their_sites_stored() {
+    let seen = Seen::default();
+    let server = server(seen.clone()).await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let transport = page.session().transport();
+    let context = browser.new_context().await.unwrap();
+    let port = server.port();
+    browser.fetch(&at_site(port, 0, "/set")).await.unwrap();
+    context.fetch(&at_site(port, 0, "/api")).await.unwrap();
+    let tabs = browser.tabs().await.unwrap().len();
+    for n in 1..=28 {
+        browser.fetch(&at_site(port, n, "/api")).await.unwrap();
+        assert_eq!(
+            browser.tabs().await.unwrap().len(),
+            tabs,
+            "a tab being closed is still hidden"
+        );
+    }
+    let mut open = wait_open(transport, None, 16).await;
+    let mut expected: Vec<String> = (13..=28)
+        .map(|n| format!("s{n}.localhost:{port}"))
+        .collect();
+    open.sort();
+    expected.sort();
+    assert_eq!(open, expected, "the sites used last keep their tabs");
+    assert_eq!(
+        open_origins(transport, Some(context.id().as_str())).await,
+        [format!("s0.localhost:{port}")],
+        "a context's tabs are its own"
+    );
+
+    // A used tab moves to the back of the queue.
+    browser.fetch(&at_site(port, 13, "/api")).await.unwrap();
+    let again = browser.fetch(&at_site(port, 0, "/api")).await.unwrap();
+    assert_eq!(again.body, "clearance=ok", "cookies outlive the tab");
+    let open = wait_open(transport, None, 16).await;
+    assert!(open.contains(&format!("s13.localhost:{port}")), "{open:?}");
+    assert!(!open.contains(&format!("s14.localhost:{port}")), "{open:?}");
+    let requests = seen.lock().unwrap().len();
+    assert_eq!(requests, 32, "only the requests reach the sites");
+    context.close().await.unwrap();
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn browser_fetch_never_closes_a_tab_with_a_request_running() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let body_gate = gate.clone();
+    let seen = Seen::default();
+    let log = seen.clone();
+    let server = support::HttpFixture::start(move |request| {
+        log.lock().unwrap().push(request.clone());
+        // Headers at once, the body when the gate opens.
+        let gated = (request.target == "/slow").then(|| body_gate.clone());
+        async move {
+            support::Response {
+                status: "200 OK",
+                headers: vec![("Content-Type".into(), "text/plain".into())],
+                body: b"whole body".to_vec(),
+                body_gate: gated,
+            }
+        }
+    })
+    .await;
+    let browser = Arc::new(support::browser().await);
+    let page = browser.new_blank_page().await.unwrap();
+    let transport = page.session().transport();
+    let port = server.port().to_owned();
+    let slow = |n: usize| {
+        let (browser, request) = (browser.clone(), at_site(&port, n, "/slow"));
+        tokio::spawn(async move { browser.fetch(&request).await })
+    };
+    let streaming: Vec<_> = (0..20).map(slow).collect();
+    let abandoned = slow(20);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while requests_to(&seen, "/slow").len() < 21 {
+        assert!(std::time::Instant::now() < deadline, "{seen:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    abandoned.abort();
+    assert!(abandoned.await.unwrap_err().is_cancelled());
+
+    for n in 30..40 {
+        let quick = browser.fetch(&at_site(&port, n, "/api")).await.unwrap();
+        assert_eq!(quick.body, "whole body");
+    }
+    let open = wait_open(transport, None, 21).await;
+    for n in 0..21 {
+        assert!(open.contains(&format!("s{n}.localhost:{port}")), "{open:?}");
+    }
+
+    gate.add_permits(21);
+    for response in streaming {
+        assert_eq!(response.await.unwrap().unwrap().body, "whole body");
+    }
+    // The abandoned request's tab stays a while: Chrome may still be sending.
+    let open = wait_open(transport, None, 16).await;
+    assert!(open.contains(&format!("s20.localhost:{port}")), "{open:?}");
+    assert_eq!(requests_to(&seen, "/slow").len(), 21, "nothing sent twice");
+    Arc::into_inner(browser).unwrap().close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn many_sites_at_once_get_their_own_answers_while_tabs_close() {
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(&request.headers["host"])
+    })
+    .await;
+    let host = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let watcher = host.new_blank_page().await.unwrap();
+    let transport = watcher.session().transport();
+    let browser = eoka::Browser::connect(host.endpoint().unwrap())
+        .await
+        .unwrap();
+    let port = server.port();
+    // Sites return just as their idle tabs become the next to close.
+    for round in 0..6 {
+        let requests: Vec<_> = (0..24)
+            .map(|n| at_site(port, (n * (round + 1)) % 31, "/"))
+            .collect();
+        let answers = futures_util::future::join_all(requests.iter().map(|r| browser.fetch(r)));
+        for (request, answer) in requests.iter().zip(answers.await) {
+            assert_eq!(request.url, format!("http://{}/", answer.unwrap().body));
+        }
+    }
+    // Disconnecting at once still closes tabs whose closing had only begun.
+    browser.disconnect().await.unwrap();
+    wait_open(transport, None, 0).await;
+    host.close().await.unwrap();
 }

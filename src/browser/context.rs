@@ -474,13 +474,11 @@ impl BrowserContext {
     ///
     /// [`Browser::tabs`]: crate::Browser::tabs
     pub async fn tabs(&self) -> Result<Vec<crate::TabInfo>> {
-        let targets = self.connection.get_targets().await?;
+        let targets = self.shells.other_targets(&self.connection).await?;
         Ok(targets
             .into_iter()
             .filter(|t| {
-                t.r#type == "page"
-                    && t.browser_context_id.as_deref() == Some(self.id.as_str())
-                    && !self.shells.contains(&t.target_id)
+                t.r#type == "page" && t.browser_context_id.as_deref() == Some(self.id.as_str())
             })
             .map(|t| crate::TabInfo {
                 id: t.target_id.into(),

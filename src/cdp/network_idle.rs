@@ -3,6 +3,7 @@
 use super::Transport;
 use crate::util::LockExt;
 use crate::{Error, Result};
+use futures_util::future::{join, try_join_all};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -16,15 +17,105 @@ const MAX_ACTIVE: usize = 10_000;
 pub(super) const NOT_IDLE: &str = "Network did not become idle before the deadline";
 pub(super) type IdleRoutes = Arc<Mutex<HashMap<String, Weak<IdleState>>>>;
 
+/// A request Chrome has not reported as finished.
+struct Request {
+    loader: String,
+    body: Option<Body>,
+}
+
+/// A reply's body, when its size can be trusted.
+struct Body {
+    length: u64,
+    received: u64,
+    /// The `dataReceived` field that counts what `length` counts.
+    counter: &'static str,
+}
+
+impl Body {
+    /// `None` when nothing tells reliably that the whole body is in: the
+    /// request then ends only when Chrome says so.
+    fn from_response(response: &Value) -> Option<Self> {
+        let headers = response["headers"].as_object()?;
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .and_then(|(_, value)| value.as_str())
+        };
+        // A service worker may declare any length, and chunked framing overrides it.
+        if response["fromServiceWorker"] == true || header("transfer-encoding").is_some() {
+            return None;
+        }
+        let length = header("content-length")?
+            .parse()
+            .ok()
+            .filter(|length| *length > 0)?;
+        let counter = if header("content-encoding").is_none() {
+            "dataLength"
+        } else if response["protocol"].as_str()?.starts_with("http/1.") {
+            // Chrome never counts trailing bytes that decode to nothing, such
+            // as a gzip checksum, if they come after the rest of an unread
+            // body. That request ends only when Chrome says so.
+            "encodedDataLength"
+        } else {
+            // HTTP/2 and later count their framing as encoded bytes too.
+            return None;
+        };
+        Some(Self {
+            length,
+            received: 0,
+            counter,
+        })
+    }
+}
+
+impl Request {
+    fn new(loader: &str) -> Self {
+        Self {
+            loader: loader.into(),
+            body: None,
+        }
+    }
+
+    /// Count a `dataReceived` event; true if it changed `arrived`.
+    fn receive(&mut self, params: &Value) -> bool {
+        let before = self.arrived();
+        if let Some(body) = &mut self.body {
+            let bytes = params[body.counter].as_u64().unwrap_or(0);
+            body.received = body.received.saturating_add(bytes);
+        }
+        self.arrived() != before
+    }
+
+    /// Whether the whole body is in. Chrome reports no end for a `no-store`
+    /// reply while the page leaves its body unread. More bytes than declared
+    /// disprove the length, so the request counts as running again.
+    fn arrived(&self) -> bool {
+        self.body
+            .as_ref()
+            .is_some_and(|body| body.received == body.length)
+    }
+}
+
 struct State {
     frame: String,
     loader: String,
     armed: bool,
     trusted: bool,
     loaded: bool,
-    active: HashMap<String, String>,
+    active: HashMap<String, Request>,
     last_activity: Instant,
     failure: Option<Cow<'static, str>>,
+}
+
+impl State {
+    fn is_idle(&self) -> bool {
+        self.loaded && self.active.values().all(Request::arrived)
+    }
+
+    fn request(&mut self, params: &Value) -> Option<&mut Request> {
+        self.active.get_mut(params["requestId"].as_str()?)
+    }
 }
 
 pub(super) struct IdleState {
@@ -87,9 +178,7 @@ impl IdleState {
                 state.loader = loader.into();
                 state.trusted = state.armed;
                 state.loaded = false;
-                state
-                    .active
-                    .retain(|_, request_loader| request_loader == loader);
+                state.active.retain(|_, request| request.loader == loader);
             }
             "Page.frameStartedLoading" | "Page.frameStoppedLoading" => {
                 if params["frameId"].as_str() != Some(&state.frame) {
@@ -127,7 +216,18 @@ impl IdleState {
                     );
                 } else {
                     // Redirects reuse an ID; replacement does not increase the count.
-                    state.active.insert(id.into(), loader.into());
+                    state.active.insert(id.into(), Request::new(loader));
+                }
+            }
+            "Network.responseReceived" => {
+                if let Some(request) = state.request(params) {
+                    request.body = Body::from_response(&params["response"]);
+                }
+                return;
+            }
+            "Network.dataReceived" => {
+                if !state.request(params).is_some_and(|r| r.receive(params)) {
+                    return;
                 }
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {
@@ -175,9 +275,7 @@ impl IdleState {
     /// `since` for at least `idle`, right now.
     fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
         let state = self.usable()?;
-        Ok(state.loaded
-            && state.active.is_empty()
-            && state.last_activity.max(since).elapsed() >= idle)
+        Ok(state.is_idle() && state.last_activity.max(since).elapsed() >= idle)
     }
 
     async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
@@ -193,7 +291,7 @@ impl IdleState {
                     return Err(Error::timeout(NOT_IDLE));
                 }
                 let quiet_since = state.last_activity.max(start);
-                if state.loaded && state.active.is_empty() {
+                if state.is_idle() {
                     if quiet_since.elapsed() >= idle {
                         return Ok(());
                     }
@@ -286,9 +384,28 @@ impl NetworkMonitor {
             state: Arc::new(IdleState::new(target.into(), String::new(), fresh)),
         };
         transport.install_idle_route(&monitor.session, &monitor.state);
-        let tree: Value = transport
-            .send_to_session_str(&monitor.session, "Page.getFrameTree", &json!({}))
-            .await?;
+        // Sent together, so a remote Chrome costs one round trip.
+        let session = &monitor.session;
+        let command = |method, params| async move {
+            transport
+                .send_to_session_str::<_, Value>(session, method, &params)
+                .await
+        };
+        let (tree, enabled) = join(
+            command("Page.getFrameTree", json!({})),
+            try_join_all([
+                command("Page.enable", json!({})),
+                command("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
+                // Chrome buffers response bodies per session, up to ~200 MB by
+                // default. This one reads events only; captures use the page's.
+                command(
+                    "Network.enable",
+                    json!({"maxPostDataSize":0,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
+                ),
+            ]),
+        )
+        .await;
+        let tree = tree?;
         {
             let frame = &tree["frameTree"]["frame"];
             let mut state = monitor.state.state.lock_unpoisoned();
@@ -296,25 +413,16 @@ impl NetworkMonitor {
                 .as_str()
                 .ok_or_else(|| Error::cdp_msg("Network idle monitor is missing its frame"))?
                 .into();
-            state.loader = frame["loaderId"]
+            let loader = frame["loaderId"]
                 .as_str()
-                .ok_or_else(|| Error::cdp_msg("Network idle monitor is missing its loader"))?
-                .into();
+                .ok_or_else(|| Error::cdp_msg("Network idle monitor is missing its loader"))?;
+            // Events follow the tree on the wire: a loader one of them already
+            // set is newer than the tree's.
+            if state.loader.is_empty() {
+                state.loader = loader.into();
+            }
         }
-        for (method, params) in [
-            ("Page.enable", json!({})),
-            ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
-            // Chrome buffers response bodies per session, up to ~200 MB by
-            // default. This one reads events only; captures use the page's.
-            (
-                "Network.enable",
-                json!({"maxPostDataSize":0,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
-            ),
-        ] {
-            transport
-                .send_to_session_str::<_, Value>(&monitor.session, method, &params)
-                .await?;
-        }
+        enabled?;
         {
             // Navigation during setup may have started requests before Network.enable.
             // An attached document only becomes trusted after a subsequent navigation.
@@ -332,6 +440,11 @@ impl NetworkMonitor {
     /// See [`IdleState::is_quiet`].
     pub(crate) fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
         self.state.is_quiet(idle, since)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loader(&self) -> String {
+        self.state.state.lock_unpoisoned().loader.clone()
     }
 
     pub(crate) fn closed(&self) {
@@ -422,6 +535,139 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("10000"));
+    }
+
+    /// Idle after each event of one fetch, answered with `response` and then
+    /// `(dataLength, encodedDataLength)` chunks as Chrome 159 reported them.
+    fn idle_after(response: &Value, chunks: &[(u64, u64)]) -> Vec<bool> {
+        let state = state(true);
+        state.event(
+            "Network.requestWillBeSent",
+            &request("fetch", "Fetch", "main"),
+        );
+        state.event(
+            "Network.responseReceived",
+            &json!({"requestId":"fetch","response":response}),
+        );
+        let idle = || state.is_quiet(Duration::ZERO, Instant::now()).unwrap();
+        let mut seen = vec![idle()];
+        for (data, encoded) in chunks {
+            state.event(
+                "Network.dataReceived",
+                &json!({"requestId":"fetch","dataLength":data,"encodedDataLength":encoded}),
+            );
+            seen.push(idle());
+        }
+        // Chrome's own report, whenever it comes, ends the request once.
+        for _ in 0..2 {
+            state.event("Network.loadingFinished", &json!({"requestId":"fetch"}));
+            assert!(idle());
+        }
+        assert!(state.state.lock().unwrap().active.is_empty());
+        seen
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unread_body_ends_its_request_when_its_last_byte_arrives() {
+        let http1 = |headers: Value| json!({"protocol":"http/1.1","headers":headers});
+        let http2 = |headers: Value| json!({"protocol":"h2","headers":headers});
+        let plain = json!({"Content-Length":"7"});
+        let gzip = json!({"content-length":"22","content-encoding":"gzip"});
+
+        assert_eq!(idle_after(&http1(plain.clone()), &[(7, 7)]), [false, true]);
+        // An opaque reply hides its encoded size.
+        assert_eq!(idle_after(&http1(plain.clone()), &[(7, 0)]), [false, true]);
+        assert_eq!(
+            idle_after(&http1(plain.clone()), &[(5, 5), (2, 0), (0, 2)]),
+            [false, false, true, true]
+        );
+        // HTTP/2 framing makes 5 of 7 bytes count as 14 encoded ones.
+        assert_eq!(
+            idle_after(&http2(plain), &[(5, 14), (2, 20)]),
+            [false, false, true]
+        );
+        // The declared length of a compressed body counts encoded bytes.
+        assert_eq!(
+            idle_after(&http1(gzip), &[(60, 0), (0, 12), (80, 10)]),
+            [false, false, false, true]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_of_uncertain_size_keeps_its_request_running() {
+        let plain = json!({"content-length":"2"});
+        for (response, chunks) in [
+            (
+                json!({"protocol":"http/1.1","headers":{}}),
+                [(2, 12), (0, 0)],
+            ),
+            (json!({"protocol":"http/1.1"}), [(2, 2), (0, 0)]),
+            (
+                json!({"protocol":"http/1.1","headers":{"content-length":"2, 2"}}),
+                [(2, 2), (0, 0)],
+            ),
+            (
+                json!({"protocol":"http/1.1","headers":{"content-length":"2","Transfer-Encoding":"chunked"}}),
+                [(2, 7), (3, 13)],
+            ),
+            (
+                json!({"protocol":"h2","headers":{"content-length":"43","content-encoding":"gzip"}}),
+                [(2, 43), (48, 10)],
+            ),
+            // Cached: no encoded bytes. Chrome finishes these by itself.
+            (
+                json!({"protocol":"http/1.1","headers":{"content-length":"2","content-encoding":"gzip"}}),
+                [(2, 0), (0, 0)],
+            ),
+            (
+                json!({"protocol":"http/1.1","fromServiceWorker":true,"headers":plain}),
+                [(2, 0), (3, 0)],
+            ),
+            // HEAD declares the length of a body it does not send.
+            (
+                json!({"protocol":"http/1.1","headers":plain}),
+                [(0, 0), (0, 0)],
+            ),
+            (
+                json!({"protocol":"h2","headers":{"content-length":"0"}}),
+                [(0, 0), (2, 11)],
+            ),
+            // More than declared.
+            (json!({"protocol":"h2","headers":plain}), [(5, 32), (0, 0)]),
+        ] {
+            assert_eq!(
+                idle_after(&response, &chunks),
+                [false, false, false],
+                "{response}"
+            );
+        }
+        let lying = json!({"protocol":"h2","headers":plain});
+        assert_eq!(
+            idle_after(&lying, &[(2, 11), (3, 21)]),
+            [false, true, false]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_redirect_starts_the_body_count_again() {
+        let state = state(true);
+        let send = |method: &str, extra: Value| {
+            let mut params = request("fetch", "Fetch", "main");
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            state.event(method, &params);
+            state.is_quiet(Duration::ZERO, Instant::now()).unwrap()
+        };
+        let reply = json!({"response":{"protocol":"http/1.1","headers":{"content-length":"2"}}});
+        let bytes = json!({"dataLength":2,"encodedDataLength":2});
+        for _ in 0..2 {
+            assert!(!send("Network.requestWillBeSent", json!({})));
+            assert!(!send("Network.dataReceived", bytes.clone()));
+            assert!(!send("Network.responseReceived", reply.clone()));
+            assert!(send("Network.dataReceived", bytes.clone()));
+        }
     }
 
     #[tokio::test(start_paused = true)]
