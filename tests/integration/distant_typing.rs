@@ -5,8 +5,10 @@
 
 use crate::support::{self, HttpFixture, Relay, Response};
 use eoka::{Action, Browser, DialogResponse, ErrorCode, InputMode, LocatorSpec, Page};
+use serde_json::{json, Value};
 use std::future::IntoFuture;
-use std::time::{Duration, Instant};
+use std::ops::RangeInclusive;
+use std::time::Duration;
 
 /// One way; a round trip takes twice as long.
 const DELAY: Duration = Duration::from_millis(50);
@@ -22,10 +24,13 @@ struct Distant {
 
 impl Distant {
     async fn start() -> Self {
+        Self::with_delay(DELAY..=DELAY).await
+    }
+
+    async fn with_delay(delay: RangeInclusive<Duration>) -> Self {
         let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
-        let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
-        let relay = Relay::start(address.to_owned(), DELAY).await;
-        let browser = Browser::connect(relay.port).await.unwrap();
+        let relay = Relay::start(owner.endpoint().unwrap(), delay).await;
+        let browser = Browser::connect(relay.endpoint.as_str()).await.unwrap();
         Self {
             owner,
             browser,
@@ -60,7 +65,86 @@ async fn value(page: &Page, id: &str) -> String {
 
 #[tokio::test]
 #[ignore = "requires Chrome; delayed connection"]
-async fn a_distant_page_sees_the_same_keys_in_the_same_order_much_sooner() {
+async fn keys_leave_before_the_answers_to_the_ones_before() {
+    let distant = Distant::start().await;
+    let fixture = fixture("<input id=field>", "").await;
+    let page = distant.browser.new_page(&fixture.url).await.unwrap();
+    let text = "abcdefghijklmnopqrstuvwxyz";
+    // Two characters go out one at a time, down and up. From the third on
+    // Chrome's answers do not arrive, and the next ten still leave.
+    distant.relay.withhold_answers_at(5);
+    let typing = tokio::spawn(typing(&page, text).into_future());
+    distant.relay.sent(4 + 2 * 10).await;
+    distant.relay.withhold_answers_at(usize::MAX);
+    typing.await.unwrap().unwrap();
+    assert_eq!(value(&page, "field").await, text);
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; delayed connection"]
+async fn a_page_that_moves_on_at_once_gets_no_key_without_an_answer() {
+    let distant = Distant::start().await;
+    let fixture = fixture(
+        "<input id=field maxlength=1><input id=other>",
+        "field.oninput=()=>other.focus()",
+    )
+    .await;
+    let page = distant.browser.new_page(&fixture.url).await.unwrap();
+    let error = typing(&page, "123456789012").await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ActionabilityChanged, "{error}");
+    let keys: Vec<String> = page
+        .eval("seen.filter(e=>/^key(down|up)/.test(e))")
+        .await
+        .unwrap();
+    assert_eq!(keys, ["keydown:1:field:", "keyup:1:other:"]);
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; delayed connection"]
+async fn an_unsteady_connection_types_the_same_text_in_the_same_place() {
+    let distant = Distant::with_delay(Duration::from_millis(20)..=Duration::from_millis(400)).await;
+    let text = "the quick brown fox";
+    let plain = fixture("<input id=field>", "").await;
+    let page = distant.browser.new_page(&plain.url).await.unwrap();
+    typing(&page, text)
+        .timeout(Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert_eq!(value(&page, "field").await, text);
+    let downs: usize = page
+        .eval("seen.filter(e=>e.startsWith('keydown')).length")
+        .await
+        .unwrap();
+    assert_eq!(downs, text.len());
+
+    let moves = fixture(
+        "<input id=field><input id=other>",
+        "field.oninput=()=>{if(field.value.length===5)setTimeout(()=>other.focus())}",
+    )
+    .await;
+    let leaves = fixture(
+        "<input id=field>",
+        "field.oninput=()=>{if(field.value.length===5)location='/next'}",
+    )
+    .await;
+    for _ in 0..2 {
+        page.goto(&moves.url).await.unwrap();
+        let error = typing(&page, text).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ActionabilityChanged, "{error}");
+        assert_eq!(value(&page, "field").await, "the q");
+        assert_eq!(value(&page, "other").await, "");
+
+        page.goto(&leaves.url).await.unwrap();
+        let error = typing(&page, text).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+        page.act(Action::type_text("#next", "new")).await.unwrap();
+        assert_eq!(value(&page, "next").await, "new");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; delayed connection"]
+async fn a_distant_page_sees_the_same_keys_in_the_same_order() {
     let distant = Distant::start().await;
     let text = "The quick brown fox jumps over 13 dogs!";
     for (body, script) in [
@@ -75,11 +159,7 @@ async fn a_distant_page_sees_the_same_keys_in_the_same_order_much_sooner() {
     ] {
         let fixture = fixture(body, script).await;
         let page = distant.browser.new_page(&fixture.url).await.unwrap();
-        let started = Instant::now();
         typing(&page, text).await.unwrap();
-        // One at a time, each character takes three round trips.
-        let one_at_a_time = DELAY * 2 * 3 * u32::try_from(text.len()).unwrap();
-        assert!(started.elapsed() < one_at_a_time / 2, "{:?}", started.elapsed());
         // Whether a timer runs before the keyup is up to Chrome either way.
         let log = if script.contains("setTimeout") {
             "seen.map(e=>e.replace(/^(keyup:.:field).*/,'$1'))"
@@ -144,7 +224,20 @@ async fn keys_on_their_way_stop_when_the_target_stops_taking_them() {
             .await
             .unwrap();
         assert!(late.is_empty(), "{react}: {late:?}");
-        // The guard is gone: the next keys arrive.
+        // The guard is gone: the next keys arrive. A frame has the focus the
+        // page gave it.
+        let framed: bool = page
+            .eval("globalThis.frame?.contentDocument.hasFocus() ?? true")
+            .await
+            .unwrap();
+        assert!(framed, "{react}");
+        page.eval("(globalThis.frame?.contentDocument??document).getElementById('other').focus()").discard().await.unwrap();
+        page.act(Action::press_key("y")).await.unwrap();
+        let other: String = page
+            .eval("(globalThis.frame?.contentDocument??document).getElementById('other').value")
+            .await
+            .unwrap();
+        assert!(other.ends_with('y'), "{react}: {other}");
         page.eval("field.readOnly=field.disabled=false;field.value='';field.focus()").discard().await.unwrap();
         page.act(Action::press_key("z")).await.unwrap();
         assert_eq!(value(&page, "field").await, "z", "{react}");
@@ -188,6 +281,65 @@ async fn keys_on_their_way_do_not_reach_the_next_document() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; delayed connection"]
+async fn keys_on_their_way_do_not_reach_a_new_frame_of_another_site() {
+    let distant = Distant::start().await;
+    let fixture = HttpFixture::start(|request| async move {
+        if request.target == "/frame" {
+            return Response::html("<input id=next><script>next.focus()</script>");
+        }
+        Response::html(&format!("<input id=field><script>{LOG}field.oninput=()=>{{if(field.value.length===3){{const frame=document.createElement('iframe');frame.src='http://localhost:'+location.port+'/frame';frame.onload=()=>frame.focus();document.body.append(frame);frame.focus()}}}}</script>"))
+    })
+    .await;
+    let page = distant.browser.new_page(&fixture.url).await.unwrap();
+    let error = typing(&page, "abcdefghijklmnopqrstuvwxyz")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ActionabilityChanged, "{error}");
+    assert_eq!(value(&page, "field").await, "abc");
+    let frames = page.frames().await.unwrap();
+    let frame = frames.iter().find(|f| f.info.url.ends_with("/frame"));
+    // The frame has the focus the page gave it.
+    let read = json!({"expression": "[next.value, document.hasFocus()].join()"});
+    let read = frame.unwrap().session().send("Runtime.evaluate", &read);
+    let state: Value = read.await.unwrap();
+    assert_eq!(state["result"]["value"], ",true");
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; delayed connection"]
+async fn a_dialog_another_client_answers_at_once_leaves_a_prefix_in_the_field() {
+    let distant = Distant::start().await;
+    let fixture = fixture(
+        "<input id=field><input id=other>",
+        "field.oninput=()=>{if(field.value.length===3)alert('x')}",
+    )
+    .await;
+    let page = distant.browser.new_page(&fixture.url).await.unwrap();
+    let near = distant.owner.attach_page(page.target_id()).await.unwrap();
+    let answer = tokio::spawn(async move {
+        while near.dialog().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        near.handle_dialog(DialogResponse::Accept).await.unwrap();
+        near
+    });
+    let text = "abcdefghijklmnopqrstuvwxyz";
+    let receipt = typing(&page, text).await.unwrap();
+    drop(answer.await.unwrap());
+    assert!(receipt.dialog.is_some(), "{receipt:?}");
+    while page.dialog().is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Admitted behind the keys that were on their way.
+    page.act(Action::press_key("0")).await.unwrap();
+    let typed = value(&page, "field").await;
+    let typed = typed.strip_suffix('0').unwrap();
+    assert!(typed.len() >= 3 && text.starts_with(typed), "{typed}");
+    assert_eq!(value(&page, "other").await, "");
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; delayed connection"]
 async fn keys_on_their_way_are_not_typed_after_a_dialog() {
     let distant = Distant::start().await;
     for open in ["alert('x')", "setTimeout(()=>alert('x'))"] {
@@ -212,25 +364,30 @@ async fn a_connection_dropped_while_typing_leaves_a_prefix_and_a_usable_page() {
     let fixture = fixture("<input id=field><input id=other>", "").await;
     let page = distant.browser.new_page(&fixture.url).await.unwrap();
     let text = "the quick brown fox jumps over the lazy dog ".repeat(4);
-    let started = Instant::now();
     let typing = tokio::spawn(typing(&page, &text).into_future());
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    distant.relay.sent(30).await;
     distant.relay.cut();
     let error = typing.await.unwrap().unwrap_err();
     assert!(error.to_string().contains("Transport error"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(4));
 
     let tabs = distant.owner.tabs().await.unwrap();
     let tab = tabs.iter().find(|tab| tab.url == fixture.url).unwrap();
     let page = distant.owner.attach_page(&tab.id).await.unwrap();
     let typed = value(&page, "field").await;
     assert!(!typed.is_empty() && text.starts_with(&typed), "{typed}");
-    // Whoever uses the page next is not held up by the guard left behind.
+    // The guard left behind lets go: whoever uses the page next may lose keys
+    // for ten seconds if it had just dropped one, and not for longer.
     page.eval("field.value='';field.focus()")
         .discard()
         .await
         .unwrap();
-    page.act(Action::press_key("z")).await.unwrap();
+    let mut presses = 0;
+    while value(&page, "field").await.is_empty() {
+        presses += 1;
+        assert!(presses < 60, "keys are still dropped");
+        page.act(Action::press_key("z")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     assert_eq!(value(&page, "field").await, "z");
 }
 

@@ -358,9 +358,9 @@ async fn an_element_from_before_a_renderer_swap_is_stale() {
 #[ignore = "requires Chrome"]
 async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
-    let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
-    let relay = Relay::start(address.to_owned(), Duration::ZERO).await;
-    let browser = Browser::connect(relay.port).await.unwrap();
+    let at_once = Duration::ZERO..=Duration::ZERO;
+    let relay = Relay::start(owner.endpoint().unwrap(), at_once).await;
+    let browser = Browser::connect(relay.endpoint.as_str()).await.unwrap();
     let fixture = HttpFixture::html("<p id=p>alive</p>").await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let element = page.locator("#p").element().await.unwrap();

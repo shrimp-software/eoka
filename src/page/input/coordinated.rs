@@ -513,6 +513,7 @@ impl Sink<'_, '_> {
                 .await
                 .map(drop),
             Sink::Queued(unanswered) => {
+                unanswered.dispatch.announce(preparation).await?;
                 let (session, method) = (session.clone(), method.to_owned());
                 let (dispatch, event) = (unanswered.dispatch, serde_json::to_value(event)?);
                 unanswered.send(async move {

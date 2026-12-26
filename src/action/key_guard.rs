@@ -9,10 +9,7 @@
 //! before. Where the listener could miss a key there is no guard, and typing
 //! waits for each answer.
 
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::{join3, try_join};
 use serde_json::{json, Value};
@@ -23,21 +20,33 @@ use super::{
 };
 use crate::{cdp::Session, Error, Page, Result};
 
+/// How long the page side outlives eoka's last word, so that a person can type
+/// after the connection was lost. eoka gives up on a silent page as fast.
+macro_rules! lifetime_ms {
+    () => {
+        "10000"
+    };
+}
+
 const ARM: &str = concat!(
-    "function(lifetime){return (",
+    "function(){return (",
     include_str!("key_guard.js"),
     ").call(this,",
     include_str!("input_target.js"),
-    ",lifetime)}"
+    ",",
+    lifetime_ms!(),
+    ")}"
 );
 /// Drops the keys still on their way when a new document replaces the
-/// target's, or loads in a frame, for its first `600ms`.
-const IGNORE_KEYS: &str = "{const until=performance.now()+600;for(const type of ['keydown','keyup'])addEventListener(type,event=>{if(event.isTrusted&&performance.now()<until){event.preventDefault();event.stopImmediatePropagation()}},true)}";
-/// The time in [`IGNORE_KEYS`]: longer than keys can be on their way.
-const IGNORED_FOR: Duration = Duration::from_millis(600);
-
-/// How long after its last sign of life the guard takes keys for its own.
-const LIFETIME_MS: u32 = 5000;
+/// target's, until [`TAKE_KEYS`] runs there.
+const IGNORE_KEYS: &str = concat!(
+    "if(window===top){const until=performance.now()+",
+    lifetime_ms!(),
+    ";const ignore=event=>{if(event.isTrusted&&performance.now()<until){event.preventDefault();event.stopImmediatePropagation()}};",
+    "for(const type of ['keydown','keyup'])addEventListener(type,ignore,true);",
+    "globalThis.__eoka_take_keys=()=>{for(const type of ['keydown','keyup'])removeEventListener(type,ignore,true)}}"
+);
+const TAKE_KEYS: &str = "globalThis.__eoka_take_keys?.()";
 
 pub(crate) struct KeyGuard {
     session: Session,
@@ -103,7 +112,7 @@ impl KeyGuard {
         let group = format!("eoka-keys-{}", fastrand::u64(..));
         let arm = json!({
             "objectId": node.object, "objectGroup": group, "functionDeclaration": ARM,
-            "arguments": [{"value": LIFETIME_MS}], "returnByValue": false,
+            "returnByValue": false,
         });
         // The page's own window: Chrome lists only the listeners of the world
         // the object is from. `window` cannot be redefined, so this runs no
@@ -190,8 +199,8 @@ impl KeyGuard {
         Ok(typed)
     }
 
-    /// Take the guard off the page. If the document it watched is gone, wait
-    /// until the new one takes keys again.
+    /// Take the guard off the page, once Chrome has answered every key: a
+    /// document that ignored them takes keys again.
     pub(crate) async fn remove(&self) {
         let (disposed, (), ()) = join3(
             self.call::<()>("function(){this.dispose();return null}"),
@@ -199,8 +208,17 @@ impl KeyGuard {
             release(&self.session, &self.group),
         )
         .await;
-        if disposed.is_err_and(|error| crate::error::classify::document_gone(&error)) {
-            tokio::time::sleep(IGNORED_FOR).await;
+        if disposed.is_ok() {
+            return;
+        }
+        // The document it watched has gone; the next one ignores keys.
+        let taken = async {
+            let tree = self.session.get_frame_tree().await?;
+            let world = self.session.create_isolated_world(&tree.frame.id).await?;
+            self.session.evaluate(TAKE_KEYS, Some(world), false).await
+        };
+        if let Err(error) = taken.await {
+            tracing::debug!("lifting the key guard failed: {error}");
         }
     }
 }

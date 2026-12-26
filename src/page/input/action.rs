@@ -421,16 +421,15 @@ impl ActionInput {
         }
         for &ch in rest {
             before_insert().await?;
-            type_char(
-                &self.session,
-                &mut self.state,
-                Sink::Tracked(dispatch),
-                ch,
-                Duration::ZERO,
-            )
-            .await?;
+            self.machine_char(dispatch, ch).await?;
         }
         Ok(())
+    }
+
+    /// One keystroke at machine speed, answered before this returns.
+    pub(crate) async fn machine_char(&mut self, dispatch: &Dispatch, ch: char) -> Result<()> {
+        let sink = Sink::Tracked(dispatch);
+        type_char(&self.session, &mut self.state, sink, ch, Duration::ZERO).await
     }
 
     /// Type `chars` one `clock` apart without waiting for Chrome's answers,
@@ -444,7 +443,6 @@ impl ActionInput {
         guard: &Arc<KeyGuard>,
         clock: Duration,
     ) -> Result<usize> {
-        dispatch.announce(false).await?;
         let stopped = Arc::new(AtomicBool::new(false));
         let unanswered = Unanswered::new(dispatch);
         let mut keys = 0;

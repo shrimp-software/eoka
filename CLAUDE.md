@@ -136,10 +136,10 @@ changing it:
 - Waiting has one entry, `Page::wait_until(Expectation)`; waits and action
   expectations share one poll loop (`src/page/wait.rs`). There is no sleep
   helper.
-- Sequential typing waits for each character's check, down and up. When a
-  round trip exceeds `KEY_CLOCK` it goes out on a clock instead, checked in
-  the page by `src/action/key_guard.js`; where that guard could miss a key
-  (frames that can take focus, a window-level capturing key listener) there is
+- Sequential typing waits for each character's check, down and up. When the
+  first two show a round trip over `KEY_CLOCK`, the rest goes out on a clock,
+  checked in the page by `src/action/key_guard.js`; where that guard could miss
+  a key (a page with a frame, a window-level capturing key listener) there is
   none, and typing waits (`tests/integration/distant_typing.rs`).
 - Human input has one timing profile (`src/stealth/human/profile.rs`), and
   every input event is built by `page/input/coordinated.rs`. `drag_by`'s path

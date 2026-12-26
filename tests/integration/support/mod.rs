@@ -1,13 +1,16 @@
+use futures_util::{Sink, SinkExt, Stream, StreamExt, TryStreamExt};
 use std::time::Duration;
 use std::{
     collections::HashMap,
     future::Future,
+    ops::RangeInclusive,
     sync::{Arc, Mutex},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::Semaphore,
+    sync::{watch, Semaphore},
 };
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -220,31 +223,58 @@ pub async fn set_network_domain(page: &eoka::Page, enabled: bool) {
     let _: serde_json::Value = page.session().send(method, &params).await.unwrap();
 }
 
-/// A TCP relay to Chrome's debugging port that holds everything back for a
-/// while in each direction, as a distant browser does, and can be cut.
+/// A relay to Chrome's debugging socket that holds every message back for a
+/// while in each direction, in order, as a distant browser does. It counts the
+/// key events sent to Chrome, can withhold Chrome's answers, and can be cut.
 pub struct Relay {
-    pub port: u16,
+    pub endpoint: String,
+    traffic: Arc<watch::Sender<Traffic>>,
     connections: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
     accept: tokio::task::JoinHandle<()>,
 }
 
+struct Traffic {
+    /// Key events eoka has sent.
+    keys: usize,
+    /// How many of them it takes for eoka to get no more answers.
+    withhold_at: usize,
+}
+
 impl Relay {
-    pub async fn start(upstream: String, delay: Duration) -> Self {
+    /// Relay to `upstream`, a `ws://` URL. Each message takes a time within
+    /// `delay`, which has one value when both ends are the same.
+    pub async fn start(upstream: &str, delay: RangeInclusive<Duration>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let mut parts: Vec<_> = upstream.split('/').map(str::to_owned).collect();
+        parts[2] = listener.local_addr().unwrap().to_string();
         let connections = Arc::new(Mutex::new(Vec::new()));
+        let traffic = Arc::new(watch::Sender::new(Traffic {
+            keys: 0,
+            withhold_at: usize::MAX,
+        }));
         let accept = tokio::spawn({
-            let connections = connections.clone();
+            let (connections, traffic) = (connections.clone(), traffic.clone());
+            let upstream = upstream.to_owned();
             async move {
                 while let Ok((client, _)) = listener.accept().await {
-                    let upstream = upstream.clone();
+                    let (upstream, traffic, delay) =
+                        (upstream.clone(), traffic.clone(), delay.clone());
                     let task = tokio::spawn(async move {
-                        let chrome = tokio::net::TcpStream::connect(upstream).await.unwrap();
-                        let (from_client, to_client) = client.into_split();
-                        let (from_chrome, to_chrome) = chrome.into_split();
+                        let client = tokio_tungstenite::accept_async(client).await.unwrap();
+                        let (chrome, _) = tokio_tungstenite::connect_async(upstream).await.unwrap();
+                        let (to_client, from_client) = client.split();
+                        let (to_chrome, from_chrome) = chrome.split();
+                        let from_client = from_client.inspect_ok(|message| {
+                            if message
+                                .to_text()
+                                .is_ok_and(|m| m.contains("Input.dispatchKeyEvent"))
+                            {
+                                traffic.send_modify(|traffic| traffic.keys += 1);
+                            }
+                        });
                         tokio::select! {
-                            () = delayed(from_client, to_chrome, delay) => {}
-                            () = delayed(from_chrome, to_client, delay) => {}
+                            () = delayed(from_client, to_chrome, delay.clone(), None) => {}
+                            () = delayed(from_chrome, to_client, delay, Some(&traffic)) => {}
                         }
                     });
                     connections.lock().unwrap().push(task.abort_handle());
@@ -252,10 +282,29 @@ impl Relay {
             }
         });
         Self {
-            port,
+            endpoint: parts.join("/"),
+            traffic,
             connections,
             accept,
         }
+    }
+
+    /// From the `keys`th key event on, eoka gets no answers.
+    pub fn withhold_answers_at(&self, keys: usize) {
+        self.traffic
+            .send_modify(|traffic| traffic.withhold_at = keys);
+    }
+
+    /// Waits until eoka has sent `keys` key events.
+    pub async fn sent(&self, keys: usize) {
+        let mut traffic = self.traffic.subscribe();
+        let sent = traffic.wait_for(|traffic| traffic.keys >= keys);
+        let sent = tokio::time::timeout(Duration::from_secs(20), sent).await;
+        assert!(
+            sent.is_ok(),
+            "eoka sent {} key events, not {keys}",
+            self.traffic.borrow().keys
+        );
     }
 
     /// Drop every relayed connection, as a network failure would.
@@ -267,26 +316,36 @@ impl Relay {
     }
 }
 
-/// Copies `from` to `to`, each chunk `delay` after it arrived.
+/// Passes messages on in order, each after a time within `delay`.
 async fn delayed(
-    mut from: tokio::net::tcp::OwnedReadHalf,
-    mut to: tokio::net::tcp::OwnedWriteHalf,
-    delay: Duration,
+    mut from: impl Stream<Item = Result<Message, WsError>> + Unpin,
+    mut to: impl Sink<Message, Error = WsError> + Unpin,
+    delay: RangeInclusive<Duration>,
+    answers: Option<&watch::Sender<Traffic>>,
 ) {
     let (queue, mut due) = tokio::sync::mpsc::unbounded_channel();
     let read = async move {
-        let mut buffer = vec![0; 1 << 16];
-        while let Ok(n @ 1..) = from.read(&mut buffer).await {
-            let chunk = (tokio::time::Instant::now() + delay, buffer[..n].to_vec());
-            if queue.send(chunk).is_err() {
+        let mut random = fastrand::Rng::with_seed(7);
+        let (least, most) = (*delay.start(), *delay.end());
+        while let Some(Ok(message)) = from.next().await {
+            let delay = least + most.saturating_sub(least).mul_f64(random.f64());
+            if queue
+                .send((tokio::time::Instant::now() + delay, message))
+                .is_err()
+            {
                 break;
             }
         }
     };
     let write = async move {
-        while let Some((at, chunk)) = due.recv().await {
+        while let Some((at, message)) = due.recv().await {
             tokio::time::sleep_until(at).await;
-            if to.write_all(&chunk).await.is_err() {
+            if let Some(traffic) = answers {
+                let mut traffic = traffic.subscribe();
+                let open = traffic.wait_for(|traffic| traffic.keys < traffic.withhold_at);
+                drop(open.await);
+            }
+            if to.send(message).await.is_err() {
                 break;
             }
         }

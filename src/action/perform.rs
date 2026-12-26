@@ -511,23 +511,18 @@ async fn require_focused_editable(node: &Node) -> Result<()> {
     Ok(())
 }
 
-/// The shortest text worth a [`KeyGuard`], which costs as many round trips as
-/// typing two characters.
+/// Characters typed one at a time before a [`KeyGuard`] is considered: they
+/// time the connection, and a page that moves on at once (a one-time code's
+/// boxes) never gets one.
+const UNGUARDED: usize = 2;
+
+/// The shortest rest of a text worth a [`KeyGuard`], which costs as many round
+/// trips as typing two characters.
 const MIN_GUARDED: usize = 6;
 
-/// Whether the browser is so far away that typing on a clock is faster than
-/// waiting for each answer. The page may be busy once, so a slow answer is
-/// asked for again.
-async fn distant(node: &Node) -> Result<bool> {
-    for _ in 0..2 {
-        let asked = Instant::now();
-        require_focused_editable(node).await?;
-        if asked.elapsed() < crate::page::KEY_CLOCK {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
+/// The slowest answer a [`KeyGuard`] is used with, well inside the time it
+/// lasts in the page.
+const SLOWEST_GUARDED: Duration = Duration::from_secs(1);
 
 async fn type_into(
     page: &Page,
@@ -537,14 +532,24 @@ async fn type_into(
     text: &str,
     mode: crate::InputMode,
 ) -> Result<()> {
-    if mode == crate::InputMode::Sequential
-        && text.chars().nth(MIN_GUARDED - 1).is_some()
-        && distant(node).await?
-    {
-        input.guard = KeyGuard::new(page, node).await?.map(Arc::new);
+    let text = crate::util::line_feeds(text);
+    let mut rest = text.chars();
+    if mode == crate::InputMode::Sequential && text.chars().count() >= UNGUARDED + MIN_GUARDED {
+        let mut distant = true;
+        for ch in rest.by_ref().take(UNGUARDED) {
+            let asked = Instant::now();
+            require_focused_editable(node).await?;
+            distant &= (crate::page::KEY_CLOCK..SLOWEST_GUARDED).contains(&asked.elapsed());
+            input.machine_char(dispatch, ch).await?;
+        }
+        if distant {
+            input.guard = KeyGuard::new(page, node).await?.map(Arc::new);
+        }
     }
     input
-        .text(dispatch, text, mode, || require_focused_editable(node))
+        .text(dispatch, rest.as_str(), mode, || {
+            require_focused_editable(node)
+        })
         .await
 }
 
