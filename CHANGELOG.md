@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
+  a finished recording from a remote Chrome no longer costs a round trip per
+  64 KiB.
+
 ### Fixed
 
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
