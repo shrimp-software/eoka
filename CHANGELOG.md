@@ -32,6 +32,9 @@ All notable changes to this project will be documented in this file.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.
+- Human typing that has to hurry to fit its deadline now adjusts as it goes, so
+  a slow machine shortens its pauses instead of timing out with part of the
+  text typed.
 - `Expectation::network_idle` no longer times out because of a finished fetch
   whose body the page never reads, as with fire-and-forget telemetry. Chrome
   reports no end for one answered with `Cache-Control: no-store`; it now ends

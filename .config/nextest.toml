@@ -40,7 +40,10 @@ threads-required = "num-test-threads"
 # differing pixels, or no WebGL context at all.
 [[profile.ci.overrides]]
 platform = 'cfg(target_os = "macos")'
-filter = "test(/^(stealth|canvas_consistency|viewport)::/)"
+filter = """
+test(/^(stealth|canvas_consistency|viewport)::/)
+| test(=cdp_proxy::client_viewport_survives_cross_site_navigation)
+"""
 threads-required = "num-test-threads"
 
 [profile.ci.junit]
