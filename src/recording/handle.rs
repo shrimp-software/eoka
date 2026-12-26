@@ -6,9 +6,9 @@ use std::time::Duration;
 use base64::Engine;
 use tokio::sync::oneshot;
 
-use super::state::Phase;
+use super::state::{Lifecycle, Phase};
 use super::{error, RecordingChunk, RecordingSlot, RecordingState, CHUNK_BYTES};
-use crate::cdp::types::{IoRead, IoReadResult};
+use crate::cdp::types::IoReadResult;
 use crate::cdp::Transport;
 use crate::util::LockExt;
 use crate::Error;
@@ -107,6 +107,8 @@ impl NativeRecording {
 
     /// Read at most 64 KiB. Call only after stop; EOF remains explicit on repeat.
     /// Overlapping reads are rejected until the preceding chunk is delivered.
+    /// Up to 16 chunks are requested at a time, so draining a remote Chrome does
+    /// not cost a round trip per chunk.
     /// A cancelled read waiter cancels the recorder: consumed bytes cannot safely
     /// be recovered without buffering, so a later read cannot silently skip them.
     pub async fn read_chunk(&self) -> Result<RecordingChunk, Error> {
@@ -143,29 +145,19 @@ impl NativeRecording {
                         ))
                     }
                 }
-                let stream = lifecycle
-                    .streams
+                let Lifecycle { streams, reads, .. } = &mut *lifecycle;
+                let stream = streams
                     .iter()
                     .rev()
                     .find_map(Option::as_deref)
                     .ok_or_else(|| error::invalid_state("native stream missing".into()))?;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "CHUNK_BYTES is the constant 64 KiB"
-                )]
-                let response: IoReadResult = state
-                    .command(
-                        "IO.read",
-                        &IoRead {
-                            handle: stream,
-                            size: CHUNK_BYTES as u32,
-                        },
-                    )
-                    .await?;
+                let response = reads.next(&transport, &state.session_id, stream).await?;
                 state.check_loss()?;
                 let chunk = decode_chunk(response)?;
                 if chunk.eof {
                     lifecycle.phase = Phase::Eof;
+                    // Reads sent past the end hold nothing.
+                    lifecycle.reads.clear();
                 }
                 Ok(chunk)
             }
