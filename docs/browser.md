@@ -233,6 +233,15 @@ crashed tab fails its calls with `target_crashed` and recovers on navigation;
 a tab closed underneath you (by the site, the user or a crash of its window)
 fails with `target_closed`; the rest of the browser keeps working.
 
+A browser you connected to can also go silent without its connection closing: a
+lost route, a stopped container, a laptop that sleeps. When a command is owed a
+reply and nothing arrives for 5s, eoka pings the browser. After 30s without a
+single byte, calls that read the page or run script fail at once with
+`ErrorCode::Unresponsive` and are not sent; input, navigation and tab commands
+are still sent and wait as usual. `is_connected()` stays `true`: the pages are
+kept, and everything works again when the browser answers. An idle connection is
+never pinged, and a Chrome eoka launched is exempt.
+
 A page whose main thread is stuck (a script that never yields, an open
 `alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.
 After a command has waited 5s, eoka sends the page a trivial

@@ -1,8 +1,9 @@
-//! Target-bound native Chrome MP4 recording with bounded sequential IO.
+//! Target-bound native Chrome MP4 recording with bounded, in-order IO.
 
 mod error;
 mod handle;
 mod options;
+mod read_ahead;
 mod registry;
 mod start;
 mod state;
