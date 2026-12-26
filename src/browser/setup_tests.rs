@@ -155,7 +155,8 @@ async fn a_stealth_page_opens_in_three_round_trips_and_only_once_all_setup_appli
 }
 
 /// Open a stealth page whose `failing` commands Chrome refuses, and return
-/// the error and the commands sent after the setup batch.
+/// the error and what followed the setup batch: the sessions detached, up to
+/// the page's close.
 async fn failed_open(failing: &[(&str, &str)]) -> (Error, Vec<String>) {
     let (connection, mut peer) = fixture().await;
     let setup = stealth();
@@ -178,10 +179,11 @@ async fn failed_open(failing: &[(&str, &str)]) -> (Error, Vec<String>) {
         loop {
             let command = next_command(&mut peer).await;
             reply(&mut peer, &command, result_for(&command)).await;
-            after.push(command["method"].as_str().unwrap().to_owned());
             if command["method"] == "Target.closeTarget" {
                 break after;
             }
+            assert_eq!(command["method"], "Target.detachFromTarget");
+            after.push(command["params"]["sessionId"].as_str().unwrap().to_owned());
         }
     };
     let (page, after) = join(open_blank_page(&connection, &setup, None), chrome).await;
@@ -195,18 +197,19 @@ async fn any_failed_setup_command_closes_the_page_and_reports_that_command() {
         .chain(&["Emulation.setDeviceMetricsOverride"])
         .map(|method| ("main", *method));
     for failing in main.chain(MONITOR.map(|method| ("monitor", method))) {
-        let (error, after) = failed_open(&[failing]).await;
+        let (error, mut detached) = failed_open(&[failing]).await;
         assert!(
             error
                 .to_string()
                 .contains(&format!("refused {}", failing.1)),
             "{failing:?}: {error}"
         );
-        assert_eq!(
-            after,
-            ["Target.detachFromTarget", "Target.closeTarget"],
-            "{failing:?}"
-        );
+        // A failed monitor also detaches its own session, from its own task,
+        // so that one can come at any point or after the close.
+        if failing.0 == "monitor" {
+            detached.retain(|session| session != "monitor");
+        }
+        assert_eq!(detached, ["main"], "{failing:?}");
     }
 }
 
