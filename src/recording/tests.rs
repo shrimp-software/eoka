@@ -852,7 +852,7 @@ async fn chrome_reads_ahead_the_same_bytes_as_one_read_at_a_time() {
     let page = browser.new_page("about:blank").await.unwrap();
     page.eval(
         "const c=document.body.appendChild(document.createElement('canvas'));c.width=c.height=600;\
-         const g=c.getContext('2d');(function draw(){for(let i=0;i<400;i++){\
+         const g=c.getContext('2d');window.drawn=0;(function draw(){drawn++;for(let i=0;i<400;i++){\
          g.fillStyle=`hsl(${Math.random()*360} 90% 50%)`;\
          g.fillRect(Math.random()*600,Math.random()*600,40,40)}requestAnimationFrame(draw)})()",
     )
@@ -864,7 +864,14 @@ async fn chrome_reads_ahead_the_same_bytes_as_one_read_at_a_time() {
             .await
             .unwrap(),
     );
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Counted in frames, not seconds: a slow machine draws fewer a second.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while page.eval::<u32>("drawn").await.unwrap() < 200 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
     recording.stop().await.unwrap();
     let (bytes, error) = read_all(&recording).await.unwrap();
     assert!(error.is_none(), "{error:?}");
