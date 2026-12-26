@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Opening or attaching to a page sends its setup commands together. A new
+  blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
+  (stealth), which shows on a remote Chrome. A page that fails to attach no
+  longer keeps part of its setup.
+
 ### Fixed
 
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
