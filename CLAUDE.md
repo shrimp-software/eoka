@@ -48,11 +48,13 @@ scripts resolve to their ELF executable; keep that regression.
 
 ### CI, features, API snapshot and releases
 
-Pull requests, the merge queue and pushes to main run the same jobs: fast
+The merge queue runs every job: fast
 checks (fmt, clippy, Linux unit tests, semver, public-API snapshot, examples,
 no-default-features, rustdoc, MSRV, cargo-deny), the browser suites (nextest,
-four shards on Linux with two tests per core, two each on macOS and Windows
-with one, one retry reported as FLAKY) and downstream eoka-tools. A browser
+four shards on Linux with two tests per core, two on macOS and four on Windows
+with one, one retry reported as FLAKY) and downstream eoka-tools. Pull requests
+run all but macOS, whose runners are slow to arrive; to test it before queueing,
+start CI by hand on the branch (`workflow_dispatch`). A browser
 test that asserts on wall-clock time or needs window focus goes in the
 run-alone list in `.config/nextest.toml`. Wait for CI OK on the PR before queueing; a
 `downstream-breaking` label lets a PR merge with downstream red. Pushes to main
