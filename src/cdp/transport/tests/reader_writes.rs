@@ -85,7 +85,7 @@ async fn automatic_reply_socket_backpressure_cannot_strand_native_completion() {
     socket.set_send_buffer_size(1024).unwrap();
     let socket = socket.connect(address).await.unwrap();
     let (stream, _) =
-        tokio_tungstenite::client_async(format!("ws://{address}"), MaybeTlsStream::Plain(socket))
+        tokio_tungstenite::client_async(format!("ws://{address}"), LinkStream::new(socket))
             .await
             .unwrap();
     let transport = Transport::build(
