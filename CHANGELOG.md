@@ -36,7 +36,8 @@ All notable changes to this project will be documented in this file.
   whose body the page never reads, as with fire-and-forget telemetry. Chrome
   reports no end for one answered with `Cache-Control: no-store`; it now ends
   when `Content-Length` bytes have arrived. Without a reliable length (chunked,
-  compressed over HTTP/2, service workers) the wait is as before.
+  compressed over HTTP/2, service workers), or when the last bytes of a
+  compressed body come apart from the rest, the wait is as before.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - A remote Chrome that stops answering without closing its connection (a lost

@@ -370,13 +370,17 @@ async fn half_sent_bodies(gate: Arc<Semaphore>) -> String {
                     "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: {}\r\n{kind}\r\n\r\n",
                     body.len()
                 );
-                let (first, rest) = body.split_at(body.len() - 2);
-                socket.write_all(reply.as_bytes()).await.unwrap();
-                socket.write_all(first).await.unwrap();
+                let reply = [reply.as_bytes(), body].concat();
                 if path.contains("half") {
+                    let (first, rest) = reply.split_at(reply.len() - 2);
+                    socket.write_all(first).await.unwrap();
                     gate.acquire().await.unwrap().forget();
+                    socket.write_all(rest).await.unwrap();
+                } else {
+                    // In one piece: Chrome never reports a gzip checksum
+                    // that follows an unread body.
+                    socket.write_all(&reply).await.unwrap();
                 }
-                socket.write_all(rest).await.unwrap();
             });
         }
     });
