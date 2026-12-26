@@ -53,6 +53,9 @@ impl Body {
         let counter = if header("content-encoding").is_none() {
             "dataLength"
         } else if response["protocol"].as_str()?.starts_with("http/1.") {
+            // Chrome never counts trailing bytes that decode to nothing, such
+            // as a gzip checksum, if they come after the rest of an unread
+            // body. That request ends only when Chrome says so.
             "encodedDataLength"
         } else {
             // HTTP/2 and later count their framing as encoded bytes too.
@@ -84,9 +87,9 @@ impl Request {
         self.arrived() != before
     }
 
-    /// Whether the whole body is in. Chrome reports no end for a
-    /// `no-store` reply while the page leaves its body unread. More bytes than declared disprove
-    /// the length, so the request counts as running again.
+    /// Whether the whole body is in. Chrome reports no end for a `no-store`
+    /// reply while the page leaves its body unread. More bytes than declared
+    /// disprove the length, so the request counts as running again.
     fn arrived(&self) -> bool {
         self.body
             .as_ref()
