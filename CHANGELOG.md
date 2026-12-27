@@ -25,6 +25,11 @@ All notable changes to this project will be documented in this file.
 - `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
   a finished recording from a remote Chrome no longer costs a round trip per
   64 KiB.
+- Reading, measuring or acting on an element inside a cross-site iframe no
+  longer attaches to every other cross-site iframe on the page. In stealth mode
+  it uses the session eoka already holds on the iframe; otherwise it attaches
+  to that iframe and its ancestors only. With 40 iframes, `text()` takes 1.5 ms
+  instead of 12 and `bounding_box()` 1.5 ms instead of 55.
 - Reading a page's frames attaches its cross-site iframes together, up to 32
   at a time, instead of one after another: over a slow link a page with 20 of
   them reads about nine times faster. Closed shadow roots are looked up
@@ -32,6 +37,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Element::bounding_box` and `center` of an element whose iframe was removed
+  fail instead of measuring some node of the top document.
+- Reads started together in a document that has just loaded no longer fail with
+  "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
   `wait_until(network_idle)` after an action run into its timeout. The wait
   ignores a load that was stuck before the action when nothing else on the page

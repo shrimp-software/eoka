@@ -254,17 +254,12 @@ async fn the_child_listener_sets_up_attached_children_and_ends_with_its_route() 
     let (connection, mut commands, _inject) = mock(attach_answer).await;
     let transport = Arc::clone(connection.transport());
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let setup = Arc::new(page::ChildSetup {
-        frame: Vec::new(),
-        own_proxy: false,
-        proxy_auth: None,
-        worker: Vec::new(),
-    });
     let listener = tokio::spawn(page::child_listener(
         receiver,
         Arc::downgrade(&transport),
         "root".into(),
-        setup,
+        child_setup(),
+        Arc::default(),
     ));
     let event = crate::cdp::CdpEvent {
         method: "Target.attachedToTarget".into(),
@@ -287,6 +282,116 @@ async fn the_child_listener_sets_up_attached_children_and_ends_with_its_route() 
         .await
         .expect("a closed route ends the listener")
         .unwrap();
+}
+
+/// An attach event for the iframe `target`, whose owner element is in the
+/// frame `parent` of `source`'s process.
+fn iframe_attached(source: &str, target: &str, session: &str, parent: &str) -> Value {
+    json!({
+        "method": "Target.attachedToTarget", "sessionId": source,
+        "params": {
+            "sessionId": session,
+            "targetInfo": {"type": "iframe", "targetId": target, "parentFrameId": parent},
+        },
+    })
+}
+
+fn child_setup() -> Arc<page::ChildSetup> {
+    Arc::new(page::ChildSetup {
+        frame: Vec::new(),
+        own_proxy: false,
+        proxy_auth: None,
+        worker: Vec::new(),
+    })
+}
+
+#[tokio::test]
+async fn held_frames_end_with_their_session_its_parent_or_a_crash() {
+    let (connection, _commands, inject) = mock(attach_answer).await;
+    let page = connection.attach_to_target("main").await.unwrap();
+    page.set_up_children(child_setup()).await.unwrap();
+    let held = |id: &str| page.held_frame(id).is_some();
+    for (source, target, parent) in [
+        ("session-main", "a", "main"),
+        ("s-a", "b", "a-local"),
+        ("session-main", "c", "main"),
+        // Another page's frame.
+        ("session-other", "d", "other"),
+        ("session-main", "e", "main"),
+    ] {
+        inject
+            .send(iframe_attached(
+                source,
+                target,
+                &format!("s-{target}"),
+                parent,
+            ))
+            .unwrap();
+        // Chrome reports an iframe's own iframes once its setup asked for them.
+        if source != "session-other" {
+            until(|| held(target)).await;
+        }
+    }
+    assert!(!held("d"));
+    let nested = page.held_frame("b").unwrap();
+    assert_eq!(nested.session.session_id().as_str(), "s-b");
+    assert_eq!(nested.parent.session_id().as_str(), "s-a");
+    assert_eq!(nested.parent_frame, "a-local");
+
+    inject
+        .send(json!({"method":"Inspector.targetCrashed","sessionId":"s-c","params":{}}))
+        .unwrap();
+    until(|| !held("c")).await;
+    // `a` leaves its process: Chrome ends the sessions attached through it.
+    inject
+        .send(json!({
+            "method": "Target.detachedFromTarget", "sessionId": "session-main",
+            "params": {"sessionId": "s-a", "targetId": "a"},
+        }))
+        .unwrap();
+    until(|| !held("a") && !held("b")).await;
+}
+
+#[tokio::test]
+async fn a_frame_that_left_its_held_session_is_looked_up_again() {
+    let (connection, mut commands, inject) = mock(|command| {
+        if command["sessionId"] == "s-stale" && command["method"] == "Page.createIsolatedWorld" {
+            return Err(json!({"code":-32001,"message":"Session with given id not found."}));
+        }
+        match command["method"].as_str().unwrap() {
+            "Target.getTargets" => Ok(json!({"targetInfos":[
+                {"targetId":"a","type":"iframe","url":"","parentFrameId":"main"},
+                {"targetId":"b","type":"iframe","url":"","parentFrameId":"main"},
+            ]})),
+            "Page.createIsolatedWorld" => Ok(json!({"executionContextId":1})),
+            "Runtime.evaluate" => Ok(json!({"result":{"type":"number","value":7}})),
+            "Runtime.callFunctionOn" => Ok(json!({"result":{"value":null}})),
+            _ => attach_answer(command),
+        }
+    })
+    .await;
+    let session = connection.attach_to_target("main").await.unwrap();
+    session.set_up_children(child_setup()).await.unwrap();
+    inject
+        .send(iframe_attached("session-main", "a", "s-stale", "main"))
+        .unwrap();
+    until(|| session.held_frame("a").is_some()).await;
+    let page = crate::Page::new(session, Arc::default());
+    assert!(!page.locator("p").in_frame("a").exists().await.unwrap());
+    let read: i32 = page
+        .eval("7")
+        .frame(crate::Frame::Id("a".into()))
+        .await
+        .unwrap();
+    assert_eq!(read, 7);
+    let mut attached = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if command["method"] == "Target.attachToTarget" {
+            attached.push(command["params"]["targetId"].clone());
+        }
+    }
+    // Each lookup attached to the one frame it was for.
+    assert_eq!(attached, ["main", "a", "a"]);
 }
 
 /// Another client's popup or shared worker must not run before that client

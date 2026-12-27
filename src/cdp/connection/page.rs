@@ -348,8 +348,44 @@ impl Session {
             Arc::downgrade(self.transport()),
             self.session_id().as_str().to_owned(),
             setup,
+            Arc::clone(&self.target.child_frames),
         ));
         Ok(())
+    }
+
+    /// The session eoka's child setup already holds on the out-of-process
+    /// iframe `frame_id` of this page.
+    ///
+    /// Chrome ends that session with the frame: when it is removed, moves back
+    /// into its parent's process or its page navigates. It keeps it while the
+    /// frame navigates, so what was read before may be another document's.
+    /// `None` while the setup runs, after a crash, and for every frame of a
+    /// page without child setup.
+    pub(crate) fn held_frame(&self, frame_id: &str) -> Option<HeldFrame> {
+        let frames = self.target.child_frames.lock_unpoisoned();
+        let frame = frames.0.get(frame_id)?;
+        let parent = frames
+            .0
+            .iter()
+            .find(|(_, parent)| parent.session == frame.parent_session);
+        Some(HeldFrame {
+            session: self.held(frame_id, frame)?,
+            parent_frame: frame.parent_frame.clone()?,
+            parent: match parent {
+                Some((id, parent)) => self.held(id, parent)?,
+                None => self.clone(),
+            },
+        })
+    }
+
+    fn held(&self, target_id: &str, frame: &ChildFrame) -> Option<Session> {
+        (frame.ready && !self.transport.is_crashed(&frame.session)).then(|| Session {
+            transport: Arc::clone(&self.transport),
+            session_id: frame.session.as_str().into(),
+            target_id: target_id.into(),
+            target: super::state_for_target(&self.targets, target_id, &self.transport),
+            targets: Arc::clone(&self.targets),
+        })
     }
 
     /// Set the browser-native ICU timezone for this session.
@@ -535,6 +571,49 @@ fn auto_attach(kinds: &[&str]) -> serde_json::Value {
 
 type Parents = Arc<Mutex<HashSet<String>>>;
 
+/// An out-of-process iframe and the session that shows it.
+pub(crate) struct HeldFrame {
+    pub(crate) session: Session,
+    /// The frame its owner element is in.
+    pub(crate) parent_frame: String,
+    /// The session that owns `parent_frame`'s document.
+    pub(crate) parent: Session,
+}
+
+/// The out-of-process iframes a page's child setup is attached to, by target
+/// id.
+#[derive(Default)]
+pub(crate) struct ChildFrames(HashMap<String, ChildFrame>);
+
+struct ChildFrame {
+    session: String,
+    parent_session: String,
+    parent_frame: Option<String>,
+    /// Its setup is done, so it runs and answers.
+    ready: bool,
+}
+
+impl ChildFrames {
+    fn set_up(&mut self, session: &str) {
+        for frame in self.0.values_mut().filter(|f| f.session == session) {
+            frame.ready = true;
+        }
+    }
+
+    /// Forget `session` and the sessions attached through it, which end with it.
+    fn detached(&mut self, session: &str) {
+        let mut gone = vec![session.to_owned()];
+        while let Some(session) = gone.pop() {
+            self.0.retain(|_, frame| {
+                if frame.parent_session == session {
+                    gone.push(frame.session.clone());
+                }
+                frame.session != session && frame.parent_session != session
+            });
+        }
+    }
+}
+
 /// The auto-attached child kinds that get setup; anything else is resumed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChildKind {
@@ -569,6 +648,7 @@ pub(super) async fn child_listener(
     transport: Weak<Transport>,
     root: String,
     setup: Arc<ChildSetup>,
+    frames: Arc<Mutex<ChildFrames>>,
 ) {
     use crate::cdp::CdpEvent;
     let parents: Parents = Arc::new(Mutex::new(HashSet::from([root.clone()])));
@@ -584,18 +664,28 @@ pub(super) async fn child_listener(
                 let Some(child) = params["sessionId"].as_str().map(str::to_owned) else {
                     continue;
                 };
-                let kind =
-                    ChildKind::parse(params["targetInfo"]["type"].as_str().unwrap_or_default());
+                let info = &params["targetInfo"];
+                let kind = ChildKind::parse(info["type"].as_str().unwrap_or_default());
                 let Some(transport) = transport.upgrade() else {
                     break;
                 };
-                tokio::spawn(set_up_child(
-                    transport,
-                    child,
-                    kind,
-                    Arc::clone(&setup),
-                    Arc::clone(&parents),
-                ));
+                if let (ChildKind::Iframe, Some(target)) = (kind, info["targetId"].as_str()) {
+                    frames.lock_unpoisoned().0.insert(
+                        target.to_owned(),
+                        ChildFrame {
+                            session: child.clone(),
+                            parent_session: source.as_str().to_owned(),
+                            parent_frame: info["parentFrameId"].as_str().map(str::to_owned),
+                            ready: false,
+                        },
+                    );
+                }
+                let (setup, parents) = (Arc::clone(&setup), Arc::clone(&parents));
+                let frames = Arc::clone(&frames);
+                tokio::spawn(async move {
+                    set_up_child(transport, child.clone(), kind, setup, parents).await;
+                    frames.lock_unpoisoned().set_up(&child);
+                });
             }
             Some(CdpEvent { method, params, .. }) if method == "Target.detachedFromTarget" => {
                 let Some(session) = params["sessionId"].as_str() else {
@@ -605,11 +695,13 @@ pub(super) async fn child_listener(
                     break;
                 }
                 parents.lock_unpoisoned().remove(session);
+                frames.lock_unpoisoned().detached(session);
             }
             Some(_) => {}
             None => break,
         }
     }
+    frames.lock_unpoisoned().detached(&root);
 }
 
 /// Give every shared worker in the browser the worker identity. Shared
@@ -852,6 +944,8 @@ async fn set_up_popup(transport: Arc<Transport>, session: String, setup: Arc<Chi
         Arc::downgrade(&transport),
         session.clone(),
         Arc::clone(&setup),
+        // The page eoka attaches to later looks its frames up itself.
+        Arc::default(),
     ));
     set_up_child(
         transport,

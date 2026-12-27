@@ -1,7 +1,8 @@
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use futures_util::future::{join_all, BoxFuture};
+use futures_util::future::{join, join_all, try_join, try_join_all, BoxFuture};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,9 +10,10 @@ use tokio::sync::Semaphore;
 
 use super::evaluate::decode_lenient;
 use super::{FrameInfo, FrameSession, Page, PointCheck};
+use crate::cdp::types::BoxModel;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Empty, Frame, FrameTree, RuntimeEvaluateResult, Session};
-use crate::error::classify::frame_discovery_raced;
+use crate::error::classify::{frame_discovery_raced, frame_left_session};
 use crate::error::{Error, ErrorCode, Result};
 use crate::util::LockExt;
 use crate::FrameId;
@@ -35,7 +37,7 @@ struct FrameTarget {
 const CONCURRENT_ATTACHES: usize = 32;
 
 /// An attached session of an out-of-process frame, detached when dropped.
-pub(super) struct AttachedFrame(Session);
+pub(crate) struct AttachedFrame(Session);
 
 impl AttachedFrame {
     /// Attach on a task of its own: a caller that gives up before Chrome
@@ -72,16 +74,23 @@ struct Entry {
 struct Snapshot(Vec<Entry>);
 
 impl Snapshot {
-    fn get(&self, id: &str) -> Result<&Entry> {
-        self.0
-            .iter()
-            .find(|entry| entry.info.id.as_str() == id)
-            .ok_or_else(|| {
-                Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    format!("Frame not in this page: {id}"),
-                )
-            })
+    /// The way from the frame `id` up to the page's main frame.
+    fn path(&self, id: &str) -> Option<Vec<PathFrame>> {
+        let mut path = Vec::new();
+        let mut id = Some(id);
+        while let Some(wanted) = id {
+            let entry = self
+                .0
+                .iter()
+                .find(|entry| entry.info.id.as_str() == wanted)?;
+            path.push(PathFrame {
+                id: wanted.to_owned(),
+                session: Some(entry.session.clone()),
+                attachment: entry.attachment.clone(),
+            });
+            id = entry.info.parent_id.as_ref().map(FrameId::as_str);
+        }
+        Some(path)
     }
 
     async fn capture(page: &Page) -> Result<Self> {
@@ -96,42 +105,110 @@ impl Snapshot {
         unreachable!()
     }
 
-    /// A snapshot holding the frame `id`. The target list and the frame tree
-    /// are two reads: a frame that moves to another process between them is in
-    /// neither, so a snapshot without it is taken again. A frame that is
-    /// really gone stays missing and fails in [`Self::get`].
-    async fn containing(page: &Page, id: &str) -> Result<Self> {
-        for _ in 0..2 {
-            let snapshot = Self::capture(page).await?;
-            if snapshot.get(id).is_ok() {
-                return Ok(snapshot);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        Self::capture(page).await
-    }
-
     async fn capture_once(page: &Page) -> Result<Self> {
-        let (targets, root) = futures_util::future::try_join(
-            page.session
-                .transport()
+        Discovery::read(&page.session)
+            .await?
+            .walk(&page.session)
+            .await
+    }
+}
+
+/// The iframe targets Chrome lists and a page's own frame tree: one round trip.
+struct Discovery {
+    targets: Vec<FrameTarget>,
+    root: FrameTree,
+}
+
+impl Discovery {
+    async fn read(page: &Session) -> Result<Self> {
+        let (targets, root) = try_join(
+            page.transport()
                 .send::<_, Targets>("Target.getTargets", &Empty {}),
-            page.session.get_frame_tree(),
+            page.get_frame_tree(),
         )
         .await?;
-        let walk = Walk {
-            page: &page.session,
+        Ok(Self {
             targets: targets
                 .target_infos
                 .into_iter()
                 .filter(|t| t.r#type == "iframe")
                 .collect(),
+            root,
+        })
+    }
+
+    /// Attach to every out-of-process frame and read the trees below them.
+    async fn walk(self, page: &Session) -> Result<Snapshot> {
+        let walk = Walk {
+            page,
+            targets: self.targets,
             seen: Mutex::default(),
             attaches: Semaphore::new(CONCURRENT_ATTACHES),
         };
-        walk.subtree(root, None, page.session.clone(), None)
+        walk.subtree(self.root, None, page.clone(), None)
             .await
-            .map(Self)
+            .map(Snapshot)
+    }
+
+    /// The way from the frame `id` up to the page's main frame, or `None`
+    /// when one of the frames on it is in neither list: it shares another
+    /// out-of-process frame's session, is changing process, or is not in this
+    /// page.
+    fn path(&self, page: &Session, id: &str) -> Option<Vec<PathFrame>> {
+        let mut path: Vec<PathFrame> = Vec::new();
+        let mut id = id;
+        loop {
+            if path.iter().any(|frame| frame.id == id) {
+                return None;
+            }
+            let target = self.targets.iter().find(|t| t.target_id == id);
+            path.push(PathFrame {
+                id: id.to_owned(),
+                session: target.is_none().then(|| page.clone()),
+                attachment: None,
+            });
+            id = match target {
+                Some(target) => target.parent_frame_id.as_deref()?,
+                None if self.root.frame.id == id => return Some(path),
+                None => parent_in(&self.root, id)?,
+            };
+        }
+    }
+}
+
+/// The parent of the frame `id` in `tree`.
+fn parent_in<'a>(tree: &'a FrameTree, id: &str) -> Option<&'a str> {
+    if tree.child_frames.iter().any(|child| child.frame.id == id) {
+        return Some(&tree.frame.id);
+    }
+    tree.child_frames
+        .iter()
+        .find_map(|child| parent_in(child, id))
+}
+
+/// A frame on the way from one frame up to its page's main frame.
+pub(crate) struct PathFrame {
+    id: String,
+    /// The session that owns its document; `None` until attached for a frame
+    /// that is a target of its own.
+    session: Option<Session>,
+    attachment: Option<Arc<AttachedFrame>>,
+}
+
+impl PathFrame {
+    async fn attach(&mut self, page: &Session) -> Result<()> {
+        if self.session.is_none() {
+            let attached = AttachedFrame::attach(page, &self.id).await?;
+            self.session = Some(attached.0.clone());
+            self.attachment = Some(attached);
+        }
+        Ok(())
+    }
+
+    fn session(&self) -> Result<&Session> {
+        self.session
+            .as_ref()
+            .ok_or_else(|| Error::cdp_msg("Frame session is not attached"))
     }
 }
 
@@ -221,10 +298,136 @@ impl Walk<'_> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A frame's owner element, measured in its parent frame.
 struct Owner {
-    backend_node_id: i64,
+    geometry: Geometry,
+    session: Session,
+    object_id: String,
+    _objects: ObjectGroup,
+}
+
+impl Owner {
+    /// Fails unless the element shows a viewport of `size` on screen, upright.
+    fn shows(&self, size: [f64; 2]) -> Result<()> {
+        let geometry = &self.geometry;
+        if geometry.unsupported
+            || geometry.width <= 0.0
+            || geometry.height <= 0.0
+            || geometry.scale_x <= 0.0
+            || geometry.scale_y <= 0.0
+        {
+            return Err(Error::coded(
+                ErrorCode::PreconditionFailed,
+                "Unsupported transformed or hidden frame owner",
+            ));
+        }
+        if (geometry.width - size[0]).abs() > 1.0 || (geometry.height - size[1]).abs() > 1.0 {
+            return Err(Error::coded(
+                ErrorCode::PreconditionFailed,
+                "Frame owner and viewport dimensions differ",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fails unless its document hits the element at this point.
+    async fn is_hit(&self, x: f64, y: f64) -> Result<()> {
+        let result: RuntimeEvaluateResult = self
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({
+                    "objectId": self.object_id,
+                    "functionDeclaration": OWNER_HIT_TEST,
+                    "arguments":[{"value":x},{"value":y}],
+                    "returnByValue":true,
+                }),
+            )
+            .await?;
+        if decode_lenient::<bool>(result)? {
+            Ok(())
+        } else {
+            Err(Error::coded(
+                ErrorCode::ActionabilityChanged,
+                "an iframe owner is covered",
+            ))
+        }
+    }
+}
+
+/// The size of a frame's viewport.
+async fn viewport_size(frame: &PathFrame) -> Result<[f64; 2]> {
+    let session = frame.session()?;
+    let context = session.create_isolated_world(&frame.id).await?;
+    decode_lenient(
+        session
+            .evaluate("[innerWidth, innerHeight]", Some(context), true)
+            .await?,
+    )
+}
+
+/// The element of `parent` that shows `frame`, as rendered now.
+async fn owner(frame: &PathFrame, parent: &PathFrame) -> Result<Owner> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FrameOwner {
+        backend_node_id: i64,
+    }
+
+    let session = parent.session()?;
+    let frame = json!({"frameId": frame.id});
+    let (owner, context) = try_join(
+        session.send::<_, FrameOwner>("DOM.getFrameOwner", &frame),
+        session.create_isolated_world(&parent.id),
+    )
+    .await?;
+    let objects = ObjectGroup::new(session);
+    let resolved: Value = session
+        .send(
+            "DOM.resolveNode",
+            &json!({
+                "backendNodeId": owner.backend_node_id, "executionContextId": context,
+                "objectGroup": objects.name,
+            }),
+        )
+        .await?;
+    let object_id = resolved["object"]["objectId"].as_str().ok_or_else(|| {
+        Error::coded(
+            ErrorCode::TargetUnavailable,
+            "Frame owner could not be resolved",
+        )
+    })?;
+    let (model, geometry) = (
+        json!({"objectId": object_id}),
+        json!({
+            "objectId": object_id, "functionDeclaration": OWNER_GEOMETRY,
+            "returnByValue": true,
+        }),
+    );
+    let (model, geometry) = join(
+        session.send::<_, Value>("DOM.getBoxModel", &model),
+        session.send::<_, RuntimeEvaluateResult>("Runtime.callFunctionOn", &geometry),
+    )
+    .await;
+    let quad: [f64; 8] = serde_json::from_value(model?["model"]["content"].clone())?;
+    if quad[2] <= quad[0]
+        || quad[5] <= quad[3]
+        || (quad[1] - quad[3]).abs() > 1e-6
+        || (quad[2] - quad[4]).abs() > 1e-6
+        || (quad[5] - quad[7]).abs() > 1e-6
+        || (quad[6] - quad[0]).abs() > 1e-6
+    {
+        return Err(Error::coded(
+            ErrorCode::PreconditionFailed,
+            "Unsupported rendered frame owner transform",
+        ));
+    }
+    Ok(Owner {
+        geometry: decode_lenient(geometry?)?,
+        session: session.clone(),
+        object_id: object_id.to_owned(),
+        _objects: objects,
+    })
 }
 
 #[derive(Deserialize)]
@@ -277,15 +480,114 @@ const OWNER_HIT_TEST: &str = r"function(x, y) {
     return hit === this;
 }";
 
+/// Map `points` of the path's first frame to top-level viewport coordinates.
+/// Every frame is measured once for all of them.
+async fn map_points(
+    path: &[PathFrame],
+    points: &[(f64, f64)],
+    hit_test: bool,
+) -> Result<Vec<(f64, f64)>> {
+    let mut points = points.to_vec();
+    // Measured together, then checked from the frame up.
+    let measured = join_all(path.iter().enumerate().map(|(level, entry)| {
+        let parent = path.get(level + 1);
+        join(viewport_size(entry), async move {
+            match parent {
+                Some(parent) => owner(entry, parent).await.map(Some),
+                None => Ok(None),
+            }
+        })
+    }))
+    .await;
+    for (size, owner) in measured {
+        let size = size?;
+        if points
+            .iter()
+            .any(|&(x, y)| x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1])
+        {
+            return Err(Error::coded(
+                ErrorCode::TargetUnavailable,
+                "Frame point is outside a viewport in its ancestor chain",
+            ));
+        }
+        let Some(owner) = owner? else {
+            return Ok(points);
+        };
+        owner.shows(size)?;
+        for (x, y) in &mut points {
+            *x = owner.geometry.x + *x * owner.geometry.scale_x;
+            *y = owner.geometry.y + *y * owner.geometry.scale_y;
+            if hit_test {
+                owner.is_hit(*x, *y).await?;
+            }
+        }
+    }
+    Ok(points)
+}
+
 impl Page {
+    /// The way from the frame `id` up to this page's main frame, its first
+    /// `attach` frames with a session. Only those are attached to, whatever
+    /// else the page holds.
+    ///
+    /// The target list and the frame tree are two reads: a frame that moves to
+    /// another process between them is in neither, so they are read again
+    /// before the frame counts as gone.
+    async fn frame_path(&self, id: &str, attach: usize) -> Result<Vec<PathFrame>> {
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            match self.frame_path_once(id, attach).await {
+                Ok(Some(path)) => return Ok(path),
+                Ok(None) => {}
+                Err(error) if frame_discovery_raced(&error) && attempt < 2 => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::coded(
+            ErrorCode::PreconditionFailed,
+            format!("Frame not in this page: {id}"),
+        ))
+    }
+
+    async fn frame_path_once(&self, id: &str, attach: usize) -> Result<Option<Vec<PathFrame>>> {
+        let discovery = Discovery::read(&self.session).await?;
+        let Some(mut path) = discovery.path(&self.session, id) else {
+            // Only the frame tree of its own process can place this frame.
+            let snapshot = match discovery.walk(&self.session).await {
+                Err(error) if frame_discovery_raced(&error) => Snapshot::capture(self).await?,
+                result => result?,
+            };
+            return Ok(snapshot.path(id));
+        };
+        try_join_all(
+            path.iter_mut()
+                .take(attach)
+                .map(|frame| frame.attach(&self.session)),
+        )
+        .await?;
+        Ok(Some(path))
+    }
+
     pub(crate) async fn frame_target_id(&self, frame_id: &str) -> Result<String> {
-        let snapshot = Snapshot::containing(self, frame_id).await?;
-        Ok(snapshot
-            .get(frame_id)?
-            .session
-            .target_id()
-            .as_str()
+        let path = self.frame_path(frame_id, 0).await?;
+        Ok(path
+            .first()
+            .and_then(|frame| frame.session.as_ref())
+            .map_or(frame_id, |session| session.target_id().as_str())
             .to_owned())
+    }
+
+    /// The session that owns a frame's document, and what keeps it attached
+    /// when it is not this page's.
+    pub(crate) async fn frame_session(
+        &self,
+        frame_id: &str,
+    ) -> Result<(Session, Option<Arc<AttachedFrame>>)> {
+        let mut path = self.frame_path(frame_id, 1).await?;
+        let frame = path.swap_remove(0);
+        Ok((frame.session()?.clone(), frame.attachment))
     }
 
     /// Convert frame-local CSS coordinates to top-level viewport coordinates.
@@ -308,132 +610,106 @@ impl Page {
         y: f64,
         check: PointCheck,
     ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id.as_str(), x, y, matches!(check, PointCheck::Input))
-            .await
+        self.map_frame_point(
+            frame_id.as_str(),
+            (x, y),
+            matches!(check, PointCheck::Input),
+        )
+        .await
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one walk up the frame tree; to be split"
-    )]
+    /// [`Self::frame_point_to_viewport`]; `hit_test` is [`PointCheck::Input`].
     pub(crate) async fn map_frame_point(
         &self,
         frame_id: &str,
-        x: f64,
-        y: f64,
+        point: (f64, f64),
         hit_test: bool,
     ) -> Result<(f64, f64)> {
-        if !x.is_finite() || !y.is_finite() {
+        if !point.0.is_finite() || !point.1.is_finite() {
             return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
-        let snapshot = Snapshot::containing(self, frame_id).await?;
-        let mut id = frame_id;
-        let (mut x, mut y) = (x, y);
-        loop {
-            let entry = snapshot.get(id)?;
-            let context = entry.session.create_isolated_world(id).await?;
-            let size: [f64; 2] = decode_lenient(
-                entry
-                    .session
-                    .evaluate("[innerWidth, innerHeight]", Some(context), true)
-                    .await?,
-            )?;
-            if x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1] {
-                return Err(Error::coded(
-                    ErrorCode::TargetUnavailable,
-                    "Frame point is outside a viewport in its ancestor chain",
-                ));
-            }
-            let Some(parent_id) = entry.info.parent_id.as_ref().map(FrameId::as_str) else {
-                return Ok((x, y));
+        let map = |path: Vec<PathFrame>| async move {
+            let mapped = map_points(&path, &[point], hit_test).await?;
+            Ok(mapped.first().copied().unwrap_or(point))
+        };
+        self.on_frame_path(frame_id, map).await
+    }
+
+    /// The boxes of a node of the frame `frame_id`, in top-level viewport
+    /// coordinates. An out-of-process frame's node is measured on its own
+    /// session and mapped out of the frame; the page's session already reports
+    /// a same-process frame's node in viewport coordinates.
+    pub(crate) async fn box_model_in_frame(
+        &self,
+        frame_id: &str,
+        backend_node_id: i64,
+    ) -> Result<BoxModel> {
+        let page = self.session.session_id();
+        let measure = |path: Vec<PathFrame>| async move {
+            let Some(frame) = path.first() else {
+                return Err(Error::cdp_msg("Empty frame path"));
             };
-            let parent = snapshot.get(parent_id)?;
-            let owner: Owner = parent
-                .session
-                .send("DOM.getFrameOwner", &json!({"frameId": id}))
-                .await?;
-            let parent_context = parent.session.create_isolated_world(parent_id).await?;
-            let objects = ObjectGroup::new(&parent.session);
-            let resolved: Value = parent.session.send("DOM.resolveNode", &json!({
-                "backendNodeId": owner.backend_node_id, "executionContextId": parent_context,
-                "objectGroup":objects.name,
-            })).await?;
-            let object_id = resolved["object"]["objectId"].as_str().ok_or_else(|| {
-                Error::coded(
-                    ErrorCode::TargetUnavailable,
-                    "Frame owner could not be resolved",
-                )
-            })?;
-            let model: Value = parent
-                .session
-                .send("DOM.getBoxModel", &json!({"objectId":object_id}))
-                .await?;
-            let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
-            if quad[2] <= quad[0]
-                || quad[5] <= quad[3]
-                || (quad[1] - quad[3]).abs() > 1e-6
-                || (quad[2] - quad[4]).abs() > 1e-6
-                || (quad[5] - quad[7]).abs() > 1e-6
-                || (quad[6] - quad[0]).abs() > 1e-6
-            {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Unsupported rendered frame owner transform",
-                ));
+            let session = frame.session()?;
+            let mut model = session.box_model(backend_node_id).await?;
+            if session.session_id() != page {
+                let corners: Vec<(f64, f64)> = model
+                    .content
+                    .chunks_exact(2)
+                    .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
+                    .collect();
+                let mapped = map_points(&path, &corners, false).await?;
+                model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
             }
-            let result: Result<RuntimeEvaluateResult> = parent
-                .session
-                .send(
-                    "Runtime.callFunctionOn",
-                    &json!({
-                        "objectId": object_id, "functionDeclaration": OWNER_GEOMETRY,
-                        "returnByValue": true,
-                    }),
-                )
-                .await;
-            let geometry: Geometry = decode_lenient(result?)?;
-            if geometry.unsupported
-                || geometry.width <= 0.0
-                || geometry.height <= 0.0
-                || geometry.scale_x <= 0.0
-                || geometry.scale_y <= 0.0
-            {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Unsupported transformed or hidden frame owner",
-                ));
+            Ok(model)
+        };
+        self.on_frame_path(frame_id, measure).await
+    }
+
+    /// Runs `read` on the way from the frame `id` up to the main frame. The
+    /// sessions the page already holds are tried first; when a frame turns out
+    /// to have left one of them, the way is looked up and `read` runs again.
+    async fn on_frame_path<T, F, Fut>(&self, id: &str, read: F) -> Result<T>
+    where
+        F: Fn(Vec<PathFrame>) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        if let Some(path) = self.held_path(id).await {
+            match read(path).await {
+                Err(error) if frame_left_session(&error) => {
+                    tracing::debug!("looking frame {id} up again: {error}");
+                }
+                result => return result,
             }
-            if (geometry.width - size[0]).abs() > 1.0 || (geometry.height - size[1]).abs() > 1.0 {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Frame owner and viewport dimensions differ",
-                ));
-            }
-            x = geometry.x + x * geometry.scale_x;
-            y = geometry.y + y * geometry.scale_y;
-            if hit_test {
-                let result: RuntimeEvaluateResult = parent
-                    .session
-                    .send(
-                        "Runtime.callFunctionOn",
-                        &json!({
-                            "objectId": object_id,
-                            "functionDeclaration": OWNER_HIT_TEST,
-                            "arguments":[{"value":x},{"value":y}],
-                            "returnByValue":true,
-                        }),
-                    )
-                    .await?;
-                if !decode_lenient::<bool>(result)? {
-                    return Err(Error::coded(
-                        ErrorCode::ActionabilityChanged,
-                        "an iframe owner is covered",
-                    ));
+        }
+        read(self.frame_path(id, usize::MAX).await?).await
+    }
+
+    /// The way from the frame `id` up to the main frame, when the page holds
+    /// the session of every out-of-process frame on it.
+    async fn held_path(&self, id: &str) -> Option<Vec<PathFrame>> {
+        let held = |id: &str, session: &Session| PathFrame {
+            id: id.to_owned(),
+            session: Some(session.clone()),
+            attachment: None,
+        };
+        let mut path = Vec::new();
+        let mut id = id.to_owned();
+        while id != self.target_id().as_str() {
+            let frame = self.session.held_frame(&id)?;
+            path.push(held(&id, &frame.session));
+            let root = frame.parent.target_id().as_str();
+            if frame.parent_frame != root {
+                let tree = frame.parent.get_frame_tree().await.ok()?;
+                let mut between = frame.parent_frame.as_str();
+                while between != root {
+                    path.push(held(between, &frame.parent));
+                    between = parent_in(&tree, between)?;
                 }
             }
-            objects.release().await?;
-            id = parent_id;
+            root.clone_into(&mut id);
         }
+        path.push(held(&id, &self.session));
+        Some(path)
     }
 
     /// Get this page's frames, including nested out-of-process iframes, in tree
@@ -469,11 +745,21 @@ impl Page {
         expression: &str,
         await_promise: bool,
     ) -> Result<RuntimeEvaluateResult> {
-        let snapshot = Snapshot::containing(self, frame_id).await?;
-        let entry = snapshot.get(frame_id)?;
-        let context = entry.session.create_isolated_world(frame_id).await?;
-        entry
-            .session
+        let held = match self.session.held_frame(frame_id) {
+            Some(frame) => match frame.session.create_isolated_world(frame_id).await {
+                Err(error) if frame_left_session(&error) => None,
+                context => Some((frame.session, None, context?)),
+            },
+            None => None,
+        };
+        let (session, _attached, context) = if let Some(held) = held {
+            held
+        } else {
+            let (session, attached) = self.frame_session(frame_id).await?;
+            let context = session.create_isolated_world(frame_id).await?;
+            (session, attached, context)
+        };
+        session
             .evaluate(expression, Some(context), await_promise)
             .await
     }

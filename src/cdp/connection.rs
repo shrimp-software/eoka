@@ -33,6 +33,7 @@ struct TargetState {
     monitor: tokio::sync::Mutex<Option<Arc<super::network_idle::NetworkMonitor>>>,
     viewport: Arc<tokio::sync::Mutex<page::ViewportState>>,
     recording: crate::recording::RecordingSlot,
+    child_frames: Arc<Mutex<page::ChildFrames>>,
 }
 
 fn state_for_target(
@@ -51,6 +52,7 @@ fn state_for_target(
         monitor: tokio::sync::Mutex::new(None),
         viewport: page::viewport_for_target(transport.browser_endpoint(), target_id),
         recording: crate::recording::recording_for_target(transport.browser_endpoint(), target_id),
+        child_frames: Arc::default(),
     });
     targets.insert(target_id.to_owned(), Arc::clone(&state));
     state

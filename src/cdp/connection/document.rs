@@ -5,12 +5,11 @@ use crate::cdp::types::*;
 use crate::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A per-call Runtime object group, released (best effort) on drop so remote
-/// objects do not accumulate in the page for the document's lifetime.
+/// A per-call Runtime object group, released in the background on drop so
+/// remote objects do not accumulate in the page for the document's lifetime.
 pub(crate) struct ObjectGroup {
     session: Session,
     pub(crate) name: String,
-    active: bool,
 }
 
 impl ObjectGroup {
@@ -19,15 +18,7 @@ impl ObjectGroup {
         Self {
             session: session.clone(),
             name: format!("eoka-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
-            active: true,
         }
-    }
-
-    /// Release now and report the outcome; dropping releases in the background.
-    pub(crate) async fn release(mut self) -> Result<()> {
-        release_group(&self.session, &self.name).await?;
-        self.active = false;
-        Ok(())
     }
 }
 
@@ -46,9 +37,6 @@ async fn release_group(session: &Session, name: &str) -> Result<()> {
 
 impl Drop for ObjectGroup {
     fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
         let session = self.session.clone();
         let name = std::mem::take(&mut self.name);
         // A navigated or closed page has already discarded the group.
@@ -57,6 +45,17 @@ impl Drop for ObjectGroup {
 }
 
 impl Session {
+    /// The boxes of a node of this session's process, in its viewport.
+    pub(crate) async fn box_model(&self, backend_node_id: i64) -> Result<BoxModel> {
+        let result: DOMGetBoxModelResult = self
+            .send(
+                "DOM.getBoxModel",
+                &serde_json::json!({ "backendNodeId": backend_node_id }),
+            )
+            .await?;
+        Ok(result.model)
+    }
+
     pub(crate) async fn create_isolated_world(&self, frame_id: &str) -> Result<i64> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]

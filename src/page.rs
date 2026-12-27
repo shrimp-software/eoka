@@ -37,6 +37,7 @@ pub(crate) use input::{
 };
 
 pub(crate) use elements::upload_call;
+pub(crate) use frames::AttachedFrame;
 pub(crate) use navigation::{classify_navigation, NavigationStart};
 pub(crate) use wait::poll;
 
@@ -226,6 +227,11 @@ impl FrameSession {
     /// (or a frame nested inside one).
     pub fn is_out_of_process(&self) -> bool {
         self.attachment.is_some()
+    }
+
+    /// What keeps [`Self::session`] attached when it is not the page's.
+    pub(crate) fn into_attachment(self) -> Option<std::sync::Arc<frames::AttachedFrame>> {
+        self.attachment
     }
 }
 

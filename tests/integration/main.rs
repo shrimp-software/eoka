@@ -37,6 +37,7 @@ mod failure_injection;
 mod fetch;
 mod forms;
 mod frame_response_capture;
+mod frame_sessions;
 mod held_input;
 mod input;
 mod keyboard_text;

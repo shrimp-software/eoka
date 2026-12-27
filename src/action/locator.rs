@@ -1,11 +1,13 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
+use crate::page::AttachedFrame;
 use crate::util::LockExt;
 use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
 
@@ -357,23 +359,21 @@ pub(super) struct Node {
     pub object: String,
     pub frame_id: Option<String>,
     group: String,
-    attached: bool,
     /// Keeps an out-of-process frame's session attached while the node lives.
-    frame: Option<crate::FrameSession>,
+    frame: Option<Arc<AttachedFrame>>,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
 }
 
 impl Node {
     /// A node, not yet holding an object, with its own object group.
-    fn new(session: Session, frame_id: Option<String>, frame: Option<crate::FrameSession>) -> Self {
+    fn new(session: Session, frame_id: Option<String>, frame: Option<Arc<AttachedFrame>>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             session,
             object: String::new(),
             frame_id,
             group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
-            attached: false,
             frame,
             hover_observer: None,
             effect_probe: None,
@@ -479,7 +479,6 @@ impl Drop for Node {
     fn drop(&mut self) {
         let session = self.session.clone();
         let group = std::mem::take(&mut self.group);
-        let attached = self.attached;
         let observers = [self.hover_observer.take(), self.effect_probe.take()];
         // Detaches an out-of-process frame's session only after the release.
         let frame = self.frame.take();
@@ -494,9 +493,6 @@ impl Drop for Node {
                         &json!({"objectGroup":group}),
                     )
                     .await;
-                if attached {
-                    let _ = session.detach().await;
-                }
             })
             .await;
             drop(frame);
@@ -553,7 +549,7 @@ pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Opti
 async fn in_one_document<T, F, Fut>(page: &Page, find: F) -> Result<T>
 where
     F: Fn(u64) -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
+    Fut: Future<Output = Result<T>>,
 {
     let mut tries = 0;
     loop {
@@ -651,16 +647,35 @@ async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
     // frame id is its target id.
     let frame_id = match &spec.frame_id {
         Some(frame_id) => {
-            let target = page.frame_target_id(frame_id.as_str()).await?;
-            if *page.target_id() != target {
-                node.session = page.session().attach_frame_target(&target).await?;
-                node.attached = true;
-            }
+            (node.session, node.frame) = page.frame_session(frame_id.as_str()).await?;
             frame_id.as_str().to_owned()
         }
         None => page.target_id().as_str().to_owned(),
     };
     Ok((node, frame_id))
+}
+
+/// Runs `read`, which must only read, on a fresh node of `spec`'s frame and
+/// that frame's id. A session the page already holds on the frame is tried
+/// first; when the frame turns out to have left it, the frame is looked up and
+/// `read` runs again.
+async fn on_frame<T, F, Fut>(page: &Page, spec: &LocatorSpec, read: F) -> Result<T>
+where
+    F: Fn(Node, String) -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let id = spec.frame_id.as_ref().map(crate::FrameId::as_str);
+    if let Some((id, held)) = id.and_then(|id| Some((id, page.session().held_frame(id)?))) {
+        let node = Node::new(held.session, Some(id.to_owned()), None);
+        match read(node, id.to_owned()).await {
+            Err(error) if classify::frame_left_session(&error) => {
+                tracing::debug!("looking frame {id} up again: {error}");
+            }
+            result => return result,
+        }
+    }
+    let (node, frame_id) = start(page, spec).await?;
+    read(node, frame_id).await
 }
 
 /// Whether a CDP reply carries eoka's stale-world exception.
@@ -685,7 +700,7 @@ enum Attempt<T> {
 async fn in_world<T, F, Fut>(node: &Node, frame_id: &str, attempt: F) -> Result<T>
 where
     F: Fn(World) -> Fut,
-    Fut: std::future::Future<Output = Result<Attempt<T>>>,
+    Fut: Future<Output = Result<Attempt<T>>>,
 {
     let mut last = None;
     loop {
@@ -838,16 +853,29 @@ async fn resolve_pinned(
     params: Value,
     connected: bool,
 ) -> Result<Node> {
-    let (mut node, frame_id) = start(page, spec).await?;
-    let found = match pinned_object(&node, &frame_id, &params, connected).await? {
+    let top = spec.frame_id.is_none();
+    on_frame(page, spec, |node, frame_id| {
+        pinned_node(node, frame_id, top, &params, connected)
+    })
+    .await
+}
+
+/// [`resolve_pinned`] from one frame, whose node and id these are; `top` when
+/// the page's other frames are searched too.
+async fn pinned_node(
+    mut node: Node,
+    frame_id: String,
+    top: bool,
+    params: &Value,
+    connected: bool,
+) -> Result<Node> {
+    let found = match pinned_object(&node, &frame_id, params, connected).await? {
         Pinned::Here(object) => Some((object, None)),
-        Pinned::Frame(frame) => match pinned_object(&node, &frame, &params, connected).await? {
+        Pinned::Frame(frame) => match pinned_object(&node, &frame, params, connected).await? {
             Pinned::Here(object) => Some((object, Some(frame))),
             Pinned::Frame(_) | Pinned::Elsewhere => None,
         },
-        Pinned::Elsewhere if spec.frame_id.is_none() => {
-            child_frame_object(&node, &params, connected).await?
-        }
+        Pinned::Elsewhere if top => child_frame_object(&node, params, connected).await?,
         Pinned::Elsewhere => None,
     };
     let (object, frame) = found.ok_or_else(stale)?;
@@ -1038,8 +1066,10 @@ pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result
     if let Some(scope) = &spec.within {
         return query_within(page, scope, spec, pick).await;
     }
-    let (node, frame_id) = start(page, spec).await?;
-    match query_frame(node, &frame_id, spec, pick, None).await {
+    let found = on_frame(page, spec, |node, frame_id| {
+        query_frame(node, frame_id, spec, pick, None)
+    });
+    match found.await {
         Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
         result => result,
     }
@@ -1071,10 +1101,9 @@ async fn query_within(
             let mut inner = spec.clone();
             inner.within = None;
             inner.frame_id = Some(id.as_str().into());
-            let result = async {
-                let (node, frame_id) = start(page, &inner).await?;
-                query_frame(node, &frame_id, spec, pick, None).await
-            }
+            let result = on_frame(page, &inner, |node, frame_id| {
+                query_frame(node, frame_id, spec, pick, None)
+            })
             .await;
             return match result {
                 // A cross-site frame moves to its own process while it
@@ -1097,15 +1126,19 @@ async fn query_within(
         .clone()
         .unwrap_or_else(|| page.target_id().as_str().to_owned());
     let scope_object = node.object.clone();
-    query_frame(node, &frame_id, spec, pick, Some(&scope_object)).await
+    query_frame(node, frame_id, spec, pick, Some(&scope_object)).await
 }
 
 /// The first of the page's child frames, in tree order, where `spec` matches.
 async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     for frame in page.frames().await?.into_iter().skip(1) {
         let frame_id = frame.info.id.as_str().to_owned();
-        let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
-        match query_frame(node, &frame_id, spec, pick, None).await {
+        let node = Node::new(
+            frame.session().clone(),
+            Some(frame_id.clone()),
+            frame.into_attachment(),
+        );
+        match query_frame(node, frame_id.clone(), spec, pick, None).await {
             Ok(None) => {}
             // A frame that went away or navigated while it was searched.
             Err(error) if error.raised_by_chrome() => {
@@ -1122,7 +1155,7 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
 /// frame's isolated world), only that element's descendants match.
 async fn query_frame(
     mut node: Node,
-    frame_id: &str,
+    frame_id: String,
     spec: &LocatorSpec,
     pick: Pick,
     scope: Option<&str>,
@@ -1134,7 +1167,7 @@ async fn query_frame(
         Pick::Index(index) => json!({ "index": index }),
     };
     for closed in [false, true] {
-        let Some(result) = in_world(&node, frame_id, |world| {
+        let Some(result) = in_world(&node, &frame_id, |world| {
             run_query(&node, world, &query, &pick, scope, closed, false)
         })
         .await?
@@ -1239,11 +1272,13 @@ pub(super) struct Miss {
 /// Inspects the page after `spec` matched nothing: whether its document has
 /// loaded, and which elements of the same kind look like what was meant.
 pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
-    let (node, frame_id) = start(page, spec).await?;
-    let query = serde_json::to_value(&spec.query)?;
-    let pick = json!({ "similar": true });
-    let reply = in_world(&node, &frame_id, |world| {
-        run_query(&node, world, &query, &pick, None, false, true)
+    let query = &serde_json::to_value(&spec.query)?;
+    let pick = &json!({ "similar": true });
+    let reply = on_frame(page, spec, |node, frame_id| async move {
+        in_world(&node, &frame_id, |world| {
+            run_query(&node, world, query, pick, None, false, true)
+        })
+        .await
     })
     .await?
     .unwrap_or_default();
