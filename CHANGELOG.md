@@ -19,15 +19,15 @@ All notable changes to this project will be documented in this file.
 - `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
   a finished recording from a remote Chrome no longer costs a round trip per
   64 KiB.
-- Reading a page's frames attaches its cross-site iframes together, up to 32
-  at a time, instead of one after another: over a slow link a page with 20 of
-  them reads about nine times faster. Closed shadow roots are looked up
-  together too.
 - Reading, measuring or acting on an element inside a cross-site iframe no
   longer attaches to every other cross-site iframe on the page. In stealth mode
   it uses the session eoka already holds on the iframe; otherwise it attaches
   to that iframe and its ancestors only. With 40 iframes, `text()` takes 1.5 ms
   instead of 12 and `bounding_box()` 1.5 ms instead of 55.
+- Reading a page's frames attaches its cross-site iframes together, up to 32
+  at a time, instead of one after another: over a slow link a page with 20 of
+  them reads about nine times faster. Closed shadow roots are looked up
+  together too.
 
 ### Fixed
 
