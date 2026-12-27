@@ -26,6 +26,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- One image, frame or script that never finishes loading no longer makes every
+  `wait_until(network_idle)` after an action run into its timeout. The wait
+  ignores a load that was stuck before the action when nothing else on the page
+  can still bring a result.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.

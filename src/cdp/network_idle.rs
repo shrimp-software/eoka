@@ -13,6 +13,9 @@ use std::{
 };
 use tokio::{sync::watch, time::Instant};
 
+mod stuck_load;
+use stuck_load::StuckLoad;
+
 const MAX_ACTIVE: usize = 10_000;
 pub(super) const NOT_IDLE: &str = "Network did not become idle before the deadline";
 pub(super) type IdleRoutes = Arc<Mutex<HashMap<String, Weak<IdleState>>>>;
@@ -106,11 +109,32 @@ struct State {
     active: HashMap<String, Request>,
     last_activity: Instant,
     failure: Option<Cow<'static, str>>,
+    load: StuckLoad,
 }
 
 impl State {
     fn is_idle(&self) -> bool {
-        self.loaded && self.active.values().all(Request::arrived)
+        self.loaded && self.fetched()
+    }
+
+    fn fetched(&self) -> bool {
+        self.active.values().all(Request::arrived)
+    }
+
+    /// An action begins. True if a load is pending now that a wait after the
+    /// action may ignore, so that it is worth counting the page's timers.
+    fn action_started(&mut self) -> bool {
+        self.load.action_started() && !self.loaded && self.trusted
+    }
+
+    /// For a wait of `timeout` that may ignore the pending load: the page's
+    /// timer count from before the action, and since when it has been quiet.
+    fn stuck_load(&self, timeout: Duration) -> Option<(i64, Option<Instant>)> {
+        if self.loaded || !self.trusted || self.failure.is_some() {
+            return None;
+        }
+        let quiet_since = self.load.quiet_since().filter(|_| self.fetched());
+        Some((self.load.ignorable(timeout)?, quiet_since))
     }
 
     fn request(&mut self, params: &Value) -> Option<&mut Request> {
@@ -135,6 +159,7 @@ impl IdleState {
                 active: HashMap::new(),
                 last_activity: Instant::now(),
                 failure: None,
+                load: StuckLoad::new(),
             }),
             changed: watch::channel(0).0,
         }
@@ -160,6 +185,21 @@ impl IdleState {
         if state.failure.is_some() {
             return;
         }
+        // Before the rest: it compares with the document's previous loader.
+        let State {
+            load,
+            frame,
+            loader,
+            ..
+        } = &mut *state;
+        if load.event(method, params, frame, loader) {
+            self.wake();
+        }
+        self.track(state, method, params);
+    }
+
+    /// Follows the top document and its own fetches.
+    fn track(&self, mut state: MutexGuard<'_, State>, method: &str, params: &Value) {
         match method {
             "Page.frameNavigated" => {
                 let frame = &params["frame"];
@@ -248,6 +288,7 @@ impl IdleState {
                 state.active.clear();
                 state.trusted = false;
                 state.loaded = false;
+                state.load = StuckLoad::new();
             }
             _ => return,
         }
@@ -276,6 +317,35 @@ impl IdleState {
     fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
         let state = self.usable()?;
         Ok(state.is_idle() && state.last_activity.max(since).elapsed() >= idle)
+    }
+
+    /// Waits until a load that was stuck before the last action is all that
+    /// keeps the page busy, and has been for `idle`; returns the page's timer
+    /// count from before that action. Pending when [`Self::wait`] decides.
+    async fn wait_but_for_stuck_load(
+        &self,
+        idle: Duration,
+        start: Instant,
+        timeout: Duration,
+    ) -> i64 {
+        let mut changes = self.changed.subscribe();
+        loop {
+            let stuck = self.state.lock_unpoisoned().stuck_load(timeout);
+            let Some((timers, quiet_since)) = stuck else {
+                return std::future::pending().await;
+            };
+            let quiet_since = quiet_since.map(|since| since.max(start));
+            if quiet_since.is_some_and(|since| since.elapsed() >= idle) {
+                return timers;
+            }
+            let quiet_at = quiet_since.and_then(|since| since.checked_add(idle));
+            let change = changes.changed();
+            // The ordinary wait reports a monitor that stopped.
+            let _ = match quiet_at {
+                Some(at) => tokio::time::timeout_at(at, change).await,
+                None => Ok(change.await),
+            };
+        }
     }
 
     async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
@@ -435,6 +505,33 @@ impl NetworkMonitor {
 
     pub(crate) async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
         self.state.wait(idle, timeout).await
+    }
+
+    /// See [`IdleState::wait_but_for_stuck_load`].
+    pub(crate) async fn wait_but_for_stuck_load(
+        &self,
+        idle: Duration,
+        start: Instant,
+        timeout: Duration,
+    ) -> i64 {
+        self.state
+            .wait_but_for_stuck_load(idle, start, timeout)
+            .await
+    }
+
+    /// See [`State::action_started`].
+    pub(crate) fn action_started(&self) -> bool {
+        self.state.state.lock_unpoisoned().action_started()
+    }
+
+    /// The action went through; the page had set `timers` before it.
+    pub(crate) fn action_sent(&self, timers: i64) {
+        self.state.state.lock_unpoisoned().load.action_sent(timers);
+    }
+
+    /// A caller's wait ended, whatever its result.
+    pub(crate) fn wait_ended(&self) {
+        self.state.state.lock_unpoisoned().load.wait_ended();
     }
 
     /// See [`IdleState::is_quiet`].
@@ -761,5 +858,206 @@ mod tests {
             .is_pending());
         tokio::time::advance(Duration::from_millis(200)).await;
         assert_eq!(wait.await.unwrap_err().code(), crate::ErrorCode::Timeout);
+    }
+
+    const LOOK: Duration = Duration::from_millis(1500);
+
+    /// A parsed page whose load event waits for an image, after a first look
+    /// that sat that out, `before` and six more silent seconds.
+    async fn stuck_page(before: &[(&str, Value)]) -> IdleState {
+        let state = state(true);
+        state.state.lock().unwrap().loaded = false;
+        state.event(
+            "Network.requestWillBeSent",
+            &request("img", "Image", "main"),
+        );
+        state.event(
+            "Page.lifecycleEvent",
+            &json!({"frameId":"main","loaderId":"loader","name":"DOMContentLoaded"}),
+        );
+        end_wait(&state);
+        for (method, params) in before {
+            state.event(method, params);
+        }
+        tokio::time::advance(LOOK * 4).await;
+        state
+    }
+
+    fn end_wait(state: &IdleState) {
+        state.state.lock().unwrap().load.wait_ended();
+    }
+
+    /// Whether a look after an action that caused `events` ends early.
+    async fn look_after(state: &IdleState, events: &[(&str, Value)]) -> bool {
+        state.state.lock().unwrap().action_started();
+        for (method, params) in events {
+            state.event(method, params);
+        }
+        state.state.lock().unwrap().load.action_sent(3);
+        let start = Instant::now();
+        let quiet = state.wait_but_for_stuck_load(Duration::from_millis(200), start, LOOK);
+        let ended = tokio::time::timeout(LOOK, quiet).await == Ok(3);
+        end_wait(state);
+        ended
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_look_after_an_action_ignores_a_load_stuck_before_it() {
+        let started = |id, kind| ("Network.requestWillBeSent", request(id, kind, "main"));
+        let ended = |id| ("Network.loadingFinished", json!({"requestId":id}));
+        let state = stuck_page(&[]).await;
+        for events in [
+            vec![],
+            vec![started("a", "Fetch"), ended("a")],
+            vec![started("b", "Image"), ended("b")],
+            vec![started("7.2", "Script"), ended("7.2")],
+            vec![started("c", "Ping")],
+        ] {
+            assert!(look_after(&state, &events).await, "{events:?}");
+        }
+        // Only a pending load is worth asking the page for its timers.
+        assert!(state.state.lock().unwrap().action_started());
+        state.state.lock().unwrap().loaded = true;
+        assert!(!state.state.lock().unwrap().action_started());
+        state.state.lock().unwrap().loaded = false;
+        end_wait(&state);
+        // The ordinary wait still wants the load event.
+        assert!(state.wait(Duration::ZERO, Duration::ZERO).await.is_err());
+        // What an action leaves unfinished holds its look, and later ones
+        // until it has been stuck for long as well.
+        assert!(!look_after(&state, &[started("d", "Image")]).await);
+        assert!(!look_after(&state, &[]).await);
+        tokio::time::advance(LOOK * 4).await;
+        assert!(look_after(&state, &[]).await);
+        // The page's own fetches hold every look, however old.
+        assert!(!look_after(&state, &[started("e", "Fetch")]).await);
+        tokio::time::advance(LOOK * 4).await;
+        assert!(!look_after(&state, &[]).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_that_may_show_a_late_result_keeps_the_whole_look() {
+        for held in [
+            (
+                "Network.requestWillBeSent",
+                request("7.1", "Script", "main"),
+            ),
+            (
+                "Network.requestWillBeSent",
+                request("x", "Document", "main"),
+            ),
+            ("Network.requestWillBeSent", request("x", "Fetch", "child")),
+            ("Page.frameStartedLoading", json!({"frameId":"child"})),
+            ("Network.webSocketCreated", json!({"requestId":"x"})),
+        ] {
+            let state = stuck_page(&[]).await;
+            assert!(
+                !look_after(&state, std::slice::from_ref(&held)).await,
+                "{held:?}"
+            );
+        }
+        // A connection from before the action may carry its answer.
+        for open in [
+            ("Network.requestWillBeSent", request("x", "XHR", "main")),
+            ("Network.requestWillBeSent", request("x", "XHR", "child")),
+            (
+                "Network.requestWillBeSent",
+                request("x", "EventSource", "main"),
+            ),
+            ("Network.webSocketCreated", json!({"requestId":"x"})),
+            ("Network.webTransportCreated", json!({"transportId":"x"})),
+            (
+                "Network.requestWillBeSent",
+                request("WORKER", "Script", "main"),
+            ),
+        ] {
+            let state = stuck_page(std::slice::from_ref(&open)).await;
+            assert!(!look_after(&state, &[]).await, "{open:?}");
+        }
+        // A page that was active on its own, or whose load still moves.
+        for event in [
+            ("Network.requestWillBeSent", request("x", "Fetch", "main")),
+            ("Network.dataReceived", json!({"requestId":"img"})),
+        ] {
+            let state = stuck_page(&[]).await;
+            assert!(look_after(&state, &[]).await);
+            state.event(event.0, &event.1);
+            state.event("Network.loadingFinished", &json!({"requestId":"x"}));
+            tokio::time::advance(LOOK * 3).await;
+            assert!(!look_after(&state, &[]).await, "{event:?}");
+        }
+        // A new document proves nothing yet.
+        let state = stuck_page(&[]).await;
+        state.event(
+            "Page.frameNavigated",
+            &json!({"frame":{"id":"main","loaderId":"new"}}),
+        );
+        tokio::time::advance(LOOK * 4).await;
+        assert!(!look_after(&state, &[]).await);
+        // Without an action, or with a longer wait, the load counts.
+        let state = stuck_page(&[]).await;
+        let quiet = |timeout| {
+            let idle = Duration::from_millis(200);
+            tokio::time::timeout(
+                LOOK,
+                state.wait_but_for_stuck_load(idle, Instant::now(), timeout),
+            )
+        };
+        assert!(quiet(LOOK).await.is_err());
+        state.state.lock().unwrap().action_started();
+        state.state.lock().unwrap().load.action_sent(3);
+        assert!(quiet(LOOK * 2).await.is_err());
+        assert!(quiet(LOOK).await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_script_or_frame_may_carry_the_answer_to_a_request() {
+        let fetch = [
+            ("Network.requestWillBeSent", request("f", "Fetch", "main")),
+            ("Network.loadingFinished", json!({"requestId":"f"})),
+        ];
+        let beacon = [("Network.requestWillBeSent", request("p", "Ping", "main"))];
+        for (stuck, over) in [
+            (
+                (
+                    "Network.requestWillBeSent",
+                    request("7.1", "Script", "main"),
+                ),
+                ("Network.loadingFinished", json!({"requestId":"7.1"})),
+            ),
+            (
+                ("Page.frameStartedLoading", json!({"frameId":"child"})),
+                ("Page.frameStoppedLoading", json!({"frameId":"child"})),
+            ),
+        ] {
+            let state = stuck_page(&[stuck]).await;
+            end_wait(&state);
+            tokio::time::advance(LOOK * 4).await;
+            assert!(look_after(&state, &[]).await);
+            assert!(!look_after(&state, &fetch).await);
+            assert!(!look_after(&state, &beacon).await);
+            assert!(look_after(&state, &[]).await);
+            state.event(over.0, &over.1);
+            tokio::time::advance(LOOK * 4).await;
+            assert!(look_after(&state, &fetch).await);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_event_during_the_look_restarts_its_quiet_period() {
+        let state = stuck_page(&[]).await;
+        state.state.lock().unwrap().action_started();
+        state.state.lock().unwrap().load.action_sent(3);
+        let start = Instant::now();
+        let later = async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let fetch = request("late", "Fetch", "main");
+            state.event("Network.requestWillBeSent", &fetch);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            state.event("Network.loadingFinished", &json!({"requestId":"late"}));
+        };
+        let quiet = state.wait_but_for_stuck_load(Duration::from_millis(200), start, LOOK);
+        assert_eq!(join(quiet, later).await.0, 3);
+        assert_eq!(start.elapsed(), Duration::from_millis(750));
     }
 }

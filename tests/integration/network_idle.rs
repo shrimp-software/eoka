@@ -427,3 +427,67 @@ async fn an_unread_body_is_idle_once_it_arrived_and_a_half_sent_one_is_not() {
     }
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local stuck image and late result fixtures"]
+async fn a_wait_after_an_action_ignores_only_a_load_stuck_before_it() {
+    let never = Arc::new(Semaphore::new(0));
+    let fixture = HttpFixture::start(move |request| {
+        let never = never.clone();
+        async move {
+            let mut response = Response::html(
+                "<input id=plain><input id=debounced><button id=slow>slow</button><button id=own>own</button><img src=/stuck>
+                <script>
+                debounced.oninput = () => setTimeout(() => fetch('/fast'), 600);
+                slow.onclick = () => fetch('/slow');
+                </script>",
+            );
+            if ["/stuck", "/slow"].contains(&request.target.as_str()) {
+                response.body_gate = Some(never);
+            }
+            response
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.goto(&fixture.url).await.unwrap();
+    let look = || async {
+        page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(50)))
+            .timeout(Duration::from_secs(1))
+            .await
+            .map_err(|error| error.code())
+    };
+    // A first look proves nothing about the image.
+    page.locator("#plain").fill("a").await.unwrap();
+    assert_eq!(look().await, Err(eoka::ErrorCode::Timeout));
+    // The page has to be silent four times as long as the look may take.
+    tokio::time::sleep(Duration::from_millis(4100)).await;
+    page.locator("#plain").fill("b").await.unwrap();
+    assert_eq!(look().await, Ok(()));
+    // eoka's own timers are not the page's.
+    page.locator("#own").click().await.unwrap();
+    assert_eq!(look().await, Ok(()));
+    page.locator("#own").click().human().await.unwrap();
+    assert_eq!(look().await, Ok(()));
+    page.locator("#own").hover().await.unwrap();
+    assert_eq!(look().await, Ok(()));
+    // Without an action the load counts.
+    assert_eq!(look().await, Err(eoka::ErrorCode::Timeout));
+    // A timer may still bring a result.
+    page.locator("#debounced").fill("tea").await.unwrap();
+    assert_eq!(look().await, Err(eoka::ErrorCode::Timeout));
+    page.locator("#slow").click().await.unwrap();
+    assert_eq!(look().await, Err(eoka::ErrorCode::Timeout));
+    // The page's session never says what a worker is doing.
+    page.goto(&fixture.url).await.unwrap();
+    page.eval("window.worker = new Worker(URL.createObjectURL(new Blob([''])))")
+        .discard()
+        .await
+        .unwrap();
+    assert_eq!(look().await, Err(eoka::ErrorCode::Timeout));
+    tokio::time::sleep(Duration::from_millis(4100)).await;
+    page.locator("#plain").fill("c").await.unwrap();
+    assert_eq!(look().await, Err(eoka::ErrorCode::Timeout));
+    browser.close().await.unwrap();
+}
