@@ -26,13 +26,15 @@ All notable changes to this project will be documented in this file.
 - Reading, measuring or acting on an element inside a cross-site iframe no
   longer attaches to every other cross-site iframe on the page. In stealth mode
   it uses the session eoka already holds on the iframe; otherwise it attaches
-  to that iframe and its ancestors only. With 40 iframes, `text()` takes 1 ms
-  instead of 11 and `bounding_box()` 2 ms instead of 137.
+  to that iframe and its ancestors only. With 40 iframes, `text()` takes 1.5 ms
+  instead of 12 and `bounding_box()` 1.5 ms instead of 55.
 
 ### Fixed
 
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
+- Reads started together in a document that has just loaded no longer fail with
+  "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
   `wait_until(network_idle)` after an action run into its timeout. The wait
   ignores a load that was stuck before the action when nothing else on the page

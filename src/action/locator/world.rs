@@ -52,13 +52,18 @@ pub(super) async fn isolated_world(session: &Session, frame_id: &str) -> Result<
         return Ok(world);
     }
     let context = session.create_isolated_world(frame_id).await?;
+    // Chrome gives lookups that race here the same world: the first token stays.
     let token = fastrand::u64(1..u64::MAX >> 11);
-    session
-        .send::<_, Value>(
+    let set: Value = session
+        .send(
             "Runtime.evaluate",
-            &json!({"expression":format!("globalThis.__eoka_world={token}"),"contextId":context}),
+            &json!({
+                "expression":format!("globalThis.__eoka_world??={token}"),
+                "contextId":context,"returnByValue":true,
+            }),
         )
         .await?;
+    let token = set["result"]["value"].as_u64().unwrap_or(token);
     let world = World {
         context,
         token,

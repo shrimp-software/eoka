@@ -369,3 +369,21 @@ async fn nested_iframes_in_closed_roots_scrolled_and_scaled_take_clicks() {
         browser.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn reads_started_together_in_a_new_document_all_succeed() {
+    let fixture = fixture(&["b.test"]).await;
+    for browser in browsers().await {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        frame(&page, "b.test", "/form").await;
+        for host in ["c.test", "b.test", "a.test", "c.test", "b.test"] {
+            let id = &show(&page, &fixture, host).await;
+            let reads = (0..8).map(|_| text(&page, id, "#host"));
+            for read in futures_util::future::join_all(reads).await {
+                assert_eq!(read.unwrap(), host);
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
