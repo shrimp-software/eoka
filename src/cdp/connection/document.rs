@@ -45,6 +45,17 @@ impl Drop for ObjectGroup {
 }
 
 impl Session {
+    /// The boxes of a node of this session's process, in its viewport.
+    pub(crate) async fn box_model(&self, backend_node_id: i64) -> Result<BoxModel> {
+        let result: DOMGetBoxModelResult = self
+            .send(
+                "DOM.getBoxModel",
+                &serde_json::json!({ "backendNodeId": backend_node_id }),
+            )
+            .await?;
+        Ok(result.model)
+    }
+
     pub(crate) async fn create_isolated_world(&self, frame_id: &str) -> Result<i64> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]

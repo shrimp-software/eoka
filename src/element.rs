@@ -121,45 +121,14 @@ impl Element {
         }
     }
 
-    /// The content box in top-level viewport coordinates. An
-    /// out-of-process frame's node is measured on its own session and mapped
-    /// out of the frame; the top session already reports a same-process
-    /// frame's node in viewport coordinates.
+    /// The content box in top-level viewport coordinates.
     async fn box_model(&self) -> Result<crate::cdp::types::BoxModel> {
         self.live()?;
-        let frame = match &self.frame_id {
-            Some(id) => self
-                .page
-                .frames()
-                .await?
-                .into_iter()
-                .find(|frame| frame.info.id == *id && frame.is_out_of_process()),
-            None => None,
-        };
-        let session = frame
-            .as_ref()
-            .map_or(&self.page.session, |frame| frame.session());
-        let mut result: crate::cdp::types::DOMGetBoxModelResult = self.still_live(
-            session
-                .send(
-                    "DOM.getBoxModel",
-                    &json!({ "backendNodeId": self.backend_node_id }),
-                )
-                .await,
-        )?;
-        if let Some(frame) = &frame {
-            let mut corners: Vec<(f64, f64)> = result
-                .model
-                .content
-                .chunks_exact(2)
-                .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
-                .collect();
-            self.page
-                .map_frame_points(frame.info.id.as_str(), &mut corners, false)
-                .await?;
-            result.model.content = corners.into_iter().flat_map(|(x, y)| [x, y]).collect();
-        }
-        Ok(result.model)
+        let id = self.backend_node_id;
+        self.still_live(match &self.frame_id {
+            Some(frame) => self.page.box_model_in_frame(frame, id).await,
+            None => self.page.session.box_model(id).await,
+        })
     }
 
     /// Get the element's center coordinates

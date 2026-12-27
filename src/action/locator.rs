@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
+use crate::page::AttachedFrame;
 use crate::util::LockExt;
 use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
 
@@ -357,23 +358,21 @@ pub(super) struct Node {
     pub object: String,
     pub frame_id: Option<String>,
     group: String,
-    attached: bool,
     /// Keeps an out-of-process frame's session attached while the node lives.
-    frame: Option<crate::FrameSession>,
+    frame: Option<Arc<AttachedFrame>>,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
 }
 
 impl Node {
     /// A node, not yet holding an object, with its own object group.
-    fn new(session: Session, frame_id: Option<String>, frame: Option<crate::FrameSession>) -> Self {
+    fn new(session: Session, frame_id: Option<String>, frame: Option<Arc<AttachedFrame>>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             session,
             object: String::new(),
             frame_id,
             group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
-            attached: false,
             frame,
             hover_observer: None,
             effect_probe: None,
@@ -479,7 +478,6 @@ impl Drop for Node {
     fn drop(&mut self) {
         let session = self.session.clone();
         let group = std::mem::take(&mut self.group);
-        let attached = self.attached;
         let observers = [self.hover_observer.take(), self.effect_probe.take()];
         // Detaches an out-of-process frame's session only after the release.
         let frame = self.frame.take();
@@ -494,9 +492,6 @@ impl Drop for Node {
                         &json!({"objectGroup":group}),
                     )
                     .await;
-                if attached {
-                    let _ = session.detach().await;
-                }
             })
             .await;
             drop(frame);
@@ -651,11 +646,7 @@ async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
     // frame id is its target id.
     let frame_id = match &spec.frame_id {
         Some(frame_id) => {
-            let target = page.frame_target_id(frame_id.as_str()).await?;
-            if *page.target_id() != target {
-                node.session = page.session().attach_frame_target(&target).await?;
-                node.attached = true;
-            }
+            (node.session, node.frame) = page.frame_session(frame_id.as_str()).await?;
             frame_id.as_str().to_owned()
         }
         None => page.target_id().as_str().to_owned(),
@@ -1104,7 +1095,11 @@ async fn query_within(
 async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     for frame in page.frames().await?.into_iter().skip(1) {
         let frame_id = frame.info.id.as_str().to_owned();
-        let node = Node::new(frame.session().clone(), Some(frame_id.clone()), Some(frame));
+        let node = Node::new(
+            frame.session().clone(),
+            Some(frame_id.clone()),
+            frame.into_attachment(),
+        );
         match query_frame(node, &frame_id, spec, pick, None).await {
             Ok(None) => {}
             // A frame that went away or navigated while it was searched.
