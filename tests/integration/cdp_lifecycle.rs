@@ -73,7 +73,7 @@ async fn launched_browsers_filter_cdp_only_in_stealth_mode() {
     assert!(error.to_string().contains("filter_cdp"), "{error}");
     filtered.close().await.unwrap();
 
-    let open = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
+    let open = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let page = open.new_page("about:blank").await.unwrap();
     let mut events = page.session().transport().subscribe();
     page.session()

@@ -386,3 +386,105 @@ async fn an_idle_connection_is_left_alone() {
     );
     assert!(!transport.is_closed());
 }
+
+/// How a call on the page `page` ends, and after how many seconds, when Chrome
+/// answers its command with `backlog` seconds of other data ahead of whatever
+/// `ending` sends. `ending` gets the ids of the command, the page's probe and
+/// the question to the browser process, if there was one.
+async fn behind_a_backlog(
+    backlog: u32,
+    ending: impl Fn(u64, u64, Option<u64>) -> Vec<Value>,
+) -> (Result<Value>, u64) {
+    use tokio::io::AsyncWriteExt;
+    const PER_SECOND: usize = 8 * 1024;
+    let (transport, mut peer) = paused_peer().await;
+    let params = json!({});
+    let started = tokio::time::Instant::now();
+    let call = async {
+        let result = transport.send_to_session_str("page", "DOM.getDocument", &params);
+        let result = result.await;
+        (result, started.elapsed().as_secs())
+    };
+    let chrome = async {
+        let ids = |commands: &[Value], method: &str| {
+            let sent = commands.iter().rev().find(|sent| {
+                sent["method"] == method && sent["id"].as_u64() < Some(COMMAND_ID_MAX)
+            });
+            sent.and_then(|sent| sent["id"].as_u64())
+        };
+        let mut commands = Vec::new();
+        if backlog > 0 {
+            // One event, far larger than the link carries in a second.
+            let text = r#"{"method":"Network.dataReceived","params":{"data":""#;
+            let end = r#""}}"#;
+            let length = PER_SECOND * backlog as usize;
+            let mut event = vec![0x81, 127];
+            event.extend_from_slice(&(length as u64).to_be_bytes());
+            event.extend_from_slice(text.as_bytes());
+            event.resize(event.len() + length - text.len() - end.len(), b'x');
+            event.extend_from_slice(end.as_bytes());
+            for part in event.chunks(PER_SECOND) {
+                peer.get_mut().write_all(part).await.unwrap();
+                commands.extend(serve(&mut peer, 1, |_| false).await);
+            }
+        }
+        loop {
+            commands.extend(serve(&mut peer, 1, |_| false).await);
+            let command = ids(&commands, "DOM.getDocument");
+            let probe = ids(&commands, "Runtime.evaluate");
+            if let (Some(command), Some(probe)) = (command, probe) {
+                for reply in ending(command, probe, ids(&commands, "Browser.getVersion")) {
+                    send_json(&mut peer, reply).await;
+                }
+            }
+        }
+    };
+    tokio::select! {
+        ended = call => ended,
+        () = chrome => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_page_whose_answer_waits_behind_a_large_reply_is_not_frozen() {
+    let answers = |command, probe, _: Option<u64>| {
+        vec![
+            json!({"id":probe,"result":{}}),
+            json!({"id":command,"result":{"ok":true}}),
+        ]
+    };
+    let (reply, after) = behind_a_backlog(40, answers).await;
+    assert_eq!(reply.unwrap()["ok"], true, "after {after}s");
+    assert!(after >= 40, "{after}");
+}
+
+/// The browser process answers, the page never does.
+async fn frozen_behind(backlog: u32, by: u64) {
+    let answers = |_, _, browser: Option<u64>| {
+        let answer = browser.map(|id| json!({"id":id,"result":{}}));
+        answer.into_iter().collect()
+    };
+    let (reply, after) = behind_a_backlog(backlog, answers).await;
+    let error = reply.unwrap_err();
+    assert_eq!(error.code(), crate::ErrorCode::Unresponsive, "{error}");
+    assert!(!error.to_string().contains("connection"), "{error}");
+    assert!((10..=by).contains(&after), "{after}");
+}
+
+#[tokio::test]
+async fn a_frozen_page_is_reported_as_soon_as_ever() {
+    frozen_behind(0, 13).await;
+}
+
+#[tokio::test]
+async fn a_frozen_page_is_reported_once_the_link_has_caught_up() {
+    frozen_behind(40, 45).await;
+}
+
+#[tokio::test]
+async fn a_link_that_stops_delivering_is_not_waited_for() {
+    let (reply, after) = behind_a_backlog(20, |_, _, _| Vec::new()).await;
+    let error = reply.unwrap_err();
+    assert_eq!(error.code(), crate::ErrorCode::Unresponsive, "{error}");
+    assert!((20..=32).contains(&after), "{after}");
+}

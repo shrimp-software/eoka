@@ -37,6 +37,9 @@ const LATE_PROBE_EVERY: u32 = 60;
 /// Slowest upload waited for. A probe queues behind a large command still on
 /// its way, so silence counts only once the command had time to arrive.
 const SLOW_UPLOAD_BYTES_PER_TICK: usize = 32 * 1024;
+/// Fewer bytes than this while something is awaited are a pong or a stray
+/// event, not a large reply on its way.
+const DELIVERING_BYTES: u64 = 4 * 1024;
 
 /// Traffic on one WebSocket, as its stream, writer and watcher see it.
 #[derive(Default)]
@@ -50,6 +53,8 @@ pub(super) struct Link {
 struct Traffic {
     /// Ticks since a byte arrived, a part of a frame included.
     quiet: u32,
+    /// Bytes that have arrived so far.
+    received: u64,
     /// A command was written and nothing has arrived since. Its caller may
     /// have stopped waiting, but Chrome still answers it.
     owed: bool,
@@ -60,9 +65,10 @@ struct Traffic {
 }
 
 impl Link {
-    fn heard(&self) {
+    fn heard(&self, bytes: usize) {
         let mut traffic = self.traffic.lock_unpoisoned();
         traffic.quiet = 0;
+        traffic.received = traffic.received.saturating_add(bytes as u64);
         traffic.owed = false;
     }
 
@@ -78,6 +84,25 @@ impl Link {
     /// Whether the browser has left a probe unanswered so far.
     pub(super) fn is_doubtful(&self) -> bool {
         self.traffic.lock_unpoisoned().quiet >= PROBE_EVERY
+    }
+
+    /// Wait for `answer`, but only while the link keeps delivering data: until
+    /// one `window` brings next to none.
+    pub(super) async fn while_delivering(
+        &self,
+        window: Duration,
+        answer: impl std::future::Future<Output = ()>,
+    ) {
+        let mut answer = std::pin::pin!(answer);
+        let received = || self.traffic.lock_unpoisoned().received;
+        let mut before = received();
+        while tokio::time::timeout(window, answer.as_mut()).await.is_err() {
+            let now = received();
+            if now - before < DELIVERING_BYTES {
+                return;
+            }
+            before = now;
+        }
     }
 
     /// Refuse `method` while the browser is silent, if it is a command to
@@ -262,8 +287,9 @@ impl AsyncRead for LinkStream {
         inbound.poll_read(buf, |buf: &mut ReadBuf<'_>| {
             let before = buf.filled().len();
             let read = Pin::new(&mut *socket).poll_read(cx, buf);
-            if buf.filled().len() > before {
-                link.heard();
+            let received = buf.filled().len() - before;
+            if received > 0 {
+                link.heard(received);
             }
             read
         })

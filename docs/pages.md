@@ -80,6 +80,8 @@ both return an `Eval` builder that runs when awaited. The `Eval` docs say how
 its options combine.
 `frames()` includes nested out-of-process iframes belonging to this page; each
 is a `FrameSession` whose `info` is a `FrameInfo` (id, url, name, parent).
+A cross-site iframe that crashed stays in the list with an empty URL; using it
+fails with `target_crashed`, and the rest of the page works as usual.
 Framed evaluation uses CDP isolated worlds without enabling `Runtime`; it
 can access cross-origin frame DOM, but not page-owned JavaScript globals.
 `Frame::element(target)` takes any locator (CSS, `text:`, `role:`, ...) that
