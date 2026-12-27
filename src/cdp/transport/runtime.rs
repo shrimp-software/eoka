@@ -311,7 +311,13 @@ mod tests {
     }
 
     fn root() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("eoka-sweep-test-{:016x}", fastrand::u64(..)));
+        // Tests run in processes started together, where a seed taken from a
+        // coarse clock can repeat; the process id cannot.
+        let root = std::env::temp_dir().join(format!(
+            "eoka-sweep-test-{}-{:016x}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
         std::fs::create_dir(&root).unwrap();
         root
     }
