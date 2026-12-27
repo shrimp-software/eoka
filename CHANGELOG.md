@@ -108,6 +108,9 @@ All notable changes to this project will be documented in this file.
   and a return to a closed site costs the ~0.1 s of its first request again.
   Requests that go round up to 64 sites keep a tab for each after the second
   round; those past 16 close after 3 minutes unused.
+- A download watch on a `BrowserContext` failed with "No target with given id
+  found" when a page of that context closed at that moment, as a popup that
+  only starts a download does.
 
 ### Removed
 

@@ -281,7 +281,13 @@ impl DownloadWatch {
             .filter(|info| info["type"] == "page" && info["browserContextId"] == context)
             .filter_map(|info| info["targetId"].as_str());
         for page in pages {
-            let session = self.transport.attach_to_target(page).await?;
+            let session = match self.transport.attach_to_target(page).await {
+                Ok(session) => session,
+                // Closed since Chrome listed it, like a popup that only
+                // starts a download.
+                Err(error) if error.raised_by_chrome() => continue,
+                Err(error) => return Err(error),
+            };
             let tree = self
                 .transport
                 .send_to_session_str::<_, Value>(&session, "Page.getFrameTree", &json!({}))
@@ -472,6 +478,49 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_page_that_closes_during_the_lookup_does_not_end_the_watch() {
+        let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(2), true).await;
+        let task = tokio::spawn(async move {
+            let page = |id: &str| json!({"targetId":id,"type":"page","browserContextId":"own"});
+            while let Some(Ok(Message::Text(text))) = peer.next().await {
+                let command: Value = serde_json::from_str(&text).unwrap();
+                let target = &command["params"]["targetId"];
+                let gone =
+                    json!({"error":{"code":-32602,"message":"No target with given id found"}});
+                let mut reply = match command["method"].as_str().unwrap() {
+                    "Target.getTargetInfo" => gone,
+                    "Target.attachToTarget" if target == "closed" => gone,
+                    "Target.attachToTarget" => json!({"result":{"sessionId":"open"}}),
+                    "Target.getTargets" => {
+                        json!({"result":{"targetInfos":[page("closed"), page("open")]}})
+                    }
+                    "Page.getFrameTree" => {
+                        json!({"result":{"frameTree":{"frame":{"id":"frame"}}}})
+                    }
+                    _ => json!({"result":{}}),
+                };
+                reply["id"] = command["id"].clone();
+                if let Some(session) = command.get("sessionId") {
+                    reply["sessionId"] = session.clone();
+                }
+                send_json(&mut peer, reply).await;
+                if command["params"]["behavior"] == "allowAndName" {
+                    send_json(&mut peer, json!({"method":"Browser.downloadWillBegin","params":{"frameId":"frame","guid":"guid","url":"https://example.test/file","suggestedFilename":"file"}})).await;
+                }
+            }
+        });
+        let slot = Arc::new(Semaphore::new(1));
+        let context = Some("own".to_owned());
+        let mut watch =
+            DownloadWatch::begin(Arc::new(transport), slot, context, &std::env::temp_dir())
+                .await
+                .unwrap();
+        let event = watch.next_event().await.unwrap();
+        assert!(matches!(event, DownloadEvent::Beginning(begin) if begin.guid == "guid"));
         task.abort();
     }
 
