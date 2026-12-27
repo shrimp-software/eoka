@@ -54,7 +54,7 @@ async fn only_sites_requests_return_to_keep_more_shells() {
 
     let mut tabs = Tabs::default();
     for _ in 0..4 {
-        visit(&mut tabs, &page, 0..100);
+        visit(&mut tabs, &page, 0..MOST_KEPT + 40);
         assert_eq!(tabs.open.len(), KEPT, "a round too large to keep");
     }
     assert!(tabs.crowded_out.len() <= MOST_KEPT);
@@ -206,6 +206,84 @@ async fn new_sites_open_together_up_to_a_limit() {
     let mut tabs = client.shells.tabs.lock_unpoisoned();
     drop(tabs.opening("http://other.test"));
     assert_eq!(tabs.opening.len(), 1, "finished sites leave no lock behind");
+}
+
+/// Reads commands, answering none, until each of `methods` came.
+async fn together(peer: &mut Peer, methods: &[&str]) -> Vec<Value> {
+    let mut commands = Vec::new();
+    while !methods
+        .iter()
+        .all(|method| commands.iter().any(|c: &Value| c["method"] == *method))
+    {
+        commands.push(next_command(peer).await);
+    }
+    commands
+}
+
+async fn answer(peer: &mut Peer, commands: &[Value], result: &Value) {
+    for command in commands {
+        send_json(peer, json!({"id": command["id"], "result": result})).await;
+    }
+}
+
+/// The document of a new tab is requested, answered by eoka and committed.
+async fn load_blank(peer: &mut Peer) {
+    let asked = together(peer, &["Page.navigate"]).await;
+    let paused = json!({"requestId": "r", "request": {"url": asked[0]["params"]["url"]}, "resourceType": "Document"});
+    send_json(
+        peer,
+        json!({"method": "Fetch.requestPaused", "sessionId": "s", "params": paused}),
+    )
+    .await;
+    let fulfilled = together(peer, &["Fetch.fulfillRequest"]).await;
+    answer(peer, &fulfilled, &json!({})).await;
+    answer(peer, &asked, &json!({"frameId": "shell", "loaderId": "l"})).await;
+    // Another document's commit is not this one's.
+    for loader in ["about:blank", "l"] {
+        let frame = json!({"frame": {"id": "shell", "loaderId": loader, "url": ""}});
+        send_json(
+            peer,
+            json!({"method": "Page.frameNavigated", "sessionId": "s", "params": frame}),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_tab_opens_in_few_round_trips() {
+    let (client, mut peer) = Client::new().await;
+    let request = client.fetch(0);
+    let asked = create(&mut peer).await;
+    answer(&mut peer, &[asked], &json!({"targetId": "shell"})).await;
+    let attach = together(&mut peer, &["Target.attachToTarget"]).await;
+    assert_eq!(attach.len(), 1, "a hidden tab has no network monitor");
+    answer(&mut peer, &attach, &json!({"sessionId": "s"})).await;
+    let setup = [
+        "Page.enable",
+        "Network.enable",
+        "Network.setBypassServiceWorker",
+        "Fetch.enable",
+    ];
+    let commands = together(&mut peer, &setup).await;
+    // The document is never requested before all of them are in place.
+    answer(&mut peer, &commands[1..], &json!({})).await;
+    let early = tokio::time::timeout(Duration::from_millis(50), next_command(&mut peer)).await;
+    assert!(early.is_err(), "{early:?}");
+    answer(&mut peer, &commands[..1], &json!({})).await;
+    load_blank(&mut peer).await;
+
+    let ready = together(&mut peer, &["Fetch.disable", "Page.createIsolatedWorld"]).await;
+    let world = json!({"executionContextId": 7});
+    answer(&mut peer, &ready, &world).await;
+    let token = together(&mut peer, &["Runtime.evaluate"]).await;
+    let value = json!({"result": {"type": "number", "value": 1}});
+    answer(&mut peer, &token, &value).await;
+    let sent = together(&mut peer, &["Runtime.callFunctionOn"]).await;
+    let sent = &sent[0]["params"];
+    assert_eq!(sent["executionContextId"], 7);
+    assert_eq!(sent["arguments"][0]["value"]["url"], "http://s0.test/");
+    drop(peer);
+    assert!(request.await.unwrap().is_err());
 }
 
 #[tokio::test]
