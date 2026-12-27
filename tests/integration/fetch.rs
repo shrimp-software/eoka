@@ -138,7 +138,7 @@ async fn browser_fetch_sends_from_the_referrers_origin() {
     let server = server(seen.clone()).await;
     // A shell's document has no IP address space, so Chrome counts it as
     // public and refuses its cross-origin requests to loopback hosts.
-    let browser = support::browser_with(|c| {
+    let browser = support::launch(|c| {
         c.launch
             .extra_args
             .push("--disable-features=LocalNetworkAccessChecks".into());
@@ -352,7 +352,7 @@ async fn browser_fetch_never_closes_a_tab_with_a_request_running() {
     })
     .await;
     // The held requests run while 30 more tabs open.
-    let browser = support::browser_with(|c| c.cdp_timeout = Duration::from_secs(60)).await;
+    let browser = support::launch(|c| c.cdp_timeout = Duration::from_secs(60)).await;
     let browser = Arc::new(browser);
     let page = browser.new_blank_page().await.unwrap();
     let transport = page.session().transport();

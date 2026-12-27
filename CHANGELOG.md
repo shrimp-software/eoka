@@ -37,6 +37,8 @@ All notable changes to this project will be documented in this file.
 - `Browser::fetch` and `BrowserContext::fetch` open the hidden tabs of
   different sites together, up to 16 at a time, instead of one after another.
   A request given up while its tab opens no longer leaves that tab behind.
+  Opening one takes about half as many round trips: the first request to a site
+  over a 50 ms link takes about 0.5 s instead of 1.1.
 
 ### Fixed
 
@@ -112,7 +114,7 @@ All notable changes to this project will be documented in this file.
   (~11 MB) open for every site ever requested. Past the 16 sites used last,
   idle ones close: 335 MB instead of 1,219 MB after 100 sites. Cookies stay,
   and a return to a closed site costs the ~0.1 s of its first request again.
-  Requests that go round up to 64 sites keep a tab for each after the second
+  Requests that go round up to 160 sites keep a tab for each after the second
   round; those past 16 close after 3 minutes unused.
 - A download watch on a `BrowserContext` failed with "No target with given id
   found" when a page of that context closed at that moment, as a popup that

@@ -2,19 +2,19 @@
 //! [`Browser::fetch`](crate::Browser::fetch) can send requests from any origin
 //! without loading or rendering a page of it.
 
-use super::{open_page, SessionSetup};
+use super::SessionSetup;
 use crate::cdp::types::TargetInfo;
-use crate::cdp::Connection;
+use crate::cdp::{Connection, Session};
 use crate::error::{ErrorCode, Result};
 use crate::fetch::{http_origin, FetchRequest, FetchResponse};
-use crate::page::Page;
+use crate::page::{classify_navigation, NavigationStart, Page};
 use crate::util::LockExt;
-use futures_util::future::{join, join_all};
+use futures_util::future::{join, join_all, try_join};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::{broadcast::error::RecvError, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -23,11 +23,12 @@ use tokio::time::Instant;
 /// when requests return to sites whose shell was closed (see [`Tabs::limit`]).
 const KEPT: usize = 16;
 
-/// The most shells kept for requests that go round many sites.
-const MOST_KEPT: usize = 64;
+/// The most shells kept for requests that go round many sites. A round of one
+/// site more opens a tab for every request, so this is well past a usual round.
+const MOST_KEPT: usize = 160;
 
 /// How long a shell past [`KEPT`] stays unused. A round of [`MOST_KEPT`] new
-/// sites, one after another over a 150ms link, takes about this long.
+/// sites, one after another over a 100ms link, takes about this long.
 const ROUND: Duration = Duration::from_secs(180);
 
 /// Shells opened at the same time, per browser or context.
@@ -330,22 +331,31 @@ async fn open(
     browser_context: Option<String>,
     origin: String,
 ) -> Result<(Page, Arc<()>)> {
-    let page = open_page(connection, setup, browser_context.as_deref(), true).await?;
-    let served = serve_blank(&page, &format!("{origin}/")).await;
-    let added = served.and_then(|()| {
+    // An inactive tab that never takes focus: nobody looks at it.
+    let target_id = connection
+        .create_target("about:blank", browser_context.as_deref(), false, true)
+        .await?;
+    let url = format!("{origin}/");
+    let served = async {
+        let session = connection.attach_to_target(&target_id).await?;
+        serve_blank(&session, setup, &url).await?;
+        Ok(Page::new(session, Arc::clone(&setup.config)))
+    }
+    .await;
+    let added = served.and_then(|page| {
         let mut tabs = tabs.lock_unpoisoned();
         if tabs.closed {
             return Err(shells_closed());
         }
-        Ok(tabs.add(origin, page.clone()))
+        Ok((page.clone(), tabs.add(origin, page)))
     });
     match added {
-        Ok(in_use) => {
+        Ok(opened) => {
             trim(tabs, connection);
-            Ok((page, in_use))
+            Ok(opened)
         }
         Err(error) => {
-            super::discard_target(connection, page.target_id().as_str()).await;
+            super::discard_target(connection, &target_id).await;
             Err(error)
         }
     }
@@ -404,19 +414,15 @@ fn close_retired(
 /// Chrome does not request `/favicon.ico` from the site.
 const BLANK: &str = "PCFkb2N0eXBlIGh0bWw+PGxpbmsgcmVsPWljb24gaHJlZj1kYXRhOiw+";
 
-/// Navigate `page` to `url` and answer the document request with an empty
-/// page, so nothing reaches the site and nothing renders. Service workers are
-/// bypassed, so neither the document nor later requests go through one.
-async fn serve_blank(page: &Page, url: &str) -> Result<()> {
-    let session = page.session();
-    session.network_enable().await?;
-    session
-        .send::<_, Value>("Network.setBypassServiceWorker", &json!({ "bypass": true }))
-        .await?;
+/// Set up a new tab, navigate it to `url` and answer the document request with
+/// an empty page, so nothing reaches the site and nothing renders. Service
+/// workers are bypassed, so neither the document nor later requests go through
+/// one. Commands that do not need each other's replies go out together: a
+/// remote Chrome costs a round trip per step, not per command.
+async fn serve_blank(session: &Session, setup: &SessionSetup, url: &str) -> Result<()> {
     let transport = session.transport();
     let (sender, mut pauses) = tokio::sync::mpsc::channel(4);
     transport.install_request_route(session.session_id(), sender, Arc::default())?;
-    let pattern = json!({"urlPattern": url, "resourceType": "Document", "requestStage": "Request"});
     let answering = {
         let session = session.clone();
         // Ends when the route is removed and its sender dropped.
@@ -448,18 +454,75 @@ async fn serve_blank(page: &Page, url: &str) -> Result<()> {
         }
     };
     crate::util::spawn_detached(answering);
-    let result = async {
-        transport
-            .set_request_interception(session.session_id(), Some(vec![pattern]))
-            .await?;
-        page.goto(url).await.map(drop)
+    let opened = async {
+        let pattern =
+            json!({"urlPattern": url, "resourceType": "Document", "requestStage": "Request"});
+        let bypass = json!({ "bypass": true });
+        let requests = try_join(
+            session.network_enable(),
+            session.send::<_, Value>("Network.setBypassServiceWorker", &bypass),
+        );
+        // `apply` may set interception too, so it goes first.
+        let (applied, requests, intercepted) = futures_util::future::join3(
+            setup.apply(session, true, false),
+            requests,
+            transport.set_request_interception(session.session_id(), Some(vec![pattern])),
+        )
+        .await;
+        applied.and(requests.map(drop)).and(intercepted)?;
+        commit(session, url).await
     }
     .await;
     transport.remove_request_route(session.session_id());
-    let restored = transport
-        .set_request_interception(session.session_id(), None)
-        .await;
-    result.and(restored)
+    opened?;
+    try_join(
+        transport.set_request_interception(session.session_id(), None),
+        crate::action::open_top_world(session),
+    )
+    .await
+    .map(drop)
+}
+
+/// Navigate to `url` and wait until its document replaced the current one.
+async fn commit(session: &Session, url: &str) -> Result<()> {
+    let mut events = session.transport().subscribe();
+    let reply: Value = session
+        .send("Page.navigate", &json!({ "url": url }))
+        .await?;
+    let start = classify_navigation(false, reply["errorText"].as_str())?;
+    let (NavigationStart::Commit, Some(loader)) = (start, reply["loaderId"].as_str()) else {
+        return Err(not_loaded());
+    };
+    let committed = async {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if event.session_id.as_ref() == Some(session.session_id())
+                        && event.method == "Page.frameNavigated"
+                        && event.params["frame"]["loaderId"] == loader
+                    {
+                        return Ok(());
+                    }
+                }
+                // The commit may be among the events that were dropped.
+                Err(RecvError::Lagged(_)) => {
+                    let current = session.get_frame_tree().await?.frame;
+                    if current.loader_id.as_deref() == Some(loader) {
+                        return Ok(());
+                    }
+                }
+                Err(RecvError::Closed) => return Err(shells_closed()),
+            }
+        }
+    };
+    // A tab that crashes or closes here never commits.
+    tokio::time::timeout(session.transport().command_timeout(), committed)
+        .await
+        .unwrap_or_else(|_| Err(not_loaded()))
+}
+
+fn not_loaded() -> crate::Error {
+    crate::Error::transport("The tab for the request did not load its document")
 }
 
 #[cfg(test)]

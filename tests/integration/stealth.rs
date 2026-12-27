@@ -1061,7 +1061,7 @@ async fn header_order_fixture() -> (HttpFixture, Arc<Mutex<Vec<Vec<String>>>>) {
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn stealth_pages_send_accept_language_last() {
     let (fixture, seen) = header_order_fixture().await;
-    let host = support::browser_with(|c| {
+    let host = support::launch(|c| {
         c.launch.extra_args.push("--remote-debugging-port=0".into());
     })
     .await;
@@ -1093,7 +1093,7 @@ async fn stealth_pages_send_accept_language_last() {
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn connected_stealth_keeps_the_running_chromes_languages() {
     let (fixture, seen) = header_order_fixture().await;
-    let host = support::browser_with(|c| {
+    let host = support::launch(|c| {
         c.launch.extra_args.push("--remote-debugging-port=0".into());
         c.launch.extra_args.push("--accept-lang=de-DE,de".into());
     })

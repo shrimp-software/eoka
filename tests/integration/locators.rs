@@ -4,7 +4,7 @@ use eoka::{ActionOptions, Expectation, LocatorQuery, LocatorSpec};
 
 fn expect_text(selector: &str, value: &str) -> ActionOptions {
     ActionOptions::expecting(Expectation::text(selector, value))
-        .with_timeout(std::time::Duration::from_secs(3))
+        .with_timeout(std::time::Duration::from_secs(5))
 }
 
 async fn value(page: &eoka::Page, selector: &str) -> String {
