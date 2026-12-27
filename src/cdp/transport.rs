@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 use tokio_tungstenite::WebSocketStream;
 
 mod connect;
+mod deflate;
 mod interception;
 mod link;
 mod pending;

@@ -114,7 +114,7 @@ async fn explicit_close_drains_and_closes_event_and_route_streams() {
 #[tokio::test]
 async fn reader_abort_shuts_down_socket_before_first_poll_with_writer_retained() {
     let (url, server) = test_peer::listen().await;
-    let stream = Transport::ws_connect(&url, Duration::from_secs(2))
+    let stream = Transport::ws_connect(&url, Duration::from_secs(2), false)
         .await
         .unwrap();
     let mut peer = server.await.unwrap();
