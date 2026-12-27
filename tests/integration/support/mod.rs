@@ -153,24 +153,16 @@ pub async fn launch(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::B
     pinned(configure).await.unwrap()
 }
 
-/// [`browser`] with extra configuration.
-pub async fn browser_with(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::Browser {
-    launch(|c| {
-        c.cdp_timeout = Duration::from_secs(5);
-        configure(c);
-    })
-    .await
-}
-
-/// Fixture config: a short CDP timeout.
+/// [`launch`] with nothing changed. It keeps eoka's own command deadline: a
+/// new page on a macOS runner has taken over 5s to answer its first command.
 pub async fn browser() -> eoka::Browser {
-    browser_with(|_| {}).await
+    launch(|_| {}).await
 }
 
 /// [`browser`] that resolves `*.test` to this machine and gives every site its
 /// own renderer.
 pub async fn site_isolated_browser() -> eoka::Browser {
-    browser_with(|c| {
+    launch(|c| {
         c.launch.extra_args.extend([
             "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
             "--no-proxy-server".into(),

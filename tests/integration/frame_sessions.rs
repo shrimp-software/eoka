@@ -38,7 +38,7 @@ async fn fixture(hosts: &'static [&'static str]) -> HttpFixture {
 /// The launched browser holds a session on every cross-site iframe; the plain
 /// one looks them up.
 async fn browsers() -> [Browser; 2] {
-    let plain = support::browser_with(|c| {
+    let plain = support::launch(|c| {
         c.mode = eoka::Mode::Plain;
         c.launch.extra_args.extend([
             "--host-resolver-rules=MAP *.test 127.0.0.1".into(),

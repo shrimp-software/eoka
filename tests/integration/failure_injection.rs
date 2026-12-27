@@ -399,7 +399,7 @@ impl Relay {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
-    let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
+    let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
     let relay = Relay::start(address.to_owned()).await;
     let browser = Browser::connect(relay.port).await.unwrap();
@@ -520,7 +520,7 @@ async fn chrome_exits_cleanly_when_its_owner_is_killed() {
 
     if let Ok(profile) = std::env::var(OWNER_PROFILE) {
         let browser =
-            support::browser_with(|c| c.launch.profile = eoka::Profile::durable(&profile)).await;
+            support::launch(|c| c.launch.profile = eoka::Profile::durable(&profile)).await;
         let _page = browser.new_page("about:blank").await.unwrap();
         println!("CHROME_ID={}", chrome_id(&profile));
         tokio::time::sleep(NEVER * 10).await;
@@ -573,7 +573,7 @@ async fn chrome_exits_cleanly_when_its_owner_is_killed() {
     );
     let browser = prompt(
         "relaunch",
-        Box::pin(support::browser_with(|c| {
+        Box::pin(support::launch(|c| {
             c.launch.profile = eoka::Profile::durable(&profile);
         })),
     )
@@ -600,7 +600,7 @@ async fn a_lock_recorded_on_another_host_does_not_block_launch() {
     .unwrap();
     let browser = prompt(
         "launch",
-        Box::pin(support::browser_with(|c| {
+        Box::pin(support::launch(|c| {
             c.launch.profile = eoka::Profile::durable(&profile);
         })),
     )

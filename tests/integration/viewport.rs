@@ -365,7 +365,7 @@ async fn emulated_capture_preserves_scroll_position_and_visible_content() {
 #[tokio::test]
 #[ignore = "requires Chrome; reset must synchronize a healthy borrowed background tab without activating it"]
 async fn borrowed_background_reset_restores_native_layout_without_foregrounding() {
-    let owner = support::browser_with(|config| config.mode = eoka::Mode::Plain).await;
+    let owner = support::launch(|config| config.mode = eoka::Mode::Plain).await;
     let original = owner.new_page(FIXTURE).await.unwrap();
     let active = owner
         .new_page("data:text/html,<title>foreground tab</title>")

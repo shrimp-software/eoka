@@ -181,7 +181,7 @@ async fn clients_of_one_chrome_set_up_only_their_own_contexts() {
         }
     })
     .await;
-    let host = support::browser_with(|c| {
+    let host = support::launch(|c| {
         c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
         c.launch.extra_args.push("--remote-debugging-port=0".into());
     })

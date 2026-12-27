@@ -150,7 +150,7 @@ async fn contexts_use_their_own_proxy_credentials_and_identity() {
     )
     .await;
     let tokyo_proxy = site("tokyo", None, Arc::clone(&log)).await;
-    let browser = support::browser_with(|c| {
+    let browser = support::launch(|c| {
         keep_webrtc_behind_proxies(c);
         c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
     })
@@ -305,7 +305,7 @@ async fn a_proxy_that_cannot_be_located_fails_with_proxy_unavailable() {
         response
     })
     .await;
-    let browser = support::browser_with(keep_webrtc_behind_proxies).await;
+    let browser = support::launch(keep_webrtc_behind_proxies).await;
     let error = browser
         .new_context()
         .proxy(eoka::Proxy::new(proxy_server(&dead)))
@@ -339,7 +339,7 @@ async fn a_pool_rotates_a_blocked_session_onto_another_proxy() {
         proxy_server(&second)
     ))
     .unwrap();
-    let browser = support::browser_with(keep_webrtc_behind_proxies).await;
+    let browser = support::launch(keep_webrtc_behind_proxies).await;
     let context = browser
         .new_context()
         .proxy(pool.sticky("alice").unwrap())
@@ -368,7 +368,7 @@ async fn a_pool_rotates_a_blocked_session_onto_another_proxy() {
 async fn a_browser_proxy_with_a_country_sets_the_browser_identity() {
     let log: Log = Arc::default();
     let proxy = site("paris", None, Arc::clone(&log)).await;
-    let browser = support::browser_with(|c| {
+    let browser = support::launch(|c| {
         c.proxy = Some(eoka::Proxy::new(proxy_server(&proxy)).with_country("FR"));
     })
     .await;
@@ -403,7 +403,7 @@ async fn popups_report_their_contexts_identity() {
         async move { Response::html(&body) }
     })
     .await;
-    let browser = support::browser_with(|c| {
+    let browser = support::launch(|c| {
         c.stealth_mut().unwrap().timezone = eoka::Timezone::Fixed("America/New_York".into());
     })
     .await;
@@ -482,7 +482,7 @@ impl eoka::cdp::Command for GetBrowserContexts {
 #[ignore = "requires Chrome; local proxy only"]
 async fn an_abandoned_context_is_disposed() {
     let silent = HttpFixture::start(|_| std::future::pending()).await;
-    let browser = support::browser_with(keep_webrtc_behind_proxies).await;
+    let browser = support::launch(keep_webrtc_behind_proxies).await;
     let creating = browser
         .new_context()
         .proxy(eoka::Proxy::new(proxy_server(&silent)));
