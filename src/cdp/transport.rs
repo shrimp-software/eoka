@@ -25,6 +25,7 @@ mod connect;
 mod deflate;
 mod interception;
 mod link;
+mod pause_body;
 mod pending;
 #[cfg(unix)]
 mod pipe;
