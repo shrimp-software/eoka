@@ -299,12 +299,12 @@ async fn a_crashed_iframe_fails_and_its_replacement_works() {
         let go = element(&page, &id, "#go").await;
         let frames = page.frames().await.unwrap();
         let session = frames.iter().find(|f| f.info.id == id).unwrap().session();
-        let crash = json!({});
-        let _ = tokio::time::timeout(
-            Duration::from_secs(1),
-            session.send::<_, Value>("Page.crash", &crash),
-        )
-        .await;
+        // chrome://kill ends the renderer; Page.crash can leave it hung.
+        let kill = json!({"url": "chrome://kill", "frameId": id});
+        session
+            .send::<_, Value>("Page.navigate", &kill)
+            .await
+            .unwrap();
         let read = tokio::time::timeout(Duration::from_secs(20), go.text()).await;
         assert!(read.expect("a read of a crashed frame hung").is_err());
         let id = show(&page, &fixture, "c.test").await;
