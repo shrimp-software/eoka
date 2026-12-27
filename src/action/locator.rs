@@ -1140,8 +1140,9 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
         );
         match query_frame(node, frame_id.clone(), spec, pick, None).await {
             Ok(None) => {}
-            // A frame that went away or navigated while it was searched.
-            Err(error) if error.raised_by_chrome() => {
+            // A frame that went away or navigated while it was searched, or
+            // that crashed: it shows nothing to find.
+            Err(error) if error.raised_by_chrome() || error.code() == ErrorCode::TargetCrashed => {
                 tracing::debug!("locator search skipped frame {frame_id}: {error}");
             }
             result => return result,

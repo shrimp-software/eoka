@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::support::{self, HttpFixture, Response};
 use eoka::cdp::CdpEvent;
-use eoka::{Browser, Element, Expectation, Frame, FrameId, Page};
+use eoka::{Browser, Element, ErrorCode, Expectation, Frame, FrameId, LocatorSpec, Page};
 use serde_json::{json, Value};
 
 const FORM: &str = "<body style='margin:0'><p id=host></p><input id=name>\
@@ -54,8 +54,6 @@ async fn frame(page: &Page, host: &str, path: &str) -> FrameId {
     let prefix = format!("http://{host}:");
     let wait = async {
         loop {
-            // Looking the frames up fails while one of them is a crashed
-            // iframe that its replacement has not taken over yet.
             let frames = page.frames().await.unwrap_or_default();
             let found = frames
                 .iter()
@@ -311,6 +309,51 @@ async fn a_crashed_iframe_fails_and_its_replacement_works() {
         click_counts(&page, &id, "c.test").await;
         let id = show(&page, &fixture, "b.test").await;
         click_counts(&page, &id, "b.test").await;
+        browser.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_crashed_iframe_leaves_the_rest_of_the_page_usable() {
+    let fixture = fixture(&["b.test", "c.test"]).await;
+    for browser in browsers().await {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let dead = frame(&page, "b.test", "/form").await;
+        let alive = frame(&page, "c.test", "/form").await;
+        let frames = page.frames().await.unwrap();
+        let session = frames.iter().find(|f| f.info.id == dead).unwrap().session();
+        let kill = json!({"url": "chrome://kill", "frameId": dead});
+        session
+            .send::<_, Value>("Page.navigate", &kill)
+            .await
+            .unwrap();
+        drop(frames);
+
+        // Reads say what happened, not that the page does not answer.
+        let crashed = async {
+            loop {
+                match text(&page, &dead, "#host").await {
+                    Err(error) if error.code() == ErrorCode::TargetCrashed => break,
+                    _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), crashed)
+            .await
+            .expect("no read reported the crash");
+        let frames = page.frames().await.unwrap();
+        let ids: Vec<_> = frames.iter().skip(1).map(|f| &f.info.id).collect();
+        assert_eq!(ids, [&dead, &alive]);
+        // Text is searched in every frame, past the crashed one.
+        let found = page.locator(LocatorSpec::text("c.test")).element().await;
+        assert_eq!(found.unwrap().text().await.unwrap(), "c.test");
+        let missing = page.locator(LocatorSpec::text("b.test")).exists().await;
+        assert!(!missing.unwrap());
+        click_counts(&page, &alive, "c.test").await;
+
+        let dead = show(&page, &fixture, "b.test").await;
+        click_counts(&page, &dead, "b.test").await;
         browser.close().await.unwrap();
     }
 }
