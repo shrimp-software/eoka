@@ -16,6 +16,7 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use super::deflate::{Agreed, Inbound, Outbound};
 use super::*;
 
 /// Silence is counted in ticks, not read off a clock: a machine that slept or
@@ -199,6 +200,8 @@ fn probe(writer: &WriteQueue) {
 pub(super) struct LinkStream {
     socket: TcpStream,
     link: Arc<Link>,
+    inbound: Inbound,
+    agreed: Option<Agreed>,
 }
 
 impl LinkStream {
@@ -206,7 +209,33 @@ impl LinkStream {
         Self {
             socket,
             link: Arc::default(),
+            inbound: Inbound::Plain,
+            agreed: None,
         }
+    }
+
+    /// For a WebSocket whose upgrade request offers compression.
+    pub(super) fn offering_compression(socket: TcpStream) -> Self {
+        Self {
+            inbound: Inbound::offering(),
+            ..Self::new(socket)
+        }
+    }
+
+    /// Go by the server's answer to that offer, before the first frame is read.
+    pub(super) fn set_compression(&mut self, agreed: Option<Agreed>) {
+        self.inbound.start(agreed.is_some());
+        self.agreed = agreed;
+    }
+
+    /// Whether messages are compressed.
+    pub(super) fn is_compressed(&self) -> bool {
+        self.agreed.is_some()
+    }
+
+    /// What compresses the messages to send, if anything does.
+    pub(super) fn outbound(&self) -> Option<Outbound> {
+        self.agreed.map(Outbound::new)
     }
 
     pub(super) fn socket(&self) -> &TcpStream {
@@ -220,16 +249,24 @@ impl LinkStream {
 
 impl AsyncRead for LinkStream {
     fn poll_read(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let read = Pin::new(&mut self.socket).poll_read(cx, buf);
-        if buf.filled().len() > before {
-            self.link.heard();
-        }
-        read
+        let Self {
+            socket,
+            link,
+            inbound,
+            ..
+        } = self.get_mut();
+        inbound.poll_read(buf, |buf: &mut ReadBuf<'_>| {
+            let before = buf.filled().len();
+            let read = Pin::new(&mut *socket).poll_read(cx, buf);
+            if buf.filled().len() > before {
+                link.heard();
+            }
+            read
+        })
     }
 }
 

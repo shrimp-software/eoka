@@ -1,8 +1,20 @@
 //! WebSocket connection and transport construction.
 
+use std::time::Instant;
+
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
+use tokio_tungstenite::tungstenite::Error as WsError;
 
 use super::*;
+
+/// A Chrome that takes this long to answer is behind a network, where fewer
+/// bytes are worth the time it takes to compress them. One on this machine or
+/// next to it answers in about 1ms, and compressing would slow it down.
+const DISTANT: Duration = Duration::from_millis(20);
+/// An answer that takes longer waited for something else, such as a person who
+/// allows the connection. They must not be asked twice.
+const HELD_UP: Duration = Duration::from_secs(1);
 
 /// What a transport takes over besides its socket. Fields drop in order, so a
 /// failed connection kills an owned child before removing its runtime directory.
@@ -26,8 +38,15 @@ impl Wire {
             Self::WebSocket(stream) => {
                 let shutdown = super::shutdown::duplicate_socket(&stream)?;
                 let link = stream.get_ref().link();
+                let outbound = stream.get_ref().outbound();
                 let (sink, source) = (*stream).split();
-                Ok((Box::pin(sink), Box::pin(source), shutdown, Some(link)))
+                let sink: WsSink = match outbound {
+                    Some(mut outbound) => Box::pin(
+                        sink.with(move |message| std::future::ready(outbound.encode(message))),
+                    ),
+                    None => Box::pin(sink),
+                };
+                Ok((sink, Box::pin(source), shutdown, Some(link)))
             }
             #[cfg(unix)]
             Self::Pipe(pipe) => {
@@ -63,8 +82,13 @@ impl Transport {
         Self::new_with_options(child, ws_url, None, DEFAULT_CDP_TIMEOUT).await
     }
 
-    /// Connect the WebSocket and return the stream.
-    pub(super) async fn ws_connect(ws_url: &str, timeout: Duration) -> Result<WsStream> {
+    /// Connect the WebSocket and return the stream. Messages are compressed if
+    /// Chrome is `DISTANT` and supports it; one eoka `started` never is.
+    pub(super) async fn ws_connect(
+        ws_url: &str,
+        timeout: Duration,
+        started: bool,
+    ) -> Result<WsStream> {
         if !ws_url.starts_with("ws://") {
             return Err(Error::transport(format!(
                 "Invalid WebSocket URL (expected ws://...): {ws_url}"
@@ -72,22 +96,30 @@ impl Transport {
         }
         let connect = async {
             let request = ws_url.into_client_request()?;
-            let host = request.uri().host().unwrap_or_default();
-            let port = request.uri().port_u16().unwrap_or(80);
-            let socket = TcpStream::connect(format!("{host}:{port}")).await?;
-            // Nagle's algorithm would hold a command back until Chrome's side
-            // has acknowledged the one before.
-            socket.set_nodelay(true)?;
-            let stream = LinkStream::new(socket);
-            tokio_tungstenite::client_async_with_config(request, stream, Some(ws_config())).await
+            let begun = Instant::now();
+            let socket = open_socket(&request).await?;
+            let distant = !started && begun.elapsed() >= DISTANT;
+            let begun = Instant::now();
+            let stream = upgrade(request, socket, distant).await?;
+            // How long the answer took, if compression is still to be offered.
+            Ok((stream, (!started && !distant).then(|| begun.elapsed())))
         };
-        let (stream, _resp) = tokio::time::timeout(timeout, connect)
+        let begun = Instant::now();
+        let (stream, answered_in) = tokio::time::timeout(timeout, connect)
             .await
             .map_err(|_| Error::timeout("WebSocket connection exceeded its deadline"))?
-            .map_err(|e: tokio_tungstenite::tungstenite::Error| {
-                Error::transport(format!("WebSocket connect failed: {e}"))
-            })?;
-        tracing::debug!("WebSocket connected to {}", ws_url);
+            .map_err(|e: WsError| Error::transport(format!("WebSocket connect failed: {e}")))?;
+        let stream = match answered_in {
+            Some(answered_in) => {
+                let rest = timeout.saturating_sub(begun.elapsed());
+                compressed_instead(ws_url, answered_in, rest)
+                    .await
+                    .unwrap_or(stream)
+            }
+            None => stream,
+        };
+        let compressed = stream.get_ref().is_compressed();
+        tracing::debug!(compressed, "WebSocket connected to {}", ws_url);
         Ok(stream)
     }
 
@@ -297,7 +329,7 @@ impl Transport {
         cdp_timeout: Duration,
         filter_cdp: bool,
     ) -> Result<Self> {
-        let stream = Self::ws_connect(ws_url, cdp_timeout).await?;
+        let stream = Self::ws_connect(ws_url, cdp_timeout, parts.child.is_some()).await?;
         parts.browser_endpoint = Some(ws_url.to_owned());
         Self::build(
             parts,
@@ -307,4 +339,64 @@ impl Transport {
             filter_cdp,
         )
     }
+}
+
+async fn open_socket(request: &Request<()>) -> std::result::Result<TcpStream, WsError> {
+    let host = request.uri().host().unwrap_or_default();
+    let port = request.uri().port_u16().unwrap_or(80);
+    let socket = TcpStream::connect(format!("{host}:{port}")).await?;
+    // Nagle's algorithm would hold a command back until Chrome's side
+    // has acknowledged the one before.
+    socket.set_nodelay(true)?;
+    Ok(socket)
+}
+
+async fn upgrade(
+    mut request: Request<()>,
+    socket: TcpStream,
+    offer_compression: bool,
+) -> std::result::Result<WsStream, WsError> {
+    let stream = if offer_compression {
+        request
+            .headers_mut()
+            .insert(deflate::HEADER, HeaderValue::from_static(deflate::OFFER));
+        LinkStream::offering_compression(socket)
+    } else {
+        LinkStream::new(socket)
+    };
+    let (mut stream, response) =
+        tokio_tungstenite::client_async_with_config(request, stream, Some(ws_config())).await?;
+    if offer_compression {
+        let agreed = deflate::agreed(response.headers())?;
+        stream.get_mut().set_compression(agreed);
+    }
+    Ok(stream)
+}
+
+/// A second, compressed connection for a Chrome that took `answered_in` to
+/// answer the upgrade although its TCP connection opened at once: an SSH tunnel
+/// or a forwarded port, whose near end accepts for a distant Chrome. `None`
+/// keeps the first one: when the second is quick, so that the first was only
+/// slow by chance, or does not work out.
+async fn compressed_instead(
+    ws_url: &str,
+    answered_in: Duration,
+    timeout: Duration,
+) -> Option<WsStream> {
+    let request = ws_url.into_client_request().ok()?;
+    // Elsewhere, a connection may start and bill a browser of its own.
+    let is_chrome = request.uri().path().starts_with("/devtools/");
+    if !is_chrome || !(DISTANT..HELD_UP).contains(&answered_in) {
+        return None;
+    }
+    let connect = async {
+        let socket = open_socket(&request).await?;
+        upgrade(request, socket, true).await
+    };
+    let begun = Instant::now();
+    let stream = tokio::time::timeout(timeout.min(answered_in * 3), connect)
+        .await
+        .ok()?
+        .ok()?;
+    (begun.elapsed() >= DISTANT && stream.get_ref().is_compressed()).then_some(stream)
 }

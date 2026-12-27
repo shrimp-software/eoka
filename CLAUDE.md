@@ -167,7 +167,12 @@ probe; no answer in 5s fails it with `unresponsive`. A connected Chrome
 (never a launched one) that owes a reply and sends no byte for 5s gets a
 WebSocket ping and a `Browser.getVersion`; after 30s of silence, commands that
 only read are refused until a byte arrives, and the socket is never closed for
-it (`transport/link.rs`). The reader counts
+it (`transport/link.rs`). A connected Chrome that takes 20ms or more to answer
+gets `permessage-deflate` (`transport/deflate.rs`): tungstenite lacks it, so
+compressed frames are inflated into plain ones below it and sent as raw frames
+above it. Nearby it costs more than it saves (a 10 MB reply takes 2.2 times as
+long, mostly in Chrome). Loopback says nothing about distance (SSH tunnels),
+so a slow upgrade at `/devtools/` is repeated once with the offer. The reader counts
 main-frame navigations per session (`document_epoch`); an `Element` is
 `target_stale` once it changes, since a new renderer reuses node ids. Command
 ids use 1..=999,999,999 and automatic replies 1e9..=i32::MAX (DevTools drops

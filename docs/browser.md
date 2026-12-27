@@ -200,6 +200,10 @@ let page = browser.attach_page(&target_id).await?;
 browser.disconnect().await?;                                // leaves Chrome running
 ```
 
+A Chrome that takes 20ms or more to answer, for example at the far end of an SSH
+tunnel, gets a compressed connection, which carries text in a small part of the
+bytes. Nothing needs to be set for it.
+
 ## Browser ownership and debugging ports
 
 Chrome serves `DevTools` without authentication, so any local user can drive

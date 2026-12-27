@@ -12,6 +12,12 @@ All notable changes to this project will be documented in this file.
   longer keeps part of its setup.
 - The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
   the network to acknowledge the one before it.
+- Messages to and from a distant Chrome are compressed
+  (`permessage-deflate`), about 5 to 35 times fewer bytes for text. On a slow
+  link, pages with hundreds of requests that failed to open now do. eoka asks
+  for it only if Chrome takes 20ms or more to answer; for one behind a tunnel or a
+  forwarded port that takes a second connection. A Chrome nearby is connected to
+  as before, because compressing would slow large replies down.
 - Text locators and text waits no longer read the page's text once per nesting
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the

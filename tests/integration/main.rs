@@ -22,6 +22,7 @@ mod canvas_consistency;
 mod cdp_lifecycle;
 mod cdp_proxy;
 mod click_effects;
+mod compression;
 mod contexts;
 mod convenience_actions;
 mod cookie_state;

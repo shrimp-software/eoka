@@ -25,9 +25,11 @@ rustdoc-args = ["--cfg", "docsrs"]
 # tokio-tungstenite reader task; no macros/rt-multi-thread)
 tokio = { version = "1", features = ["process", "sync", "time", "net", "io-util", "rt"] }
 
-# WebSocket transport (no TLS — CDP is always ws:// localhost)
+# WebSocket transport (no TLS: CDP is always ws://)
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# WebSocket compression for a distant Chrome (pure Rust, no C zlib)
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
