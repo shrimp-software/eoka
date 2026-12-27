@@ -8,6 +8,10 @@ mod network;
 mod page;
 pub(crate) use page::{set_up_shared_workers, ChildSetup, PopupTargets};
 
+use futures_util::{
+    future::{select, Either},
+    FutureExt as _,
+};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
@@ -462,20 +466,68 @@ impl Session {
         &self.target.held_input
     }
 
-    pub(crate) async fn wait_for_network_idle(
+    /// Waits for network idle, or after an action until only a load that was
+    /// stuck before it is left. `timers` reads the page's timer count, which
+    /// must still be what [`Self::action_sent`] was given.
+    pub(crate) async fn wait_for_network_idle<F: Future<Output = Option<i64>>>(
         &self,
         idle: std::time::Duration,
         timeout: std::time::Duration,
+        timers: impl Fn() -> F,
     ) -> Result<()> {
-        tokio::time::timeout(timeout, async {
+        let waited = tokio::time::timeout(timeout, async {
             self.target.headers.wait().await?;
             let monitor = self.target.monitor.lock().await.clone().ok_or_else(|| {
                 crate::Error::cdp_msg("Network idle monitoring is not initialized")
             })?;
-            monitor.wait(idle, timeout).await
+            let start = tokio::time::Instant::now();
+            let quiet = || monitor.wait_but_for_stuck_load(idle, start, timeout);
+            let but_for_stuck_load = async {
+                loop {
+                    let before = quiet().await;
+                    if timers().await != Some(before) {
+                        return std::future::pending().await;
+                    }
+                    // Unless something began while the page answered.
+                    if quiet().now_or_never().is_some() {
+                        return;
+                    }
+                }
+            };
+            let idle = std::pin::pin!(monitor.wait(idle, timeout));
+            let but_for_stuck_load = std::pin::pin!(but_for_stuck_load);
+            let waited = match select(idle, but_for_stuck_load).await {
+                Either::Left((idle, _)) => idle,
+                Either::Right(_) => Ok(()),
+            };
+            waited
         })
         .await
-        .map_err(|_| crate::Error::timeout(super::network_idle::NOT_IDLE))?
+        .unwrap_or_else(|_| Err(crate::Error::timeout(super::network_idle::NOT_IDLE)));
+        if let Some(monitor) = self.monitor().await {
+            monitor.wait_ended();
+        }
+        waited
+    }
+
+    /// Notes that an action begins. True if a wait after it may ignore a
+    /// load that is stuck now, for which [`Self::action_sent`] is needed.
+    pub(crate) async fn action_started(&self) -> bool {
+        self.monitor()
+            .await
+            .is_some_and(|monitor| monitor.action_started())
+    }
+
+    /// Notes that the action went through and how many timers the page had
+    /// set before it.
+    pub(crate) async fn action_sent(&self, timers: i64) {
+        if let Some(monitor) = self.monitor().await {
+            monitor.action_sent(timers);
+        }
+    }
+
+    async fn monitor(&self) -> Option<Arc<super::network_idle::NetworkMonitor>> {
+        self.target.monitor.lock().await.clone()
     }
 
     /// Whether the top document has been network-idle for `idle` since

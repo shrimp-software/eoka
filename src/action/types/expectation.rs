@@ -248,6 +248,9 @@ impl Expectation {
 
     /// The top document has loaded and no fetch/XHR request has been active
     /// for `idle` (rounded up to a whole millisecond).
+    ///
+    /// Awaited alone after an action, it ignores a load that was already stuck
+    /// before the action when nothing else on the page is pending.
     pub fn network_idle(idle: std::time::Duration) -> Self {
         Self::NetworkIdle {
             idle_ms: super::duration_to_ms(idle),

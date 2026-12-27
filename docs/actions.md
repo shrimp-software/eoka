@@ -391,6 +391,15 @@ verification starts, so a key or click that triggers a request a moment later
 is not reported idle before it begins; `network_idle` never holds before an
 action dispatches.
 
+An image, frame or script that never arrives keeps a document from loading for
+good. The first `wait_until(network_idle)` after an action ignores such a load
+if it was stuck before the action and the page has nothing else to wait for:
+it did nothing by itself for four times the wait's timeout, holds no socket,
+event stream, worker or unanswered fetch, and set no timer since the action
+started. A stuck frame or script also counts once a request follows the action,
+since it may carry the answer. Whatever the action starts still counts. A longer timeout therefore
+waits for the load longer, and an action's own `.expect(..)` always does.
+
 ## Elements
 
 ```rust

@@ -15,6 +15,7 @@ function() {
     doc.addEventListener('input', input, true);
     doc.addEventListener('change', input, true);
     doc.addEventListener('submit', submit, true);
+    globalThis.__eoka_timers = (globalThis.__eoka_timers || 0) + 1;
     const timer = setTimeout(() => state.dispose(), 30000);
     state.flush = () => tally(observer.takeRecords().length);
     state.dispose = () => {

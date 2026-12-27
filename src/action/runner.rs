@@ -25,6 +25,10 @@ use crate::{
 /// [`ErrorCode::ValueMismatch`].
 const VALUE_SETTLE: Duration = Duration::from_millis(750);
 
+/// Sets a timer to learn its number, and leaves out the ones eoka set. A
+/// frame with the focus may have taken the input, so its host counts none.
+const TIMERS_SET: &str = "() => { const id = setTimeout(() => {}); clearTimeout(id); globalThis.__eoka_timers = (globalThis.__eoka_timers || 0) + 1; return /^I?FRAME$/.test(document.activeElement?.tagName) ? null : id - globalThis.__eoka_timers; }";
+
 struct Cleanup {
     gate: Option<OwnedMutexGuard<()>>,
     input: Option<ActionInput>,
@@ -283,6 +287,39 @@ impl Page {
         ))
     }
 
+    /// How many timers the top document's own scripts ever set, or `None`
+    /// when unknown or when the focus is in a frame. Chrome numbers a
+    /// document's timers in one sequence across all worlds.
+    async fn timers_set(&self) -> Option<i64> {
+        super::call_in_top_world(self, TIMERS_SET, &[])
+            .await
+            .ok()?
+            .as_i64()
+    }
+
+    /// [`Self::timers_set`], if a load is stuck that a wait after the action
+    /// about to start may ignore. Costs nothing otherwise.
+    async fn timers_before_action(&self) -> Option<i64> {
+        if self.session().action_started().await {
+            self.timers_set().await
+        } else {
+            None
+        }
+    }
+
+    /// Lets the next network-idle wait ignore a load that was stuck before
+    /// `action`, unless the action went to a frame, whose timers
+    /// [`Self::timers_set`] does not count.
+    async fn note_action(&self, action: &Action, node: Option<&Node>, timers: Option<i64>) {
+        let in_top_document = match node.map(|node| node.frame_id.as_deref()) {
+            Some(frame) => frame.is_none_or(|frame| frame == self.target_id().as_str()),
+            None => matches!(action, Action::PressKey { .. }),
+        };
+        if let (Some(timers), true) = (timers, in_top_document) {
+            self.session().action_sent(timers).await;
+        }
+    }
+
     /// The page's main frame. A crashed renderer cannot answer, but navigation
     /// loads a new one; a page target's main frame id is its target id.
     async fn main_frame(&self, action: &Action) -> Result<MainFrame> {
@@ -334,6 +371,7 @@ impl Page {
         document: Option<u64>,
         cleanup: &mut Cleanup,
     ) -> Result<(Option<Node>, Verification)> {
+        let timers = self.timers_before_action().await;
         loop {
             let attempt = async {
                 let mut node = perform::prepare(
@@ -373,7 +411,10 @@ impl Page {
             }
             .await;
             match attempt {
-                Ok(result) => return Ok(result),
+                Ok((node, verification)) => {
+                    self.note_action(action, node.as_ref(), timers).await;
+                    return Ok((node, verification));
+                }
                 Err(error)
                     if wait_for_target.is_some()
                         && dispatch.state() == DispatchState::NotSent
@@ -755,6 +796,7 @@ impl Page {
                 .wait_for_network_idle(
                     Duration::from_millis(*idle_ms),
                     Duration::from_millis(timeout_ms),
+                    || self.timers_set(),
                 )
                 .await;
         }
