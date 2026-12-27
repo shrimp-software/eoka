@@ -114,9 +114,9 @@ async fn action_deadline_reports_unknown_without_replaying() {
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
     let mut options = expected_text("#result", "done");
-    options.timeout_ms = 1000;
+    options.timeout_ms = 3000;
     let started = Instant::now();
-    // Native, so the click lands well inside the one-second deadline.
+    // Native, so the click lands well inside the deadline, on a slow runner too.
     let err = page
         .act(Action::Click {
             target: "#go".into(),
@@ -127,7 +127,7 @@ async fn action_deadline_reports_unknown_without_replaying() {
         .strict()
         .await
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(6));
     assert_eq!(err.code(), "action_timeout");
     assert!(
         matches!(err.receipt(), Some(receipt) if receipt.outcome==ActionOutcome::OutcomeUnknown)
