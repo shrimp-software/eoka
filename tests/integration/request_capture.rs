@@ -332,7 +332,7 @@ async fn uploads_are_not_sent_back_over_devtools() {
         })
     })
     .await;
-    let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
+    let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
     let (port, received) = counting_relay(address.to_owned()).await;
     let browser = eoka::Browser::connect(port).await.unwrap();

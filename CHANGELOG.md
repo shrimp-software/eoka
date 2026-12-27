@@ -37,6 +37,8 @@ All notable changes to this project will be documented in this file.
 - `Browser::fetch` and `BrowserContext::fetch` open the hidden tabs of
   different sites together, up to 16 at a time, instead of one after another.
   A request given up while its tab opens no longer leaves that tab behind.
+  Opening one takes about half as many round trips: the first request to a site
+  over a 50 ms link takes about 0.5 s instead of 1.1.
 
 ### Fixed
 
@@ -81,6 +83,16 @@ All notable changes to this project will be documented in this file.
   compressed body come apart from the rest, the wait is as before.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
+- One crashed cross-site iframe no longer makes `Page::frames`, text searches
+  and everything else that looks at all frames fail after 10s for as long as the
+  page is open. The iframe is still listed, with an empty URL, and using it fails
+  at once with `target_crashed` instead of after 10s with `unresponsive`.
+- On a slow link to a remote Chrome, a page is no longer reported as
+  `unresponsive` ("a script may be blocking it") because its answer waits behind
+  more than about 10s of data still arriving, such as a large page or several
+  screenshots. A page that is really frozen is reported as before, once the
+  data ahead of its answer is in. The command's own deadline (30s by default)
+  still applies.
 - A remote Chrome that stops answering without closing its connection (a lost
   route, a stopped container) no longer costs 10s or more per call. After 30s
   without a byte while a reply is owed, calls that only read or run script fail
@@ -101,8 +113,11 @@ All notable changes to this project will be documented in this file.
   (~11 MB) open for every site ever requested. Past the 16 sites used last,
   idle ones close: 335 MB instead of 1,219 MB after 100 sites. Cookies stay,
   and a return to a closed site costs the ~0.1 s of its first request again.
-  Requests that go round up to 64 sites keep a tab for each after the second
+  Requests that go round up to 160 sites keep a tab for each after the second
   round; those past 16 close after 3 minutes unused.
+- A download watch on a `BrowserContext` failed with "No target with given id
+  found" when a page of that context closed at that moment, as a popup that
+  only starts a download does.
 
 ### Removed
 

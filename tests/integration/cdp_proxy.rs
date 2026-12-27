@@ -22,7 +22,7 @@ async fn screenshot_size(page: &Page) -> (u32, u32) {
 #[ignore = "requires Chrome"]
 async fn client_viewport_survives_cross_site_navigation() {
     let site = support::HttpFixture::html("<body style=margin:0>site</body>").await;
-    let host = support::browser_with(|c| {
+    let host = support::launch(|c| {
         c.launch.extra_args.push("--remote-debugging-port=0".into());
     })
     .await;

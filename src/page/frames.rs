@@ -42,11 +42,24 @@ pub(crate) struct AttachedFrame(Session);
 impl AttachedFrame {
     /// Attach on a task of its own: a caller that gives up before Chrome
     /// replies still gets the session detached.
+    ///
+    /// Chrome does not say on a new session that the frame's renderer crashed
+    /// earlier; commands to it would just get no answer. `Inspector.enable`
+    /// makes it say so at once (`Inspector.targetCrashed`), which fails them
+    /// with `target_crashed`. A live renderer needs nothing from it, so nobody
+    /// waits for its reply.
     async fn attach(page: &Session, target_id: &str) -> Result<Arc<Self>> {
         let (page, target_id) = (page.clone(), target_id.to_owned());
         tokio::spawn(async move {
             let session = page.attach_frame_target(&target_id).await?;
-            Ok(Arc::new(Self(session)))
+            let attached = Arc::new(Self(session.clone()));
+            tokio::spawn(async move {
+                let enabled = session.send::<_, Value>("Inspector.enable", &Empty {});
+                if let Err(error) = enabled.await {
+                    tracing::debug!("Inspector.enable on a frame failed: {error}");
+                }
+            });
+            Ok(attached)
         })
         .await
         .map_err(|_| Error::cdp_msg("Frame attach task failed"))?
@@ -240,12 +253,21 @@ impl Walk<'_> {
                 let attached = AttachedFrame::attach(self.page, &id).await?;
                 session = attached.0.clone();
                 attachment = Some(attached);
-                tree = session.get_frame_tree().await?;
-                if tree.frame.id != id {
-                    return Err(Error::coded(
-                        ErrorCode::PreconditionFailed,
-                        "Frame target changed while attaching",
-                    ));
+                match session.get_frame_tree().await {
+                    Ok(own) if own.frame.id != id => {
+                        return Err(Error::coded(
+                            ErrorCode::PreconditionFailed,
+                            "Frame target changed while attaching",
+                        ));
+                    }
+                    Ok(own) => tree = own,
+                    // The documents in its process are gone, those of the
+                    // frames inside it included. What Chrome lists is all
+                    // there is.
+                    Err(error) if error.code() == ErrorCode::TargetCrashed => {
+                        tracing::debug!("frame {id} has crashed");
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             self.add_child_targets(&mut tree);
@@ -724,6 +746,13 @@ impl Page {
     /// session's process; pair them with the frame id in a
     /// [`LocatorSpec`](crate::LocatorSpec). This is a snapshot: reacquire it
     /// after navigation.
+    ///
+    /// An out-of-process iframe whose renderer crashed is still listed, with
+    /// an empty URL; its document and the frames inside it are gone. Commands on
+    /// its session, and reads and actions in it, fail with `target_crashed`
+    /// until the page loads it again. One that is alive but does not answer (a
+    /// script that never yields) fails the whole call with `unresponsive`,
+    /// because only it knows the frames inside it.
     pub async fn frames(&self) -> Result<Vec<FrameSession>> {
         let snapshot = Snapshot::capture(self).await?;
         Ok(snapshot
@@ -797,7 +826,9 @@ mod tests {
         while commands.len() < count {
             let command = next_command(peer).await;
             // Cleanup of an earlier capture may interleave.
-            if command["method"] != "Target.detachFromTarget" {
+            if command["method"] != "Target.detachFromTarget"
+                && command["method"] != "Inspector.enable"
+            {
                 assert_eq!(command["method"], method, "{command}");
                 commands.push(command);
             }
@@ -852,8 +883,11 @@ mod tests {
 
     async fn detached(peer: &mut Peer, count: usize) -> Vec<String> {
         let mut sessions = Vec::new();
-        for _ in 0..count {
+        while sessions.len() < count {
             let command = next_command(peer).await;
+            if command["method"] == "Inspector.enable" {
+                continue;
+            }
             assert_eq!(command["method"], "Target.detachFromTarget", "{command}");
             sessions.push(command["params"]["sessionId"].as_str().unwrap().to_owned());
             reply(peer, &command, json!({})).await;
@@ -929,6 +963,44 @@ mod tests {
         let frames = frames.await.unwrap().unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[1].info.id.as_str(), "a");
+    }
+
+    #[tokio::test]
+    async fn a_crashed_iframe_is_listed_and_the_others_are_read() {
+        let (page, mut peer) = page().await;
+        let frames = tokio::spawn(async move { page.frames().await });
+        let iframes = [("dead", "main"), ("a", "main")];
+        answer_discovery(&mut peer, &iframes, tree("main", &[])).await;
+        // Like Chrome, never answer the crashed renderer's session, and tell
+        // it about the crash only when it asks to hear of one.
+        while !frames.is_finished() {
+            let next = next_command(&mut peer);
+            let Ok(command) = tokio::time::timeout(Duration::from_millis(50), next).await else {
+                continue;
+            };
+            let session = command["sessionId"].as_str().unwrap_or_default();
+            match (command["method"].as_str().unwrap(), session) {
+                ("Target.attachToTarget", _) => {
+                    let id = command["params"]["targetId"].as_str().unwrap();
+                    reply(&mut peer, &command, json!({"sessionId":format!("s-{id}")})).await;
+                }
+                ("Inspector.enable", "s-dead") => {
+                    let crashed =
+                        json!({"method":"Inspector.targetCrashed","params":{},"sessionId":session});
+                    send_json(&mut peer, crashed).await;
+                }
+                ("Page.getFrameTree", "s-a") => {
+                    reply(&mut peer, &command, json!({"frameTree":tree("a", &[])})).await;
+                }
+                (_, "s-dead") => {}
+                _ => reply(&mut peer, &command, json!({})).await,
+            }
+        }
+        let frames = frames.await.unwrap().unwrap();
+        let ids: Vec<_> = frames.iter().map(|f| f.info.id.as_str()).collect();
+        assert_eq!(ids, ["main", "dead", "a"]);
+        let read = frames[1].session().get_frame_tree().await;
+        assert_eq!(read.unwrap_err().code(), ErrorCode::TargetCrashed);
     }
 
     #[tokio::test]

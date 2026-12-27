@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::Either;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
@@ -487,7 +487,8 @@ impl Transport {
     /// it does and the wait goes on; none within `probe.timeout` means the page
     /// is stuck (a script that never yields, an open dialog, a frozen Chrome),
     /// and the command fails with `unresponsive` instead of waiting out the
-    /// whole command deadline.
+    /// whole command deadline. On a link that still delivers earlier data, the
+    /// page's answer may be queued behind it: see [`Self::caught_up`].
     async fn wait_probed(
         &self,
         session: &Arc<str>,
@@ -500,14 +501,23 @@ impl Transport {
             if let Ok(reply) = tokio::time::timeout(self.probe.after, reply.as_mut()).await {
                 return reply;
             }
-            let probe = std::pin::pin!(tokio::time::timeout(
-                self.probe.timeout,
-                self.probe(session)
-            ));
-            match futures_util::future::select(reply.as_mut(), probe).await {
-                Either::Left((reply, _)) => return reply,
-                Either::Right((Ok(()), _)) => {}
-                Either::Right((Err(_), _)) => {
+            let mut probe = std::pin::pin!(self.probe(session));
+            let overdue = std::pin::pin!(async {
+                tokio::time::sleep(self.probe.timeout).await;
+                self.caught_up().await;
+            });
+            let answered = futures_util::future::select(reply.as_mut(), probe.as_mut());
+            match futures_util::future::select(answered, overdue).await {
+                Either::Left((Either::Left((reply, _)), _)) => return reply,
+                Either::Left((Either::Right(((), _)), _)) => {}
+                Either::Right(_) => {
+                    // An answer that came just ahead of the end of the wait.
+                    if let Some(reply) = reply.as_mut().now_or_never() {
+                        return reply;
+                    }
+                    if probe.as_mut().now_or_never().is_some() {
+                        continue;
+                    }
                     let elapsed = started.elapsed();
                     let message = match self.held_by_navigation(session) {
                         Some(held) => {
@@ -557,9 +567,29 @@ impl Transport {
     /// renderer's main thread. It runs no page code. Any reply counts.
     async fn probe(&self, session: &Arc<str>) {
         let params = json!({"expression": "0", "returnByValue": true, "silent": true});
-        let Ok((data, response)) =
-            self.prepare_command(Some(session), "Runtime.evaluate", &params, false)
-        else {
+        self.ask(Some(session), "Runtime.evaluate", &params).await;
+    }
+
+    /// Resolves once everything the browser had to send by now has arrived.
+    ///
+    /// Replies arrive in the order Chrome sends them, so on a slow link a small
+    /// one waits for the large ones ahead of it. The browser process answers
+    /// the question asked here at once, whatever the pages do: what has not
+    /// arrived before that answer had not been sent. Gives up when the link
+    /// stops delivering, and at once on one that has been silent. Chrome's own
+    /// pipe and a Chrome eoka started have no such backlog.
+    async fn caught_up(&self) {
+        let Some(link) = self.link.as_ref().filter(|link| !link.is_doubtful()) else {
+            return;
+        };
+        let params = json!({});
+        let answer = self.ask(None, "Browser.getVersion", &params);
+        link.while_delivering(self.probe.timeout, answer).await;
+    }
+
+    /// Send a command and wait for any reply to it, an error included.
+    async fn ask(&self, session: Option<&Arc<str>>, method: &str, params: &Value) {
+        let Ok((data, response)) = self.prepare_command(session, method, params, false) else {
             return;
         };
         let claim = Arc::new(AtomicU8::new(DISPATCH_CLAIMED));

@@ -58,7 +58,7 @@ async fn a_distant_chrome_sends_and_takes_far_fewer_bytes() {
             rows.insertRow().innerHTML = `<td class=\"name\">Zeile ${row} ✓</td>`;</script>",
     )
     .await;
-    let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
+    let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
     let (port, bytes) = tunnel(address.to_owned()).await;
     let browser = eoka::Browser::connect(port).await.unwrap();

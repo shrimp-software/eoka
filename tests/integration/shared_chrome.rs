@@ -90,7 +90,7 @@ impl Site {
 
 /// A Chrome other clients can connect to.
 async fn host() -> eoka::Browser {
-    support::browser_with(|c| {
+    support::launch(|c| {
         c.launch.extra_args.push("--remote-debugging-port=0".into());
     })
     .await

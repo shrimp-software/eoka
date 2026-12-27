@@ -718,6 +718,13 @@ where
     }
 }
 
+/// Creates the world [`call_in_top_world`] uses, ahead of the first call.
+pub(crate) async fn open_top_world(session: &crate::cdp::Session) -> Result<()> {
+    isolated_world(session, session.target_id().as_str())
+        .await
+        .map(drop)
+}
+
 /// Calls `function` once with JSON `args` in the top frame's isolated world
 /// and returns its awaited value. A world that is gone before `function`
 /// starts is replaced; once it may have run, nothing is retried, so a
@@ -1140,8 +1147,9 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
         );
         match query_frame(node, frame_id.clone(), spec, pick, None).await {
             Ok(None) => {}
-            // A frame that went away or navigated while it was searched.
-            Err(error) if error.raised_by_chrome() => {
+            // A frame that went away or navigated while it was searched, or
+            // that crashed: it shows nothing to find.
+            Err(error) if error.raised_by_chrome() || error.code() == ErrorCode::TargetCrashed => {
                 tracing::debug!("locator search skipped frame {frame_id}: {error}");
             }
             result => return result,
