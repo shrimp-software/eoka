@@ -214,7 +214,7 @@ async fn uploads_survive_a_proxy_that_asks_for_its_login_again() {
             .with_credentials(users[index], users[index])
     };
     // One login is the browser's, the other a context's.
-    let browser = support::browser_with(|c| c.proxy = Some(proxy(0))).await;
+    let browser = support::launch(|c| c.proxy = Some(proxy(0))).await;
     let context = browser
         .new_context()
         .proxy(proxy(1))
@@ -280,7 +280,7 @@ async fn uploads_survive_a_proxy_that_asks_for_its_login_again() {
 #[ignore = "requires Chrome; local proxy only"]
 async fn an_upload_too_large_for_one_message_keeps_the_browser() {
     let proxy = moody_proxy("large", Arc::default(), Arc::default()).await;
-    let browser = support::browser_with(|c| {
+    let browser = support::launch(|c| {
         c.proxy = Some(
             eoka::Proxy::new(proxy.url.trim_end_matches('/')).with_credentials("large", "large"),
         );
