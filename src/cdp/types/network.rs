@@ -72,6 +72,8 @@ pub(crate) struct NetworkDeleteCookies {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkEnable {
+    /// Bytes; a longer body is left out of events. Chrome reads 0, or no
+    /// value, as no limit.
     pub max_post_data_size: i64,
 }
 

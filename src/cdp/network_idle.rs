@@ -468,9 +468,10 @@ impl NetworkMonitor {
                 command("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
                 // Chrome buffers response bodies per session, up to ~200 MB by
                 // default. This one reads events only; captures use the page's.
+                // For POST bodies 0 means no limit, so 1 byte is the least.
                 command(
                     "Network.enable",
-                    json!({"maxPostDataSize":0,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
+                    json!({"maxPostDataSize":1,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
                 ),
             ]),
         )

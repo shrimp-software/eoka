@@ -109,14 +109,16 @@ async fn network_monitor(
                 "Page.enable" | "Page.setLifecycleEventsEnabled" => json!({}),
                 "Network.enable" => {
                     // Without explicit limits Chrome keeps every response body
-                    // for this session, which never reads one.
-                    for limit in [
-                        "maxPostDataSize",
-                        "maxTotalBufferSize",
-                        "maxResourceBufferSize",
-                    ] {
-                        assert_eq!(command["params"][limit], 0, "{limit}");
-                    }
+                    // for this session, which never reads one, and sends it
+                    // every POST body. There 0 also means no limit.
+                    assert_eq!(
+                        command["params"],
+                        json!({
+                            "maxPostDataSize": 1,
+                            "maxTotalBufferSize": 0,
+                            "maxResourceBufferSize": 0,
+                        })
+                    );
                     json!({})
                 }
                 method => panic!("unexpected monitor setup command: {method}"),

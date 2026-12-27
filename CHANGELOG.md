@@ -39,6 +39,11 @@ All notable changes to this project will be documented in this file.
 - A tab no longer keeps up to ~200 MB of response bodies in Chrome that
   nothing reads: the session behind `Expectation::network_idle` asks for
   events without body buffers. `RequestCapture` bodies are unaffected.
+- Chrome no longer sends a string or an `ArrayBuffer` that a page uploads back
+  over DevTools, at 2 to 7 times its size, to that same session. A 20 MB binary
+  upload takes 0.06s instead of 2.2s, and one of 50 MB no longer closes the
+  connection to Chrome. `RequestCapture` still reports bodies up to 64 KiB. The
+  body of a classic form submission is still sent back.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.
