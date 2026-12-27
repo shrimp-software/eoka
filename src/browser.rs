@@ -1062,7 +1062,8 @@ impl Browser {
     /// [`FetchRequest::referrer`](crate::FetchRequest::referrer), or of the
     /// URL itself: a document eoka serves to that tab, so the site sees no
     /// page load and nothing renders. The first request to an origin opens
-    /// its tab; later ones reuse it while it is among the 16 origins used last.
+    /// its tab; later ones reuse it while it is among the 16 origins used last
+    /// (up to 64 when requests keep returning to more).
     /// These tabs are not in [`tabs`](Self::tabs).
     /// The request is otherwise as [`Page::fetch`] sends it, including its
     /// limits and CORS when the referrer's origin differs from the URL's.

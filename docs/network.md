@@ -81,7 +81,9 @@ no page load and nothing renders: the first request to an origin opens a tab
 (~0.1 s), later ones cost only the round trip (1.6 ms against a local server,
 where loading a 5,000-item page takes 82 ms). The 16 origins used last keep
 their tabs; others close once idle, and a return to one opens a tab again, with
-the same cookies. `Origin`, `Referer` and
+the same cookies. Requests that go round more origins, up to 64, keep a tab
+(~11 MB) for each from the second round on, until it is unused for 3 minutes.
+`Origin`, `Referer` and
 `Sec-Fetch-Site` are what that page's own requests would carry, and CORS
 applies when the two origins differ. A cross-origin request carries cookies
 (`FetchCredentials::Include`, the default), so the response must name the

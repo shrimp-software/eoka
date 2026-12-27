@@ -315,15 +315,17 @@ async fn browser_fetch_closes_idle_tabs_and_keeps_what_their_sites_stored() {
         "a context's tabs are its own"
     );
 
-    // A used tab moves to the back of the queue.
+    // A used tab moves to the back of the queue. A site returned to gets
+    // room for its tab; a new one takes the place of the least recently used.
     browser.fetch(&at_site(port, 13, "/api")).await.unwrap();
     let again = browser.fetch(&at_site(port, 0, "/api")).await.unwrap();
     assert_eq!(again.body, "clearance=ok", "cookies outlive the tab");
-    let open = wait_open(transport, None, 16).await;
+    browser.fetch(&at_site(port, 29, "/api")).await.unwrap();
+    let open = wait_open(transport, None, 17).await;
     assert!(open.contains(&format!("s13.localhost:{port}")), "{open:?}");
     assert!(!open.contains(&format!("s14.localhost:{port}")), "{open:?}");
     let requests = seen.lock().unwrap().len();
-    assert_eq!(requests, 32, "only the requests reach the sites");
+    assert_eq!(requests, 33, "only the requests reach the sites");
     context.close().await.unwrap();
     browser.close().await.unwrap();
 }
@@ -416,5 +418,86 @@ async fn many_sites_at_once_get_their_own_answers_while_tabs_close() {
     // Disconnecting at once still closes tabs whose closing had only begun.
     browser.disconnect().await.unwrap();
     wait_open(transport, None, 0).await;
+    host.close().await.unwrap();
+}
+
+/// Target ids of the pages Chrome has open in its default context.
+async fn open_ids(transport: &eoka::cdp::Transport) -> std::collections::BTreeSet<String> {
+    let targets: serde_json::Value = transport
+        .send("Target.getTargets", &json!({}))
+        .await
+        .unwrap();
+    let targets = targets["targetInfos"].as_array().unwrap();
+    let pages = targets.iter().filter(|t| t["type"] == "page");
+    pages
+        .map(|t| t["targetId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn browser_fetch_going_round_many_sites_stops_reopening_tabs() {
+    let server = server(Seen::default()).await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let transport = page.session().transport();
+    let round = async || {
+        for n in 0..24 {
+            let request = at_site(server.port(), n, "/api");
+            browser.fetch(&request).await.unwrap();
+        }
+    };
+    round().await;
+    wait_open(transport, None, 16).await;
+    round().await;
+    let kept = open_ids(transport).await;
+    round().await;
+    round().await;
+    assert_eq!(open_ids(transport).await, kept, "every site has its tab");
+    assert_eq!(open_origins(transport, None).await.len(), 24);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn requests_given_up_while_tabs_open_leave_one_tab_per_site_and_none_after() {
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(&request.headers["host"])
+    })
+    .await;
+    let host = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let watcher = host.new_blank_page().await.unwrap();
+    let transport = watcher.session().transport();
+    let before = open_ids(transport).await;
+    let port = server.port();
+    for wait in [0, 5, 20, 60, 150] {
+        let browser = eoka::Browser::connect(host.endpoint().unwrap())
+            .await
+            .unwrap();
+        let requests: Vec<_> = (0..24).map(|n| at_site(port, n % 12, "/")).collect();
+        let give_up = |request| {
+            let wait = Duration::from_millis(wait);
+            tokio::time::timeout(wait, browser.fetch(request))
+        };
+        futures_util::future::join_all(requests.iter().map(give_up)).await;
+        if wait != 20 {
+            let answers = futures_util::future::join_all(requests.iter().map(|r| browser.fetch(r)));
+            for (request, answer) in requests.iter().zip(answers.await) {
+                assert_eq!(request.url, format!("http://{}/", answer.unwrap().body));
+            }
+            let mut open = open_origins(transport, None).await;
+            open.sort();
+            let tabs = open.len();
+            open.dedup();
+            assert_eq!((tabs, open.len()), (12, 12), "{open:?}");
+        }
+        browser.disconnect().await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while open_ids(transport).await != before {
+            let late = std::time::Instant::now() > deadline;
+            assert!(!late, "a tab is left after giving up at {wait}ms");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     host.close().await.unwrap();
 }
