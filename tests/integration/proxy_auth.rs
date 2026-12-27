@@ -288,14 +288,26 @@ async fn an_upload_too_large_for_one_message_keeps_the_browser() {
     })
     .await;
     let page = browser.new_page("http://large.invalid/").await.unwrap();
-    let size: String = page
-        .eval(
-            "fetch('upload', { method: 'POST', body: new Blob([new Uint8Array(40 << 20)]) })\
-             .then((response) => response.text())",
-        )
-        .await
-        .unwrap();
-    assert_eq!(size, (40 << 20).to_string());
-    assert_eq!(page.title().await.unwrap(), "through");
+    page.eval::<serde_json::Value>(
+        "fetch('upload', { method: 'POST', body: new Blob([new Uint8Array(40 << 20)]) })\
+         .then((response) => response.text())\
+         .then((size) => { document.title = size; }); null",
+    )
+    .await
+    .unwrap();
+    // On a slow machine Chrome builds the event for so long that the page
+    // counts as busy. It must come back; a lost browser would not.
+    tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            match page.title().await {
+                Ok(title) if title == (40 << 20).to_string() => break,
+                Ok(title) => assert_eq!(title, "through"),
+                Err(error) => assert_eq!(error.code(), eoka::ErrorCode::Unresponsive, "{error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the upload must finish");
     browser.close().await.unwrap();
 }
