@@ -49,5 +49,19 @@ test(/^(stealth|canvas_consistency|viewport)::/)
 threads-required = "num-test-threads"
 priority = 100
 
+# These open a few dozen tabs each. Two at once on a three-core macOS runner
+# left new tabs without an answer for more than 5 seconds.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = """
+test(=fetch::browser_fetch_closes_idle_tabs_and_keeps_what_their_sites_stored)
+| test(=fetch::browser_fetch_going_round_many_sites_stops_reopening_tabs)
+| test(=fetch::browser_fetch_never_closes_a_tab_with_a_request_running)
+| test(=fetch::many_sites_at_once_get_their_own_answers_while_tabs_close)
+| test(=fetch::requests_given_up_while_tabs_open_leave_one_tab_per_site_and_none_after)
+"""
+threads-required = "num-test-threads"
+priority = 100
+
 [profile.ci.junit]
 path = "junit.xml"

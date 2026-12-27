@@ -9,35 +9,96 @@ use crate::error::{ErrorCode, Result};
 use crate::fetch::{http_origin, FetchRequest, FetchResponse};
 use crate::page::Page;
 use crate::util::LockExt;
+use futures_util::future::{join, join_all};
 use serde_json::{json, Value};
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 /// Shells kept open between requests, per browser or context. Each is a
-/// renderer process of about 11 MB; more stay open only while in use.
+/// renderer process of about 11 MB; more stay open only while in use, or
+/// when requests return to sites whose shell was closed (see [`Tabs::limit`]).
 const KEPT: usize = 16;
+
+/// The most shells kept for requests that go round many sites.
+const MOST_KEPT: usize = 64;
+
+/// How long a shell past [`KEPT`] stays unused. A round of [`MOST_KEPT`] new
+/// sites, one after another over a 150ms link, takes about this long.
+const ROUND: Duration = Duration::from_secs(180);
+
+/// Shells opened at the same time, per browser or context.
+const OPENING: usize = 16;
+
+/// How long [`Shells::close`] waits for shells still opening.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a request nobody waits for any more counts as running: `fetch.js`
 /// aborts it after 25s, and Chrome may run a hidden tab's timers late.
 const ABANDONED: Duration = Duration::from_secs(30);
 
-/// One shell page per origin, opened on first use. Past [`KEPT`], the least
-/// recently used idle ones are closed; what a site stored (cookies, cache)
-/// belongs to the browser context and outlives them.
-#[derive(Clone, Default)]
+/// One shell page per origin, opened on first use. Past [`Tabs::limit`], the
+/// least recently used idle ones are closed; what a site stored (cookies,
+/// cache) belongs to the browser context and outlives them.
+#[derive(Clone)]
 pub(crate) struct Shells {
-    tabs: Arc<std::sync::Mutex<Tabs>>,
-    /// Held while a shell opens, so one origin never gets two.
-    opening: Arc<tokio::sync::Mutex<()>>,
+    tabs: Arc<Mutex<Tabs>>,
+    slots: Arc<Semaphore>,
 }
 
-#[derive(Default)]
+impl Default for Shells {
+    fn default() -> Self {
+        Self {
+            tabs: Arc::default(),
+            slots: Arc::new(Semaphore::new(OPENING)),
+        }
+    }
+}
+
 struct Tabs {
     /// Least recently used first.
     open: Vec<Shell>,
+    /// How many of them to keep, from [`KEPT`] to [`MOST_KEPT`]. It grows by
+    /// one for each request to a site whose shell was closed only for want of
+    /// room, so going once through any number of sites never keeps more.
+    limit: usize,
+    /// Sites whose shell was closed for want of room and when it was last
+    /// used, oldest first: those that [`MOST_KEPT`] shells would still hold.
+    crowded_out: VecDeque<(String, Instant)>,
+    /// Held per origin while its shell opens, so none gets two.
+    opening: HashMap<String, Weak<tokio::sync::Mutex<()>>>,
     /// Target ids of shells no request can get any more, until they are gone.
     closing: HashSet<String>,
+    /// Closes shells past [`KEPT`] when no request comes for a [`ROUND`].
+    trimming: Option<Trimming>,
+    /// [`Shells::close`] ran: a shell that finishes opening now is not kept.
+    closed: bool,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self {
+            open: Vec::new(),
+            limit: KEPT,
+            crowded_out: VecDeque::new(),
+            opening: HashMap::new(),
+            closing: HashSet::new(),
+            trimming: None,
+            closed: false,
+        }
+    }
+}
+
+/// A pending trim. It holds the connection, so it ends with its `Tabs`.
+struct Trimming(JoinHandle<()>);
+
+impl Drop for Trimming {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 struct Shell {
@@ -46,6 +107,7 @@ struct Shell {
     /// Every running request holds a clone, taken under the `Tabs` lock: a
     /// count of 1 seen under that lock means idle until it is released.
     in_use: Arc<()>,
+    last_used: Instant,
 }
 
 /// Keeps a shell open while its request runs. Dropped without
@@ -73,7 +135,8 @@ impl Drop for Lease {
 impl Tabs {
     fn lease(&mut self, origin: &str) -> Option<(Page, Lease)> {
         let at = self.open.iter().position(|shell| shell.origin == origin)?;
-        let shell = self.open.remove(at);
+        let mut shell = self.open.remove(at);
+        shell.last_used = Instant::now();
         let leased = (shell.page.clone(), Lease(Some(Arc::clone(&shell.in_use))));
         self.open.push(shell);
         Some(leased)
@@ -86,6 +149,26 @@ impl Tabs {
         id
     }
 
+    /// Add the shell just opened for `origin`, in use while the result lives.
+    fn add(&mut self, origin: String, page: Page) -> Arc<()> {
+        if let Some(at) = self.crowded_out.iter().position(|(o, _)| *o == origin) {
+            let returned = self.crowded_out.remove(at);
+            if returned.is_some_and(|(_, last_used)| last_used.elapsed() < ROUND) {
+                self.limit = (self.limit + 1).min(MOST_KEPT);
+            }
+        }
+        let in_use = Arc::new(());
+        self.open.push(Shell {
+            origin,
+            page,
+            in_use: Arc::clone(&in_use),
+            last_used: Instant::now(),
+        });
+        in_use
+    }
+
+    /// Take idle shells past the limit out of use, to be closed. The limit
+    /// falls back to [`KEPT`] as shells go unused for a [`ROUND`].
     fn retire_idle(&mut self) -> Vec<String> {
         let mut retired = Vec::new();
         while self.open.len() > KEPT {
@@ -93,9 +176,36 @@ impl Tabs {
             let Some(at) = self.open.iter().position(idle) else {
                 break;
             };
+            let Some(shell) = self.open.get(at) else {
+                break;
+            };
+            let last_used = shell.last_used;
+            if last_used.elapsed() >= ROUND {
+                self.limit = KEPT.max(self.open.len() - 1).min(self.limit);
+            }
+            if self.open.len() <= self.limit {
+                break;
+            }
+            self.crowded_out
+                .push_back((shell.origin.clone(), last_used));
             retired.push(self.retire(at));
         }
+        let remembered = MOST_KEPT.saturating_sub(self.open.len());
+        let forgotten = self.crowded_out.len().saturating_sub(remembered);
+        self.crowded_out.drain(..forgotten);
         retired
+    }
+
+    /// The lock that `origin`'s shell opens under.
+    fn opening(&mut self, origin: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.opening.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = self.opening.get(origin).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::default();
+        self.opening
+            .insert(origin.to_owned(), Arc::downgrade(&lock));
+        lock
     }
 
     fn ids(&self) -> HashSet<String> {
@@ -133,8 +243,7 @@ impl Shells {
             }
             _ => lease.finish(),
         }
-        let retired = self.tabs.lock_unpoisoned().retire_idle();
-        self.close_retired(connection, retired);
+        trim(&self.tabs, connection);
         response
     }
 
@@ -148,23 +257,25 @@ impl Shells {
         if let Some(leased) = self.tabs.lock_unpoisoned().lease(origin) {
             return Ok(leased);
         }
-        let _opening = self.opening.lock().await;
+        let lock = self.tabs.lock_unpoisoned().opening(origin);
+        let opening = lock.lock_owned().await;
         if let Some(leased) = self.tabs.lock_unpoisoned().lease(origin) {
             return Ok(leased);
         }
-        let page = open_page(connection, setup, browser_context, true).await?;
-        if let Err(error) = serve_blank(&page, &format!("{origin}/")).await {
-            super::discard_target(connection, page.target_id().as_str()).await;
-            return Err(error);
-        }
-        let in_use = Arc::new(());
-        let lease = Lease(Some(Arc::clone(&in_use)));
-        self.tabs.lock_unpoisoned().open.push(Shell {
-            origin: origin.to_owned(),
-            page: page.clone(),
-            in_use,
+        let slot = Arc::clone(&self.slots).acquire_owned().await;
+        let slot = slot.map_err(|_| shells_closed())?;
+        // A task of its own, so a caller that gives up leaves neither a tab
+        // nobody closes nor one half set up: the next request finds it ready.
+        let (tabs, connection) = (Arc::clone(&self.tabs), connection.clone());
+        let (setup, origin) = (setup.clone(), origin.to_owned());
+        let browser_context = browser_context.map(str::to_owned);
+        let opened = tokio::spawn(async move {
+            let opened = open(&tabs, &connection, &setup, browser_context, origin).await;
+            drop((opening, slot));
+            opened
         });
-        Ok((page, lease))
+        let (page, in_use) = opened.await.map_err(|_| shells_closed())??;
+        Ok((page, Lease(Some(in_use))))
     }
 
     /// Drop a shell that closed or crashed, so the next request opens another.
@@ -175,29 +286,7 @@ impl Shells {
             let at = tabs.open.iter().position(gone);
             at.map(|at| tabs.retire(at))
         };
-        self.close_retired(connection, retired);
-    }
-
-    /// Close retired shells without making the request that retired them
-    /// wait. Chrome answers a close before the target is gone, so a shell
-    /// stays listed until it is; one that fails to close stays for good, and
-    /// [`close`](Self::close) tries it again.
-    fn close_retired(&self, connection: &Connection, ids: impl IntoIterator<Item = String>) {
-        for id in ids {
-            let (tabs, connection) = (Arc::clone(&self.tabs), connection.clone());
-            crate::util::spawn_detached(async move {
-                if connection.close_target(&id).await.is_err() {
-                    return;
-                }
-                for _ in 0..100 {
-                    if connection.transport().target_info(&id).await.is_err() {
-                        tabs.lock_unpoisoned().closing.remove(&id);
-                        return;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            });
-        }
+        close_retired(&self.tabs, connection, retired);
     }
 
     /// The browser's targets without the shells. One can retire and close
@@ -210,17 +299,104 @@ impl Shells {
         Ok(targets)
     }
 
-    /// Close every shell.
+    /// Close every shell, and those still opening as soon as they are open.
     pub(crate) async fn close(&self, connection: &Connection) {
         let ids = {
             let mut tabs = self.tabs.lock_unpoisoned();
             let ids = tabs.ids();
-            *tabs = Tabs::default();
+            *tabs = Tabs {
+                closed: true,
+                ..Tabs::default()
+            };
             ids
         };
-        for id in ids {
-            drop(connection.close_target(&id).await);
+        let closing = join_all(ids.iter().map(|id| connection.close_target(id)));
+        let slots = u32::try_from(OPENING).unwrap_or(u32::MAX);
+        let opening = tokio::time::timeout(CLOSE_GRACE, self.slots.acquire_many(slots));
+        drop(join(closing, opening).await);
+    }
+}
+
+fn shells_closed() -> crate::Error {
+    crate::Error::transport("The browser closed while a tab for the request opened")
+}
+
+/// Open the shell for `origin` and add it to `tabs`. It stays in use while
+/// the returned handle lives.
+async fn open(
+    tabs: &Arc<Mutex<Tabs>>,
+    connection: &Connection,
+    setup: &SessionSetup,
+    browser_context: Option<String>,
+    origin: String,
+) -> Result<(Page, Arc<()>)> {
+    let page = open_page(connection, setup, browser_context.as_deref(), true).await?;
+    let served = serve_blank(&page, &format!("{origin}/")).await;
+    let added = served.and_then(|()| {
+        let mut tabs = tabs.lock_unpoisoned();
+        if tabs.closed {
+            return Err(shells_closed());
         }
+        Ok(tabs.add(origin, page.clone()))
+    });
+    match added {
+        Ok(in_use) => {
+            trim(tabs, connection);
+            Ok((page, in_use))
+        }
+        Err(error) => {
+            super::discard_target(connection, page.target_id().as_str()).await;
+            Err(error)
+        }
+    }
+}
+
+/// Close idle shells past the limit now, and those past [`KEPT`] once no
+/// request has come for a [`ROUND`].
+fn trim(tabs: &Arc<Mutex<Tabs>>, connection: &Connection) {
+    let retired = {
+        let mut open = tabs.lock_unpoisoned();
+        let retired = open.retire_idle();
+        open.trimming = (open.open.len() > KEPT)
+            .then(|| {
+                let (tabs, connection) = (Arc::downgrade(tabs), connection.clone());
+                crate::util::spawn_detached(async move {
+                    tokio::time::sleep(ROUND).await;
+                    if let Some(tabs) = tabs.upgrade() {
+                        trim(&tabs, &connection);
+                    }
+                })
+            })
+            .flatten()
+            .map(Trimming);
+        retired
+    };
+    close_retired(tabs, connection, retired);
+}
+
+/// Close retired shells without making the request that retired them wait.
+/// Chrome answers a close before the target is gone, so a shell stays listed
+/// until it is; one that fails to close stays for good, and
+/// [`Shells::close`] tries it again.
+fn close_retired(
+    tabs: &Arc<Mutex<Tabs>>,
+    connection: &Connection,
+    ids: impl IntoIterator<Item = String>,
+) {
+    for id in ids {
+        let (tabs, connection) = (Arc::clone(tabs), connection.clone());
+        crate::util::spawn_detached(async move {
+            if connection.close_target(&id).await.is_err() {
+                return;
+            }
+            for _ in 0..100 {
+                if connection.transport().target_info(&id).await.is_err() {
+                    tabs.lock_unpoisoned().closing.remove(&id);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
     }
 }
 
@@ -285,3 +461,6 @@ async fn serve_blank(page: &Page, url: &str) -> Result<()> {
         .await;
     result.and(restored)
 }
+
+#[cfg(test)]
+mod tests;
