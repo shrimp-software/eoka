@@ -6,7 +6,7 @@ use super::*;
 
 const LONG: Duration = Duration::from_secs(600);
 
-async fn paused_peer() -> (Transport, WebSocketStream<TcpStream>) {
+pub(super) async fn paused_peer() -> (Transport, WebSocketStream<TcpStream>) {
     let connected = test_peer::connect(None, LONG, false).await;
     tokio::time::pause();
     // Paused time jumps to the next timer without waiting for a frame on its
@@ -128,8 +128,14 @@ async fn a_silent_browser_fails_later_calls_at_once_and_resumes_where_it_was() {
     reply.unwrap();
     assert_eq!(
         methods(&commands),
-        ["Target.getTargets", "Runtime.evaluate", "Runtime.evaluate"],
-        "the two calls and the page probe"
+        [
+            "Target.getTargets",
+            "Runtime.evaluate",
+            "Runtime.evaluate",
+            "SystemInfo.getProcessInfo",
+            "Performance.getMetrics"
+        ],
+        "the two calls, the page probe and its two questions about the page"
     );
     let evaluate = transport.send_to_session_str::<_, Value>("page", "Runtime.evaluate", &params);
     let (reply, _) = tokio::join!(evaluate, serve(&mut peer, 1, |_| true));

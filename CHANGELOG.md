@@ -86,6 +86,12 @@ All notable changes to this project will be documented in this file.
   screenshots. A page that is really frozen is reported as before, once the
   data ahead of its answer is in. The command's own deadline (30s by default)
   still applies.
+- On a small or crowded machine, a page that runs a long script is no longer
+  reported as `unresponsive` after 10s when it only lacks processor time: with a
+  quarter of a core, that was 2.5s of work. The command waits on until the script
+  has had about as much processor time as a full-speed machine gives it, at most
+  to its own deadline (30s by default). With a processor to spare, an endless
+  loop still fails after 10s. A frozen page fails then on any machine.
 - A remote Chrome that stops answering without closing its connection (a lost
   route, a stopped container) no longer costs 10s or more per call. After 30s
   without a byte while a reply is owed, calls that only read or run script fail

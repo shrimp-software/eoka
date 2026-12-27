@@ -645,3 +645,110 @@ async fn a_hung_page_fails_unresponsive_and_other_tabs_keep_working() {
         .unwrap();
     browser.close().await.unwrap();
 }
+
+/// Processes that get about a quarter of the processor time they ask for, as
+/// on a small shared machine. Dropping it lets them run again.
+#[cfg(target_os = "linux")]
+struct Starved {
+    pids: String,
+    throttle: std::process::Child,
+}
+
+#[cfg(target_os = "linux")]
+impl Starved {
+    async fn renderers(page: &Page) -> Self {
+        let info: Value = page
+            .session()
+            .transport()
+            .send("SystemInfo.getProcessInfo", &json!({}))
+            .await
+            .unwrap();
+        let processes = info["processInfo"].as_array().unwrap().iter();
+        let pids: Vec<_> = processes
+            .filter(|process| process["type"] == "renderer")
+            .map(|process| process["id"].to_string())
+            .collect();
+        let pids = pids.join(" ");
+        let turns = format!(
+            "while kill -STOP {pids}; do sleep 0.06; kill -CONT {pids}; sleep 0.02; done 2>&-"
+        );
+        let throttle = std::process::Command::new("sh")
+            .args(["-c", &turns])
+            .spawn()
+            .unwrap();
+        Self { pids, throttle }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Starved {
+    fn drop(&mut self) {
+        let _ = self.throttle.kill();
+        let _ = self.throttle.wait();
+        let _ = std::process::Command::new("sh")
+            .args(["-c", &format!("kill -CONT {}", self.pids)])
+            .status();
+    }
+}
+
+/// On a machine that gives a page little processor time, a call waits for a
+/// long script to end instead of failing `unresponsive` after 10s. A page that
+/// is really stuck still fails then, next to the busy one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_page_short_of_processor_time_is_waited_for_and_a_stuck_one_beside_it_is_not() {
+    let fixture = HttpFixture::start(|request| async move {
+        if request.target == "/never" {
+            std::future::pending::<()>().await;
+        }
+        Response::html("<p>ready</p>")
+    })
+    .await;
+    let browser = support::launch(|_| {}).await;
+    let busy = browser.new_page("about:blank").await.unwrap();
+    let stuck = browser.new_page(&fixture.url).await.unwrap();
+    let starved = Starved::renderers(&busy).await;
+    busy.eval::<()>(
+        "setTimeout(() => {
+            const end = performance.now() + 12000;
+            while (performance.now() < end);
+            document.title = 'worked';
+        }, 0)",
+    )
+    .discard()
+    .await
+    .unwrap();
+    // Blocks the page without running script, as a frozen renderer would.
+    stuck
+        .eval::<()>(
+            "setTimeout(() => {
+                const request = new XMLHttpRequest();
+                request.open('GET', '/never', false);
+                request.send();
+            }, 0)",
+        )
+        .discard()
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let busy = async {
+        let title = busy.eval::<String>("document.title").await;
+        (title, started.elapsed())
+    };
+    let stuck = async {
+        let answer = stuck.eval::<i64>("1 + 1").await;
+        (answer, started.elapsed())
+    };
+    let ((title, worked), (answer, gave_up)) = tokio::join!(busy, stuck);
+    drop(starved);
+    assert_eq!(title.unwrap(), "worked", "{worked:?}");
+    assert!(
+        worked > Duration::from_secs(10),
+        "nothing to wait for: {worked:?}"
+    );
+    let error = answer.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Unresponsive, "{error:?}");
+    assert!(gave_up < Duration::from_secs(20), "{gave_up:?}");
+    browser.close().await.unwrap();
+}
