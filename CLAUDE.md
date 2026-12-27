@@ -198,8 +198,9 @@ instances. An evasion stays only if a probe shows it changes something on a
 supported Chrome (current stable and the two majors before). Timezone comes
 only from `Emulation.setTimezoneOverride`. Pages auto-attach their OOPIFs and
 workers (`Session::set_up_children`); every setup command is queued before
-`Runtime.runIfWaitingForDebugger`. Shared workers get a browser-level
-auto-attach, which also holds new pages, so popups get their context's setup
+`Runtime.runIfWaitingForDebugger`. Frame reads reuse those iframe sessions
+(`Session::held_frame`) and look the frame up again when it left one. Shared
+workers get a browser-level auto-attach, which also holds new pages, so popups get their context's setup
 before they resume. In a shared Chrome another client's are left to it for 2s:
 resuming them can start them before their owner has set them up. Every such
 client holds every other's new pages, so a suspended one (SIGSTOP, a debugger)

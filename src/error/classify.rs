@@ -96,6 +96,19 @@ pub(crate) fn frame_discovery_raced(error: &Error) -> bool {
     )
 }
 
+/// Whether a session no longer serves the frame it was asked about: the frame
+/// went away or moved to another process.
+pub(crate) fn frame_left_session(error: &Error) -> bool {
+    is(error, CdpFailure::SessionGone)
+        || cdp_message_contains(
+            error,
+            &[
+                "No frame for given id found",
+                "No frame with given id found",
+            ],
+        )
+}
+
 /// Whether an evaluation raced a navigation of the page (waits treat these as
 /// "not yet"). Narrower than [`CdpFailure::ContextLost`]: lost remote objects
 /// are not included.

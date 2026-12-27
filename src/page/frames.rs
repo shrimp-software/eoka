@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::{join, join_all, try_join, try_join_all, BoxFuture};
@@ -12,7 +13,7 @@ use super::{FrameInfo, FrameSession, Page, PointCheck};
 use crate::cdp::types::BoxModel;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Empty, Frame, FrameTree, RuntimeEvaluateResult, Session};
-use crate::error::classify::frame_discovery_raced;
+use crate::error::classify::{frame_discovery_raced, frame_left_session};
 use crate::error::{Error, ErrorCode, Result};
 use crate::util::LockExt;
 use crate::FrameId;
@@ -481,7 +482,12 @@ const OWNER_HIT_TEST: &str = r"function(x, y) {
 
 /// Map `points` of the path's first frame to top-level viewport coordinates.
 /// Every frame is measured once for all of them.
-async fn map_points(path: &[PathFrame], points: &mut [(f64, f64)], hit_test: bool) -> Result<()> {
+async fn map_points(
+    path: &[PathFrame],
+    points: &[(f64, f64)],
+    hit_test: bool,
+) -> Result<Vec<(f64, f64)>> {
+    let mut points = points.to_vec();
     // Measured together, then checked from the frame up.
     let measured = join_all(path.iter().enumerate().map(|(level, entry)| {
         let parent = path.get(level + 1);
@@ -505,10 +511,10 @@ async fn map_points(path: &[PathFrame], points: &mut [(f64, f64)], hit_test: boo
             ));
         }
         let Some(owner) = owner? else {
-            return Ok(());
+            return Ok(points);
         };
         owner.shows(size)?;
-        for (x, y) in points.iter_mut() {
+        for (x, y) in &mut points {
             *x = owner.geometry.x + *x * owner.geometry.scale_x;
             *y = owner.geometry.y + *y * owner.geometry.scale_y;
             if hit_test {
@@ -516,7 +522,7 @@ async fn map_points(path: &[PathFrame], points: &mut [(f64, f64)], hit_test: boo
             }
         }
     }
-    Ok(())
+    Ok(points)
 }
 
 impl Page {
@@ -604,53 +610,106 @@ impl Page {
         y: f64,
         check: PointCheck,
     ) -> Result<(f64, f64)> {
-        let mut point = [(x, y)];
-        let hit_test = matches!(check, PointCheck::Input);
-        self.map_frame_points(frame_id.as_str(), &mut point, hit_test)
-            .await?;
-        let [point] = point;
-        Ok(point)
+        self.map_frame_point(
+            frame_id.as_str(),
+            (x, y),
+            matches!(check, PointCheck::Input),
+        )
+        .await
     }
 
-    /// [`Self::frame_point_to_viewport`] for several points of one frame.
-    pub(crate) async fn map_frame_points(
+    /// [`Self::frame_point_to_viewport`]; `hit_test` is [`PointCheck::Input`].
+    pub(crate) async fn map_frame_point(
         &self,
         frame_id: &str,
-        points: &mut [(f64, f64)],
+        point: (f64, f64),
         hit_test: bool,
-    ) -> Result<()> {
-        if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+    ) -> Result<(f64, f64)> {
+        if !point.0.is_finite() || !point.1.is_finite() {
             return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
-        let path = self.frame_path(frame_id, usize::MAX).await?;
-        map_points(&path, points, hit_test).await
+        let map = |path: Vec<PathFrame>| async move {
+            let mapped = map_points(&path, &[point], hit_test).await?;
+            Ok(mapped.first().copied().unwrap_or(point))
+        };
+        self.on_frame_path(frame_id, map).await
     }
 
-    /// The content quad of a node of the frame `frame_id`, in top-level
-    /// viewport coordinates. An out-of-process frame's node is measured on its
-    /// own session and mapped out of the frame; the page's session already
-    /// reports a same-process frame's node in viewport coordinates.
+    /// The boxes of a node of the frame `frame_id`, in top-level viewport
+    /// coordinates. An out-of-process frame's node is measured on its own
+    /// session and mapped out of the frame; the page's session already reports
+    /// a same-process frame's node in viewport coordinates.
     pub(crate) async fn box_model_in_frame(
         &self,
         frame_id: &str,
         backend_node_id: i64,
     ) -> Result<BoxModel> {
-        let path = self.frame_path(frame_id, usize::MAX).await?;
-        let session = match path.first() {
-            Some(frame) => frame.session()?,
-            None => &self.session,
+        let page = self.session.session_id();
+        let measure = |path: Vec<PathFrame>| async move {
+            let Some(frame) = path.first() else {
+                return Err(Error::cdp_msg("Empty frame path"));
+            };
+            let session = frame.session()?;
+            let mut model = session.box_model(backend_node_id).await?;
+            if session.session_id() != page {
+                let corners: Vec<(f64, f64)> = model
+                    .content
+                    .chunks_exact(2)
+                    .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
+                    .collect();
+                let mapped = map_points(&path, &corners, false).await?;
+                model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
+            }
+            Ok(model)
         };
-        let mut model = session.box_model(backend_node_id).await?;
-        if session.session_id() != self.session.session_id() {
-            let mut corners: Vec<(f64, f64)> = model
-                .content
-                .chunks_exact(2)
-                .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
-                .collect();
-            map_points(&path, &mut corners, false).await?;
-            model.content = corners.into_iter().flat_map(|(x, y)| [x, y]).collect();
+        self.on_frame_path(frame_id, measure).await
+    }
+
+    /// Runs `read` on the way from the frame `id` up to the main frame. The
+    /// sessions the page already holds are tried first; when a frame turns out
+    /// to have left one of them, the way is looked up and `read` runs again.
+    async fn on_frame_path<T, F, Fut>(&self, id: &str, read: F) -> Result<T>
+    where
+        F: Fn(Vec<PathFrame>) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        if let Some(path) = self.held_path(id).await {
+            match read(path).await {
+                Err(error) if frame_left_session(&error) => {
+                    tracing::debug!("looking frame {id} up again: {error}");
+                }
+                result => return result,
+            }
         }
-        Ok(model)
+        read(self.frame_path(id, usize::MAX).await?).await
+    }
+
+    /// The way from the frame `id` up to the main frame, when the page holds
+    /// the session of every out-of-process frame on it.
+    async fn held_path(&self, id: &str) -> Option<Vec<PathFrame>> {
+        let held = |id: &str, session: &Session| PathFrame {
+            id: id.to_owned(),
+            session: Some(session.clone()),
+            attachment: None,
+        };
+        let mut path = Vec::new();
+        let mut id = id.to_owned();
+        while id != self.target_id().as_str() {
+            let frame = self.session.held_frame(&id)?;
+            path.push(held(&id, &frame.session));
+            let root = frame.parent.target_id().as_str();
+            if frame.parent_frame != root {
+                let tree = frame.parent.get_frame_tree().await.ok()?;
+                let mut between = frame.parent_frame.as_str();
+                while between != root {
+                    path.push(held(between, &frame.parent));
+                    between = parent_in(&tree, between)?;
+                }
+            }
+            root.clone_into(&mut id);
+        }
+        path.push(held(&id, &self.session));
+        Some(path)
     }
 
     /// Get this page's frames, including nested out-of-process iframes, in tree
@@ -686,8 +745,20 @@ impl Page {
         expression: &str,
         await_promise: bool,
     ) -> Result<RuntimeEvaluateResult> {
-        let (session, _attached) = self.frame_session(frame_id).await?;
-        let context = session.create_isolated_world(frame_id).await?;
+        let held = match self.session.held_frame(frame_id) {
+            Some(frame) => match frame.session.create_isolated_world(frame_id).await {
+                Err(error) if frame_left_session(&error) => None,
+                context => Some((frame.session, None, context?)),
+            },
+            None => None,
+        };
+        let (session, _attached, context) = if let Some(held) = held {
+            held
+        } else {
+            let (session, attached) = self.frame_session(frame_id).await?;
+            let context = session.create_isolated_world(frame_id).await?;
+            (session, attached, context)
+        };
         session
             .evaluate(expression, Some(context), await_promise)
             .await
