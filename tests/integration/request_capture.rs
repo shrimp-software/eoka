@@ -2,10 +2,13 @@
 
 use crate::support;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use eoka::RequestCaptureOptions;
 use eoka::ResponseBody;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // A data: icon keeps a stray /favicon.ico request out of the capture.
 const PAGE: &str = "<!doctype html><link rel=icon href=data:,><title>capture</title>";
@@ -286,4 +289,103 @@ async fn stopping_a_capture_keeps_extra_headers() {
     page.goto(format!("{}again", server.url)).await.unwrap();
     assert_eq!(seen.lock().unwrap().first().cloned().flatten(), None);
     browser.close().await.unwrap();
+}
+
+/// Relay `DevTools` connections to `chrome`, counting the bytes Chrome sends.
+async fn counting_relay(chrome: String) -> (u16, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&received);
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let chrome = tokio::net::TcpStream::connect(&chrome).await.unwrap();
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_chrome, mut to_chrome) = chrome.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut from_client, &mut to_chrome).await });
+            let count = Arc::clone(&count);
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 65536];
+                while let Ok(read @ 1..) = from_chrome.read(&mut buffer).await {
+                    count.fetch_add(read, Ordering::Relaxed);
+                    if to_client.write_all(&buffer[..read]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (port, received)
+}
+
+/// Chrome sends a POST body to every session with Network enabled, up to the
+/// limit that session asked for. Nothing eoka turns on may ask for all of it.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn uploads_are_not_sent_back_over_devtools() {
+    const SIZE: usize = 1 << 20;
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(&if request.target == "/up" {
+            request.body.len().to_string()
+        } else {
+            format!("{PAGE}<iframe srcdoc=frame></iframe>")
+        })
+    })
+    .await;
+    let owner = support::browser_with(|c| c.mode = eoka::Mode::Plain).await;
+    let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
+    let (port, received) = counting_relay(address.to_owned()).await;
+    let browser = eoka::Browser::connect(port).await.unwrap();
+    let page = browser.new_page(&server.url).await.unwrap();
+
+    let upload = async |body: &str, window: &str, setup: &str| {
+        let before = received.load(Ordering::Relaxed);
+        let sent: String = page
+            .eval(&format!(
+                "{window}.fetch('{}up', {{method: 'POST', body: {body}}}).then(r => r.text())",
+                server.url
+            ))
+            .await
+            .unwrap();
+        assert_eq!(sent, SIZE.to_string());
+        let echoed = received.load(Ordering::Relaxed) - before;
+        assert!(echoed < SIZE / 8, "{body}, {setup}: {echoed} bytes");
+    };
+    let bodies = [
+        format!("'a'.repeat({SIZE})"),
+        format!("new Uint8Array({SIZE}).fill(200)"),
+    ];
+    for body in &bodies {
+        upload(body, "window", "plain page").await;
+    }
+    page.set_extra_headers(std::collections::HashMap::from([(
+        "X-Test".to_owned(),
+        "1".to_owned(),
+    )]))
+    .await
+    .unwrap();
+    upload(&bodies[0], "window", "extra headers").await;
+
+    let capture = page
+        .capture_requests(RequestCaptureOptions::default())
+        .await
+        .unwrap();
+    for body in &bodies {
+        upload(body, "window", "request capture").await;
+    }
+    upload(&bodies[0], "frames[0]", "iframe").await;
+
+    // The limit that keeps uploads out leaves the capture its small bodies.
+    page.eval("fetch('/up', {method: 'POST', body: 'payload'})")
+        .discard()
+        .await
+        .unwrap();
+    let small = capture
+        .wait_for(|r| r.post_data.is_some() && r.complete, WAIT)
+        .await
+        .unwrap();
+    assert_eq!(small.post_data.as_deref(), Some("payload"));
+    capture.stop().await;
+    browser.close().await.unwrap();
+    owner.close().await.unwrap();
 }
