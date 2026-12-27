@@ -76,6 +76,12 @@ All notable changes to this project will be documented in this file.
   compressed body come apart from the rest, the wait is as before.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
+- On a slow link to a remote Chrome, a page is no longer reported as
+  `unresponsive` ("a script may be blocking it") because its answer waits behind
+  more than about 10s of data still arriving, such as a large page or several
+  screenshots. A page that is really frozen is reported as before, once the
+  data ahead of its answer is in. The command's own deadline (30s by default)
+  still applies.
 - A remote Chrome that stops answering without closing its connection (a lost
   route, a stopped container) no longer costs 10s or more per call. After 30s
   without a byte while a reply is owed, calls that only read or run script fail
