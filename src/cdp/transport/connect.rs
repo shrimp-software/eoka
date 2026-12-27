@@ -35,6 +35,13 @@ pub(super) enum Wire {
 impl Wire {
     fn split(
         self,
+        #[cfg_attr(
+            not(unix),
+            expect(
+                unused_variables,
+                reason = "only the pipe reads it, and only Unix has one"
+            )
+        )]
         interception: &Arc<FetchInterceptor>,
     ) -> Result<(WsSink, WsSource, ShutdownHandle, Option<Arc<Link>>)> {
         match self {

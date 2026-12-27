@@ -55,6 +55,7 @@ impl BodyFilter {
     }
 
     /// How much of the frame has been kept.
+    #[cfg(unix)]
     pub(super) fn len(&self) -> usize {
         self.kept.len()
     }
