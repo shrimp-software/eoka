@@ -552,22 +552,11 @@ async fn open_blank_page(
     setup: &SessionSetup,
     browser_context: Option<&str>,
 ) -> Result<Page> {
-    open_page(connection, setup, browser_context, false).await
-}
-
-/// [`open_blank_page`]; a `background` page opens as an inactive tab that
-/// never takes focus, for pages nobody looks at.
-async fn open_page(
-    connection: &Connection,
-    setup: &SessionSetup,
-    browser_context: Option<&str>,
-    background: bool,
-) -> Result<Page> {
     // Each page eoka opens in a browser it set up gets its own window, so
     // pages driven side by side all render; a user's own browser keeps tabs.
-    let new_window = !background && setup.config.stealth().is_some();
+    let new_window = setup.config.stealth().is_some();
     let target_id = connection
-        .create_target("about:blank", browser_context, new_window, background)
+        .create_target("about:blank", browser_context, new_window, false)
         .await?;
     match setup.attach(connection, &target_id, true, false).await {
         Ok(session) => Ok(Page::new(session, Arc::clone(&setup.config))),
