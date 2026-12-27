@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use futures_util::future::{join_all, BoxFuture};
+use futures_util::future::{join, join_all, try_join, BoxFuture};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -112,7 +112,7 @@ impl Snapshot {
     }
 
     async fn capture_once(page: &Page) -> Result<Self> {
-        let (targets, root) = futures_util::future::try_join(
+        let (targets, root) = try_join(
             page.session
                 .transport()
                 .send::<_, Targets>("Target.getTargets", &Empty {}),
@@ -221,10 +221,139 @@ impl Walk<'_> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A frame's owner element, measured in its parent frame.
 struct Owner {
-    backend_node_id: i64,
+    geometry: Geometry,
+    session: Session,
+    object_id: String,
+    _objects: ObjectGroup,
+}
+
+impl Owner {
+    /// Fails unless the element shows a viewport of `size` on screen, upright.
+    fn shows(&self, size: [f64; 2]) -> Result<()> {
+        let geometry = &self.geometry;
+        if geometry.unsupported
+            || geometry.width <= 0.0
+            || geometry.height <= 0.0
+            || geometry.scale_x <= 0.0
+            || geometry.scale_y <= 0.0
+        {
+            return Err(Error::coded(
+                ErrorCode::PreconditionFailed,
+                "Unsupported transformed or hidden frame owner",
+            ));
+        }
+        if (geometry.width - size[0]).abs() > 1.0 || (geometry.height - size[1]).abs() > 1.0 {
+            return Err(Error::coded(
+                ErrorCode::PreconditionFailed,
+                "Frame owner and viewport dimensions differ",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fails unless its document hits the element at this point.
+    async fn is_hit(&self, x: f64, y: f64) -> Result<()> {
+        let result: RuntimeEvaluateResult = self
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({
+                    "objectId": self.object_id,
+                    "functionDeclaration": OWNER_HIT_TEST,
+                    "arguments":[{"value":x},{"value":y}],
+                    "returnByValue":true,
+                }),
+            )
+            .await?;
+        if decode_lenient::<bool>(result)? {
+            Ok(())
+        } else {
+            Err(Error::coded(
+                ErrorCode::ActionabilityChanged,
+                "an iframe owner is covered",
+            ))
+        }
+    }
+}
+
+/// The size of a frame's viewport.
+async fn viewport_size(frame: &Entry) -> Result<[f64; 2]> {
+    let context = frame
+        .session
+        .create_isolated_world(frame.info.id.as_str())
+        .await?;
+    decode_lenient(
+        frame
+            .session
+            .evaluate("[innerWidth, innerHeight]", Some(context), true)
+            .await?,
+    )
+}
+
+/// The element of `parent` that shows `frame`, as rendered now.
+async fn owner(frame: &Entry, parent: &Entry) -> Result<Owner> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FrameOwner {
+        backend_node_id: i64,
+    }
+
+    let session = &parent.session;
+    let frame = json!({"frameId": frame.info.id});
+    let (owner, context) = try_join(
+        session.send::<_, FrameOwner>("DOM.getFrameOwner", &frame),
+        session.create_isolated_world(parent.info.id.as_str()),
+    )
+    .await?;
+    let objects = ObjectGroup::new(session);
+    let resolved: Value = session
+        .send(
+            "DOM.resolveNode",
+            &json!({
+                "backendNodeId": owner.backend_node_id, "executionContextId": context,
+                "objectGroup": objects.name,
+            }),
+        )
+        .await?;
+    let object_id = resolved["object"]["objectId"].as_str().ok_or_else(|| {
+        Error::coded(
+            ErrorCode::TargetUnavailable,
+            "Frame owner could not be resolved",
+        )
+    })?;
+    let (model, geometry) = (
+        json!({"objectId": object_id}),
+        json!({
+            "objectId": object_id, "functionDeclaration": OWNER_GEOMETRY,
+            "returnByValue": true,
+        }),
+    );
+    let (model, geometry) = join(
+        session.send::<_, Value>("DOM.getBoxModel", &model),
+        session.send::<_, RuntimeEvaluateResult>("Runtime.callFunctionOn", &geometry),
+    )
+    .await;
+    let quad: [f64; 8] = serde_json::from_value(model?["model"]["content"].clone())?;
+    if quad[2] <= quad[0]
+        || quad[5] <= quad[3]
+        || (quad[1] - quad[3]).abs() > 1e-6
+        || (quad[2] - quad[4]).abs() > 1e-6
+        || (quad[5] - quad[7]).abs() > 1e-6
+        || (quad[6] - quad[0]).abs() > 1e-6
+    {
+        return Err(Error::coded(
+            ErrorCode::PreconditionFailed,
+            "Unsupported rendered frame owner transform",
+        ));
+    }
+    Ok(Owner {
+        geometry: decode_lenient(geometry?)?,
+        session: session.clone(),
+        object_id: object_id.to_owned(),
+        _objects: objects,
+    })
 }
 
 #[derive(Deserialize)]
@@ -308,132 +437,65 @@ impl Page {
         y: f64,
         check: PointCheck,
     ) -> Result<(f64, f64)> {
-        self.map_frame_point(frame_id.as_str(), x, y, matches!(check, PointCheck::Input))
-            .await
+        let mut point = [(x, y)];
+        let hit_test = matches!(check, PointCheck::Input);
+        self.map_frame_points(frame_id.as_str(), &mut point, hit_test)
+            .await?;
+        let [point] = point;
+        Ok(point)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one walk up the frame tree; to be split"
-    )]
-    pub(crate) async fn map_frame_point(
+    /// [`Self::frame_point_to_viewport`] for several points of one frame:
+    /// every ancestor is measured once for all of them.
+    pub(crate) async fn map_frame_points(
         &self,
         frame_id: &str,
-        x: f64,
-        y: f64,
+        points: &mut [(f64, f64)],
         hit_test: bool,
-    ) -> Result<(f64, f64)> {
-        if !x.is_finite() || !y.is_finite() {
+    ) -> Result<()> {
+        if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
             return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
         let snapshot = Snapshot::containing(self, frame_id).await?;
-        let mut id = frame_id;
-        let (mut x, mut y) = (x, y);
-        loop {
-            let entry = snapshot.get(id)?;
-            let context = entry.session.create_isolated_world(id).await?;
-            let size: [f64; 2] = decode_lenient(
-                entry
-                    .session
-                    .evaluate("[innerWidth, innerHeight]", Some(context), true)
-                    .await?,
-            )?;
-            if x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1] {
+        let mut path = vec![snapshot.get(frame_id)?];
+        while let Some(parent) = path.last().and_then(|entry| entry.info.parent_id.as_ref()) {
+            path.push(snapshot.get(parent.as_str())?);
+        }
+        // Measured together, then checked from the frame up.
+        let measured = join_all(path.iter().enumerate().map(|(level, entry)| {
+            let parent = path.get(level + 1);
+            join(viewport_size(entry), async move {
+                match parent {
+                    Some(parent) => owner(entry, parent).await.map(Some),
+                    None => Ok(None),
+                }
+            })
+        }))
+        .await;
+        for (size, owner) in measured {
+            let size = size?;
+            if points
+                .iter()
+                .any(|&(x, y)| x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1])
+            {
                 return Err(Error::coded(
                     ErrorCode::TargetUnavailable,
                     "Frame point is outside a viewport in its ancestor chain",
                 ));
             }
-            let Some(parent_id) = entry.info.parent_id.as_ref().map(FrameId::as_str) else {
-                return Ok((x, y));
+            let Some(owner) = owner? else {
+                return Ok(());
             };
-            let parent = snapshot.get(parent_id)?;
-            let owner: Owner = parent
-                .session
-                .send("DOM.getFrameOwner", &json!({"frameId": id}))
-                .await?;
-            let parent_context = parent.session.create_isolated_world(parent_id).await?;
-            let objects = ObjectGroup::new(&parent.session);
-            let resolved: Value = parent.session.send("DOM.resolveNode", &json!({
-                "backendNodeId": owner.backend_node_id, "executionContextId": parent_context,
-                "objectGroup":objects.name,
-            })).await?;
-            let object_id = resolved["object"]["objectId"].as_str().ok_or_else(|| {
-                Error::coded(
-                    ErrorCode::TargetUnavailable,
-                    "Frame owner could not be resolved",
-                )
-            })?;
-            let model: Value = parent
-                .session
-                .send("DOM.getBoxModel", &json!({"objectId":object_id}))
-                .await?;
-            let quad: [f64; 8] = serde_json::from_value(model["model"]["content"].clone())?;
-            if quad[2] <= quad[0]
-                || quad[5] <= quad[3]
-                || (quad[1] - quad[3]).abs() > 1e-6
-                || (quad[2] - quad[4]).abs() > 1e-6
-                || (quad[5] - quad[7]).abs() > 1e-6
-                || (quad[6] - quad[0]).abs() > 1e-6
-            {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Unsupported rendered frame owner transform",
-                ));
-            }
-            let result: Result<RuntimeEvaluateResult> = parent
-                .session
-                .send(
-                    "Runtime.callFunctionOn",
-                    &json!({
-                        "objectId": object_id, "functionDeclaration": OWNER_GEOMETRY,
-                        "returnByValue": true,
-                    }),
-                )
-                .await;
-            let geometry: Geometry = decode_lenient(result?)?;
-            if geometry.unsupported
-                || geometry.width <= 0.0
-                || geometry.height <= 0.0
-                || geometry.scale_x <= 0.0
-                || geometry.scale_y <= 0.0
-            {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Unsupported transformed or hidden frame owner",
-                ));
-            }
-            if (geometry.width - size[0]).abs() > 1.0 || (geometry.height - size[1]).abs() > 1.0 {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Frame owner and viewport dimensions differ",
-                ));
-            }
-            x = geometry.x + x * geometry.scale_x;
-            y = geometry.y + y * geometry.scale_y;
-            if hit_test {
-                let result: RuntimeEvaluateResult = parent
-                    .session
-                    .send(
-                        "Runtime.callFunctionOn",
-                        &json!({
-                            "objectId": object_id,
-                            "functionDeclaration": OWNER_HIT_TEST,
-                            "arguments":[{"value":x},{"value":y}],
-                            "returnByValue":true,
-                        }),
-                    )
-                    .await?;
-                if !decode_lenient::<bool>(result)? {
-                    return Err(Error::coded(
-                        ErrorCode::ActionabilityChanged,
-                        "an iframe owner is covered",
-                    ));
+            owner.shows(size)?;
+            for (x, y) in points.iter_mut() {
+                *x = owner.geometry.x + *x * owner.geometry.scale_x;
+                *y = owner.geometry.y + *y * owner.geometry.scale_y;
+                if hit_test {
+                    owner.is_hit(*x, *y).await?;
                 }
             }
-            objects.release().await?;
-            id = parent_id;
         }
+        Ok(())
     }
 
     /// Get this page's frames, including nested out-of-process iframes, in tree

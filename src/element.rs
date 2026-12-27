@@ -148,16 +148,16 @@ impl Element {
                 .await,
         )?;
         if let Some(frame) = &frame {
-            let mut mapped = Vec::with_capacity(result.model.content.len());
-            for point in result.model.content.chunks_exact(2) {
-                let [x, y] = point else { continue };
-                let (x, y) = self
-                    .page
-                    .frame_point_to_viewport(&frame.info.id, *x, *y, crate::PointCheck::Geometry)
-                    .await?;
-                mapped.extend([x, y]);
-            }
-            result.model.content = mapped;
+            let mut corners: Vec<(f64, f64)> = result
+                .model
+                .content
+                .chunks_exact(2)
+                .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
+                .collect();
+            self.page
+                .map_frame_points(frame.info.id.as_str(), &mut corners, false)
+                .await?;
+            result.model.content = corners.into_iter().flat_map(|(x, y)| [x, y]).collect();
         }
         Ok(result.model)
     }

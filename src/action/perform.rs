@@ -425,7 +425,10 @@ pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Re
         .zip(props["y"].as_f64())
         .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
     if let Some(frame) = &node.frame_id {
-        page.map_frame_point(frame, x, y, true).await
+        let mut point = [(x, y)];
+        page.map_frame_points(frame, &mut point, true).await?;
+        let [point] = point;
+        Ok(point)
     } else {
         Ok((x, y))
     }

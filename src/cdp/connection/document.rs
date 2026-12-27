@@ -5,12 +5,11 @@ use crate::cdp::types::*;
 use crate::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A per-call Runtime object group, released (best effort) on drop so remote
-/// objects do not accumulate in the page for the document's lifetime.
+/// A per-call Runtime object group, released in the background on drop so
+/// remote objects do not accumulate in the page for the document's lifetime.
 pub(crate) struct ObjectGroup {
     session: Session,
     pub(crate) name: String,
-    active: bool,
 }
 
 impl ObjectGroup {
@@ -19,15 +18,7 @@ impl ObjectGroup {
         Self {
             session: session.clone(),
             name: format!("eoka-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
-            active: true,
         }
-    }
-
-    /// Release now and report the outcome; dropping releases in the background.
-    pub(crate) async fn release(mut self) -> Result<()> {
-        release_group(&self.session, &self.name).await?;
-        self.active = false;
-        Ok(())
     }
 }
 
@@ -46,9 +37,6 @@ async fn release_group(session: &Session, name: &str) -> Result<()> {
 
 impl Drop for ObjectGroup {
     fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
         let session = self.session.clone();
         let name = std::mem::take(&mut self.name);
         // A navigated or closed page has already discarded the group.
