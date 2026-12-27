@@ -4,7 +4,7 @@ use std::time::Duration;
 use base64::Engine;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use support::{HttpFixture, Response};
 
@@ -138,4 +138,164 @@ async fn connected_browser_answers_proxy_challenges() {
     .unwrap();
     assert_eq!(page.title().await.unwrap(), "proxy success");
     owner.close().await.unwrap();
+}
+
+/// A proxy that wants `user`'s login (the password is the same), refuses even
+/// that once when `refuse_next` is set, and answers a POST with the size of its
+/// body. Every login it is sent goes to `logins`.
+async fn moody_proxy(
+    user: &str,
+    refuse_next: Arc<AtomicBool>,
+    logins: Arc<Mutex<Vec<String>>>,
+) -> HttpFixture {
+    let expected = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{user}"));
+    let expected = format!("Basic {expected}");
+    HttpFixture::start(move |request| {
+        let login = request.headers.get("proxy-authorization").cloned();
+        let accepted = login.as_ref() == Some(&expected);
+        // Chrome's own background requests must not use a refusal up.
+        let refused = accepted
+            && request.target.contains(".invalid/")
+            && refuse_next.swap(false, Ordering::SeqCst);
+        logins.lock().unwrap().extend(login);
+        async move {
+            if accepted && !refused {
+                let path = request.target.rsplit('/').next().unwrap_or_default();
+                let mut response = match path {
+                    "upload" => Response::html(&request.body.len().to_string()),
+                    "worker.js" => Response::html(&format!(
+                        "onmessage = async () => postMessage(await {UPLOAD});"
+                    )),
+                    "frame" => Response::html(&format!(
+                        "<script>{UPLOAD}.then((size) => parent.postMessage(size, '*'));</script>"
+                    )),
+                    "popup" => Response::html(&format!(
+                        "<script>{UPLOAD}.then((size) => {{ opener.popupSize = size; }});</script>"
+                    )),
+                    _ => Response::html(
+                        "<title>through</title><button onclick=\"window.open('popup')\">popup</button>",
+                    ),
+                };
+                if path == "worker.js" {
+                    response.headers = vec![("Content-Type".into(), "text/javascript".into())];
+                }
+                return response;
+            }
+            let mut response = Response::html("authenticate");
+            response.status = "407 Proxy Authentication Required";
+            response
+                .headers
+                .push(("Proxy-Authenticate".into(), "Basic realm=\"moody\"".into()));
+            response
+        }
+    })
+    .await
+}
+
+/// Upload 1 MiB of binary data. Chrome's event about it is about 2.5 MB.
+const UPLOAD: &str = "fetch('upload', { method: 'POST', body: new Blob([\
+    Uint8Array.from({ length: 1 << 20 }, (_, index) => index * 73 + 19)]) })\
+    .then((response) => response.text())";
+
+/// Chrome forgets the login of a proxy that refuses it, and then asks again
+/// for every request. With nobody to answer, the request would hang.
+#[tokio::test]
+#[ignore = "requires Chrome; local proxies only"]
+async fn uploads_survive_a_proxy_that_asks_for_its_login_again() {
+    let refusals: [Arc<AtomicBool>; 2] = Default::default();
+    let logins: [Arc<Mutex<Vec<String>>>; 2] = Default::default();
+    let users = ["first", "second"];
+    let mut proxies = Vec::new();
+    for ((user, refusals), logins) in users.iter().zip(&refusals).zip(&logins) {
+        proxies.push(moody_proxy(user, Arc::clone(refusals), Arc::clone(logins)).await);
+    }
+    let proxy = |index: usize| {
+        eoka::Proxy::new(proxies[index].url.trim_end_matches('/'))
+            .with_credentials(users[index], users[index])
+    };
+    // One login is the browser's, the other a context's.
+    let browser = support::browser_with(|c| c.proxy = Some(proxy(0))).await;
+    let context = browser
+        .new_context()
+        .proxy(proxy(1))
+        .lookup_geo(false)
+        .await
+        .unwrap();
+    let pages = [
+        browser.new_page("http://first.invalid/").await.unwrap(),
+        context.new_page("http://second.invalid/").await.unwrap(),
+    ];
+    let uploads = [
+        ("page", UPLOAD.to_owned()),
+        (
+            "worker",
+            "new Promise((resolve) => { const worker = new Worker('worker.js');\
+             worker.onmessage = (event) => resolve(event.data); worker.postMessage(0); })"
+                .into(),
+        ),
+        (
+            "cross-site iframe",
+            "new Promise((resolve) => { onmessage = (event) => resolve(event.data);\
+             const frame = document.createElement('iframe');\
+             frame.src = 'http://frames.invalid/frame'; document.body.append(frame); })"
+                .into(),
+        ),
+        (
+            "popup",
+            "new Promise((resolve) => { const check = () =>\
+             window.popupSize ? resolve(popupSize) : setTimeout(check, 20); check(); })"
+                .into(),
+        ),
+    ];
+    for (place, script) in &uploads {
+        for (page, refusals) in pages.iter().zip(&refusals) {
+            refusals.store(true, Ordering::SeqCst);
+            if *place == "popup" {
+                page.locator("button").click().await.unwrap();
+            }
+            let size: String = page
+                .eval(script)
+                .await
+                .unwrap_or_else(|error| panic!("{place}: {error}"));
+            assert_eq!(size, "1048576", "{place}");
+            assert!(!refusals.load(Ordering::SeqCst), "{place}: not refused");
+        }
+    }
+    for (user, logins) in users.iter().zip(&logins) {
+        let own = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{user}"));
+        let logins = logins.lock().unwrap();
+        assert!(!logins.is_empty());
+        assert!(
+            logins.iter().all(|login| *login == format!("Basic {own}")),
+            "a login meant for another proxy: {logins:?}"
+        );
+    }
+    browser.close().await.unwrap();
+}
+
+/// Chrome's event about this upload is over the 256 MiB a message may have:
+/// a zero byte takes six there, and one and a third again as base64.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires Chrome; local proxy only"]
+async fn an_upload_too_large_for_one_message_keeps_the_browser() {
+    let proxy = moody_proxy("large", Arc::default(), Arc::default()).await;
+    let browser = support::browser_with(|c| {
+        c.proxy = Some(
+            eoka::Proxy::new(proxy.url.trim_end_matches('/')).with_credentials("large", "large"),
+        );
+        c.cdp_timeout = Duration::from_secs(120);
+    })
+    .await;
+    let page = browser.new_page("http://large.invalid/").await.unwrap();
+    let size: String = page
+        .eval(
+            "fetch('upload', { method: 'POST', body: new Blob([new Uint8Array(40 << 20)]) })\
+             .then((response) => response.text())",
+        )
+        .await
+        .unwrap();
+    assert_eq!(size, (40 << 20).to_string());
+    assert_eq!(page.title().await.unwrap(), "through");
+    browser.close().await.unwrap();
 }

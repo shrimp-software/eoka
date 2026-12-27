@@ -40,6 +40,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Large uploads through a proxy with credentials no longer pile up in eoka.
+  Chrome sends eoka the body of every request then, and eoka now drops it as it
+  arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
+  third less time, and one of 200 MB no longer loses the browser. (Over a
+  WebSocket, uploads whose event passes 256 MiB still fail.)
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - Reads started together in a document that has just loaded no longer fail with

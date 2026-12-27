@@ -33,7 +33,10 @@ pub(super) enum Wire {
 }
 
 impl Wire {
-    fn split(self) -> Result<(WsSink, WsSource, ShutdownHandle, Option<Arc<Link>>)> {
+    fn split(
+        self,
+        interception: &Arc<FetchInterceptor>,
+    ) -> Result<(WsSink, WsSource, ShutdownHandle, Option<Arc<Link>>)> {
         match self {
             Self::WebSocket(stream) => {
                 let shutdown = super::shutdown::duplicate_socket(&stream)?;
@@ -50,7 +53,7 @@ impl Wire {
             }
             #[cfg(unix)]
             Self::Pipe(pipe) => {
-                let (sink, source, shutdown) = super::pipe::open(pipe)?;
+                let (sink, source, shutdown) = super::pipe::open(pipe, Arc::clone(interception))?;
                 Ok((
                     Box::pin(sink),
                     Box::pin(source),
@@ -137,7 +140,12 @@ impl Transport {
             runtime,
             browser_endpoint,
         } = parts;
-        let (sink, source, shutdown_socket, link) = wire.split()?;
+        let request_base_auth = proxy_auth.is_some();
+        let interception = Arc::new(FetchInterceptor {
+            proxy_auth,
+            ..FetchInterceptor::default()
+        });
+        let (sink, source, shutdown_socket, link) = wire.split(&interception)?;
         let shutdown_socket = Arc::new(shutdown_socket);
         let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
         // A Chrome eoka started is on this machine: no network to lose, and a
@@ -159,11 +167,7 @@ impl Transport {
         let (commands, command_queue) = mpsc::unbounded_channel();
         let (replies, reply_queue) = mpsc::unbounded_channel();
 
-        let response_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let request_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let idle_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let request_base_auth = proxy_auth.is_some();
-        let session_auth = super::interception::SessionAuth::default();
         // Construct the guard before spawning: abort-before-first-poll must
         // still shut down the socket while Transport retains the writer.
         let writer_failed = Arc::new(tokio::sync::Notify::new());
@@ -198,12 +202,7 @@ impl Transport {
             reader_events,
             replies,
             Arc::clone(&idle_routes),
-            FetchInterceptor {
-                responses: Arc::clone(&response_routes),
-                requests: Arc::clone(&request_routes),
-                proxy_auth,
-                session_auth: Arc::clone(&session_auth),
-            },
+            Arc::clone(&interception),
         );
         let reader_handle = tokio::spawn(link::watch_while(
             reader,
@@ -229,11 +228,11 @@ impl Transport {
             sessions,
             completion_routes,
             event_tx,
-            request_routes,
-            response_routes,
+            request_routes: Arc::clone(&interception.requests),
+            response_routes: Arc::clone(&interception.responses),
             idle_routes,
             request_base_auth,
-            session_auth,
+            session_auth: Arc::clone(&interception.session_auth),
             cmd_timeout: cdp_timeout,
             probe: super::ProbeTiming::default(),
             link,
