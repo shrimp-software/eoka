@@ -54,7 +54,9 @@ async fn frame(page: &Page, host: &str, path: &str) -> FrameId {
     let prefix = format!("http://{host}:");
     let wait = async {
         loop {
-            let frames = page.frames().await.unwrap();
+            // Looking the frames up fails while one of them is a crashed
+            // iframe that its replacement has not taken over yet.
+            let frames = page.frames().await.unwrap_or_default();
             let found = frames
                 .iter()
                 .find(|f| f.info.url.starts_with(&prefix) && f.info.url.ends_with(path));
