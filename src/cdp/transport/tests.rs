@@ -6,6 +6,7 @@ mod lost_link;
 mod malformed_frames;
 mod queue_and_lifecycle;
 mod reader_writes;
+mod socket_messages;
 mod stream_shutdown;
 
 async fn pending_test_peer() -> (Transport, WebSocketStream<TcpStream>) {

@@ -14,7 +14,7 @@ use crate::support::{self, HttpFixture};
 const ONE_WAY: Duration = Duration::from_millis(40);
 
 /// Relay a local port to `chrome`, delaying what passes and counting the bytes.
-async fn tunnel(chrome: String) -> (u16, Arc<AtomicUsize>) {
+pub(crate) async fn tunnel(chrome: String) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let bytes = Arc::new(AtomicUsize::new(0));

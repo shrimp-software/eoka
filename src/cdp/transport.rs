@@ -59,6 +59,7 @@ pub(crate) use process::{
     close_child, launch_chrome_with_profile_dir, names_debugging_port, stop_child, DevTools,
     DevToolsChannel,
 };
+pub(super) use reader::parse_event;
 pub(crate) use runtime::RuntimeDirectory;
 use shutdown::{ShutdownHandle, SocketShutdownGuard};
 
@@ -367,6 +368,11 @@ impl Transport {
         self.closed.load(Ordering::Acquire)
             || self.reader_handle.is_finished()
             || self.writer_handle.is_finished()
+    }
+
+    /// Whether a network lies between here and a Chrome that eoka did not start.
+    pub(super) fn is_distant(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.is_distant())
     }
 
     /// Attach to a target with a flattened session and return the session id.

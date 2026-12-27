@@ -47,6 +47,8 @@ pub(super) struct Link {
     traffic: std::sync::Mutex<Traffic>,
     /// Signalled when `owed` turns true.
     command_sent: tokio::sync::Notify,
+    /// A network lies between here and Chrome.
+    distant: AtomicBool,
 }
 
 #[derive(Default)]
@@ -65,6 +67,14 @@ struct Traffic {
 }
 
 impl Link {
+    pub(super) fn set_distant(&self) {
+        self.distant.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_distant(&self) -> bool {
+        self.distant.load(Ordering::Relaxed)
+    }
+
     fn heard(&self, bytes: usize) {
         let mut traffic = self.traffic.lock_unpoisoned();
         traffic.quiet = 0;

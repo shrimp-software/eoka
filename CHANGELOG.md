@@ -42,6 +42,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- WebSocket and server-sent messages that a page receives no longer cross the
+  connection to a distant Chrome (one that takes 20ms or more to answer). eoka
+  never read them, but a page with a live video, dashboard or price feed could
+  fill a slow link with them, so that calls took seconds or failed. After
+  256 KiB of them within 10 seconds, eoka follows that page's requests through a
+  hidden page (about 9 MB) in that Chrome, which leaves them out. It is no tab,
+  and it closes with the tab it watches or with the connection. A request
+  capture on the page still receives them.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - Reads started together in a document that has just loaded no longer fail with

@@ -65,6 +65,14 @@ impl Incoming {
     }
 }
 
+/// The event in `text`, a CDP message that arrived inside another one.
+pub(in crate::cdp) fn parse_event(text: &str) -> Option<CdpEvent> {
+    match Incoming::from_message(parse_lenient(text).ok()?) {
+        Incoming::Event(event) => Some(event),
+        _ => None,
+    }
+}
+
 /// The result of a reply that has none: an empty object.
 fn empty_result() -> Box<RawValue> {
     #[expect(clippy::expect_used, reason = "a constant, valid JSON object")]
