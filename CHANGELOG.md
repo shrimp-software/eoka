@@ -4,18 +4,71 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Opening or attaching to a page sends its setup commands together. A new
+  blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
+  (stealth), which shows on a remote Chrome. A page that fails to attach no
+  longer keeps part of its setup.
+- The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
+  the network to acknowledge the one before it.
+- Text locators and text waits no longer read the page's text once per nesting
+  level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
+  instead of 480ms, and one that matches 90ms instead of 520ms. They match the
+  same elements.
+- `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
+  a finished recording from a remote Chrome no longer costs a round trip per
+  64 KiB.
+- Reading a page's frames attaches its cross-site iframes together, up to 32
+  at a time, instead of one after another: over a slow link a page with 20 of
+  them reads about nine times faster. Closed shadow roots are looked up
+  together too.
+
 ### Fixed
 
+- Popups and shared workers in a shared Chrome no longer sometimes start with
+  the host's real GPU, languages and CPU count. Another client could resume one
+  before its own client had set it up.
+- The error for a new page that does not answer names another possible cause:
+  a suspended client of the same Chrome, which stops every other client's new
+  pages.
 - A tab no longer keeps up to ~200 MB of response bodies in Chrome that
   nothing reads: the session behind `Expectation::network_idle` asks for
   events without body buffers. `RequestCapture` bodies are unaffected.
+- Waits, reads and actions in an iframe no longer fail with "Frame not in this
+  page" or "No frame for given id found" while the iframe moves to another
+  process, as a cross-site frame does when it loads.
+- Human typing that has to hurry to fit its deadline now adjusts as it goes, so
+  a slow machine shortens its pauses instead of timing out with part of the
+  text typed.
+- `Expectation::network_idle` no longer times out because of a finished fetch
+  whose body the page never reads, as with fire-and-forget telemetry. Chrome
+  reports no end for one answered with `Cache-Control: no-store`; it now ends
+  when `Content-Length` bytes have arrived. Without a reliable length (chunked,
+  compressed over HTTP/2, service workers), or when the last bytes of a
+  compressed body come apart from the rest, the wait is as before.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
+- A remote Chrome that stops answering without closing its connection (a lost
+  route, a stopped container) no longer costs 10s or more per call. After 30s
+  without a byte while a reply is owed, calls that only read or run script fail
+  at once with `unresponsive`, naming the connection instead of the page. The
+  connection and its pages are kept, and calls work again once the browser
+  answers. Idle connections send nothing, and a Chrome eoka launched is not
+  watched.
 - `Target.*` and session replies that carry no id are errors. They used to
   become an empty id that failed later, somewhere else.
+- An empty `<li value="3">` no longer fails every text lookup on the page as an
+  invalid locator.
 - Windows: closing a browser no longer fails with "The process cannot access
   the file because it is being used by another process" when a Chrome process
   takes a moment to exit; removal of its private directory now waits for it.
+- A frame read given up while Chrome was attaching to an iframe left that
+  session attached.
+- `Browser::fetch` and `BrowserContext::fetch` no longer keep a hidden tab
+  (~11 MB) open for every site ever requested. Past the 16 sites used last,
+  idle ones close: 335 MB instead of 1,219 MB after 100 sites. Cookies stay,
+  and a return to a closed site costs the ~0.1 s of its first request again.
 
 ### Removed
 

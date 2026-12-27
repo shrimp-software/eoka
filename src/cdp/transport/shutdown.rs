@@ -37,11 +37,7 @@ impl Drop for SocketShutdownGuard {
 }
 
 pub(super) fn duplicate_socket(stream: &WsStream) -> Result<ShutdownHandle> {
-    let MaybeTlsStream::Plain(socket) = stream.get_ref() else {
-        return Err(Error::transport(
-            "CDP transport requires a plain ws:// socket",
-        ));
-    };
+    let socket = stream.get_ref().socket();
     #[cfg(unix)]
     let socket = {
         use std::os::fd::AsFd;

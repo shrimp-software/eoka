@@ -97,6 +97,17 @@ async fn exported_header_matches_what_the_browser_sends() {
     .discard()
     .await
     .unwrap();
+    // Chrome stores a `document.cookie` write in another process.
+    page.eval(
+        "new Promise(done => {\
+           const check = () => document.cookie.split('; ').length === 3\
+             ? done() : setTimeout(check, 10);\
+           check();\
+         })",
+    )
+    .discard()
+    .await
+    .unwrap();
     page.goto(&url).await.unwrap();
     page.wait_until(eoka::Expectation::visible("body"))
         .timeout(Duration::from_secs(2))

@@ -504,13 +504,19 @@ pub(crate) fn approach_start(pointer: Option<Point>, viewport: Point) -> Point {
 /// slower hosts.
 const KEYSTROKE_OVERHEAD: f64 = 0.008;
 
-/// How much to scale human keystroke timing so `chars` characters finish
-/// before `deadline` with a quarter of the time left (at most 2s) to spare
-/// for verification: 1.0 when a person's pace fits, less when the text is
-/// too long for it, and 0.0 (machine speed) when even that is tight.
-pub(crate) fn fit_typing(chars: usize, deadline: std::time::Instant) -> f64 {
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
-    let budget = left.saturating_sub((left / 4).min(Duration::from_secs(2)));
+/// When typing that starts now must end to leave a quarter of the time before
+/// `deadline` (at most 2s) for verification.
+pub(crate) fn typing_end(deadline: std::time::Instant) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    let left = deadline.saturating_duration_since(now);
+    now + left.saturating_sub((left / 4).min(Duration::from_secs(2)))
+}
+
+/// How much to scale human keystroke timing so `chars` more characters are
+/// typed by `end`: 1.0 when a person's pace fits, less when the text is too
+/// long for it, and 0.0 (machine speed) when even that is tight.
+pub(crate) fn fit_typing(chars: usize, end: std::time::Instant) -> f64 {
+    let budget = end.saturating_duration_since(std::time::Instant::now());
     #[expect(
         clippy::cast_precision_loss,
         reason = "a character count far below 2^52"
@@ -546,10 +552,14 @@ mod tests {
     fn typing_keeps_a_persons_pace_unless_the_deadline_is_too_close() {
         let now = std::time::Instant::now();
         // 10 characters take ~2.4s; 30s leaves room.
-        assert!((fit_typing(10, now + Duration::from_secs(30)) - 1.0).abs() < f64::EPSILON);
+        let end = typing_end(now + Duration::from_secs(30));
+        assert!((fit_typing(10, end) - 1.0).abs() < f64::EPSILON);
         // 1,000 characters (~239s) must fit in 28s of a 30s deadline.
-        let pace = fit_typing(1000, now + Duration::from_secs(30));
+        let pace = fit_typing(1000, end);
         assert!(pace > 0.07 && pace < 0.09, "{pace}");
+        // A slow host with 900 left when half the time is gone speeds up.
+        let late = fit_typing(900, end.checked_sub(Duration::from_secs(14)).unwrap());
+        assert!(late < pace / 2.0, "{late}");
         assert!(fit_typing(5, now).abs() < f64::EPSILON);
     }
 

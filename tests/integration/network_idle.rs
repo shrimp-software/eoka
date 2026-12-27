@@ -3,7 +3,10 @@ use crate::support;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use support::{HttpFixture, Response};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, Semaphore},
+};
 
 #[tokio::test]
 #[ignore = "requires Chrome; local request lifecycle fixtures"]
@@ -332,5 +335,95 @@ async fn network_idle_is_an_action_expectation_and_combines_with_all() {
     .timeout(Duration::from_secs(3))
     .await
     .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// Serves a page at `/`, `{"a":1}` elsewhere, gzipped for a path with `gzip`.
+/// Chrome drains an unread body by itself unless the reply is `no-store`.
+/// A path with `half` gets the rest of its body once `gate` has a permit.
+async fn half_sent_bodies(gate: Arc<Semaphore>) -> String {
+    const GZIP: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xab\x56\x4a\x54\xb2\x32\xac\x05\x00\xaf\xac\x1b\x56\x07\x00\x00\x00";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = socket.read_u8().await else {
+                        return;
+                    };
+                    head.push(byte);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let path = head.split(' ').nth(1).unwrap();
+                let (kind, body): (_, &[u8]) = if path == "/" {
+                    ("Content-Type: text/html", b"<title>page</title>")
+                } else if path.contains("gzip") {
+                    ("Content-Encoding: gzip", GZIP)
+                } else {
+                    ("Content-Type: application/json", b"{\"a\":1}")
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: {}\r\n{kind}\r\n\r\n",
+                    body.len()
+                );
+                let reply = [reply.as_bytes(), body].concat();
+                if path.contains("half") {
+                    let (first, rest) = reply.split_at(reply.len() - 2);
+                    socket.write_all(first).await.unwrap();
+                    gate.acquire().await.unwrap().forget();
+                    socket.write_all(rest).await.unwrap();
+                } else {
+                    // In one piece: Chrome never reports a gzip checksum
+                    // that follows an unread body.
+                    socket.write_all(&reply).await.unwrap();
+                }
+            });
+        }
+    });
+    url
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local unread and half-sent body fixtures"]
+async fn an_unread_body_is_idle_once_it_arrived_and_a_half_sent_one_is_not() {
+    let gate = Arc::new(Semaphore::new(0));
+    let url = half_sent_bodies(gate.clone()).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&url).await.unwrap();
+    let idle = |timeout| {
+        page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(20)))
+            .timeout(Duration::from_millis(timeout))
+    };
+    for path in ["/plain", "/gzip"] {
+        // Holding the reply keeps garbage collection from cancelling it.
+        page.eval(&format!(
+            "fetch('{path}').then(reply => {{ window.reply = reply; }})"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        idle(3000).await.unwrap();
+        assert!(!page.eval::<bool>("reply.bodyUsed").await.unwrap());
+    }
+    for path in ["/half-plain", "/half-gzip"] {
+        page.eval(&format!(
+            "fetch('{path}').then(reply => {{ window.body = reply.text(); }})"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        assert_eq!(
+            idle(150).await.unwrap_err().code(),
+            eoka::ErrorCode::Timeout,
+            "{path} was idle before its body was complete"
+        );
+        gate.add_permits(1);
+        assert_eq!(page.eval::<String>("body").await.unwrap(), "{\"a\":1}");
+        idle(3000).await.unwrap();
+    }
     browser.close().await.unwrap();
 }

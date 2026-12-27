@@ -472,10 +472,12 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
         return true;
     }
     match error.cdp_context() {
-        Some((
-            Some("Runtime.evaluate" | "Runtime.callFunctionOn" | "DOM.resolveNode"),
-            Some(-32000),
-        )) => document_gone(error),
+        // `createIsolatedWorld` fails when the target's frame moved to
+        // another process as it was looked up.
+        Some(
+            (Some("Runtime.evaluate" | "Runtime.callFunctionOn" | "DOM.resolveNode"), Some(-32000))
+            | (Some("Page.createIsolatedWorld"), _),
+        ) => document_gone(error),
         _ => false,
     }
 }

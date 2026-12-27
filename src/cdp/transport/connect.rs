@@ -1,5 +1,7 @@
 //! WebSocket connection and transport construction.
 
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
 use super::*;
 
 /// What a transport takes over besides its socket. Fields drop in order, so a
@@ -19,12 +21,13 @@ pub(super) enum Wire {
 }
 
 impl Wire {
-    fn split(self) -> Result<(WsSink, WsSource, ShutdownHandle)> {
+    fn split(self) -> Result<(WsSink, WsSource, ShutdownHandle, Option<Arc<Link>>)> {
         match self {
             Self::WebSocket(stream) => {
                 let shutdown = super::shutdown::duplicate_socket(&stream)?;
+                let link = stream.get_ref().link();
                 let (sink, source) = (*stream).split();
-                Ok((Box::pin(sink), Box::pin(source), shutdown))
+                Ok((Box::pin(sink), Box::pin(source), shutdown, Some(link)))
             }
             #[cfg(unix)]
             Self::Pipe(pipe) => {
@@ -33,6 +36,7 @@ impl Wire {
                     Box::pin(sink),
                     Box::pin(source),
                     ShutdownHandle::Pipe(shutdown),
+                    None,
                 ))
             }
         }
@@ -66,13 +70,23 @@ impl Transport {
                 "Invalid WebSocket URL (expected ws://...): {ws_url}"
             )));
         }
-        let (stream, _resp) = tokio::time::timeout(
-            timeout,
-            connect_async_with_config(ws_url, Some(ws_config()), false),
-        )
-        .await
-        .map_err(|_| Error::timeout("WebSocket connection exceeded its deadline"))?
-        .map_err(|e| Error::transport(format!("WebSocket connect failed: {e}")))?;
+        let connect = async {
+            let request = ws_url.into_client_request()?;
+            let host = request.uri().host().unwrap_or_default();
+            let port = request.uri().port_u16().unwrap_or(80);
+            let socket = TcpStream::connect(format!("{host}:{port}")).await?;
+            // Nagle's algorithm would hold a command back until Chrome's side
+            // has acknowledged the one before.
+            socket.set_nodelay(true)?;
+            let stream = LinkStream::new(socket);
+            tokio_tungstenite::client_async_with_config(request, stream, Some(ws_config())).await
+        };
+        let (stream, _resp) = tokio::time::timeout(timeout, connect)
+            .await
+            .map_err(|_| Error::timeout("WebSocket connection exceeded its deadline"))?
+            .map_err(|e: tokio_tungstenite::tungstenite::Error| {
+                Error::transport(format!("WebSocket connect failed: {e}"))
+            })?;
         tracing::debug!("WebSocket connected to {}", ws_url);
         Ok(stream)
     }
@@ -91,9 +105,12 @@ impl Transport {
             runtime,
             browser_endpoint,
         } = parts;
-        let (sink, source, shutdown_socket) = wire.split()?;
+        let (sink, source, shutdown_socket, link) = wire.split()?;
         let shutdown_socket = Arc::new(shutdown_socket);
         let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
+        // A Chrome eoka started is on this machine: no network to lose, and a
+        // stopped one recovers however long it was stopped.
+        let link = link.filter(|_| child.is_none());
         tracing::debug!("CDP timeout set to {:?}", cdp_timeout);
 
         let writer: SharedSink = Arc::new(Mutex::new(sink));
@@ -110,16 +127,11 @@ impl Transport {
         let (commands, command_queue) = mpsc::unbounded_channel();
         let (replies, reply_queue) = mpsc::unbounded_channel();
 
-        let pending_clone = Arc::clone(&pending);
         let response_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let reader_responses = Arc::clone(&response_routes);
         let request_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let reader_requests = Arc::clone(&request_routes);
         let idle_routes = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let reader_idle = Arc::clone(&idle_routes);
         let request_base_auth = proxy_auth.is_some();
         let session_auth = super::interception::SessionAuth::default();
-        let reader_session_auth = Arc::clone(&session_auth);
         // Construct the guard before spawning: abort-before-first-poll must
         // still shut down the socket while Transport retains the writer.
         let writer_failed = Arc::new(tokio::sync::Notify::new());
@@ -138,6 +150,7 @@ impl Transport {
             write_timeout: cdp_timeout,
             shutdown: SocketShutdownGuard(Arc::clone(&shutdown_socket)),
             failed: writer_failed,
+            link: link.clone(),
         };
         let writer_handle = tokio::spawn(writer::writer_loop(
             Arc::clone(&writer),
@@ -145,23 +158,27 @@ impl Transport {
             command_queue,
             writer_state,
         ));
-        let reader_handle = tokio::spawn(async move {
-            Self::reader_loop(
-                source,
-                pending_clone,
-                completion_state,
-                reader_events,
-                replies,
-                reader_idle,
-                FetchInterceptor {
-                    responses: reader_responses,
-                    requests: reader_requests,
-                    proxy_auth,
-                    session_auth: Arc::clone(&reader_session_auth),
-                },
-            )
-            .await;
-        });
+        let probes = replies.clone();
+        let reader = Self::reader_loop(
+            source,
+            Arc::clone(&pending),
+            completion_state,
+            reader_events,
+            replies,
+            Arc::clone(&idle_routes),
+            FetchInterceptor {
+                responses: Arc::clone(&response_routes),
+                requests: Arc::clone(&request_routes),
+                proxy_auth,
+                session_auth: Arc::clone(&session_auth),
+            },
+        );
+        let reader_handle = tokio::spawn(link::watch_while(
+            reader,
+            link.clone(),
+            Arc::clone(&pending),
+            probes,
+        ));
 
         Ok(Self {
             target_discovery: tokio::sync::OnceCell::new(),
@@ -187,6 +204,7 @@ impl Transport {
             session_auth,
             cmd_timeout: cdp_timeout,
             probe: super::ProbeTiming::default(),
+            link,
             reader_handle,
             filter_cdp,
         })

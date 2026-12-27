@@ -56,6 +56,8 @@ mod reliability;
 mod request_capture;
 mod runtime_launch;
 mod shadow_click;
+mod shared_chrome;
 mod stealth;
 mod temporary_headers;
+mod text_matching;
 mod viewport;

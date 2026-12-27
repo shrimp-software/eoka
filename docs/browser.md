@@ -82,8 +82,8 @@ port (`--remote-debugging-port=0` in `extra_args`; see
 `browser.endpoint()` (its `DevTools` WebSocket URL) to the others, and each
 connects in stealth mode and works in its own context (`context.tabs()` lists
 only that context's tabs). A client gives its own
-contexts' popups and shared workers its identity and only resumes everyone
-else's; its contexts close when it disconnects, even if it is killed.
+contexts' popups and shared workers its identity and leaves everyone
+else's to them; its contexts close when it disconnects, even if it is killed.
 
 ```rust
 let browser = Browser::launch_with(|c| {
@@ -232,6 +232,15 @@ promptly with `ErrorCode::Transport`, and `browser.is_connected()` turns
 crashed tab fails its calls with `target_crashed` and recovers on navigation;
 a tab closed underneath you (by the site, the user or a crash of its window)
 fails with `target_closed`; the rest of the browser keeps working.
+
+A browser you connected to can also go silent without its connection closing: a
+lost route, a stopped container, a laptop that sleeps. When a command is owed a
+reply and nothing arrives for 5s, eoka pings the browser. After 30s without a
+single byte, calls that read the page or run script fail at once with
+`ErrorCode::Unresponsive` and are not sent; input, navigation and tab commands
+are still sent and wait as usual. `is_connected()` stays `true`: the pages are
+kept, and everything works again when the browser answers. An idle connection is
+never pinged, and a Chrome eoka launched is exempt.
 
 A page whose main thread is stuck (a script that never yields, an open
 `alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.

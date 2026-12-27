@@ -254,6 +254,22 @@ impl Connection {
         attach_session(&self.transport, &self.targets, target_id).await
     }
 
+    /// Track a page's network activity on a private session, unless a healthy
+    /// monitor already does.
+    pub(crate) async fn monitor_network(&self, target_id: &str, fresh: bool) -> Result<()> {
+        let target = state_for_target(&self.targets, target_id, &self.transport);
+        let mut monitor = target.monitor.lock().await;
+        // A failed monitor (detached session, crash, overflow) never recovers;
+        // replace it. Dropping the old one detaches its private session.
+        if monitor.as_ref().is_none_or(|monitor| monitor.failed()) {
+            *monitor = Some(Arc::new(
+                super::network_idle::NetworkMonitor::start(&self.transport, target_id, fresh)
+                    .await?,
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn close_target(&self, target_id: &str) -> Result<()> {
         let connection = self.clone();
         let target_id = target_id.to_owned();
@@ -444,23 +460,6 @@ impl Session {
     /// Return the per-target held-input coordinator state.
     pub(crate) fn held_input(&self) -> &Arc<tokio::sync::Mutex<HeldInputState>> {
         &self.target.held_input
-    }
-
-    pub(crate) async fn monitor_network(&self, fresh: bool) -> Result<()> {
-        let mut monitor = self.target.monitor.lock().await;
-        // A failed monitor (detached session, crash, overflow) never recovers;
-        // replace it. Dropping the old one detaches its private session.
-        if monitor.as_ref().is_none_or(|monitor| monitor.failed()) {
-            *monitor = Some(Arc::new(
-                super::network_idle::NetworkMonitor::start(
-                    &self.transport,
-                    self.target_id.as_str(),
-                    fresh,
-                )
-                .await?,
-            ));
-        }
-        Ok(())
     }
 
     pub(crate) async fn wait_for_network_idle(

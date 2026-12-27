@@ -1078,8 +1078,13 @@ async fn query_within(
             .await;
             return match result {
                 // A cross-site frame moves to its own process while it
-                // loads; until then Chrome knows no frame by that id.
-                Err(error) if error.raised_by_chrome() => {
+                // loads; until then Chrome knows no frame by that id, or
+                // lists it nowhere (`PreconditionFailed`). The element just
+                // showed it, so this is a miss, not a wrong id.
+                Err(error)
+                    if error.raised_by_chrome()
+                        || error.code() == ErrorCode::PreconditionFailed =>
+                {
                     tracing::debug!("scoped search skipped frame {id}: {error}");
                     Ok(None)
                 }

@@ -6,6 +6,9 @@ use super::*;
 /// walked in more calls instead of failing.
 pub(super) const DESCRIBE_DEPTH: u32 = 40;
 
+/// Closed roots resolved into a world at a time.
+const CONCURRENT_RESOLVES: usize = 256;
+
 /// The parts of a described node the closed-root walk reads; every other
 /// field (attributes, names, values, frame documents) is skipped unbuilt.
 #[derive(serde::Deserialize)]
@@ -91,21 +94,24 @@ pub(super) async fn closed_shadow_roots(node: &Node, world: World) -> Result<Vec
         ids
     };
     let mut roots = Vec::with_capacity(ids.len());
-    for id in ids {
-        let resolved: Value = match node
-            .session
-            .send(
-                "DOM.resolveNode",
-                &json!({"backendNodeId":id,"executionContextId":world.context,"objectGroup":node.group}),
-            )
-            .await
-        {
-            Ok(resolved) => resolved,
-            Err(error) if classify::is_stale_world(&error) => return Err(error),
-            // A root removed since the scan.
-            Err(_) => continue,
-        };
-        roots.extend(resolved["object"]["objectId"].as_str().map(str::to_owned));
+    for ids in ids.chunks(CONCURRENT_RESOLVES) {
+        let resolved = futures_util::future::join_all(ids.iter().map(|id| async move {
+            node.session
+                .send::<_, Value>(
+                    "DOM.resolveNode",
+                    &json!({"backendNodeId":id,"executionContextId":world.context,"objectGroup":node.group}),
+                )
+                .await
+        }))
+        .await;
+        for root in resolved {
+            match root {
+                Ok(root) => roots.extend(root["object"]["objectId"].as_str().map(str::to_owned)),
+                Err(error) if classify::is_stale_world(&error) => return Err(error),
+                // A root removed since the scan.
+                Err(_) => {}
+            }
+        }
     }
     Ok(roots)
 }
