@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve, Node},
+    locator::{resolve_settled, Node},
     perform::{self, Verification},
     reformat::{emptied, reformatted},
     *,
@@ -768,7 +768,7 @@ impl Page {
                 false,
             ),
         };
-        let Some(node) = resolve(self, target).await? else {
+        let Some(node) = resolve_settled(self, target, || {}).await? else {
             return Ok(Observed::new(
                 matches!(expect, Expectation::Hidden { .. }),
                 format!("{target} was not found"),

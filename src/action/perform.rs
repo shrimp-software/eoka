@@ -1,7 +1,7 @@
 use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, Node},
+    locator::{is_pinned, resolve, resolve_settled, Node},
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -142,7 +142,14 @@ pub(super) async fn prepare(
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
         let mut held = turn.take();
-        let resolved = resolve(page, target).await?;
+        let resolved = if wait.is_some() {
+            resolve_settled(page, target, || {
+                dispatch.note("preparation: target matches several elements, one animating");
+            })
+            .await?
+        } else {
+            resolve(page, target).await?
+        };
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }

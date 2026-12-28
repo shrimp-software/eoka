@@ -58,6 +58,8 @@ pub struct Error {
     source: Option<Arc<dyn StdError + Send + Sync>>,
     /// A raw input command (mouse, key, text) was sent and may have landed.
     input_sent: bool,
+    /// An `ambiguous_target` whose matches were animating: one may be leaving.
+    animating: bool,
 }
 
 /// Structured context of an [`Error`]. Each variant owns its codes:
@@ -280,7 +282,22 @@ impl Error {
             detail,
             source: None,
             input_sent: false,
+            animating: false,
         }
+    }
+
+    /// Several elements match a strict locator; `animating` when one of them
+    /// was, so that a later look may find a single match.
+    pub(crate) fn ambiguous_target(message: impl Into<String>, animating: bool) -> Self {
+        Self {
+            animating,
+            ..Self::coded(ErrorCode::AmbiguousTarget, message)
+        }
+    }
+
+    /// Whether this is an `ambiguous_target` raised while a match animated.
+    pub(crate) fn matches_animating(&self) -> bool {
+        self.animating
     }
 
     /// Marks an error from sending a raw input command: the input may have

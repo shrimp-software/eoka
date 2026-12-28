@@ -190,6 +190,12 @@ match in the top document hides any in a frame. Use `in_frame(frame_id)` to
 search one frame only (no fallback to others), and `Page::frames` to
 list them. An `Element` found in a frame stays pinned to that frame.
 
+Several matches of a strict query fail with `ambiguous_target`. Actions and
+expectations first look again, for up to 2s, while an animation that will end
+runs on one of the matches or around it: a list item that fades out still
+matches beside the one that replaces it. `ActionOptions::fail_fast` and
+`Locator` reads such as `state` do not wait.
+
 Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
 element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
 a combobox, `h1`..`h6` headings, ...) and skip elements hidden from assistive

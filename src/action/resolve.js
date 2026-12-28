@@ -254,9 +254,26 @@ function(query, pick, scope, closed) {
         };
         all = all.filter(inside);
     }
+    // Whether an animation that will end runs on an element or an ancestor of
+    // one: a list item on its way out still matches beside its replacement.
+    const animating = found => {
+        const seen = new Set();
+        const ending = animation => animation.playState === 'running'
+            && animation.timeline instanceof DocumentTimeline
+            && animation.effect.getComputedTiming().endTime !== Infinity;
+        for (let el of found) {
+            for (; el && !seen.has(el); el = el.assignedSlot || el.parentElement || el.getRootNode().host) {
+                seen.add(el);
+                if (el.getAnimations().some(ending)) return true;
+            }
+        }
+        return false;
+    };
     // No pick: every match, or null for none. Otherwise one element or
     // null; without an index, more than one match is ambiguous.
     if (pick === null) return all.length ? all : null;
-    if (pick.index === null && all.length > 1) throw new Error(`${AMBIGUOUS} (${all.length} matches)`);
+    if (pick.index === null && all.length > 1) {
+        throw new Error(`${AMBIGUOUS} (${all.length} matches${animating(all) ? ', animating' : ''})`);
+    }
     return all[pick.index ?? 0] ?? null;
 }

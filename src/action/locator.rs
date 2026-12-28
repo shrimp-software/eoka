@@ -951,6 +951,40 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
     query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
 }
 
+/// How long several matches may animate before they count as ambiguous.
+const ANIMATING_GRACE: Duration = Duration::from_secs(2);
+/// Looks that may still find several matches after the animation ended: some
+/// frameworks remove the item in a later task.
+const LOOKS_AFTER_ANIMATION: u32 = 3;
+
+/// [`resolve`] for actions and expectations. A list item that animates out
+/// matches beside its replacement for a moment, so while one of several
+/// matches animates this looks again, calling `on_wait` before each pause,
+/// instead of failing with `ambiguous_target`.
+pub(super) async fn resolve_settled(
+    page: &Page,
+    spec: &LocatorSpec,
+    on_wait: impl Fn(),
+) -> Result<Option<Node>> {
+    let started = Instant::now();
+    let mut looks_left = 0;
+    loop {
+        let error = match resolve(page, spec).await {
+            Err(error) if error.code() == ErrorCode::AmbiguousTarget => error,
+            result => return result,
+        };
+        if error.matches_animating() {
+            looks_left = LOOKS_AFTER_ANIMATION;
+        }
+        if looks_left == 0 || started.elapsed() >= ANIMATING_GRACE {
+            return Err(error);
+        }
+        looks_left -= 1;
+        on_wait();
+        super::perform::pause().await;
+    }
+}
+
 /// The frame whose owner element (`iframe` or `frame`) `spec` matches.
 pub(crate) async fn owned_frame_id(page: &Page, spec: &LocatorSpec) -> Result<String> {
     let node = resolve(page, spec)
@@ -1403,9 +1437,9 @@ async fn query_frame(
                     .split_once(" (")
                     .and_then(|(_, rest)| rest.split_once(' '))
                     .map_or("several", |(count, _)| count);
-                return Err(Error::coded(
-                    ErrorCode::AmbiguousTarget,
+                return Err(Error::ambiguous_target(
                     format!("{spec} matched {matches} elements; pick one with .first() or .nth(i)"),
+                    description.contains(" matches, animating)"),
                 ));
             }
             // Any other exception means the query itself is invalid, such
