@@ -379,9 +379,26 @@ fn session_lifecycle(
             if let (Some(session), Some(frame)) = (session, params["frame"]["id"].as_str()) {
                 let mut sessions = sessions.lock_unpoisoned();
                 sessions.navigation_ended(session, frame);
+                sessions.request_ended(session, frame);
                 if params["frame"]["parentId"].is_null() {
                     sessions.new_document(session);
                 }
+            }
+        }
+        // The page asked for another document, by a form or a link, say. Chrome
+        // starts on it a few ms later, and answers from the old one until then.
+        // It says nothing for a `javascript:` URL, a fragment or a download link.
+        "Page.frameRequestedNavigation" if params["disposition"] == "currentTab" => {
+            if let (Some(session), Some(frame)) = (session, params["frameId"].as_str()) {
+                sessions
+                    .lock_unpoisoned()
+                    .navigation_requested(session, frame);
+            }
+        }
+        // Sent after the start too. Without one, the user stayed on the page.
+        "Page.frameClearedScheduledNavigation" => {
+            if let (Some(session), Some(frame)) = (session, params["frameId"].as_str()) {
+                sessions.lock_unpoisoned().request_ended(session, frame);
             }
         }
         // A navigation waits on its server until it commits, and Chrome holds
@@ -396,7 +413,12 @@ fn session_lifecycle(
         }
         "Page.navigatedWithinDocument" | "Page.frameStoppedLoading" | "Page.frameDetached" => {
             if let (Some(session), Some(frame)) = (session, params["frameId"].as_str()) {
-                sessions.lock_unpoisoned().navigation_ended(session, frame);
+                let mut sessions = sessions.lock_unpoisoned();
+                sessions.navigation_ended(session, frame);
+                // One that stopped may have made way for the one asked for.
+                if method == "Page.frameDetached" {
+                    sessions.request_ended(session, frame);
+                }
             }
         }
         _ => {}

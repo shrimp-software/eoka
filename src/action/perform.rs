@@ -177,6 +177,7 @@ pub(super) async fn prepare(
     let mut missing: Option<(Instant, u64)> = None;
     // The same for a target found only among unusual elements.
     let mut unusual: Option<(Instant, u64)> = None;
+    let mut leaving = None;
     let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
@@ -231,8 +232,7 @@ pub(super) async fn prepare(
             continue;
         }
         if props["scriptsPending"] == true && Instant::now() < scripts_until {
-            dispatch.note(SCRIPTS_PENDING);
-            pause().await;
+            pause_for(dispatch, SCRIPTS_PENDING).await;
             continue;
         }
         if pointer || matches!(action, Action::ScrollIntoView { .. }) {
@@ -271,6 +271,9 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
+        }
+        if leaves(page, dispatch, &mut leaving).await {
+            continue;
         }
         dispatch.note("input dispatch");
         *turn = held;
@@ -328,16 +331,42 @@ fn scripts_until(dispatch: &Dispatch) -> Instant {
     deadline - INPUT_RESERVE.min(left * 3 / 4)
 }
 
-/// [`prepare`]'s wait for the page's scripts, for input that goes to the
-/// focus and so has no target: a key press, or text.
+/// How long an action waits, in all, for navigations that its page asked for to start.
+const LEAVE_WAIT: Duration = Duration::from_millis(500);
+
+/// Whether the page is about to leave its document, as after a click that
+/// submits a form: input would go to the old page, and be lost with it. If so,
+/// it returns after a pause, for the caller to look again.
+///
+/// False once the navigation has started, because Chrome then answers nothing
+/// until it commits or stops, and the next look at the page waits for that.
+/// Also false [`LEAVE_WAIT`] after `since`, the first time this was true.
+async fn leaves(page: &Page, dispatch: &Dispatch, since: &mut Option<Instant>) -> bool {
+    let session = page.session();
+    let leaving = session
+        .transport()
+        .is_leaving(session.session_id().as_str(), page.target_id().as_str())
+        && since.get_or_insert_with(Instant::now).elapsed() < LEAVE_WAIT;
+    if leaving {
+        pause_for(dispatch, "preparation: waiting for the page to navigate").await;
+    }
+    leaving
+}
+
+/// [`prepare`]'s waits for the page's scripts and for a navigation to start,
+/// for input that goes to the focus and so has no target: a key press, or text.
 pub(super) async fn scripts_ran(page: &Page, action: &Action, dispatch: &Dispatch) {
     if action.target().is_some() || action.is_navigation() {
         return;
     }
     let until = scripts_until(dispatch);
-    while scripts_pending(page.session()).await && Instant::now() < until {
-        dispatch.note(SCRIPTS_PENDING);
-        pause().await;
+    let mut leaving = None;
+    loop {
+        if scripts_pending(page.session()).await && Instant::now() < until {
+            pause_for(dispatch, SCRIPTS_PENDING).await;
+        } else if !leaves(page, dispatch, &mut leaving).await {
+            return;
+        }
         dispatch.note("preparation");
     }
 }
@@ -1676,6 +1705,11 @@ fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) ->
 
 pub(super) async fn pause() {
     tokio::time::sleep(PAUSE).await;
+}
+
+async fn pause_for(dispatch: &Dispatch, context: &'static str) {
+    dispatch.note(context);
+    pause().await;
 }
 
 /// A target whose document went away under the action (its own input

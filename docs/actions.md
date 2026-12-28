@@ -257,6 +257,16 @@ deadline under 4s), so a script that never answers delays input but does not
 stop it. Code that starts later, such as a part of the page loaded on demand,
 needs its own condition.
 
+### Input to a page that is leaving
+
+Chrome starts a navigation some milliseconds after the page asks for it, by
+submitting a form or following a link, and until then the old page still takes
+input. So an action on a page that has just asked for one waits for it to start, up
+to 500ms, and then acts on the new page. If the page stays (the answer is a download or
+`204 No Content`, or the user stays at a "leave page?" dialog), the action goes on
+there. Navigations of child frames are not waited for. To be sure of the new page,
+give the click an expectation that only that page meets.
+
 ### A target that matches nothing
 
 An action waits for its target to become actionable until its deadline (30s

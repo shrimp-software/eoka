@@ -135,6 +135,11 @@ All notable changes to this project will be documented in this file.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.
+- Input right after a click or key that submits a form goes to the next page.
+  Chrome starts to navigate some milliseconds after the submit, and until then a
+  `fill` in `Mode::Plain` went into the page about to go and was reported as
+  verified. An action now waits up to half a second for a navigation that the page has
+  asked for to start; without one it waits for nothing.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
