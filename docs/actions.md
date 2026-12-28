@@ -451,8 +451,11 @@ never reads; such a request ends when `Content-Length` bytes have arrived, and
 without a usable `Content-Length` it stays active until Chrome drops it.
 Workers, subframes, and WebSockets are outside this scope. A previously untracked
 tab attached with `attach_page` needs a full navigation or reload before this
-wait can succeed; changing only the URL fragment is insufficient. Disconnection
-or tracking failure returns an error, and the timeout bounds the entire wait.
+wait can succeed; changing only the URL fragment is insufficient. A page that
+back or forward restores as it was counts as loaded, and requests it was left
+with still count; if it was already open when the tab was attached, it needs a
+reload. `pushState`, `replaceState` and fragment changes are no activity.
+Disconnection or tracking failure returns an error, and the timeout bounds the entire wait.
 Quiet time counts from when the wait starts or, after an action, from when
 verification starts, so a key or click that triggers a request a moment later
 is not reported idle before it begins; `network_idle` never holds before an

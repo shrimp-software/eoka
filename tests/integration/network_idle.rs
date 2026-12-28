@@ -491,3 +491,100 @@ async fn a_wait_after_an_action_ignores_only_a_load_stuck_before_it() {
     assert_eq!(look().await, Err(eoka::ErrorCode::Timeout));
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; back/forward cache fixture"]
+async fn a_page_restored_by_back_becomes_idle_once_its_requests_end() {
+    let gate = Arc::new(Semaphore::new(0));
+    let held = gate.clone();
+    let (started, mut received) = mpsc::channel(4);
+    let fixture = HttpFixture::start(move |request| {
+        let (held, started) = (held.clone(), started.clone());
+        async move {
+            match request.target.as_str() {
+                "/slow" => {
+                    let mut response = Response::html("late");
+                    response.body_gate = Some(held);
+                    started.send(()).await.unwrap();
+                    response
+                }
+                "/first" => Response::html("first<iframe src=/frame></iframe>"),
+                _ => Response::html("other"),
+            }
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(&format!("{}first", fixture.url))
+        .await
+        .unwrap();
+    let idle = || eoka::Expectation::network_idle(Duration::from_millis(100));
+    page.wait_until(idle())
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    page.eval("window.kept = 1").discard().await.unwrap();
+    page.goto(format!("{}second", fixture.url)).await.unwrap();
+    page.act(eoka::Action::back()).await.unwrap();
+    assert_eq!(
+        page.eval::<Option<u32>>("window.kept ?? null")
+            .await
+            .unwrap(),
+        Some(1),
+        "Chrome loaded the page again instead of restoring it"
+    );
+    page.wait_until(idle())
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    // Left while it waits for a reply, and restored before that comes.
+    page.eval("void fetch('/slow').then(r => r.text()).then(t => { window.kept = t })")
+        .discard()
+        .await
+        .unwrap();
+    received.recv().await.unwrap();
+    page.act(eoka::Action::forward()).await.unwrap();
+    page.wait_until(idle())
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    page.act(eoka::Action::back()).await.unwrap();
+    assert_eq!(page.eval::<u32>("window.kept").await.unwrap(), 1);
+    assert_eq!(
+        page.wait_until(idle())
+            .timeout(Duration::from_secs(1))
+            .await
+            .unwrap_err()
+            .code(),
+        eoka::ErrorCode::Timeout
+    );
+    gate.add_permits(1);
+    page.wait_until(idle())
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>("window.kept").await.unwrap(), "late");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; history fixture"]
+async fn replacing_the_url_over_and_over_is_no_network_activity() {
+    let fixture = HttpFixture::html("ready").await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    page.eval(
+        "window.moves = 0; setInterval(() => history.replaceState({}, '', '?' + ++moves), 100)",
+    )
+    .discard()
+    .await
+    .unwrap();
+    page.wait_until(eoka::Expectation::network_idle(Duration::from_millis(500)))
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(page.eval::<u32>("moves").await.unwrap() > 1);
+    browser.close().await.unwrap();
+}

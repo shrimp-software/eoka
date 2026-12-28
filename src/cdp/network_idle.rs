@@ -7,7 +7,7 @@ use futures_util::future::{join, try_join_all};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
@@ -19,6 +19,9 @@ use filter::Filter;
 use stuck_load::StuckLoad;
 
 const MAX_ACTIVE: usize = 10_000;
+/// Documents left behind whose requests are remembered. Chrome keeps up to six
+/// per tab for back and forward, and one with eoka's launch flags.
+const MAX_LEFT: usize = 8;
 pub(super) const NOT_IDLE: &str = "Network did not become idle before the deadline";
 pub(super) type IdleRoutes = Arc<Mutex<HashMap<String, Weak<IdleState>>>>;
 
@@ -109,7 +112,14 @@ struct State {
     trusted: bool,
     loaded: bool,
     active: HashMap<String, Request>,
+    /// Documents that were followed from their start and then left, by loader,
+    /// oldest first, with the requests they had running. Back or forward may
+    /// bring one back as it was, and its requests go on.
+    left: VecDeque<(String, HashMap<String, Request>)>,
     last_activity: Instant,
+    /// While Chrome loads without a new document so far: whether the page
+    /// moved within its document, as `replaceState` does. `None` otherwise.
+    moved_within: Option<bool>,
     failure: Option<Cow<'static, str>>,
     load: StuckLoad,
     /// Chrome's network error if the document's own response broke off after
@@ -144,8 +154,10 @@ impl State {
 
     fn lose_track(&mut self) {
         self.active.clear();
+        self.left.clear();
         self.trusted = false;
         self.loaded = false;
+        self.moved_within = None;
         self.load = StuckLoad::new();
         self.cut_off = None;
     }
@@ -157,8 +169,64 @@ impl State {
             .filter(|_| self.loaded && self.failure.is_none())
     }
 
+    /// The document of `loader` replaces the current one. `restored` if it
+    /// was left earlier and returns as it was: loaded, and maybe with requests
+    /// still running.
+    fn commit(&mut self, loader: &str, restored: bool) {
+        let (kept, old) = std::mem::take(&mut self.active)
+            .into_iter()
+            .partition(|(_, request)| request.loader == loader);
+        self.active = kept;
+        let previous = std::mem::replace(&mut self.loader, loader.into());
+        let returning = self.left.iter().position(|(left, _)| left == loader);
+        let returning = returning.and_then(|index| self.left.remove(index));
+        // Of a document that was attached to, requests may run unseen.
+        let known = !restored || returning.is_some();
+        if let Some((_, running)) = returning {
+            self.active.extend(running);
+        }
+        if self.trusted {
+            if self.left.len() >= MAX_LEFT {
+                self.left.pop_front();
+            }
+            self.left.push_back((previous, old));
+        }
+        self.trusted = self.armed && known;
+        // Chrome sends no load events for a restored document.
+        self.loaded = restored;
+        self.moved_within = None;
+        self.cut_off = None;
+    }
+
+    /// The top document starts or stops loading, or moves within itself. False
+    /// if that is no activity: Chrome reports `pushState`, `replaceState` and a
+    /// fragment as a load that starts, moves within the document and stops.
+    fn load_progress(&mut self, method: &str) -> bool {
+        match method {
+            "Page.navigatedWithinDocument" => {
+                self.moved_within = self.moved_within.map(|_| true);
+                false
+            }
+            "Page.frameStartedLoading" => {
+                self.loaded = false;
+                self.moved_within = Some(false);
+                // Nothing is idle until it stops, which decides.
+                false
+            }
+            _ => {
+                self.loaded = true;
+                self.moved_within.take() != Some(true)
+            }
+        }
+    }
+
+    fn requests(&mut self) -> impl Iterator<Item = &mut HashMap<String, Request>> {
+        std::iter::once(&mut self.active).chain(self.left.iter_mut().map(|(_, active)| active))
+    }
+
     fn request(&mut self, params: &Value) -> Option<&mut Request> {
-        self.active.get_mut(params["requestId"].as_str()?)
+        let id = params["requestId"].as_str()?;
+        self.requests().find_map(|active| active.get_mut(id))
     }
 }
 
@@ -179,7 +247,9 @@ impl IdleState {
                 trusted,
                 loaded: trusted,
                 active: HashMap::new(),
+                left: VecDeque::new(),
                 last_activity: Instant::now(),
+                moved_within: None,
                 failure: None,
                 load: StuckLoad::new(),
                 cut_off: None,
@@ -237,8 +307,10 @@ impl IdleState {
     /// Stops counting the bodies received so far: a request still running ends
     /// only when Chrome says so.
     fn forget_bodies(&self) {
-        for request in self.state.lock_unpoisoned().active.values_mut() {
-            request.body = None;
+        for active in self.state.lock_unpoisoned().requests() {
+            for request in active.values_mut() {
+                request.body = None;
+            }
         }
     }
 
@@ -277,17 +349,18 @@ impl IdleState {
                 if loader == state.loader {
                     return;
                 }
-                state.loader = loader.into();
-                state.trusted = state.armed;
-                state.loaded = false;
-                state.cut_off = None;
-                state.active.retain(|_, request| request.loader == loader);
+                state.commit(loader, params["type"] == "BackForwardCacheRestore");
             }
-            "Page.frameStartedLoading" | "Page.frameStoppedLoading" => {
+            "Page.frameStartedLoading"
+            | "Page.navigatedWithinDocument"
+            | "Page.frameStoppedLoading" => {
                 if params["frameId"].as_str() != Some(&state.frame) {
                     return;
                 }
-                state.loaded = method == "Page.frameStoppedLoading";
+                if !state.load_progress(method) {
+                    drop(state);
+                    return self.wake();
+                }
             }
             "Page.lifecycleEvent" => {
                 if params["frameId"].as_str() != Some(&state.frame)
@@ -343,7 +416,11 @@ impl IdleState {
                 if id == state.loader && params["canceled"] != true {
                     state.cut_off = params["errorText"].as_str().map(str::to_owned);
                 }
-                if state.active.remove(id).is_none() {
+                if state
+                    .requests()
+                    .find_map(|active| active.remove(id))
+                    .is_none()
+                {
                     return;
                 }
             }
@@ -1214,5 +1291,106 @@ mod tests {
         let quiet = state.wait_but_for_stuck_load(Duration::from_millis(200), start, LOOK);
         assert_eq!(join(quiet, later).await.0, 3);
         assert_eq!(start.elapsed(), Duration::from_millis(750));
+    }
+
+    fn commit(state: &IdleState, loader: &str, kind: &str) {
+        state.event("Page.frameStartedLoading", &json!({"frameId":"main"}));
+        let frame = json!({"frame":{"id":"main","loaderId":loader},"type":kind});
+        if kind == "BackForwardCacheRestore" {
+            // Chrome's order for a restored page, which sends no load event.
+            state.event("Page.frameStoppedLoading", &json!({"frameId":"main"}));
+            state.event("Page.frameNavigated", &frame);
+        } else {
+            state.event("Page.frameNavigated", &frame);
+            state.event("Page.frameStoppedLoading", &json!({"frameId":"main"}));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_page_is_loaded_and_keeps_its_running_requests() {
+        const RESTORED: &str = "BackForwardCacheRestore";
+        let state = state(true);
+        let idle = || state.is_quiet(Duration::ZERO, Instant::now());
+        let ended = |id: &str| state.event("Network.loadingFinished", &json!({"requestId":id}));
+        for id in ["frozen", "ends-while-away"] {
+            state.event("Network.requestWillBeSent", &request(id, "Fetch", "main"));
+        }
+        commit(&state, "next", "Navigation");
+        assert!(
+            idle().unwrap(),
+            "the old page's requests are not this one's"
+        );
+        ended("ends-while-away");
+        commit(&state, "loader", RESTORED);
+        assert!(!idle().unwrap());
+        ended("frozen");
+        assert!(idle().unwrap());
+        commit(&state, "next", RESTORED);
+        assert!(idle().unwrap());
+
+        // Only so many documents are remembered.
+        for index in 0..MAX_LEFT * 2 {
+            let id = format!("r{index}");
+            let mut running = request(&id, "Fetch", "main");
+            running["loaderId"] = state.state.lock().unwrap().loader.clone().into();
+            state.event("Network.requestWillBeSent", &running);
+            commit(&state, &format!("d{index}"), "Navigation");
+        }
+        assert_eq!(state.state.lock().unwrap().left.len(), MAX_LEFT);
+        commit(&state, "next", RESTORED);
+        assert!(idle().is_err(), "its requests were forgotten");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_page_from_before_attaching_may_have_unseen_requests() {
+        let state = state(false);
+        commit(&state, "next", "Navigation");
+        assert!(state.is_quiet(Duration::ZERO, Instant::now()).unwrap());
+        commit(&state, "loader", "BackForwardCacheRestore");
+        assert!(state.is_quiet(Duration::ZERO, Instant::now()).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn moving_within_the_document_is_no_activity() {
+        const SECOND: Duration = Duration::from_secs(1);
+        let state = state(true);
+        let main = json!({"frameId":"main"});
+        let start = Instant::now();
+        let load = |within: bool| {
+            state.event("Page.frameStartedLoading", &main);
+            if within {
+                state.event("Page.navigatedWithinDocument", &main);
+            }
+            assert!(!state.is_quiet(Duration::ZERO, start).unwrap());
+            state.event("Page.frameStoppedLoading", &main);
+        };
+        tokio::time::advance(SECOND).await;
+        load(true);
+        assert!(state.is_quiet(SECOND, start).unwrap());
+        // A navigation that ends without a document, such as a download.
+        load(false);
+        assert!(!state.is_quiet(SECOND, start).unwrap());
+        // The end of a new document's load, whatever the document did meanwhile.
+        tokio::time::advance(SECOND).await;
+        state.event("Page.frameStartedLoading", &main);
+        state.event(
+            "Page.frameNavigated",
+            &json!({"frame":{"id":"main","loaderId":"new"}}),
+        );
+        state.event("Page.navigatedWithinDocument", &main);
+        tokio::time::advance(SECOND).await;
+        assert!(!state.is_quiet(SECOND, start).unwrap());
+        state.event("Page.frameStoppedLoading", &main);
+        assert!(!state.is_quiet(SECOND, start).unwrap());
+        // A request during the move counts.
+        tokio::time::advance(SECOND).await;
+        state.event("Page.frameStartedLoading", &main);
+        let mut fetch = request("fetch", "Fetch", "main");
+        fetch["loaderId"] = "new".into();
+        state.event("Network.requestWillBeSent", &fetch);
+        state.event("Page.navigatedWithinDocument", &main);
+        state.event("Page.frameStoppedLoading", &main);
+        state.event("Network.loadingFinished", &json!({"requestId":"fetch"}));
+        assert!(!state.is_quiet(SECOND, start).unwrap());
     }
 }
