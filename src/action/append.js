@@ -6,7 +6,8 @@
     // 'focus': focuses the field and does so. 'arm': before the click that
     // focuses it, notes the text and where the click puts the caret. 'choose':
     // after that click. 'check': after the key it asked for. Answers with the
-    // key to press: 'line' or 'document' for the end of either, else null.
+    // key to press: 'line' or 'document' for the end of either, else null; or
+    // 'ignored' if the frame did not take the focus.
     const editor = el.isContentEditable;
     const text = editor ? el.textContent : el.value;
     const select = el.ownerDocument.getSelection();
@@ -32,6 +33,8 @@
         const before = caret();
         el.focus();
         if (had && active(el)) return null;
+        // A sandboxed frame takes no focus from a script without a gesture.
+        if (!el.ownerDocument.hasFocus()) return 'ignored';
         if (editor) return editorKey();
         if (!active(el) || !text || el.value !== text || caret() !== before) return null;
         // `select()` leaves no trace but this in a field without positions.

@@ -537,10 +537,16 @@ async fn focus_to_append(
     human: bool,
 ) -> Result<()> {
     if !human {
-        let key = mutation(node, dispatch, APPEND, vec![json!("focus")], true).await?;
+        let mut params = node.call_params(APPEND, vec![json!("focus")]);
+        let mut key = call(node, dispatch, params.clone(), true).await?;
         if node.frame_id.is_some() {
-            // The frame may have ignored that focus; the caret stays placed.
-            take_focus(node, dispatch, false, true).await?;
+            if key == "ignored" {
+                params["userGesture"] = json!(true);
+                key = call(node, dispatch, params, true).await?;
+            } else {
+                // The frame may name the field already and still lack the focus.
+                take_focus(node, dispatch, false, true).await?;
+            }
         }
         if key == "document" {
             // Slate, for one, puts its own caret back once it learns of the focus.
