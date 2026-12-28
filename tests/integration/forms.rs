@@ -546,8 +546,14 @@ async fn an_upload_that_submits_its_form_at_once_succeeds() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    for _ in 0..10 {
-        let receipt = page.locator("#f").upload([&file]).await.unwrap();
+    for round in 0..20 {
+        // An observed action asks nothing more until the page has the files.
+        let mut options = eoka::ActionOptions::default();
+        if round % 2 == 1 {
+            options.observer = Some(std::sync::Arc::new(AllowAll));
+        }
+        let upload = page.locator("#f").upload([&file]).options(options);
+        let receipt = upload.await.unwrap();
         assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
         page.goto(&fixture.url).await.unwrap();
     }
