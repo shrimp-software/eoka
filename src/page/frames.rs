@@ -502,11 +502,18 @@ const OWNER_HIT_TEST: &str = r"function(x, y) {
     return hit === this;
 }";
 
+/// How far a box may reach past its frame's viewport, which Chrome reports in
+/// whole CSS pixels.
+const EDGE_SLACK: f64 = 1.0;
+
 /// Map `points` of the path's first frame to top-level viewport coordinates.
-/// Every frame is measured once for all of them.
+/// Every frame is measured once for all of them. A point outside a viewport on
+/// the way fails, and so does one on its right or bottom edge unless `slack`
+/// allows for it: a box that fills its frame has its corners there.
 async fn map_points(
     path: &[PathFrame],
     points: &[(f64, f64)],
+    slack: Option<f64>,
     hit_test: bool,
 ) -> Result<Vec<(f64, f64)>> {
     let mut points = points.to_vec();
@@ -523,9 +530,13 @@ async fn map_points(
     .await;
     for (size, owner) in measured {
         let size = size?;
+        let outside = |at: f64, size: f64| match slack {
+            Some(slack) => at < -slack || at > size + slack,
+            None => at < 0.0 || at >= size,
+        };
         if points
             .iter()
-            .any(|&(x, y)| x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1])
+            .any(|&(x, y)| outside(x, size[0]) || outside(y, size[1]))
         {
             return Err(Error::coded(
                 ErrorCode::TargetUnavailable,
@@ -651,16 +662,17 @@ impl Page {
             return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
         let map = |path: Vec<PathFrame>| async move {
-            let mapped = map_points(&path, &[point], hit_test).await?;
+            let mapped = map_points(&path, &[point], None, hit_test).await?;
             Ok(mapped.first().copied().unwrap_or(point))
         };
         self.on_frame_path(frame_id, map).await
     }
 
     /// The boxes of a node of the frame `frame_id`, in top-level viewport
-    /// coordinates. An out-of-process frame's node is measured on its own
-    /// session and mapped out of the frame; the page's session already reports
-    /// a same-process frame's node in viewport coordinates.
+    /// coordinates. Chrome reports a box in the viewport of the outermost frame
+    /// its session shows: the page for a frame in the page's process, otherwise
+    /// the out-of-process frame that `frame_id` is or is inside of. The box is
+    /// mapped out of that one.
     pub(crate) async fn box_model_in_frame(
         &self,
         frame_id: &str,
@@ -679,7 +691,12 @@ impl Page {
                     .chunks_exact(2)
                     .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
                     .collect();
-                let mapped = map_points(&path, &corners, false).await?;
+                let root = path.iter().rposition(|above| {
+                    let above = above.session.as_ref().map(Session::session_id);
+                    above == Some(session.session_id())
+                });
+                let path = path.get(root.unwrap_or(0)..).unwrap_or_default();
+                let mapped = map_points(path, &corners, Some(EDGE_SLACK), false).await?;
                 model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
             }
             Ok(model)
