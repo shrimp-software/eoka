@@ -479,7 +479,7 @@ impl Page {
         let evidence = match verification {
             Verification::Properties { field, expected } => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                if verify_properties(action, node, field.as_str(), expected).await? {
+                if verify_properties(self, action, node, field.as_str(), expected).await? {
                     effect = Some(ClickEffect::ValueChange);
                 }
                 Some(field)
@@ -764,7 +764,7 @@ impl Page {
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
             return Ok(Observed::new(false, format!("{target} was not visible")));
         }
-        let actual = Node::property(&properties, field);
+        let actual = node.settled_property(self, &properties, field).await?;
         let holds = match (field, actual.as_str(), expected.as_str()) {
             // Rendered text: runs of whitespace (no-break spaces, line
             // breaks) compare as one space, as text locators match.
@@ -939,6 +939,7 @@ struct MainFrame {
 /// out the deadline. Returns whether it settled on the same value in the
 /// page's own format, which only an `<input>` that holds no password may do.
 async fn verify_properties(
+    page: &Page,
     action: &Action,
     node: &Node,
     field: &str,
@@ -956,7 +957,8 @@ async fn verify_properties(
                 "target detached after dispatch",
             ));
         }
-        let actual = Node::property(&properties, field);
+        let actual = node.settled_property(page, &properties, field).await;
+        let actual = actual.map_err(|error| perform::document_replaced(error, "after dispatch"))?;
         if actual == expected {
             return Ok(false);
         }

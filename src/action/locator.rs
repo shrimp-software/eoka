@@ -388,12 +388,14 @@ impl Press {
     }
 }
 
-/// A script that calls `spot`, which `spot.js` defines for it.
-macro_rules! with_spot {
+/// A script that calls `spot` or `focused`, which `spot.js` and `focus.js`
+/// define for it.
+macro_rules! with_helpers {
     ($file:literal) => {
         concat!(
             "function(...args){",
             include_str!("spot.js"),
+            include_str!("focus.js"),
             "return (",
             include_str!($file),
             ").apply(this,args)}"
@@ -466,9 +468,47 @@ impl Node {
         Ok(shown == text.replace('\u{a0}', " "))
     }
 
+    /// Whether keys go to the node, given what `focus.js` answered: the pages
+    /// around its frame are asked when only they know.
+    pub(super) async fn has_focus(&self, page: &Page, focused: &Value) -> Result<bool> {
+        match &self.frame_id {
+            Some(frame) if focused.is_null() => page.frame_has_focus(frame).await,
+            // Without a frame, the page itself is an iframe's target.
+            _ => Ok(*focused != false),
+        }
+    }
+
+    /// `focus.js` answers for an editable node, `false` for any other.
+    pub(super) async fn takes_text(&self) -> Result<Value> {
+        let script = concat!(
+            "function(){",
+            include_str!("focus.js"),
+            "return (",
+            include_str!("input_target.js"),
+            ").call(this)}"
+        );
+        self.call(script, vec![]).await
+    }
+
+    /// The property `field`, with `focused` decided by [`Self::has_focus`].
+    pub(super) async fn settled_property(
+        &self,
+        page: &Page,
+        properties: &Value,
+        field: &str,
+    ) -> Result<Value> {
+        if field == "focused" {
+            return Ok(json!(self.has_focus(page, &properties[field]).await?));
+        }
+        Ok(Self::property(properties, field))
+    }
+
     pub(super) async fn properties(&self) -> Result<Value> {
         let mut properties = self
-            .call(with_spot!("properties.js"), vec![json!(self.press.name())])
+            .call(
+                with_helpers!("properties.js"),
+                vec![json!(self.press.name())],
+            )
             .await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
@@ -500,7 +540,7 @@ impl Node {
     /// visible piece of its label, which a person clicks instead. False,
     /// changing nothing, if there is none or the control itself shows.
     pub(super) async fn stand_in(&mut self) -> Result<bool> {
-        let Some(part) = self.arm(with_spot!("stand_in.js")).await? else {
+        let Some(part) = self.arm(with_helpers!("stand_in.js")).await? else {
             return Ok(false);
         };
         self.object = part;
@@ -511,7 +551,7 @@ impl Node {
     /// The offset `aim.js` gives for these fractions of the target's half-size.
     pub(super) async fn aim(&self, fx: f64, fy: f64) -> Result<Value> {
         let args = vec![json!(self.press.name()), json!(fx), json!(fy)];
-        self.call(with_spot!("aim.js"), args).await
+        self.call(with_helpers!("aim.js"), args).await
     }
 
     /// Starts recording what the page does in this node's document once
