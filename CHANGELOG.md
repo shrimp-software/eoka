@@ -184,7 +184,7 @@ All notable changes to this project will be documented in this file.
 - An action or expectation no longer fails at once with `ambiguous_target` while
   a list item animates out beside the item that replaces it, as in Vue and
   Svelte lists. While an animation that will end runs on one of several matches
-  or around it, eoka looks again for up to 2 s and uses the match that stays.
+  or around it, eoka looks again for up to 2 s (and 0.5 s after it ends) and uses the match that stays.
   `ActionOptions::fail_fast` still fails at once.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has

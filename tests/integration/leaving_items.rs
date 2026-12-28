@@ -13,8 +13,8 @@ const PAGE: &str = "<!doctype html><meta charset=utf-8><body>
 <p id=log></p><div id=other>.</div><ul id=list></ul><div id=host></div><script>
 const row=id=>{const li=document.createElement('li');li.id=id;li.className='tea';li.innerHTML='Tea <button>Delete Tea</button>';
 li.querySelector('button').onclick=()=>{log.textContent+=id;if(id==='saved')leave(li)};return li};
-const leave=(li,ms=600)=>{li.animate([{opacity:1},{opacity:0}],{duration:ms,fill:'forwards'}).onfinish=()=>setTimeout(()=>li.remove(),20)};
-const swap=(root,first)=>{const temp=row('temp'),saved=row('saved');root.append(...(first?[temp,saved]:[saved,temp]));leave(temp)};
+const leave=(li,ms=600,late=20)=>{li.animate([{opacity:1},{opacity:0}],{duration:ms,fill:'forwards'}).onfinish=()=>setTimeout(()=>li.remove(),late)};
+const swap=(root,first,late)=>{const temp=row('temp'),saved=row('saved');root.append(...(first?[temp,saved]:[saved,temp]));leave(temp,600,late)};
 const vueSwap=()=>{const temp=row('temp');temp.style.transition='opacity .4s';list.append(temp,row('saved'));
 temp.ontransitionend=()=>temp.remove();setTimeout(()=>temp.style.opacity=0,20)};
 const twins=()=>list.append(row('a'),row('b'));
@@ -40,6 +40,8 @@ async fn an_action_waits_for_the_leaving_item_and_uses_the_one_that_stays() {
     for (name, swap, target) in [
         ("old first", "swap(list,true)", DELETE.into()),
         ("old last", "swap(list,false)", DELETE.into()),
+        // As on a machine too busy to run the removal soon.
+        ("removed late", "swap(list,true,250)", DELETE.into()),
         // Starts its transition a little late, as Vue does.
         ("css transition", "vueSwap()", DELETE.into()),
         ("a scope that matches twice", "swap(list,true)", within),

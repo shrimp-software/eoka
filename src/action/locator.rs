@@ -998,8 +998,11 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
 /// How long several matches may animate before they count as ambiguous.
 const ANIMATING_GRACE: Duration = Duration::from_secs(2);
 /// Looks that may find several matches just before the animation starts, or
-/// just after it ended: some frameworks remove the item in a later task.
+/// just after it ended.
 const LOOKS_AROUND_ANIMATION: u32 = 3;
+/// How long several matches may stay after an animation was seen running:
+/// frameworks remove the item in a later task, which a busy machine delays.
+const REMOVAL_GRACE: Duration = Duration::from_millis(500);
 
 /// [`resolve`] for actions and expectations. A list item that animates out
 /// matches beside its replacement for a moment, so while one of several
@@ -1012,20 +1015,25 @@ pub(super) async fn resolve_settled(
 ) -> Result<Option<Node>> {
     let started = Instant::now();
     let mut looks_left = None;
+    let mut last_running: Option<Instant> = None;
     loop {
         let error = match resolve(page, spec).await {
             Err(error) if error.code() == ErrorCode::AmbiguousTarget => error,
             result => return result,
         };
         let looks = match error.motion() {
-            Motion::Running => LOOKS_AROUND_ANIMATION,
+            Motion::Running => {
+                last_running = Some(Instant::now());
+                LOOKS_AROUND_ANIMATION
+            }
             Motion::Possible => looks_left.unwrap_or(LOOKS_AROUND_ANIMATION),
             Motion::None => looks_left.unwrap_or(0),
         };
-        if looks == 0 || started.elapsed() >= ANIMATING_GRACE {
+        let removing = last_running.is_some_and(|at| at.elapsed() < REMOVAL_GRACE);
+        if (looks == 0 && !removing) || started.elapsed() >= ANIMATING_GRACE {
             return Err(error);
         }
-        looks_left = Some(looks - 1);
+        looks_left = Some(looks.saturating_sub(1));
         on_wait();
         super::perform::pause().await;
     }
