@@ -215,14 +215,13 @@ impl Transport {
             command_queue,
             writer_state,
         ));
-        let probes = replies.clone();
         let give_up = completion_state.give_up();
         let reader = Self::reader_loop(
             source,
             Arc::clone(&pending),
             completion_state,
             reader_events,
-            replies,
+            replies.clone(),
             Arc::clone(&idle_routes),
             Arc::clone(&interception),
         );
@@ -230,7 +229,7 @@ impl Transport {
             reader,
             link.clone(),
             Arc::clone(&pending),
-            probes,
+            replies,
             address,
             give_up,
         ));
