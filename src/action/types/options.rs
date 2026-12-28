@@ -11,7 +11,8 @@ use super::{target_wait::wait_flag, Expectation, TargetWait};
 /// A fill or typing that names no mode types like a person
 /// ([`InputMode::Human`]) in [`Mode::Stealth`](crate::Mode::Stealth), the
 /// default, and at machine speed ([`InputMode::Sequential`]) in
-/// [`Mode::Plain`](crate::Mode::Plain).
+/// [`Mode::Plain`](crate::Mode::Plain). There, a fill of a textarea with over
+/// 200 line breaks goes in at once ([`InputMode::Bulk`]).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

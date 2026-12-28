@@ -105,7 +105,7 @@ A serialized `Action` is a `kind`-tagged object: `click`, `hover`, `fill`,
 `pace` (`native` or `human`) and a click `count` (`single` or `double`);
 `fill` and `type` take `input_mode` (`sequential`, `bulk` or `human`). Left
 out, pace and input mode are a person's in `Mode::Stealth` and machine speed in
-`Mode::Plain`;
+`Mode::Plain` (see below for long text);
 `select` takes `by` (`value`, `label` or `value_or_label`); `type` without a
 `target` types into the focused control; `navigate` takes optional `referrer`
 and `headers`; `history` takes a `delta` (-1 back, 1 forward, 0 reload).
@@ -342,7 +342,9 @@ page.act(Action::Fill { target: "#q".into(), value: "fast".into(), input_mode: S
 In `Mode::Stealth`, the default, a fill or typing with no `input_mode` types
 like a person (`InputMode::Human`): it clicks the field, then types about four
 characters a second (Dhakal et al. press-to-press timing, plus Shift for
-capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`);
+capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`),
+about 3ms a character. A fill of a textarea with over 200 line breaks that names
+no `input_mode` goes in at once there (`InputMode::Bulk`), without key presses.
 `.human()` asks for a person's pace there too. Human typing shares the action's
 one deadline, 30s by default: text too long to type at a person's pace in time
 (past roughly 100 characters) types faster, down to machine speed, so it still

@@ -50,6 +50,10 @@ All notable changes to this project will be documented in this file.
   page still gets the trusted `beforeinput` with the whole text and can refuse
   it; then it gets one trusted `input` event (with an empty `inputType`)
   instead of two per line. Pages that enforce Trusted Types keep the old way.
+- In `Mode::Plain`, a fill of a textarea with more than 200 line breaks that
+  names no `input_mode` goes in at once (`InputMode::Bulk`) instead of a key press
+  per character: 800 lines take under 50 ms instead of failing after 30 s. The
+  page gets no key events for such a text. `InputMode::Sequential` still types it.
 - Reading, measuring or acting on an element inside a cross-site iframe no
   longer attaches to every other cross-site iframe on the page. In stealth mode
   it uses the session eoka already holds on the iframe; otherwise it attaches
