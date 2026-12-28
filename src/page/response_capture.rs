@@ -2,14 +2,17 @@ use std::{
     fmt,
     pin::pin,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, SystemTime},
 };
 
 use base64::Engine;
-use futures_util::future::select;
+use futures_util::{
+    future::select,
+    stream::{self, StreamExt, TryStreamExt},
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -20,6 +23,7 @@ use crate::{cdp::Session, Error, FrameId, Result};
 
 /// Bounded, opt-in response interception for one frame, not its descendants.
 /// Matching responses briefly pause while captured, then continue unchanged.
+/// Up to 16 are captured at a time, so an endless body holds back only itself.
 /// Body limits bound retention, not transient CDP messages or decoded bodies.
 #[non_exhaustive]
 pub struct FrameResponseCaptureOptions {
@@ -122,7 +126,8 @@ impl fmt::Debug for CapturedFrameResponse {
 /// Retained evidence and explicit loss counters. Debug does not print bodies.
 #[non_exhaustive]
 pub struct FrameResponseCaptureReport {
-    /// Retained responses in capture order.
+    /// Retained responses in the order their capture finished, which with
+    /// bodies can differ from the order they arrived in.
     pub responses: Vec<CapturedFrameResponse>,
     /// Matching responses omitted due to record limits or cancellation.
     pub dropped_responses: u64,
@@ -130,7 +135,7 @@ pub struct FrameResponseCaptureReport {
     pub dropped_events: u64,
     /// Errors continuing responses; teardown detaches the session to release pauses.
     pub continuation_errors: u64,
-    /// Matching response currently being captured; zero after stop.
+    /// Matching responses currently being captured; zero after stop.
     pub in_flight: u64,
     /// The capture task failed to join; populated by stop.
     pub worker_failed: bool,
@@ -253,7 +258,7 @@ impl Page {
                 pin!(capture_loop(
                     &session,
                     &frame_id,
-                    options,
+                    &options,
                     receiver,
                     &worker_report
                 )),
@@ -397,91 +402,123 @@ async fn read_body(
     }
 }
 
+/// Responses captured at a time. Each may wait five seconds for its body.
+const CONCURRENT_CAPTURES: usize = 16;
+
+/// Capture responses until the route closes or a response cannot continue.
 async fn capture_loop(
     session: &Session,
     frame_id: &str,
-    options: FrameResponseCaptureOptions,
+    options: &FrameResponseCaptureOptions,
     mut events: mpsc::Receiver<Value>,
     report: &Mutex<FrameResponseCaptureReport>,
 ) {
-    let mut retained_bytes = 0;
-    while let Some(params) = events.recv().await {
-        if params["frameId"].as_str() == Some(frame_id) {
-            let budget = {
-                let mut report = report.lock_unpoisoned();
-                if report.responses.len() >= options.max_responses {
-                    report.dropped_responses += 1;
-                    None
-                } else {
-                    report.in_flight += 1;
-                    Some(
-                        options
-                            .max_body_bytes
-                            .min(options.max_total_body_bytes.saturating_sub(retained_bytes)),
-                    )
-                }
-            };
-            if let Some(budget) = budget {
-                let (url, mut metadata_truncated) =
-                    redacted_url(params["request"]["url"].as_str().unwrap_or_default());
-                let method = params["request"]["method"].as_str().unwrap_or_default();
-                metadata_truncated |= method.chars().count() > 32;
-                let mut remaining = 8192;
-                let mut headers_truncated = false;
-                let request_headers = retain_headers(
-                    params["request"]["headers"]
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|h| h.iter())
-                        .filter_map(|(n, v)| Some((n.as_str(), v.as_str()?))),
-                    &options.request_headers,
-                    &mut remaining,
-                    &mut headers_truncated,
-                );
-                let response_headers = retain_headers(
-                    params["responseHeaders"]
-                        .as_array()
-                        .into_iter()
-                        .flat_map(|h| h.iter())
-                        .filter_map(|h| Some((h["name"].as_str()?, h["value"].as_str()?))),
-                    &options.response_headers,
-                    &mut remaining,
-                    &mut headers_truncated,
-                );
-                let mut response = CapturedFrameResponse {
-                    url,
-                    method: method.chars().take(32).collect(),
-                    status: params["responseStatusCode"]
-                        .as_u64()
-                        .and_then(|s| u16::try_from(s).ok()),
-                    captured_at: SystemTime::now(),
-                    request_headers,
-                    response_headers,
-                    headers_truncated,
-                    body: None,
-                    body_truncated: false,
-                    body_error: None,
-                    metadata_truncated,
-                };
-                if options.capture_bodies {
-                    read_body(session, &params, budget, &mut response).await;
-                }
-                retained_bytes += response.body.as_ref().map_or(0, Vec::len);
-                let mut report = report.lock_unpoisoned();
-                report.responses.push(response);
-                report.in_flight -= 1;
+    let retained_bytes = &AtomicUsize::new(0);
+    let _ = stream::poll_fn(|context| events.poll_recv(context))
+        .map(Ok)
+        .try_for_each_concurrent(CONCURRENT_CAPTURES, |params| async move {
+            if params["frameId"].as_str() == Some(frame_id) {
+                capture(session, options, &params, retained_bytes, report).await;
             }
+            session
+                .send::<_, Value>(
+                    "Fetch.continueRequest",
+                    &json!({"requestId":params["requestId"]}),
+                )
+                .await
+                .map(drop)
+                .inspect_err(|_| report.lock_unpoisoned().continuation_errors += 1)
+        })
+        .await;
+}
+
+/// Record one paused response, unless the record limit is reached.
+async fn capture(
+    session: &Session,
+    options: &FrameResponseCaptureOptions,
+    params: &Value,
+    retained_bytes: &AtomicUsize,
+    report: &Mutex<FrameResponseCaptureReport>,
+) {
+    {
+        let mut report = report.lock_unpoisoned();
+        let claimed = report.responses.len() as u64 + report.in_flight;
+        if claimed >= options.max_responses as u64 {
+            report.dropped_responses += 1;
+            return;
         }
-        let continued: Result<Value> = session
-            .send(
-                "Fetch.continueRequest",
-                &json!({"requestId":params["requestId"]}),
-            )
-            .await;
-        if continued.is_err() {
-            report.lock_unpoisoned().continuation_errors += 1;
-            break;
+        report.in_flight += 1;
+    }
+    let left = || {
+        options
+            .max_total_body_bytes
+            .saturating_sub(retained_bytes.load(Ordering::Relaxed))
+    };
+    let mut response = describe(params, options);
+    if options.capture_bodies {
+        let limit = options.max_body_bytes.min(left());
+        read_body(session, params, limit, &mut response).await;
+    }
+    let mut report = report.lock_unpoisoned();
+    // Bodies read meanwhile may have used up the total.
+    let left = left();
+    if let Some(body) = response.body.as_mut().filter(|body| body.len() > left) {
+        body.truncate(left);
+        response.body_truncated = true;
+        if left == 0 {
+            response.body = None;
         }
+    }
+    retained_bytes.fetch_add(
+        response.body.as_ref().map_or(0, Vec::len),
+        Ordering::Relaxed,
+    );
+    report.responses.push(response);
+    report.in_flight -= 1;
+}
+
+/// The record of a paused response, without its body.
+fn describe(params: &Value, options: &FrameResponseCaptureOptions) -> CapturedFrameResponse {
+    let (url, mut metadata_truncated) =
+        redacted_url(params["request"]["url"].as_str().unwrap_or_default());
+    let method = params["request"]["method"].as_str().unwrap_or_default();
+    metadata_truncated |= method.chars().count() > 32;
+    let mut remaining = 8192;
+    let mut headers_truncated = false;
+    let request_headers = retain_headers(
+        params["request"]["headers"]
+            .as_object()
+            .into_iter()
+            .flat_map(|h| h.iter())
+            .filter_map(|(n, v)| Some((n.as_str(), v.as_str()?))),
+        &options.request_headers,
+        &mut remaining,
+        &mut headers_truncated,
+    );
+    let response_headers = retain_headers(
+        params["responseHeaders"]
+            .as_array()
+            .into_iter()
+            .flat_map(|h| h.iter())
+            .filter_map(|h| Some((h["name"].as_str()?, h["value"].as_str()?))),
+        &options.response_headers,
+        &mut remaining,
+        &mut headers_truncated,
+    );
+    CapturedFrameResponse {
+        url,
+        method: method.chars().take(32).collect(),
+        status: params["responseStatusCode"]
+            .as_u64()
+            .and_then(|s| u16::try_from(s).ok()),
+        captured_at: SystemTime::now(),
+        request_headers,
+        response_headers,
+        headers_truncated,
+        body: None,
+        body_truncated: false,
+        body_error: None,
+        metadata_truncated,
     }
 }
 

@@ -67,7 +67,7 @@ async fn test_held_input_and_release_all() {
         "events: {events:?}"
     );
     assert!(
-        events.iter().any(|event| event == "keyup:Shift:true"),
+        events.iter().any(|event| event == "keyup:Shift:false"),
         "events: {events:?}"
     );
 

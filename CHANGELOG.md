@@ -55,6 +55,9 @@ All notable changes to this project will be documented in this file.
   it uses the session eoka already holds on the iframe; otherwise it attaches
   to that iframe and its ancestors only. With 40 iframes, `text()` takes 1.5 ms
   instead of 12 and `bounding_box()` 1.5 ms instead of 55.
+- Selecting many options of a multiple `<select>` at once looks them all up in
+  one call. All 5,000 options of a list take 0.1 s instead of 4 by value and 18
+  by label.
 - Reading a page's frames attaches its cross-site iframes together, up to 32
   at a time, instead of one after another: over a slow link a page with 20 of
   them reads about nine times faster. Closed shadow roots are looked up
@@ -81,6 +84,14 @@ All notable changes to this project will be documented in this file.
   characters of prose take about 1 s instead of 10, and a fill of 1,300 no
   longer runs out of its 30 s. Pages get the same key events in the same
   order, and typing at a person's pace is unchanged.
+- `Page::capture_frame_responses` with bodies reads up to 16 responses at a
+  time. One endless response used to hold up every response after it for 5 s.
+  Records are now in the order their capture finished.
+- `DownloadWatch` no longer fails with "Download target ancestry limit
+  exceeded" after 256 popups. It remembers the last 256 that closed.
+- The `keyup` of Shift, Control or Alt no longer reports its own key as still
+  held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
+  Meta, except on Linux, where Chrome does report it.
 - A page whose response breaks off (a wrong `Content-Length`, a missing last
   chunk, broken compression, a connection reset mid-body) no longer keeps a
   navigation waiting for its whole deadline. It fails after about 0.5s with
