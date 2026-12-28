@@ -169,7 +169,7 @@ pub(super) async fn prepare(
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
-            || (!upload && props["visible"] != true)
+            || (!upload && props["boxed"] != true)
             || (editable && props["editable"] != true)
         {
             dispatch.note(not_actionable(&props));
@@ -241,7 +241,7 @@ fn not_actionable(props: &Value) -> &'static str {
         "preparation: target disconnected"
     } else if props["disabled"] == true {
         "preparation: target disabled"
-    } else if props["visible"] != true {
+    } else if props["boxed"] != true {
         "preparation: target hidden"
     } else {
         "preparation: target readonly or not editable"

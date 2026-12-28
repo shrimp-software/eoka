@@ -316,7 +316,8 @@ page.wait_until(Expectation::text("#status", "Deleted")).await?;
 High-level clicks scroll a clipped target into view through its scroll
 containers before checking stability and interception. `is_visible` and
 `wait_until(Expectation::visible(..))` use the action engine's rendered-box and CSS visibility
-rules, as does `Expectation::Visible`. Visible does not mean enabled or clickable.
+rules, as does `Expectation::Visible`. Content of a closed `<details>` or under
+`content-visibility: hidden` is not visible. Visible does not mean enabled or clickable.
 
 ## Typing
 

@@ -153,6 +153,11 @@ All notable changes to this project will be documented in this file.
   that lists the options; `ActionOptions::fail_fast()` still fails at once.
 - `fill` sets an `<input type=color>` to a `#rrggbb` value. It failed with
   `unsupported_input`. Any other value fails with `invalid_input_value`.
+- Text in a closed `<details>`, or under `content-visibility: hidden`, counts as
+  hidden for `Expectation::hidden`, `visible` and `enabled`, `is_visible` and
+  `Locator::state`. It counted as visible, so a wait for it to go never ended.
+  `content-visibility: auto` content below the fold is still visible, and
+  actions reach the same elements as before.
 - Human typing that has to hurry to fit its deadline now adjusts as it goes, so
   a slow machine shortens its pauses instead of timing out with part of the
   text typed.

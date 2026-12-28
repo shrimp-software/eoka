@@ -178,6 +178,60 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
     browser.close().await.unwrap();
 }
 
+// Content of a closed <details> and under content-visibility:hidden keeps its
+// box though nothing draws it. content-visibility:auto below the fold is not
+// drawn either, but is once scrolled to, so it stays visible and in reach.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn undrawn_content_is_hidden_unless_scrolling_draws_it() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML=`<details id=d><summary id=sum>More</summary><p id=closed>Text <b id=deep>deep</b></p><select id=pick><option value=a>A<option value=b>B</select></details><div id=box style='content-visibility:hidden;width:200px;height:50px'><p id=skipped>Skipped</p></div><div style='height:4000px'></div><section style='content-visibility:auto;contain-intrinsic-size:auto 500px'><div style='content-visibility:auto'><button id=auto onclick='this.textContent=&quot;done&quot;'>Go</button><input id=field></div></section><div style='height:4000px'></div>`")
+        .discard()
+        .await
+        .unwrap();
+    let visible = |selector: &'static str| {
+        let page = &page;
+        async move {
+            let state = page.locator(selector).state().await.unwrap().unwrap();
+            state.visible
+        }
+    };
+    for selector in ["#closed", "#deep", "#skipped"] {
+        assert!(!visible(selector).await, "{selector}");
+        page.wait_until(Expectation::hidden(selector))
+            .timeout(Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+    for selector in ["#d", "#sum", "#box", "#auto", "#field"] {
+        assert!(visible(selector).await, "{selector}");
+    }
+
+    // What needs no pointer still works in there.
+    page.locator("#pick").select(["b"]).await.unwrap();
+    page.locator("#sum")
+        .click()
+        .expect(Expectation::visible("#deep"))
+        .await
+        .unwrap();
+
+    page.locator("#auto")
+        .click()
+        .expect(Expectation::text("#auto", "done"))
+        .await
+        .unwrap();
+    page.eval("scrollTo(0,0)").discard().await.unwrap();
+    page.locator("#field").fill("ok").strict().await.unwrap();
+    page.eval("scrollTo(0,0)").discard().await.unwrap();
+    page.locator("#auto")
+        .scroll_into_view()
+        .strict()
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; shared visibility fixture"]
 async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors() {
