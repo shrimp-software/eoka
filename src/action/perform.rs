@@ -124,7 +124,7 @@ pub(super) async fn prepare(
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
-        let Some(node) = resolved else {
+        let Some(mut node) = resolved else {
             dispatch.note("preparation: target not found");
             let Some(grace) = wait else {
                 return Err(Error::element_not_found("Action target"));
@@ -146,7 +146,7 @@ pub(super) async fn prepare(
             continue;
         };
         missing = None;
-        let props = node.properties().await?;
+        let props = pressable(&mut node, action).await?;
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
@@ -213,6 +213,26 @@ pub(super) async fn prepare(
         *turn = held;
         return Ok(Some(node));
     }
+}
+
+/// The node's properties, with its label taken into account: a click, fill or
+/// typing may press the label that covers its control, and a click on a hidden
+/// checkbox or radio button turns `node` into the visible part of its label.
+async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
+    let click = matches!(action, Action::Click { .. });
+    if click || matches!(action, Action::Fill { .. } | Action::Type { .. }) {
+        node.accept_label();
+    }
+    let props = node.properties().await?;
+    if click
+        && matches!(props["type"].as_str(), Some("checkbox" | "radio"))
+        && props["disabled"] != true
+        && (props["receives"] != true || props["byLabel"] == true)
+        && node.stand_in().await?
+    {
+        return node.properties().await;
+    }
+    Ok(props)
 }
 
 /// The note for a target that cannot be acted on yet.
@@ -471,12 +491,7 @@ async fn wheel_into_view(
 /// on hover keeps its centre. No offset when the aimed point would miss.
 pub(super) async fn aim_offset(node: &Node) -> Result<(f64, f64)> {
     let fraction = || (fastrand::f64() + fastrand::f64() - 1.0) * 0.6;
-    let offset = node
-        .call(
-            include_str!("aim.js"),
-            vec![json!(fraction()), json!(fraction())],
-        )
-        .await?;
+    let offset = node.aim(fraction(), fraction()).await?;
     Ok(offset[0]
         .as_f64()
         .zip(offset[1].as_f64())

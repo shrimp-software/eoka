@@ -129,6 +129,13 @@ All notable changes to this project will be documented in this file.
   upload takes 0.06s instead of 2.2s, and one of 50 MB no longer closes the
   connection to Chrome. `RequestCapture` still reports bodies up to 64 KiB. The
   body of a classic form submission is still sent back.
+- Clicks on these ordinary targets no longer run into the deadline: a checkbox
+  or radio button that the page hides behind a styled label (Bootstrap,
+  Tailwind, W3Schools), which is clicked through the visible part of that label
+  but never on a link in it; one that lies under its own label; a link that
+  wraps over several lines; and a custom element filled by a button in its
+  shadow root. The last two also work for hovers and double clicks, and a human
+  fill or typing works in a field under its own label.
 - `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
   `drop` listeners: boards, file lists, sortable lists). The page never got a
   `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
