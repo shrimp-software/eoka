@@ -432,3 +432,61 @@ async fn reads_started_together_in_a_new_document_all_succeed() {
         browser.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn boxes_in_a_same_site_child_of_a_cross_site_iframe_are_where_they_show() {
+    let fixture = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        let child = |host: &str, path: &str, style: &str| {
+            format!("<body style='margin:0'><iframe src='http://{host}:{port}/{path}' style='position:absolute;{style}'></iframe>")
+        };
+        Response::html(&match request.target.split_once('?') {
+            Some(("/", host)) => child(
+                "b.test",
+                &format!("middle?{host}"),
+                "left:60px;top:70px;width:500px;height:400px;border:5px solid;padding:2px",
+            ),
+            Some((_, host)) => child(
+                host,
+                "inner",
+                "left:30px;top:40px;width:320px;height:200px;border:3px solid;padding:4px",
+            ),
+            None => "<body style='margin:0;overflow:hidden'><p id=host></p>\
+                <div id=spot style='position:absolute;left:40px;top:50px;width:80px;height:60px'></div>\
+                <div id=wide style='position:absolute;left:0;right:0;top:120px;height:80px'></div>\
+                <div id=cut style='position:absolute;left:300px;top:0;width:80px;height:60px'></div>\
+                <script>host.textContent=location.hostname</script>"
+                .to_owned(),
+        })
+    })
+    .await;
+    // The page's content box edge, the outer iframe's and the inner one's.
+    let origin = (60.0 + 7.0 + 30.0 + 7.0, 70.0 + 7.0 + 40.0 + 7.0);
+    for browser in browsers().await {
+        for host in ["b.test", "c.test"] {
+            let url = format!("http://a.test:{}/?{host}", fixture.port());
+            let page = browser.new_page(&url).await.unwrap();
+            let id = frame(&page, host, "/inner").await;
+            for (selector, [x, y, width, height]) in [
+                ("#spot", [40.0, 50.0, 80.0, 60.0]),
+                // Reaches the right and bottom edges of its iframe.
+                ("#wide", [0.0, 120.0, 320.0, 80.0]),
+            ] {
+                let shown = element(&page, &id, selector).await.bounding_box().await;
+                let shown = shown.unwrap().unwrap();
+                assert_eq!(
+                    [shown.x, shown.y, shown.width, shown.height],
+                    [origin.0 + x, origin.1 + y, width, height],
+                    "{selector} in {host}"
+                );
+            }
+            // Its right half is past its iframe's edge.
+            let cut = element(&page, &id, "#cut").await.bounding_box().await;
+            if host == "c.test" {
+                assert_eq!(cut.unwrap_err().code(), ErrorCode::TargetUnavailable);
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
