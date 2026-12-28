@@ -48,6 +48,7 @@ mod hit_target;
 mod html_drag;
 mod input;
 mod keyboard_text;
+mod leaving_items;
 mod lifecycle;
 mod locators;
 mod long_lists;

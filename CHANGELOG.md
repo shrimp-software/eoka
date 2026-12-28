@@ -179,6 +179,11 @@ All notable changes to this project will be documented in this file.
   on in the box the page moves the focus to, if that is the next one and empty.
   It stopped after one character. A focus that moves anywhere else still stops
   the typing with `actionability_changed`.
+- An action or expectation no longer fails at once with `ambiguous_target` while
+  a list item animates out beside the item that replaces it, as in Vue and
+  Svelte lists. While an animation that will end runs on one of several matches
+  or around it, eoka looks again for up to 2 s and uses the match that stays.
+  `ActionOptions::fail_fast` still fails at once.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.

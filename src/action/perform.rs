@@ -1,7 +1,7 @@
 use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, scripts_pending, Node},
+    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Node},
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -139,13 +139,13 @@ pub(super) async fn prepare(
     };
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
-    let scripts_until = scripts_until(dispatch);
     // The same for a target found only among unusual elements.
     let mut unusual: Option<(Instant, u64)> = None;
+    let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
         let mut held = turn.take();
-        let resolved = resolve(page, target).await?;
+        let resolved = look_up(page, target, wait.is_some(), dispatch).await?;
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
@@ -162,15 +162,7 @@ pub(super) async fn prepare(
             let Some(grace) = wait else {
                 return Err(Error::element_not_found("Action target"));
             };
-            if overdue(&mut missing, page, grace) {
-                if let Some(error) = give_up(page, target, grace).await? {
-                    return Err(error);
-                }
-                // Still loading: look again a little later.
-                if let Some((until, _)) = &mut missing {
-                    *until = Instant::now() + LOADING_RECHECK;
-                }
-            }
+            still_missing(page, target, grace, &mut missing).await?;
             pause().await;
             continue;
         };
@@ -248,6 +240,42 @@ pub(super) async fn prepare(
         *turn = held;
         return Ok(Some(node));
     }
+}
+
+/// The action's target. An action that waits also waits for a list whose rows
+/// are animating to settle on one match.
+async fn look_up(
+    page: &Page,
+    target: &LocatorSpec,
+    waits: bool,
+    dispatch: &Dispatch,
+) -> Result<Option<Node>> {
+    if !waits {
+        return resolve(page, target).await;
+    }
+    resolve_settled(page, target, || {
+        dispatch.note("preparation: target matches several elements, one animating");
+    })
+    .await
+}
+
+/// Fails once a target has been missing for `grace` in a loaded page.
+async fn still_missing(
+    page: &Page,
+    target: &LocatorSpec,
+    grace: Duration,
+    missing: &mut Option<(Instant, u64)>,
+) -> Result<()> {
+    if overdue(missing, page, grace) {
+        if let Some(error) = give_up(page, target, grace).await? {
+            return Err(error);
+        }
+        // Still loading: look again a little later.
+        if let Some((until, _)) = missing {
+            *until = Instant::now() + LOADING_RECHECK;
+        }
+    }
+    Ok(())
 }
 
 /// The phase of an action that waits for the page's scripts.
