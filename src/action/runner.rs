@@ -33,6 +33,9 @@ const TIMERS_SET: &str = "() => { const id = setTimeout(() => {}); clearTimeout(
 /// one, because a script on it navigates or writes the document anew.
 const CUT_OFF_GRACE: Duration = Duration::from_millis(500);
 
+/// The phase of a `select` that waits for its option to load.
+const OPTION_MISSING: &str = "preparation: option not in the drop-down";
+
 struct Cleanup {
     gate: Option<OwnedMutexGuard<()>>,
     input: Option<ActionInput>,
@@ -376,6 +379,8 @@ impl Page {
         cleanup: &mut Cleanup,
     ) -> Result<(Option<Node>, Verification)> {
         let timers = self.timers_before_action().await;
+        // When to give up on an option the drop-down lacks; see `overdue`.
+        let mut no_option = None;
         loop {
             let attempt = async {
                 let mut turn = None;
@@ -421,6 +426,17 @@ impl Page {
             }
             .await;
             match attempt {
+                Ok((_, Verification::NoOption { error, loaded })) => {
+                    let Some(grace) = wait_for_target else {
+                        return Err(error);
+                    };
+                    if perform::overdue(&mut no_option, self, grace) && loaded {
+                        return Err(error);
+                    }
+                    dispatch.note(OPTION_MISSING);
+                    dispatch.note_blocker(Some(error.message().to_owned()));
+                    perform::pause().await;
+                }
                 Ok((node, verification)) => {
                     self.note_action(action, node.as_ref(), timers).await;
                     return Ok((node, verification));
@@ -490,6 +506,7 @@ impl Page {
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Explicit => None,
+            Verification::NoOption { error, .. } => return Err(error),
         })
     }
 
@@ -875,6 +892,7 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
                 "preparation: target covered",
                 "preparation: target moving",
                 "preparation: target outside the viewport",
+                OPTION_MISSING,
             ]
             .contains(&context)
                 || context.starts_with("preparation: waiting for an animation frame") =>

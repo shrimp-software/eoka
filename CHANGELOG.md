@@ -146,6 +146,11 @@ All notable changes to this project will be documented in this file.
   for an option more than five away in a list that changes as it opens; if the
   option disappears then, the action fails at once instead of emptying the
   selection.
+- `select` waits for an option that is not in the drop-down yet, such as a state
+  that loads once a country is chosen, for as long as an action waits for a
+  target that matches nothing (`missing_target_ms`, 5s by default). It failed at
+  once. A mistyped option therefore takes those 5s to fail, with the same error
+  that lists the options; `ActionOptions::fail_fast()` still fails at once.
 - Human typing that has to hurry to fit its deadline now adjusts as it goes, so
   a slow machine shortens its pauses instead of timing out with part of the
   text typed.

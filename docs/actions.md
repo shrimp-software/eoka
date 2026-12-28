@@ -235,7 +235,10 @@ placeholder:Search matched nothing after 5s; similar: placeholder:Search product
 Raise it for something slower, such as
 `page.action_options().with_missing_target(Duration::from_secs(20))`; the
 action deadline still bounds it. A target that exists but is hidden, disabled
-or covered keeps waiting until the deadline. `ActionOptions::fail_fast()`
+or covered keeps waiting until the deadline. `select` waits for an option that
+its drop-down lacks as it would for a missing target, since options often load
+late (states, once a country is chosen); the error then lists the options there
+are. `ActionOptions::fail_fast()`
 (`wait_for_target: false` on the wire) fails at once.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
