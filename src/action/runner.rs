@@ -858,7 +858,7 @@ fn describe_target(target: &LocatorSpec) -> String {
 fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Error {
     let context = dispatch.context();
     let seen = seen.lock_unpoisoned().take();
-    Error::timeout(match (target, seen) {
+    let mut message = match (target, seen) {
         // The loop waits a frame between checks, so a deadline often lands
         // in that wait: what blocked the target is still the reason.
         (Some(target), _)
@@ -884,7 +884,13 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
             format!("Action deadline exceeded during {context}; last seen: {seen}")
         }
         _ => format!("Action deadline exceeded during {context}"),
-    })
+    };
+    if context == "verification" {
+        if let Some(why) = dispatch.blocker() {
+            message = format!("{message}; {why}");
+        }
+    }
+    Error::timeout(message)
 }
 
 /// The main frame before dispatch, which a navigation's commit replaces.

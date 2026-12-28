@@ -27,6 +27,9 @@ pub(crate) struct HeldInputState {
     /// Where the last mouse event was dispatched, so human paths start at the
     /// real pointer position instead of jumping in from nowhere.
     pub(super) pointer: Option<(f64, f64)>,
+    /// Where an HTML drag started whose source has not been seen to end it.
+    /// Until Chrome tells the source page, it ignores the mouse.
+    pub(super) html_drag: Option<(f64, f64)>,
     /// Pixels per wheel notch for the platform this target claims.
     wheel_notch: Option<f64>,
 }

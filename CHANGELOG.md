@@ -74,6 +74,11 @@ All notable changes to this project will be documented in this file.
   upload takes 0.06s instead of 2.2s, and one of 50 MB no longer closes the
   connection to Chrome. `RequestCapture` still reports bodies up to 64 KiB. The
   body of a classic form submission is still sent back.
+- `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
+  `drop` listeners: boards, file lists, sortable lists). The page never got a
+  `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
+  about 0.3 s. If the page did not accept the drop, the error says so. Other
+  drags send the same input as before.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.
