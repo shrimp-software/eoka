@@ -23,6 +23,13 @@ All notable changes to this project will be documented in this file.
   for it only if Chrome takes 20ms or more to answer; for one behind a tunnel or a
   forwarded port that takes a second connection. A Chrome nearby is connected to
   as before, because compressing would slow large replies down.
+- `cdp::auto_connect` probes its ports together. A program that accepts a
+  connection and never answers on a port below Chrome's costs half a second
+  instead of five. The lowest port with a Chrome is still the one returned,
+  unless that Chrome takes over half a second longer to answer than another.
+- Building a `ProxyPool` takes time in proportion to its list, not to the
+  square of it: 40,000 proxies take 30 ms instead of 2.8 s.
+- `BrowserPool::close` closes its browsers together.
 - Text locators and text waits no longer read the page's text once per nesting
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the
