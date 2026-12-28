@@ -6,8 +6,13 @@ use super::*;
 
 const LONG: Duration = Duration::from_secs(600);
 
-async fn paused_peer() -> (Transport, WebSocketStream<TcpStream>) {
+pub(super) async fn paused_peer() -> (Transport, WebSocketStream<TcpStream>) {
     let connected = test_peer::connect(None, LONG, false).await;
+    pause_time();
+    connected
+}
+
+pub(super) fn pause_time() {
     tokio::time::pause();
     // Paused time jumps to the next timer without waiting for a frame on its
     // way. Pace it, so a second takes 10ms and the sockets keep up.
@@ -17,10 +22,9 @@ async fn paused_peer() -> (Transport, WebSocketStream<TcpStream>) {
             std::thread::sleep(Duration::from_micros(200));
         }
     });
-    connected
 }
 
-async fn within<T>(seconds: u64, future: impl std::future::Future<Output = T>) -> T {
+pub(super) async fn within<T>(seconds: u64, future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(seconds), future)
         .await
         .expect("took too long")
@@ -28,7 +32,7 @@ async fn within<T>(seconds: u64, future: impl std::future::Future<Output = T>) -
 
 /// Answer pings, and the commands `answer` picks, for `seconds`; returns
 /// every command.
-async fn serve(
+pub(super) async fn serve(
     peer: &mut WebSocketStream<TcpStream>,
     seconds: u64,
     answer: impl Fn(&Value) -> bool,
@@ -58,7 +62,7 @@ fn refuses(transport: &Transport) -> bool {
 }
 
 /// Wait until calls are refused.
-async fn silence(transport: &Transport) {
+pub(super) async fn silence(transport: &Transport) {
     within(60, async {
         while !refuses(transport) {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -128,8 +132,14 @@ async fn a_silent_browser_fails_later_calls_at_once_and_resumes_where_it_was() {
     reply.unwrap();
     assert_eq!(
         methods(&commands),
-        ["Target.getTargets", "Runtime.evaluate", "Runtime.evaluate"],
-        "the two calls and the page probe"
+        [
+            "Target.getTargets",
+            "Runtime.evaluate",
+            "Runtime.evaluate",
+            "SystemInfo.getProcessInfo",
+            "Performance.getMetrics"
+        ],
+        "the two calls, the page probe and its two questions about the page"
     );
     let evaluate = transport.send_to_session_str::<_, Value>("page", "Runtime.evaluate", &params);
     let (reply, _) = tokio::join!(evaluate, serve(&mut peer, 1, |_| true));

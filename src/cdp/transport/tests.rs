@@ -4,8 +4,11 @@ use crate::cdp::test_peer::{self, next_command, send_json};
 mod compression;
 mod lost_link;
 mod malformed_frames;
+mod outlived;
 mod queue_and_lifecycle;
 mod reader_writes;
+mod socket_messages;
+mod starved;
 mod stream_shutdown;
 
 async fn pending_test_peer() -> (Transport, WebSocketStream<TcpStream>) {

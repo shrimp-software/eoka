@@ -25,6 +25,7 @@ mod connect;
 mod deflate;
 mod interception;
 mod link;
+mod outlived;
 mod pause_body;
 mod pending;
 #[cfg(unix)]
@@ -33,6 +34,7 @@ mod process;
 mod reader;
 mod runtime;
 mod shutdown;
+mod starved;
 mod writer;
 
 use super::network_idle::{self, IdleRoutes, IdleState};
@@ -60,6 +62,7 @@ pub(crate) use process::{
     close_child, launch_chrome_with_profile_dir, names_debugging_port, stop_child, DevTools,
     DevToolsChannel,
 };
+pub(super) use reader::parse_event;
 pub(crate) use runtime::RuntimeDirectory;
 use shutdown::{ShutdownHandle, SocketShutdownGuard};
 
@@ -145,10 +148,21 @@ struct ReaderCompletionState {
     lifecycle: LifecycleSink,
     attach_routes: AttachRoutes,
     sessions: Arc<Sessions>,
-    /// Signalled by the writer when it gives up. Shutting the socket down does
-    /// not wake a pending read on every platform (Windows), so the reader also
-    /// stops on this.
+    /// Signalled by the writer when it gives up, and when a silent connection
+    /// turns out to be over. Shutting the socket down does not wake a pending
+    /// read on every platform (Windows), so the reader also stops on this.
     writer_failed: Arc<tokio::sync::Notify>,
+}
+
+impl ReaderCompletionState {
+    /// Ends the reader from outside, for the reason given.
+    fn give_up(&self) -> impl FnOnce(&str) {
+        let (reason, stop) = (Arc::clone(&self.reason), Arc::clone(&self.writer_failed));
+        move |why| {
+            record_close_reason(&reason, why);
+            stop.notify_one();
+        }
+    }
 }
 
 /// Target lifecycle notifications for the connection's per-target state.
@@ -237,6 +251,7 @@ pub struct Transport {
     /// Crashed sessions and document counts, kept by the reader.
     sessions: Arc<Sessions>,
     completion_routes: Arc<CompletionRoutes>,
+    pub(super) windows: super::window_turns::Windows,
     /// Weak reference: only the reader keeps the event stream open.
     event_tx: broadcast::WeakSender<Arc<CdpEvent>>,
     response_routes: ResponseRoutes,
@@ -274,8 +289,8 @@ pub(super) struct ProbeTiming {
 
 impl Default for ProbeTiming {
     /// A hung page fails after ~10s instead of the 30s command deadline; a
-    /// script that blocks the page for over 5s is reported rather than
-    /// waited out.
+    /// script that blocks the page for longer is reported rather than waited
+    /// out, unless its machine holds it up.
     fn default() -> Self {
         Self {
             after: Duration::from_secs(5),
@@ -368,6 +383,12 @@ impl Transport {
         self.closed.load(Ordering::Acquire)
             || self.reader_handle.is_finished()
             || self.writer_handle.is_finished()
+    }
+
+    /// How long Chrome took to answer when connecting, if a network lies between
+    /// here and a Chrome that eoka did not start.
+    pub(super) fn distance(&self) -> Option<Duration> {
+        self.link.as_ref()?.distance()
     }
 
     /// Attach to a target with a flattened session and return the session id.
@@ -488,7 +509,9 @@ impl Transport {
     /// is stuck (a script that never yields, an open dialog, a frozen Chrome),
     /// and the command fails with `unresponsive` instead of waiting out the
     /// whole command deadline. On a link that still delivers earlier data, the
-    /// page's answer may be queued behind it: see [`Self::caught_up`].
+    /// page's answer may be queued behind it: see [`Self::caught_up`]. On a slow
+    /// or crowded machine the page may be working all the same: see
+    /// [`Self::wait_while_starved`].
     async fn wait_probed(
         &self,
         session: &Arc<str>,
@@ -502,10 +525,7 @@ impl Transport {
                 return reply;
             }
             let mut probe = std::pin::pin!(self.probe(session));
-            let overdue = std::pin::pin!(async {
-                tokio::time::sleep(self.probe.timeout).await;
-                self.caught_up().await;
-            });
+            let overdue = Box::pin(self.wait_while_starved(session));
             let answered = futures_util::future::select(reply.as_mut(), probe.as_mut());
             match futures_util::future::select(answered, overdue).await {
                 Either::Left((Either::Left((reply, _)), _)) => return reply,
@@ -583,19 +603,21 @@ impl Transport {
             return;
         };
         let params = json!({});
-        let answer = self.ask(None, "Browser.getVersion", &params);
+        let answer = async { drop(self.ask(None, "Browser.getVersion", &params).await) };
         link.while_delivering(self.probe.timeout, answer).await;
     }
 
-    /// Send a command and wait for any reply to it, an error included.
-    async fn ask(&self, session: Option<&Arc<str>>, method: &str, params: &Value) {
-        let Ok((data, response)) = self.prepare_command(session, method, params, false) else {
-            return;
-        };
+    /// Send a command and wait for any reply to it: `None` for an error.
+    async fn ask(
+        &self,
+        session: Option<&Arc<str>>,
+        method: &str,
+        params: &Value,
+    ) -> Option<Box<RawValue>> {
+        let (data, response) = self.prepare_command(session, method, params, false).ok()?;
         let claim = Arc::new(AtomicU8::new(DISPATCH_CLAIMED));
-        if self.write_command(data, claim).await.is_ok() {
-            drop(response.wait().await);
-        }
+        self.write_command(data, claim).await.ok()?;
+        response.wait().await.ok()
     }
 
     /// Register a pending reply and serialize the command. Ids are unique among

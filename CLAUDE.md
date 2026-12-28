@@ -141,6 +141,9 @@ changing it:
 - Human input has one timing profile (`src/stealth/human/profile.rs`), and
   every input event is built by `page/input/coordinated.rs`. `drag_by`'s path
   shape is what the eoka-tools solvers depend on.
+- A hidden tab draws no frames and holds each pointer move for 5s, so an
+  action shows its tab first and keeps the window's front until its input is
+  out (`src/cdp/window_turns.rs`). Never bring a tab to the front without a turn.
 - `with_retry` retries only `Error::is_retryable`: never input that may have
   landed. Persistence and file policy live in eoka-tools, not here.
 - Browser regressions for actions live in `tests/integration/page_coverage.rs`.
@@ -175,9 +178,23 @@ above it. Nearby it costs more than it saves (a 10 MB reply takes 2.2 times as
 long, mostly in Chrome). Loopback says nothing about distance (SSH tunnels),
 so a slow upgrade at `/devtools/` is repeated once with the offer. The reader counts
 main-frame navigations per session (`document_epoch`); an `Element` is
-`target_stale` once it changes, since a new renderer reuses node ids. Command
+`target_stale` once it changes, since a new renderer reuses node ids. A
+connected Chrome gone silent keeps its connection (`transport/link.rs`) until the
+same browser has kept answering `/json/version` at its address for longer than
+TCP waits between retries (`transport/outlived.rs`). Command
 ids use 1..=999,999,999 and automatic replies 1e9..=i32::MAX (DevTools drops
 ids above int32). `tests/integration/failure_injection.rs` covers these paths.
+
+**Socket messages.** The idle monitor's `Network.enable` makes Chrome send every
+WebSocket and server-sent message in full, and no option leaves them out. On a
+distant link (`Transport::distance`), once they hold up Chrome's answers, that
+tab's monitoring moves to a hidden page in Chrome
+(`src/cdp/network_idle/filter.rs`), which relays all other events. It shows up
+nowhere in the browser (no tab, window, history entry or extension event), and
+closes itself after 5 minutes without a keep-alive, since Chrome keeps the
+targets of a dead connection that nobody closed. Never pause `Network` instead:
+nothing in CDP lists the requests already running, so an idle wait would end
+early. If the hidden page dies, idle waits fail until the next navigation.
 
 **X-Client-Data.** Left alone: a real install sends it, and Fetch cannot strip
 it. Launches pass `--disable-field-trial-config`. Fetch is enabled only for

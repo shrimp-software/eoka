@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Picking an option of a long `<select>` no longer presses one arrow key per
+  option. More than five options away it types part of a label, checks which
+  option the control shows, and only then presses Enter: among 1,000 options it
+  takes 0.1s instead of 5s, and far ones among 5,000, which ran into the 30s
+  deadline, 0.4s. Over a slow link the keys no longer wait for each other.
 - Opening or attaching to a page sends its setup commands together. A new
   blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
   (stealth), which shows on a remote Chrome. A page that fails to attach no
@@ -18,6 +23,13 @@ All notable changes to this project will be documented in this file.
   for it only if Chrome takes 20ms or more to answer; for one behind a tunnel or a
   forwarded port that takes a second connection. A Chrome nearby is connected to
   as before, because compressing would slow large replies down.
+- `cdp::auto_connect` probes its ports together. A program that accepts a
+  connection and never answers on a port below Chrome's costs half a second
+  instead of five. The lowest port with a Chrome is still the one returned,
+  unless that Chrome takes over half a second longer to answer than another.
+- Building a `ProxyPool` takes time in proportion to its list, not to the
+  square of it: 40,000 proxies take 30 ms instead of 2.8 s.
+- `BrowserPool::close` closes its browsers together.
 - Text locators and text waits no longer read the page's text once per nesting
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the
@@ -25,6 +37,13 @@ All notable changes to this project will be documented in this file.
 - `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
   a finished recording from a remote Chrome no longer costs a round trip per
   64 KiB.
+- A locator that matches nothing in the top document searches several child
+  frames at a time instead of one after another. With 20 iframes and a Chrome
+  150 ms away, a miss takes 1.6 s instead of 16. The frame that answers is the
+  same as before.
+- `Locator::count()` no longer pins every match, and `all()` no longer slows
+  down with the square of a long list: 100,000 matches take 0.04 s and 0.8 s
+  instead of 14.
 - Bulk fills and typing of more than 200 lines into a textarea go in as one
   edit instead of line by line, which got slower with every line: 2,000 lines
   take about 50 ms instead of 4 s, and 4,000 or more no longer time out. The
@@ -48,6 +67,20 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- WebSocket and server-sent messages that a page receives no longer hold calls
+  up on the connection to a distant Chrome (one that takes 20ms or more to
+  answer). eoka never read them, but a page with a live video, dashboard or price
+  feed could fill a slow link with them, so that calls took seconds or failed.
+  Once they make Chrome's answers half as long again as on an empty link, eoka
+  follows that page's requests through a hidden page (about 10 MB) in that
+  Chrome, version 156 or later, which leaves them out. It is no tab, and it
+  closes with the tab it watches, with the connection, or after 5 minutes without
+  word from eoka. A request capture on the page still receives them.
+- Machine-speed typing (`InputMode::Sequential`, the default in `Mode::Plain`)
+  no longer waits about 100 ms for each capital or shifted symbol. 424
+  characters of prose take about 1 s instead of 10, and a fill of 1,300 no
+  longer runs out of its 30 s. Pages get the same key events in the same
+  order, and typing at a person's pace is unchanged.
 - A page whose response breaks off (a wrong `Content-Length`, a missing last
   chunk, broken compression, a connection reset mid-body) no longer keeps a
   navigation waiting for its whole deadline. It fails after about 0.5s with
@@ -60,6 +93,16 @@ All notable changes to this project will be documented in this file.
   WebSocket, uploads whose event passes 256 MiB still fail.)
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
+- `Element::bounding_box` and `center` are right for an element in an iframe
+  whose parent is a cross-site iframe of the same site. They added the inner
+  iframe's position twice. An element that fills a cross-site iframe up to its
+  right or bottom edge, such as a card field, is measured instead of failing.
+- Clicks, drags and measurements work in a cross-site iframe while the page's
+  device scale is not the screen's (`Viewport::scaled`, or a page at scale 1 on
+  a 2x screen). They failed with "Frame owner and viewport dimensions differ".
+  Two cases still fail, because Chrome sends the input elsewhere: an iframe
+  with another cross-site iframe between it and the page, and some iframes,
+  such as one with rounded corners, which can be measured but not clicked.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
@@ -94,6 +137,15 @@ All notable changes to this project will be documented in this file.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.
+- `select` on a drop-down that is out of view, under another element (a styled
+  stand-in, a fixed header) or in a hidden tab no longer runs into its 30s
+  deadline. eoka scrolls to it first, and where a click still would not reach it,
+  sets the value by script, as on macOS, without clicking what covers it.
+- Selecting an option past a hidden one no longer picks a neighbour first, so
+  the page no longer sees a `change` to a value nobody asked for. The same goes
+  for an option more than five away in a list that changes as it opens; if the
+  option disappears then, the action fails at once instead of emptying the
+  selection.
 - Human typing that has to hurry to fit its deadline now adjusts as it goes, so
   a slow machine shortens its pauses instead of timing out with part of the
   text typed.
@@ -103,6 +155,11 @@ All notable changes to this project will be documented in this file.
   when `Content-Length` bytes have arrived. Without a reliable length (chunked,
   compressed over HTTP/2, service workers), or when the last bytes of a
   compressed body come apart from the rest, the wait is as before.
+- Tabs that share a window (plain mode, a connected Chrome, or popups in stealth
+  mode) can click, hover and drag at the same time. Each had to be shown to act,
+  which hid the others, so several at once could hide one another until all
+  timed out after 30s. They now take turns at the front. Nothing waits until a
+  tab has been found hidden, and tabs in other windows never wait for it.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - One crashed cross-site iframe no longer makes `Page::frames`, text searches
@@ -115,6 +172,12 @@ All notable changes to this project will be documented in this file.
   screenshots. A page that is really frozen is reported as before, once the
   data ahead of its answer is in. The command's own deadline (30s by default)
   still applies.
+- On a small or crowded machine, a page that runs a long script is no longer
+  reported as `unresponsive` after 10s when it only lacks processor time: with a
+  quarter of a core, that was 2.5s of work. The command waits on until the script
+  has had about as much processor time as a full-speed machine gives it, at most
+  to its own deadline (30s by default). With a processor to spare, an endless
+  loop still fails after 10s. A frozen page fails then on any machine.
 - A remote Chrome that stops answering without closing its connection (a lost
   route, a stopped container) no longer costs 10s or more per call. After 30s
   without a byte while a reply is owed, calls that only read or run script fail
@@ -122,6 +185,11 @@ All notable changes to this project will be documented in this file.
   connection and its pages are kept, and calls work again once the browser
   answers. Idle connections send nothing, and a Chrome eoka launched is not
   watched.
+- A connection to a remote Chrome that died without a word (a laptop that slept,
+  a new network, a VPN switch) is reported as lost, with `transport`, after
+  about 70s of silence instead of about 16 minutes, so callers can connect
+  again. eoka gives it up only if the same browser keeps answering
+  `/json/version` at its address meanwhile; otherwise it waits as before.
 - `Target.*` and session replies that carry no id are errors. They used to
   become an empty id that failed later, somewhere else.
 - An empty `<li value="3">` no longer fails every text lookup on the page as an
@@ -140,6 +208,14 @@ All notable changes to this project will be documented in this file.
 - A download watch on a `BrowserContext` failed with "No target with given id
   found" when a page of that context closed at that moment, as a popup that
   only starts a download does.
+- Clicks, hovers, drags and human fills on a target in an iframe that is below
+  the fold, scrolled out of its container or under a fixed header scroll it into
+  view, as they do for a target in the page itself. They failed at their
+  deadline.
+- A human click, hover or fill on a target more than 60 wheel notches away turns
+  a few notches before it jumps there instead of all 60: about 1 s instead of
+  4.4, and 7 instead of 28 over a 150 ms link. Nearer targets are scrolled to as
+  before.
 
 ### Removed
 

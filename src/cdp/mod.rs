@@ -23,6 +23,7 @@ pub(crate) mod proxy;
 pub(crate) mod test_peer;
 pub(crate) mod transport;
 pub(crate) mod types;
+mod window_turns;
 
 // Deliberate low-level escape hatch: `Connection`/`Session` (with only their
 // generic `send` + accessors public) and `Transport`. The hand-written
@@ -38,3 +39,4 @@ pub use transport::{
     CdpEvent, CommandDispatch, CommandFilter, RequestPause, Transport, EVENT_CHANNEL_CAPACITY,
 };
 pub(crate) use types::*;
+pub(crate) use window_turns::WindowTurn;

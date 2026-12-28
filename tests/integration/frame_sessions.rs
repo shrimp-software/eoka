@@ -432,3 +432,338 @@ async fn reads_started_together_in_a_new_document_all_succeed() {
         browser.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn boxes_in_a_same_site_child_of_a_cross_site_iframe_are_where_they_show() {
+    let fixture = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        let child = |host: &str, path: &str, style: &str| {
+            format!("<body style='margin:0'><iframe src='http://{host}:{port}/{path}' style='position:absolute;{style}'></iframe>")
+        };
+        Response::html(&match request.target.split_once('?') {
+            Some(("/", host)) => child(
+                "b.test",
+                &format!("middle?{host}"),
+                "left:60px;top:70px;width:500px;height:400px;border:5px solid;padding:2px",
+            ),
+            Some((_, host)) => child(
+                host,
+                "inner",
+                "left:30px;top:40px;width:320px;height:200px;border:3px solid;padding:4px",
+            ),
+            None => "<body style='margin:0;overflow:hidden'><p id=host></p>\
+                <div id=spot style='position:absolute;left:40px;top:50px;width:80px;height:60px'></div>\
+                <div id=wide style='position:absolute;left:0;right:0;top:120px;height:80px'></div>\
+                <div id=cut style='position:absolute;left:300px;top:0;width:80px;height:60px'></div>\
+                <script>host.textContent=location.hostname</script>"
+                .to_owned(),
+        })
+    })
+    .await;
+    // The page's content box edge, the outer iframe's and the inner one's.
+    let origin = (60.0 + 7.0 + 30.0 + 7.0, 70.0 + 7.0 + 40.0 + 7.0);
+    for browser in browsers().await {
+        for host in ["b.test", "c.test"] {
+            let url = format!("http://a.test:{}/?{host}", fixture.port());
+            let page = browser.new_page(&url).await.unwrap();
+            let id = frame(&page, host, "/inner").await;
+            for (selector, [x, y, width, height]) in [
+                ("#spot", [40.0, 50.0, 80.0, 60.0]),
+                // Reaches the right and bottom edges of its iframe.
+                ("#wide", [0.0, 120.0, 320.0, 80.0]),
+            ] {
+                let shown = element(&page, &id, selector).await.bounding_box().await;
+                let shown = shown.unwrap().unwrap();
+                assert_eq!(
+                    [shown.x, shown.y, shown.width, shown.height],
+                    [origin.0 + x, origin.1 + y, width, height],
+                    "{selector} in {host}"
+                );
+            }
+            // Its right half is past its iframe's edge.
+            let cut = element(&page, &id, "#cut").await.bounding_box().await;
+            if host == "c.test" {
+                assert_eq!(cut.unwrap_err().code(), ErrorCode::TargetUnavailable);
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// Every way an iframe is shown in the device scale tests: its style, and
+/// where a point of its document shows on the page.
+type Shown = (&'static str, fn(f64, f64) -> (f64, f64));
+
+const SHOWN: [Shown; 5] = [
+    ("", |x, y| (50.0 + x, 60.0 + y)),
+    ("border:3px solid;padding:4px", |x, y| (57.0 + x, 67.0 + y)),
+    ("width:401.5px;height:203.3px", |x, y| (50.0 + x, 60.0 + y)),
+    ("transform:scale(1.5);transform-origin:0 0", |x, y| {
+        (50.0 + x * 1.5, 60.0 + y * 1.5)
+    }),
+    ("zoom:1.5", |x, y| (75.0 + x * 1.5, 90.0 + y * 1.5)),
+];
+
+/// `/N` shows a document of buttons on b.test in an iframe styled like
+/// `SHOWN[N]`; `/a-b`, `/b-b`, `/b-c` and `/b-a` put another iframe between
+/// the page and it, the letters being the hosts of the two.
+async fn buttons_fixture() -> HttpFixture {
+    HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        let iframe = |host: &str, path: &str, style: &str| {
+            format!("<body style='margin:0'><iframe src='http://{host}.test:{port}/{path}' style='position:absolute;border:0;left:50px;top:60px;width:400px;height:200px;{style}'></iframe>")
+        };
+        let path = request.target.trim_start_matches('/');
+        let nested = path.split_once('-');
+        Response::html(&if let Ok(shown) = path.parse::<usize>() {
+            iframe("b", "leaf", SHOWN[shown].0)
+        } else if let Some(("in", host)) = nested {
+            iframe(host, "leaf", "left:20px;top:10px;width:300px;height:180px")
+        } else if let Some((outer, inner)) = nested {
+            iframe(outer, &format!("in-{inner}"), "")
+        } else {
+            // Any click anywhere is noted: what it hit, and where.
+            "<body style='margin:0'><p id=host style='margin:0;position:absolute;left:150px'></p><b id=hit></b>\
+            <style>button{border:0;position:absolute;width:40px;height:20px;padding:0}</style>\
+            <button id=near style='left:20px;top:30px'></button>\
+            <button id=beside style='left:62px;top:30px'></button>\
+            <button id=low style='left:30px;top:150px'></button>\
+            <button id=past style='left:480px;top:30px'></button>\
+            <script>host.textContent=location.hostname;\
+            addEventListener('click',e=>hit.textContent+=[e.target.id,e.clientX,e.clientY]+' ',true)</script>"
+                .to_owned()
+        })
+    })
+    .await
+}
+
+/// Browsers on a screen of scale 1 and one of scale 2.
+async fn screens() -> [(f64, Browser); 2] {
+    let on_screen = |scale: &'static str| {
+        support::launch(move |c| {
+            c.launch.extra_args.extend([
+                format!("--force-device-scale-factor={scale}"),
+                "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+                "--no-proxy-server".into(),
+                "--site-per-process".into(),
+            ]);
+        })
+    };
+    [(1.0, on_screen("1").await), (2.0, on_screen("2").await)]
+}
+
+/// Click `button` in `frame`; `Ok` if exactly that button got one click, at
+/// its centre, and the error if none did.
+async fn click_lands(case: &str, page: &Page, frame: &FrameId, button: &str) -> eoka::Result<()> {
+    let hits = "(() => { const hits = hit.textContent; hit.textContent = ''; return hits; })()";
+    let hits = || async {
+        page.eval::<String>(hits)
+            .frame(Frame::Id(frame.clone()))
+            .await
+    };
+    hits().await.unwrap();
+    let clicked = page
+        .act(eoka::Action::Click {
+            target: LocatorSpec::css(format!("#{button}")).in_frame(frame.clone()),
+            pace: Some(eoka::Pace::Native),
+            count: eoka::ClickCount::Single,
+        })
+        .await;
+    let [x, y] = page
+        .eval::<[f64; 2]>(&format!(
+            "(() => {{ const r = {button}.getBoundingClientRect(); return [r.x + 20, r.y + 10]; }})()"
+        ))
+        .frame(Frame::Id(frame.clone()))
+        .await
+        .unwrap();
+    let error = clicked.err();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let hits = loop {
+        let hits = hits().await.unwrap();
+        if error.is_some() || !hits.is_empty() || std::time::Instant::now() > deadline {
+            break hits;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    if let Some(error) = error {
+        assert_eq!(
+            hits, "",
+            "{case}, {button}: refused with {error}, yet clicked"
+        );
+        return Err(error);
+    }
+    let hit: Vec<&str> = hits.trim().split(',').collect();
+    assert_eq!(hit.len(), 3, "{case}, {button}: {hits:?}");
+    assert_eq!(hit[0], button, "{case}: {hits:?}");
+    for (at, wanted) in [(hit[1], x), (hit[2], y)] {
+        let at: f64 = at.parse().unwrap();
+        assert!(
+            (at - wanted).abs() <= 1.0,
+            "{case}, {button}: {hits:?}, centre {x},{y}"
+        );
+    }
+    Ok(())
+}
+
+/// Chrome sizes a cross-site iframe's viewport wrongly when the page's device
+/// scale is not the screen's, yet draws and hits its content in place.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn clicks_in_a_cross_site_iframe_land_at_any_device_scale() {
+    let fixture = buttons_fixture().await;
+    let scales: [&[f64]; 2] = [&[1.0, 1.25, 1.5, 2.0, 3.0], &[1.0, 1.5, 3.0]];
+    for ((screen, browser), scales) in screens().await.into_iter().zip(scales) {
+        let page = browser.new_blank_page().await.unwrap();
+        for &scale in scales {
+            page.set_viewport(Some(eoka::Viewport::new(1280, 900).scaled(scale)))
+                .await
+                .unwrap();
+            for (index, (style, at)) in SHOWN.into_iter().enumerate() {
+                let case = format!("scale {scale} on a screen of {screen}, {style:?}");
+                page.goto(format!("http://a.test:{}/{index}", fixture.port()))
+                    .await
+                    .unwrap();
+                let id = frame(&page, "b.test", "/leaf").await;
+                let near = element(&page, &id, "#near").await;
+                let shown = near.bounding_box().await;
+                let shown = shown.unwrap_or_else(|e| panic!("{case}: {e}")).unwrap();
+                let ((left, top), (right, bottom)) = (at(20.0, 30.0), at(60.0, 50.0));
+                for (at, wanted) in [
+                    (shown.x, left),
+                    (shown.y, top),
+                    (shown.x + shown.width, right),
+                    (shown.y + shown.height, bottom),
+                ] {
+                    assert!((at - wanted).abs() <= 1.5, "{case}: {shown:?}");
+                }
+                for button in ["near", "beside", "low"] {
+                    let landed = click_lands(&case, &page, &id, button).await;
+                    landed.unwrap_or_else(|e| panic!("{case}, {button}: {e}"));
+                }
+                // Beyond the iframe's edge, though in its oversized viewport.
+                let width = page.eval::<f64>("innerWidth").frame(Frame::Id(id.clone()));
+                if width.await.unwrap() > 520.0 {
+                    let past = element(&page, &id, "#past").await.bounding_box().await;
+                    assert_eq!(past.unwrap_err().code(), ErrorCode::TargetUnavailable);
+                    let past = click_lands(&case, &page, &id, "past").await;
+                    past.unwrap_err();
+                }
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// With a second process between it and the page, Chrome sends input for an
+/// iframe elsewhere under a device scale that is not the screen's.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_click_in_a_nested_iframe_lands_or_is_refused_at_any_device_scale() {
+    let fixture = buttons_fixture().await;
+    for (screen, browser) in screens().await {
+        let page = browser.new_blank_page().await.unwrap();
+        for scale in [1.0, 1.5, 2.0] {
+            page.set_viewport(Some(eoka::Viewport::new(1280, 900).scaled(scale)))
+                .await
+                .unwrap();
+            for hosts in ["a-b", "b-b", "b-c", "b-a"] {
+                let case = format!("scale {scale} on a screen of {screen}, {hosts}");
+                page.goto(format!("http://a.test:{}/{hosts}", fixture.port()))
+                    .await
+                    .unwrap();
+                let host = format!("{}.test", hosts.rsplit('-').next().unwrap());
+                let id = frame(&page, &host, "/leaf").await;
+                let shown = element(&page, &id, "#near").await.bounding_box().await;
+                let landed = click_lands(&case, &page, &id, "near").await;
+                let one_boundary = matches!(hosts, "a-b" | "b-b");
+                if one_boundary || (scale - screen).abs() < 0.01 {
+                    landed.unwrap_or_else(|e| panic!("{case}: {e}"));
+                    let shown = shown.unwrap().unwrap();
+                    assert!((shown.x - 90.0).abs() <= 1.5, "{case}: {shown:?}");
+                    assert!((shown.y - 100.0).abs() <= 1.5, "{case}: {shown:?}");
+                } else {
+                    let refused = [landed.err(), shown.err()];
+                    for error in refused.into_iter().flatten() {
+                        assert_eq!(error.code(), ErrorCode::PreconditionFailed, "{case}");
+                    }
+                }
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// Chrome sends input for some cross-site iframes, such as one with rounded
+/// corners, to the page around it under a device scale that is not the
+/// screen's: nothing may be pressed there.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_press_chrome_keeps_from_an_iframe_is_refused() {
+    const PRESSES: &str = "const presses = [];\
+        for (const type of ['mousedown', 'mouseup']) addEventListener(type, e => {\
+            presses.push([type, e.clientX, e.clientY]);\
+            document.body.dataset.presses = JSON.stringify(presses);\
+        }, true)";
+    const SEEN: &str = "JSON.parse(document.body.dataset.presses ?? '[]')";
+    let fixture = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        Response::html(&match request.target.strip_prefix("/?") {
+            Some(radius) => format!(
+                "<body style='margin:0'><iframe src='http://b.test:{port}/leaf' style='position:absolute;\
+                left:50px;top:60px;width:400px;height:200px;border:0;border-radius:{radius}'></iframe>\
+                <script>{PRESSES}</script>"
+            ),
+            None => format!(
+                "<body style='margin:0'><p id=host></p><div id=go \
+                style='position:absolute;left:20px;top:30px;width:40px;height:20px'></div>\
+                <script>{PRESSES};host.textContent=location.hostname</script>"
+            ),
+        })
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for (scale, radius) in [(1.0, "20px"), (1.5, "0"), (1.5, "20px")] {
+        page.set_viewport(Some(eoka::Viewport::new(1280, 900).scaled(scale)))
+            .await
+            .unwrap();
+        let url = format!("http://a.test:{}/?{radius}", fixture.port());
+        page.goto(url).await.unwrap();
+        let id = frame(&page, "b.test", "/leaf").await;
+        let go = page.locator("#go").in_frame(id.clone());
+        let case = format!("scale {scale}, radius {radius}");
+        let dragged = go.drag(60.0, 20.0).await;
+        let presses = || async {
+            let inside = page.eval::<Value>(SEEN);
+            let inside = inside.frame(Frame::Id(id.clone())).await.unwrap();
+            let around = page.eval::<Value>(SEEN).await.unwrap();
+            assert_eq!(around, json!([]), "{case}: pressed the page around it");
+            inside
+        };
+        let inside = presses().await;
+        if let Err(error) = dragged {
+            assert_eq!(
+                error.code(),
+                ErrorCode::PreconditionFailed,
+                "{case}: {error}"
+            );
+            assert_eq!(radius, "20px", "{case}: {error}");
+            assert!(scale > 1.0, "{case}: {error}");
+            assert_eq!(inside, json!([]), "{case}");
+            let clicked = go.click().await.unwrap_err();
+            assert_eq!(clicked.code(), ErrorCode::PreconditionFailed, "{case}");
+            assert_eq!(presses().await, json!([]), "{case}");
+        } else {
+            assert_eq!(inside[0], json!(["mousedown", 40, 40]), "{case}");
+            assert_eq!(inside[1][0], "mouseup", "{case}: {inside}");
+            for (at, wanted) in [(&inside[1][1], 100.0), (&inside[1][2], 60.0)] {
+                assert!(
+                    (at.as_f64().unwrap() - wanted).abs() <= 1.0,
+                    "{case}: {inside}"
+                );
+            }
+        }
+    }
+    browser.close().await.unwrap();
+}

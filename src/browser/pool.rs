@@ -80,9 +80,7 @@ impl BrowserPool {
             }
         }
         if let Some(error) = failure {
-            for browser in idle {
-                let _ = browser.close().await;
-            }
+            let _ = close_all(idle).await;
             return Err(error);
         }
         Ok(Self {
@@ -132,14 +130,18 @@ impl BrowserPool {
             self.inner.closed.store(true, Ordering::Release);
             idle.drain(..).collect()
         };
-        let mut first_error = None;
-        for browser in idle {
-            if let Err(error) = browser.close().await {
-                first_error.get_or_insert(error);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
+        close_all(idle).await
     }
+}
+
+/// Close `browsers` together. The error is that of the first in order to fail;
+/// the others are closed all the same.
+async fn close_all(browsers: impl IntoIterator<Item = Browser>) -> Result<()> {
+    let closing = browsers.into_iter().map(Browser::close);
+    futures_util::future::join_all(closing)
+        .await
+        .into_iter()
+        .collect()
 }
 
 /// Launch browsers in the background until ready plus launching reaches the

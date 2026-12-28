@@ -34,6 +34,8 @@ struct TargetState {
     viewport: Arc<tokio::sync::Mutex<page::ViewportState>>,
     recording: crate::recording::RecordingSlot,
     child_frames: Arc<Mutex<page::ChildFrames>>,
+    /// The window this tab takes turns in, once it had to.
+    window: tokio::sync::OnceCell<super::window_turns::Window>,
 }
 
 fn state_for_target(
@@ -53,6 +55,7 @@ fn state_for_target(
         viewport: page::viewport_for_target(transport.browser_endpoint(), target_id),
         recording: crate::recording::recording_for_target(transport.browser_endpoint(), target_id),
         child_frames: Arc::default(),
+        window: tokio::sync::OnceCell::new(),
     });
     targets.insert(target_id.to_owned(), Arc::clone(&state));
     state
@@ -490,6 +493,10 @@ impl Session {
                     if timers().await != Some(before) {
                         return std::future::pending().await;
                     }
+                    // The ordinary wait reports the error.
+                    if monitor.caught_up().await.is_err() {
+                        return std::future::pending().await;
+                    }
                     // Unless something began while the page answered.
                     if quiet().now_or_never().is_some() {
                         return;
@@ -549,7 +556,7 @@ impl Session {
             self.target.monitor.lock().await.clone().ok_or_else(|| {
                 crate::Error::cdp_msg("Network idle monitoring is not initialized")
             })?;
-        monitor.is_quiet(idle, since)
+        monitor.is_quiet(idle, since).await
     }
 
     pub(crate) async fn attach_frame_target(&self, target_id: &str) -> Result<Session> {

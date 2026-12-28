@@ -378,6 +378,7 @@ impl Page {
         let timers = self.timers_before_action().await;
         loop {
             let attempt = async {
+                let mut turn = None;
                 let mut node = perform::prepare(
                     self,
                     action,
@@ -385,6 +386,7 @@ impl Page {
                     dispatch,
                     wait_for_target,
                     document,
+                    &mut turn,
                 )
                 .await?;
                 if let Some(node) = node.as_mut() {
@@ -394,7 +396,10 @@ impl Page {
                         || (node.out_of_process(self)
                             && matches!(
                                 action,
-                                Action::Click { .. } | Action::Fill { .. } | Action::Type { .. }
+                                Action::Click { .. }
+                                    | Action::Drag { .. }
+                                    | Action::Fill { .. }
+                                    | Action::Type { .. }
                             ))
                     {
                         node.arm_hover().await?;
@@ -410,6 +415,7 @@ impl Page {
                 let verification =
                     perform::perform(self, action, node.as_ref(), cleanup.input()?, dispatch)
                         .await?;
+                drop(turn);
 
                 Ok((node, verification))
             }

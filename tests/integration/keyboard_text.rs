@@ -525,3 +525,127 @@ async fn multi_line_fills_of_an_editor_verify_its_lines() {
     assert_eq!(page.eval::<String>("e.innerText").await.unwrap(), "ab");
     browser.close().await.unwrap();
 }
+
+/// Records every key and input event of the document it runs in.
+const RECORD_KEYS: &str = "document.body.innerHTML='<input id=f><div id=e contenteditable></div>';window.keys=[];for(const t of ['keydown','keypress','beforeinput','input','keyup'])document.addEventListener(t,e=>keys.push([t,e.key??e.data,e.code??'',e.shiftKey??false,e.location??0,e.isTrusted].join(' ')))";
+
+// Machine-speed typing skips a person's waits around Shift, not its events.
+#[tokio::test]
+#[ignore = "requires Chrome; local cross-site iframe"]
+async fn machine_speed_capitals_press_shift_in_fields_editors_and_frames() {
+    let mut fixture = support::HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        support::Response::html(&match request.target.as_str() {
+            "/" => format!("<iframe src='http://b.test:{port}/frame'></iframe>"),
+            _ => "<p>frame</p>".to_owned(),
+        })
+    })
+    .await;
+    fixture.url = format!("http://a.test:{}/", fixture.port());
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let child = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let frames = page.frames().await.unwrap_or_default();
+            // The iframe may still move to its own process: wait for its text.
+            if let Some(child) = frames.iter().find(|f| f.info.url.ends_with("/frame")) {
+                let id = child.info.id.clone();
+                let text = page
+                    .eval::<String>("document.body?.textContent ?? ''")
+                    .frame(eoka::Frame::Id(id.clone()))
+                    .await;
+                if text.is_ok_and(|text| text == "frame") {
+                    return id;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut expected = Vec::new();
+    for (key, code, shift) in [
+        ("A", "KeyA", true),
+        ("b", "KeyB", false),
+        ("!", "Digit1", true),
+    ] {
+        if shift {
+            expected.push("keydown Shift ShiftLeft true 1 true".to_owned());
+        }
+        for event in ["keydown", "keypress"] {
+            expected.push(format!("{event} {key} {code} {shift} 0 true"));
+        }
+        for event in ["beforeinput", "input"] {
+            expected.push(format!("{event} {key}  false 0 true"));
+        }
+        expected.push(format!("keyup {key} {code} {shift} 0 true"));
+        if shift {
+            expected.push("keyup Shift ShiftLeft true 1 true".to_owned());
+        }
+    }
+    // The frame first: recording replaces its document's body.
+    for frame in [Some(child), None] {
+        let run = |script: &str| {
+            let eval = page.eval::<Value>(script);
+            match frame.clone() {
+                Some(id) => eval.frame(eoka::Frame::Id(id)),
+                None => eval,
+            }
+        };
+        run(&format!("{RECORD_KEYS};null")).await.unwrap();
+        for selector in ["#f", "#e"] {
+            run("keys=[]").await.unwrap();
+            let mut target = LocatorSpec::css(selector);
+            if let Some(id) = &frame {
+                target = target.in_frame(id.clone());
+            }
+            page.act(Action::Type {
+                target: Some(target),
+                text: "Ab!".into(),
+                input_mode: Some(InputMode::Sequential),
+            })
+            .await
+            .unwrap();
+            let keys = run("keys").await.unwrap();
+            assert_eq!(
+                keys,
+                Value::from(expected.clone()),
+                "{selector} in {frame:?}"
+            );
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_timeout_among_machine_speed_capitals_leaves_no_key_down() {
+    let browser = support::pinned(|c| c.mode = eoka::Mode::Plain)
+        .await
+        .unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval(RECORD_KEYS).discard().await.unwrap();
+    for _ in 0..5 {
+        page.eval("f.value='';keys=[]").discard().await.unwrap();
+        page.locator("#f")
+            .fill("A".repeat(20_000))
+            .timeout(std::time::Duration::from_millis(500))
+            .await
+            .unwrap_err();
+        // The next action waits for the release, and types without Shift.
+        page.act(Action::press_key("z")).await.unwrap();
+        let keys: Vec<String> = page.eval("keys").await.unwrap();
+        for key in ["Shift", "A"] {
+            let last = keys.iter().rfind(|event| {
+                event.starts_with(&format!("keydown {key} "))
+                    || event.starts_with(&format!("keyup {key} "))
+            });
+            assert!(
+                last.is_none_or(|event| event.starts_with("keyup")),
+                "{key} stayed down: {last:?}"
+            );
+        }
+        assert!(keys.contains(&"keydown z KeyZ false 0 true".to_owned()));
+    }
+    browser.close().await.unwrap();
+}

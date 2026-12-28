@@ -204,6 +204,14 @@ A Chrome that takes 20ms or more to answer, for example at the far end of an SSH
 tunnel, gets a compressed connection, which carries text in a small part of the
 bytes. Nothing needs to be set for it.
 
+In such a Chrome (version 156 or later), WebSocket and server-sent messages stay
+off the connection once they hold other answers up, so a live video or price feed
+does not make every call slow. eoka then follows that page's requests through a
+hidden page. It is no tab, and shows in no window, history or extension; only
+other DevTools clients see it, as a target of type `other`. It closes with the
+tab, with the connection, or after 5 minutes without word from eoka. A request
+capture on the page still receives the messages.
+
 ## Browser ownership and debugging ports
 
 Chrome serves `DevTools` without authentication, so any local user can drive
@@ -246,11 +254,24 @@ are still sent and wait as usual. `is_connected()` stays `true`: the pages are
 kept, and everything works again when the browser answers. An idle connection is
 never pinged, and a Chrome eoka launched is exempt.
 
+After a sleep, a new network or a VPN switch the browser is often back within
+reach while the old connection is dead for good. So during the silence eoka also
+asks the browser's address for `/json/version`. If the same browser keeps
+answering there while the connection stays silent, for at least 70s of silence
+in all (longer after a longer outage, because TCP may still revive the
+connection), the connection counts as closed: calls fail with
+`ErrorCode::Transport` and you can connect again. eoka asks only when it was
+given Chrome's own `ws://host:port/devtools/browser/<id>` address, without a
+token, and never opens a second `DevTools` session.
+
 A page whose main thread is stuck (a script that never yields, an open
 `alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.
 After a command has waited 5s, eoka sends the page a trivial
 `Runtime.evaluate`; if that also goes unanswered for 5s, the command fails with
-`ErrorCode::Unresponsive`. A busy page that still answers keeps waiting up to
+`ErrorCode::Unresponsive`. On a small or crowded machine a script can take that
+long only because it gets little processor time. The command then waits on until
+the script ends or has had 4s of processor time since the 5s mark, at most
+`cdp_timeout`. A busy page that still answers keeps waiting up to
 `cdp_timeout`, and a command that reaches `cdp_timeout` on a live connection is
 `unresponsive` too, not `transport`. Other tabs keep working, and
 `browser.close_tab` closes the stuck one.

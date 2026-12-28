@@ -468,3 +468,188 @@ async fn closed_roots_resolve_together_in_document_order() {
     }
     assert_eq!(roots.await.unwrap().unwrap(), ["root-11", "root-13"]);
 }
+
+#[test]
+fn slow_frames_are_searched_fewer_at_a_time() {
+    let quick = Duration::from_millis(400);
+    let slow = Duration::from_secs(3);
+    assert_eq!(frames_together(FIRST_FRAMES, quick), FIRST_FRAMES + 1);
+    assert_eq!(frames_together(MOST_FRAMES, quick), MOST_FRAMES);
+    assert_eq!(frames_together(MOST_FRAMES, slow), MOST_FRAMES / 2);
+    assert_eq!(frames_together(1, slow), 1);
+}
+
+#[test]
+fn a_path_counts_elements_only_and_enters_the_author_shadow_root() {
+    let mut root: PathNode = serde_json::from_value(json!({
+        "nodeType": 1,
+        "children": [
+            {"nodeType": 3},
+            {"nodeType": 1, "backendNodeId": 1},
+            {"nodeType": 8},
+            {"nodeType": 1, "backendNodeId": 2, "shadowRoots": [
+                {"nodeType": 11, "shadowRootType": "user-agent"},
+                {"nodeType": 11, "shadowRootType": "open", "children": [
+                    {"nodeType": 3},
+                    {"nodeType": 1, "backendNodeId": 3},
+                ]},
+            ]},
+        ],
+    }))
+    .unwrap();
+    root.keep_elements();
+    let id = |path: &[i64]| root.follow(path).map(|node| node.backend_node_id);
+    assert_eq!(id(&[0]), Some(1));
+    assert_eq!(id(&[1]), Some(2));
+    assert_eq!(id(&[1, -1, 0]), Some(3));
+    assert_eq!(id(&[2]), None);
+    assert_eq!(id(&[0, -1]), None);
+}
+
+/// A fake Chrome whose page `main` holds `frames` child frames, `f1` onwards.
+/// A frame's isolated world has its number as context id; `main` has 1000.
+struct FramedPeer {
+    peer: crate::cdp::test_peer::Peer,
+    frames: usize,
+    /// Object groups that hold something and have not been released.
+    groups: std::collections::HashSet<String>,
+}
+
+impl FramedPeer {
+    async fn start(frames: usize) -> (Page, Self) {
+        use crate::cdp::test_peer::{connect, next_command, send_json};
+        let (transport, mut peer) = connect(None, Duration::from_secs(30), true).await;
+        let connection = crate::cdp::Connection::new(transport);
+        let attach = tokio::spawn(async move { connection.attach_to_target("main").await });
+        let command = next_command(&mut peer).await;
+        // The world cache is shared by every test in the process.
+        let session = format!("framed-{}", fastrand::u64(..));
+        let reply = json!({"id":command["id"],"result":{"sessionId":session}});
+        send_json(&mut peer, reply).await;
+        let page = Page::new(attach.await.unwrap().unwrap(), Arc::default());
+        let groups = std::collections::HashSet::new();
+        (
+            page,
+            Self {
+                peer,
+                frames,
+                groups,
+            },
+        )
+    }
+
+    async fn next(&mut self) -> Value {
+        crate::cdp::test_peer::next_command(&mut self.peer).await
+    }
+
+    async fn reply(&mut self, command: &Value, result: &Value) {
+        let reply = json!({"id":command["id"],"result":result});
+        crate::cdp::test_peer::send_json(&mut self.peer, reply).await;
+    }
+
+    /// Answers `command` as a page where only the frames in `matching` match.
+    async fn answer(&mut self, command: &Value, matching: &[u64]) {
+        let params = &command["params"];
+        if let Some(group) = params["objectGroup"].as_str() {
+            if command["method"] == "Runtime.releaseObjectGroup" {
+                self.groups.remove(group);
+            } else {
+                self.groups.insert(group.to_owned());
+            }
+        }
+        let result = match command["method"].as_str().unwrap() {
+            "Target.getTargets" => json!({"targetInfos":[]}),
+            "Page.getFrameTree" => {
+                let children: Vec<_> = (1..=self.frames)
+                    .map(|n| json!({"frame":{"id":format!("f{n}"),"url":"about:blank"}}))
+                    .collect();
+                json!({"frameTree":{"frame":{"id":"main","url":"about:blank"},"childFrames":children}})
+            }
+            "Page.createIsolatedWorld" => {
+                let id = params["frameId"].as_str().unwrap();
+                let context = id.strip_prefix('f').map_or(1000, |n| n.parse().unwrap());
+                json!({"executionContextId":context})
+            }
+            "Runtime.evaluate" if params["expression"] == "document" => {
+                json!({"result":{"objectId":"document"}})
+            }
+            "Runtime.callFunctionOn" => match params["executionContextId"].as_u64() {
+                Some(context) if matching.contains(&context) => {
+                    json!({"result":{"objectId":format!("match-{context}")}})
+                }
+                _ => json!({"result":{"value":null}}),
+            },
+            "DOM.describeNode" => json!({"node":{"backendNodeId":1,"children":[]}}),
+            _ => json!({"result":{}}),
+        };
+        self.reply(command, &result).await;
+    }
+
+    /// Answers, the frame list after `distance`, until `count` child frames'
+    /// worlds are asked for, and returns those commands unanswered.
+    async fn held_worlds(&mut self, count: usize, distance: Duration) -> Vec<Value> {
+        let mut held = Vec::new();
+        while held.len() < count {
+            let command = self.next().await;
+            if command["method"] == "Page.createIsolatedWorld"
+                && command["params"]["frameId"] != "main"
+            {
+                held.push(command);
+            } else {
+                if command["method"] == "Page.getFrameTree" {
+                    tokio::time::sleep(distance).await;
+                }
+                self.answer(&command, &[]).await;
+            }
+        }
+        held
+    }
+}
+
+#[tokio::test]
+async fn a_miss_searches_child_frames_together_and_the_first_in_tree_order_wins() {
+    let (page, mut chrome) = FramedPeer::start(20).await;
+    let searched = page.clone();
+    let search = tokio::spawn(async move {
+        query(&searched, &LocatorSpec::css("p"), Pick::Strict)
+            .await
+            .map(|node| node.map(|node| node.object.clone()))
+    });
+    // The first ones are all asked before any has answered.
+    let mut commands = chrome.held_worlds(FIRST_FRAMES, NEAR * 2).await;
+    // Later frames always answer first.
+    loop {
+        for command in commands.drain(..).rev() {
+            chrome.answer(&command, &[3, 6, 15]).await;
+        }
+        if search.is_finished() {
+            break;
+        }
+        let next = crate::cdp::test_peer::next_command(&mut chrome.peer);
+        commands.extend(tokio::time::timeout(Duration::from_millis(50), next).await);
+    }
+    assert_eq!(search.await.unwrap().unwrap().as_deref(), Some("match-3"));
+    // Searches given up on let go of what they held too.
+    while !chrome.groups.is_empty() {
+        let command = chrome.next().await;
+        chrome.answer(&command, &[]).await;
+    }
+    drop(page);
+}
+
+#[tokio::test]
+async fn counting_matches_describes_none_of_them() {
+    let (page, mut chrome) = FramedPeer::start(0).await;
+    let count = tokio::spawn(async move { page.locator("p").count().await });
+    loop {
+        let command = chrome.next().await;
+        if command["params"]["objectId"] == "match-1000" {
+            chrome
+                .reply(&command, &json!({"result":{"value":40}}))
+                .await;
+            break;
+        }
+        chrome.answer(&command, &[1000]).await;
+    }
+    assert_eq!(count.await.unwrap().unwrap(), 40);
+}

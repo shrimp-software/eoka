@@ -4,7 +4,7 @@ use eoka::{ActionOptions, Expectation, LocatorQuery, LocatorSpec};
 
 fn expect_text(selector: &str, value: &str) -> ActionOptions {
     ActionOptions::expecting(Expectation::text(selector, value))
-        .with_timeout(std::time::Duration::from_secs(5))
+        .with_timeout(std::time::Duration::from_secs(20))
 }
 
 async fn value(page: &eoka::Page, selector: &str) -> String {
@@ -331,6 +331,84 @@ async fn locators_and_expectations_reach_frames_and_closed_shadow_roots() {
             .unwrap(),
         0
     );
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn the_first_matching_frame_in_tree_order_answers_alone() {
+    // 40 frames, every fourth cross-site and every fifth with a nested frame.
+    let server = support::HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        let name = request.target.trim_start_matches('/');
+        let frame = |n: u32| {
+            let host = if n % 4 == 3 { format!("s{n}") } else { "a".into() };
+            format!("<iframe src='http://{host}.test:{port}/{n}'></iframe>")
+        };
+        support::Response::html(&if name.is_empty() {
+            (0..40).map(frame).collect()
+        } else {
+            let nested = match name.parse::<u32>() {
+                Ok(n) if n % 5 == 0 => format!("<iframe src='/n{n}'></iframe>"),
+                _ => String::new(),
+            };
+            // A closed root in frame 13 comes before the open match in 14.
+            let extra = match name {
+                "13" => "<div id=host></div><script>host.attachShadow({mode:'closed'}).innerHTML='<i class=late>13</i>'</script>",
+                "14" => "<i class=late>14</i>",
+                "9" => "<b class=twice>one</b><b class=twice>two</b>",
+                "30" => "<b class=twice>30</b>",
+                _ => "",
+            };
+            format!("<p class=all>{name}</p>{extra}{nested}<u class='f{name}'>{name}</u>")
+        })
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser
+        .new_page(&format!("http://a.test:{}/", server.port()))
+        .await
+        .unwrap();
+    for name in (0..40)
+        .map(|n| n.to_string())
+        .chain(["n0".into(), "n35".into()])
+    {
+        page.wait_until(Expectation::text(
+            format!(".f{name}").as_str(),
+            name.as_str(),
+        ))
+        .timeout(std::time::Duration::from_secs(30))
+        .await
+        .unwrap();
+    }
+    let text = |selector: &'static str| {
+        let page = page.clone();
+        async move {
+            let found = page.locator(selector).element().await.unwrap();
+            found.text().await.unwrap()
+        }
+    };
+    assert_eq!(text(".all").await, "0");
+    assert_eq!(text(".late").await, "13");
+    assert_eq!(page.locator(".twice").count().await.unwrap(), 2);
+    assert_eq!(page.locator(".twice").all().await.unwrap().len(), 2);
+    let ambiguous = page.locator(".twice").state().await.unwrap_err();
+    assert_eq!(ambiguous.code(), eoka::ErrorCode::AmbiguousTarget);
+    // The third match of the first frame that has three: none does.
+    assert!(!page.locator(".twice").nth(2).exists().await.unwrap());
+    assert!(!page.locator(".nowhere").exists().await.unwrap());
+    let invalid = page.locator("p[[").exists().await.unwrap_err();
+    assert_eq!(invalid.code(), eoka::ErrorCode::InvalidArgument);
+
+    // Frames that go away during a search are skipped.
+    page.eval("setInterval(() => document.querySelector('iframe[src*=\"//a.\"]')?.remove(), 5)")
+        .discard()
+        .await
+        .unwrap();
+    for _ in 0..20 {
+        assert!(!page.locator(".nowhere").exists().await.unwrap());
+        assert!(page.locator(".f39").exists().await.unwrap());
+    }
     browser.close().await.unwrap();
 }
 

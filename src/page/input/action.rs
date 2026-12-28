@@ -1,6 +1,6 @@
 use super::{
-    held_key_from_combo, key_event, mouse_event, release_held, type_char, HeldInputState,
-    MouseButton, MouseEventType, Session, Sink,
+    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, type_char,
+    typed_key, HeldInputState, MouseButton, MouseEventType, Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
@@ -8,6 +8,8 @@ use crate::stealth::human::profile::{self, HumanSpeed};
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
+/// Key events a popup may have on the wire at once.
+const POPUP_KEYS_IN_FLIGHT: usize = 32;
 /// Pause between the pointer moves of a drag.
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 
@@ -288,7 +290,7 @@ impl ActionInput {
             &mut self.state,
             Sink::Tracked(dispatch),
             'a',
-            HUMAN_SPEED.keystroke().0,
+            Some(HUMAN_SPEED.keystroke().0),
         )
         .await;
         profile::shift_trail().await;
@@ -327,6 +329,55 @@ impl ActionInput {
         Ok(())
     }
 
+    /// Press keys in an open `<select>` popup: `anchor` (Home or End), the
+    /// characters of `typed`, then `arrows` steps (negative: up). They go out
+    /// without waiting for each reply, so a slow link neither adds a round
+    /// trip per key nor separates the letters by the second after which Chrome
+    /// takes the next one for a new search.
+    pub(crate) async fn popup_keys(
+        &mut self,
+        dispatch: &Dispatch,
+        anchor: Option<&str>,
+        typed: &str,
+        arrows: i64,
+    ) -> Result<()> {
+        use crate::cdp::KeyEventType::{KeyDown, KeyUp};
+        use futures_util::stream::{self, StreamExt, TryStreamExt};
+        let named = |key: &str| {
+            let (id, held) = held_key_from_combo(key);
+            let events = [
+                key_event(&held, KeyDown, held.combo_modifiers),
+                key_event(&held, KeyUp, held.combo_modifiers),
+            ];
+            ((id, held), events)
+        };
+        let letter = |ch| {
+            let (down, up) = char_key_events(ch, 0);
+            (typed_key(&down), [down, up])
+        };
+        let arrow = if arrows < 0 { "ArrowUp" } else { "ArrowDown" };
+        let steps = (0..arrows.unsigned_abs()).map(|_| named(arrow));
+        let presses = anchor.map(named).into_iter();
+        let presses = presses.chain(typed.chars().map(letter)).chain(steps);
+        let (keys, events): (Vec<_>, Vec<_>) = presses.unzip();
+        // Held until every release is answered, so that cleanup can release
+        // the keys of a cancelled action.
+        self.state.keys.extend(keys);
+        // An observer may take its time over one key; the next must not pass it.
+        let in_flight = if dispatch.observed() {
+            1
+        } else {
+            POPUP_KEYS_IN_FLIGHT
+        };
+        stream::iter(events.into_iter().flatten())
+            .map(|event| self.send_key(dispatch, event))
+            .buffered(in_flight)
+            .try_collect::<()>()
+            .await?;
+        self.state.keys.clear();
+        Ok(())
+    }
+
     pub(crate) async fn text<F: std::future::Future<Output = Result<()>>>(
         &mut self,
         dispatch: &Dispatch,
@@ -350,7 +401,7 @@ impl ActionInput {
                     &mut self.state,
                     Sink::Tracked(dispatch),
                     ch,
-                    hold,
+                    Some(hold),
                 )
                 .await?;
                 tokio::time::sleep(gap).await;
@@ -365,7 +416,7 @@ impl ActionInput {
                     &mut self.state,
                     Sink::Tracked(dispatch),
                     ch,
-                    Duration::ZERO,
+                    None,
                 )
                 .await?;
             }
@@ -433,5 +484,161 @@ impl ActionInput {
     /// Release whatever this action still holds; stops at the first failure.
     pub(crate) async fn cleanup(&mut self) -> Result<()> {
         release_held(&self.session, &mut self.state, Sink::Direct, false).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdp::test_peer::{self, next_command, send_json, Peer};
+    use crate::cdp::Connection;
+    use crate::InputMode;
+    use futures_util::StreamExt;
+    use serde_json::{json, Value};
+    use tokio::time::Instant;
+
+    const LONG: Duration = Duration::from_secs(600);
+
+    async fn input() -> (ActionInput, Peer) {
+        let (transport, mut peer) = test_peer::connect(None, LONG, true).await;
+        let connection = Connection::new(transport);
+        let (session, ()) = tokio::join!(connection.attach_to_target("page"), async {
+            let command = next_command(&mut peer).await;
+            let result = json!({"sessionId":"session"});
+            send_json(&mut peer, json!({"id":command["id"],"result":result})).await;
+        });
+        (ActionInput::acquire(&session.unwrap()).await.unwrap(), peer)
+    }
+
+    /// Record each command and when it came, and answer it. Leaves the
+    /// `last`th without an answer and returns.
+    async fn serve(peer: &mut Peer, seen: &mut Vec<(Value, Instant)>, last: usize) {
+        while let Some(Ok(message)) = peer.next().await {
+            let Ok(command) = serde_json::from_str::<Value>(message.to_text().unwrap()) else {
+                continue;
+            };
+            let id = command["id"].clone();
+            seen.push((command, Instant::now()));
+            if seen.len() == last {
+                return;
+            }
+            send_json(peer, json!({"id":id,"result":{}})).await;
+        }
+    }
+
+    fn keys(seen: &[(Value, Instant)]) -> Vec<String> {
+        seen.iter()
+            .map(|(command, _)| {
+                let event = &command["params"];
+                format!(
+                    "{} {} {} {}",
+                    event["type"].as_str().unwrap(),
+                    event["key"].as_str().unwrap(),
+                    event["code"].as_str().unwrap(),
+                    event["modifiers"]
+                )
+            })
+            .collect()
+    }
+
+    /// Type `text` on a clock that stands still, or runs only as this test
+    /// moves it.
+    async fn typed(text: &str, mode: InputMode, clock_runs: bool) -> Vec<(Value, Instant)> {
+        let (mut input, mut peer) = input().await;
+        let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+        tokio::time::pause();
+        // Paused time does not jump ahead while a blocking task runs. This one
+        // gives up after a while, so an unexpected wait fails and never hangs.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let hold = tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(20)));
+        let mut seen = Vec::new();
+        let clock = async {
+            loop {
+                if !clock_runs {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::advance(Duration::from_millis(1)).await;
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        };
+        tokio::select! {
+            result = input.text(&dispatch, text, mode, || async { Ok(()) }) => result.unwrap(),
+            () = serve(&mut peer, &mut seen, usize::MAX) => panic!("connection closed"),
+            () = clock => {}
+        }
+        drop(release);
+        let _ = hold.await;
+        tokio::time::resume();
+        assert!(!input.has_held_input());
+        seen
+    }
+
+    // Each capital or shifted symbol waited about 100ms around Shift in every
+    // mode, so 300 of them ran out a plain fill's 30s.
+    #[tokio::test]
+    async fn machine_speed_typing_never_waits() {
+        let seen = typed("Ab C!\nÉ", InputMode::Sequential, false).await;
+        let (first, last) = (seen[0].1, seen[seen.len() - 1].1);
+        assert_eq!(last - first, Duration::ZERO);
+        assert_eq!(
+            keys(&seen[..6]),
+            [
+                "keyDown Shift ShiftLeft 8",
+                "keyDown A KeyA 8",
+                "keyUp A KeyA 8",
+                "keyUp Shift ShiftLeft 8",
+                "keyDown b KeyB 0",
+                "keyUp b KeyB 0",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_persons_pace_waits_around_shift_and_sends_the_same_events() {
+        let human = typed("A!", InputMode::Human, true).await;
+        let machine = typed("A!", InputMode::Sequential, false).await;
+        let params = |seen: &[(Value, Instant)]| {
+            seen.iter()
+                .map(|(command, _)| command["params"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(params(&human), params(&machine));
+        assert_eq!(human.len(), 8);
+        for key in human.chunks(4) {
+            let gap = |i: usize| (key[i + 1].1 - key[i].1).as_millis();
+            // Shift's lead, the key's hold and Shift's trail, at their least.
+            assert!(gap(0) >= 25, "{}", gap(0));
+            assert!(gap(1) >= 25, "{}", gap(1));
+            assert!(gap(2) >= 15, "{}", gap(2));
+        }
+    }
+
+    #[tokio::test]
+    async fn typing_cut_off_at_any_event_of_a_capital_releases_its_keys() {
+        for last in 1..=4 {
+            let (mut input, mut peer) = input().await;
+            let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+            let mut seen = Vec::new();
+            tokio::select! {
+                _ = input.text(&dispatch, "A", InputMode::Sequential, || async { Ok(()) }) => {
+                    panic!("event {last} was not answered")
+                }
+                () = serve(&mut peer, &mut seen, last) => {}
+            }
+            assert!(input.has_held_input(), "event {last}");
+            tokio::select! {
+                result = input.cleanup() => result.unwrap(),
+                () = serve(&mut peer, &mut seen, usize::MAX) => panic!("connection closed"),
+            }
+            assert!(!input.has_held_input(), "event {last}");
+            for key in ["Shift", "A"] {
+                let mut events = seen.iter().rev().map(|(command, _)| &command["params"]);
+                let end = events.find(|event| event["key"] == key);
+                assert!(
+                    end.is_none_or(|event| event["type"] == "keyUp"),
+                    "event {last}: {key} stayed down"
+                );
+            }
+        }
     }
 }
