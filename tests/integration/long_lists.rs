@@ -148,10 +148,19 @@ async fn a_list_that_changes_as_it_opens_never_gets_a_wrong_option() {
         .discard()
         .await
         .unwrap();
-    let gone = page.locator("#s").select(["v40"]).await.unwrap_err();
-    assert_eq!(gone.code(), eoka::ErrorCode::TargetUnavailable, "{gone}");
-    let kept: (String, usize) = page.eval("[s.value,events.length]").await.unwrap();
-    assert_eq!(kept, ("v7".into(), 0));
+    let picked = page.locator("#s").select(["v40"]).await;
+    let value: String = page.eval("s.value").await.unwrap();
+    if TRUSTED {
+        let gone = picked.unwrap_err();
+        assert_eq!(gone.code(), eoka::ErrorCode::TargetUnavailable, "{gone}");
+        assert_eq!(value, "v7");
+        let events: usize = page.eval("events.length").await.unwrap();
+        assert_eq!(events, 0);
+    } else {
+        // Nothing is pressed on macOS, so the option is still there.
+        picked.unwrap();
+        assert_eq!(value, "v40");
+    }
     browser.close().await.unwrap();
 }
 
