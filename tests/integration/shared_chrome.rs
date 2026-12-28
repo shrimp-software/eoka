@@ -20,6 +20,9 @@ const UNLINKED: [&str; 3] = ["blank", "noopener", "form"];
 const REPORT: &str = "const identity = () => [Intl.DateTimeFormat().resolvedOptions().timeZone, \
      navigator.hardwareConcurrency, navigator.languages].join();";
 
+/// How long a popup may take to run.
+const POPUP_WAIT: Duration = Duration::from_secs(30);
+
 /// A site whose popups and shared worker report, with their first statement,
 /// the identity they started with.
 struct Site {
@@ -82,7 +85,7 @@ impl Site {
     }
 
     async fn popup(&self) -> String {
-        self.popup_within(Duration::from_secs(30))
+        self.popup_within(POPUP_WAIT)
             .await
             .expect("the popup must run")
     }
@@ -111,8 +114,13 @@ async fn check_new_targets(site: &Site, browser: &eoka::Browser, page: &eoka::Pa
     let worker: String = page.eval("worker()").await.unwrap();
     assert_eq!(worker, own, "shared worker");
     for kind in LINKED.into_iter().chain(UNLINKED) {
-        page.locator(format!("#{kind}")).click().await.unwrap();
-        assert_eq!(site.popup().await, own, "{kind} popup");
+        let click = page.locator(format!("#{kind}")).click().await.unwrap();
+        let Some(popup) = site.popup_within(POPUP_WAIT).await else {
+            // Whether it opened, and ran: its script sets the title `ran`.
+            let tabs = browser.tabs().await;
+            panic!("the {kind} popup must run; {click:?}; tabs: {tabs:?}");
+        };
+        assert_eq!(popup, own, "{kind} popup");
         for tab in browser.tabs().await.unwrap() {
             if tab.url.ends_with("/popup") {
                 browser.close_tab(&tab.id).await.unwrap();

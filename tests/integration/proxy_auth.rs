@@ -193,9 +193,11 @@ async fn moody_proxy(
 }
 
 /// Upload 1 MiB of binary data. Chrome's event about it is about 2.5 MB.
+/// A failure is an answer too: nobody hears a worker's, frame's or popup's
+/// rejected promise, and the page would wait for its size in vain.
 const UPLOAD: &str = "fetch('upload', { method: 'POST', body: new Blob([\
     Uint8Array.from({ length: 1 << 20 }, (_, index) => index * 73 + 19)]) })\
-    .then((response) => response.text())";
+    .then((response) => response.text()).catch(String)";
 
 /// Chrome forgets the login of a proxy that refuses it, and then asks again
 /// for every request. With nobody to answer, the request would hang.
@@ -253,10 +255,11 @@ async fn uploads_survive_a_proxy_that_asks_for_its_login_again() {
             if *place == "popup" {
                 page.locator("button").click().await.unwrap();
             }
-            let size: String = page
-                .eval(script)
-                .await
-                .unwrap_or_else(|error| panic!("{place}: {error}"));
+            let size: String = match page.eval(script).await {
+                Ok(size) => size,
+                // Whether a popup opened, and what it shows.
+                Err(error) => panic!("{place}: {error}; tabs: {:?}", browser.tabs().await),
+            };
             assert_eq!(size, "1048576", "{place}");
             assert!(!refusals.load(Ordering::SeqCst), "{place}: not refused");
         }
