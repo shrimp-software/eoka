@@ -18,6 +18,13 @@ All notable changes to this project will be documented in this file.
   for it only if Chrome takes 20ms or more to answer; for one behind a tunnel or a
   forwarded port that takes a second connection. A Chrome nearby is connected to
   as before, because compressing would slow large replies down.
+- `cdp::auto_connect` probes its ports together. A program that accepts a
+  connection and never answers on a port below Chrome's costs half a second
+  instead of five. The lowest port with a Chrome is still the one returned,
+  unless that Chrome takes over half a second longer to answer than another.
+- Building a `ProxyPool` takes time in proportion to its list, not to the
+  square of it: 40,000 proxies take 30 ms instead of 2.8 s.
+- `BrowserPool::close` closes its browsers together.
 - Text locators and text waits no longer read the page's text once per nesting
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the
@@ -39,16 +46,14 @@ All notable changes to this project will be documented in this file.
   A request given up while its tab opens no longer leaves that tab behind.
   Opening one takes about half as many round trips: the first request to a site
   over a 50 ms link takes about 0.5 s instead of 1.1.
-- `cdp::auto_connect` probes its ports together. A program that accepts a
-  connection and never answers on a port below Chrome's costs half a second
-  instead of five. The lowest port with a Chrome is still the one returned,
-  unless that Chrome takes over half a second longer to answer than another.
-- Building a `ProxyPool` takes time in proportion to its list, not to the
-  square of it: 40,000 proxies take 30 ms instead of 2.8 s.
-- `BrowserPool::close` closes its browsers together.
 
 ### Fixed
 
+- A page whose response breaks off (a wrong `Content-Length`, a missing last
+  chunk, broken compression, a connection reset mid-body) no longer keeps a
+  navigation waiting for its whole deadline. It fails after about 0.5s with
+  `navigation_failed` and Chrome's network error instead of after 30s with
+  `action_timeout`. The tab stays on the incomplete page.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
