@@ -546,8 +546,14 @@ async fn an_upload_that_submits_its_form_at_once_succeeds() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    for _ in 0..10 {
-        let receipt = page.locator("#f").upload([&file]).await.unwrap();
+    for round in 0..20 {
+        // An observed action asks nothing more until the page has the files.
+        let mut options = eoka::ActionOptions::default();
+        if round % 2 == 1 {
+            options.observer = Some(std::sync::Arc::new(AllowAll));
+        }
+        let upload = page.locator("#f").upload([&file]).options(options);
+        let receipt = upload.await.unwrap();
         assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
         page.goto(&fixture.url).await.unwrap();
     }
@@ -588,14 +594,14 @@ async fn an_upload_that_cannot_be_proven_is_not_reported_as_done() {
     let receipt = error.receipt().unwrap();
     assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown);
 
-    // The document that held the input is gone, and the proof with it.
+    // The files are heard of before the page drops the document of the input.
     let page = browser.new_blank_page().await.unwrap();
     page.eval("document.body.innerHTML='<iframe id=i></iframe>';const d=document.querySelector('#i').contentDocument;d.body.innerHTML='<input type=file id=f>';d.querySelector('#f').onchange=()=>document.querySelector('#i').remove()")
         .discard()
         .await
         .unwrap();
-    let error = page.locator("#f").upload([&file]).await.unwrap_err();
-    assert_eq!(error.code(), eoka::ErrorCode::TargetStale);
+    let receipt = page.locator("#f").upload([&file]).await.unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
     browser.close().await.unwrap();
 }
 

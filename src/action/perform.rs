@@ -60,7 +60,10 @@ const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files. If so, notes
 /// the files its next `input` event brings; see [`RECEIVED_FILES`].
 const ARM_UPLOAD: &str = include_str!("arm_upload.js");
-/// The files [`ARM_UPLOAD`] noted for the target, once; null without any.
+/// The files [`ARM_UPLOAD`] notes for the target, as soon as they arrive.
+const ARRIVING_FILES: &str = "function(){return globalThis.eokaUpload?.arrived}";
+/// The files [`ARM_UPLOAD`] noted for the target, once; null without any. Ends
+/// [`ARRIVING_FILES`].
 const RECEIVED_FILES: &str =
     "function(){const noted=globalThis.eokaUpload;delete globalThis.eokaUpload;noted?.stop();return noted?.files??null}";
 /// Whether pressing the target can start an HTML drag because it or an
@@ -1519,19 +1522,21 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
         false,
     );
     // Pages empty or replace their input as soon as they have its files, so
-    // what it holds now proves less than what it held as they arrived.
-    let received = node.call(RECEIVED_FILES, vec![]);
-    let received = if dispatch.observed() {
-        sent.await?;
-        received.await
-    } else {
-        // Asked right behind the command: a page that sends the files off at
-        // once leaves its document soon after.
-        let (sent, received) = futures_util::future::join(sent, received).await;
-        sent?;
-        received
+    // what it holds now proves less than what it held as they arrived. A page
+    // may even leave its document at once, so that is asked ahead of the
+    // command: the answer goes out before the page's own handlers run.
+    let (arrived, left) = futures_util::future::try_join(
+        async { Ok(node.call(ARRIVING_FILES, vec![]).await) },
+        async {
+            sent.await?;
+            Ok::<_, Error>(node.call(RECEIVED_FILES, vec![]).await)
+        },
+    )
+    .await?;
+    let received = match arrived {
+        Ok(files) if !files.is_null() => files,
+        _ => left.map_err(|error| document_replaced(error, "after dispatch"))?,
     };
-    let received = received.map_err(|error| document_replaced(error, "after dispatch"))?;
     if received == expected {
         return Ok(Verification::Seen(Evidence::Files));
     }
