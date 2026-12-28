@@ -9,6 +9,7 @@ use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::time::Instant;
 
 use super::{
+    code_boxes,
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
@@ -487,6 +488,13 @@ impl Page {
                     effect = Some(ClickEffect::ValueChange);
                 }
                 Some(field)
+            }
+            Verification::Boxes { expected } => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                if verify_boxes(action, node, &expected).await? {
+                    effect = Some(ClickEffect::ValueChange);
+                }
+                Some(Evidence::Value)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
                 if download_expected =>
@@ -999,6 +1007,24 @@ fn in_page_format(properties: &Value, expected: &Value, actual: &Value) -> bool 
         emptied(shown, properties["placeholder"].as_str())
     } else {
         reformatted(wanted, shown, properties["telephone"] == true)
+    }
+}
+
+/// Waits until the row of one-character boxes that starts with `node` holds
+/// `expected`. Returns whether the page changed the case of its letters.
+async fn verify_boxes(action: &Action, node: &Node, expected: &str) -> Result<bool> {
+    let since = Instant::now();
+    loop {
+        let held = code_boxes::held(node, expected.chars().count()).await?;
+        match held.as_str() {
+            Some(held) if held.to_lowercase() == expected.to_lowercase() => {
+                return Ok(held != expected);
+            }
+            _ if since.elapsed() >= VALUE_SETTLE => {
+                return Err(value_mismatch(action, &expected.into(), &held));
+            }
+            _ => perform::pause().await,
+        }
     }
 }
 

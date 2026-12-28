@@ -135,6 +135,10 @@ All notable changes to this project will be documented in this file.
   shows its placeholder or an empty template, `(___) ___-____`, counts as empty.
 - A fill that the page reformats is verified after 100 ms without another
   change instead of 750.
+- A code filled or typed into the first of four or more one-character boxes goes
+  on in the box the page moves the focus to, if that is the next one and empty.
+  It stopped after one character. A focus that moves anywhere else still stops
+  the typing with `actionability_changed`.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.

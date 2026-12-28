@@ -479,16 +479,25 @@ impl Node {
     /// Runs `script` on the node and returns the id of the object it returns,
     /// kept in the node's object group.
     async fn arm(&self, script: &str) -> Result<Option<String>> {
-        let result: Value = self
-            .session
-            .send(
-                "Runtime.callFunctionOn",
-                &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
-            "functionDeclaration":script}),
-            )
-            .await?;
+        let armed = self.call_at(&self.object, script, vec![]).await?;
+        Ok(armed["objectId"].as_str().map(Into::into))
+    }
+
+    /// Runs `script` on another object of the node's world and returns what
+    /// it returns as a `RemoteObject`, kept in the node's object group.
+    pub(super) async fn call_at(
+        &self,
+        object: &str,
+        script: &str,
+        args: Vec<Value>,
+    ) -> Result<Value> {
+        let mut params = self.call_params(script, args);
+        params["objectId"] = json!(object);
+        params["objectGroup"] = json!(self.group);
+        params["returnByValue"] = json!(false);
+        let mut result: Value = self.session.send("Runtime.callFunctionOn", &params).await?;
         call_value(&result)?;
-        Ok(result["result"]["objectId"].as_str().map(Into::into))
+        Ok(result["result"].take())
     }
 
     /// Lets a press on the node's own label count as one on the node.

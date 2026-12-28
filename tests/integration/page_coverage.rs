@@ -600,6 +600,150 @@ async fn fill_with_nothing_empties_a_masked_field() {
     browser.close().await.unwrap();
 }
 
+/// Six one-character boxes between two other fields. `advance` runs in the
+/// box `b` (number `i` of `all`) after each character.
+async fn code_boxes(page: &eoka::Page, attributes: &str, advance: &str) {
+    page.eval(&format!(
+        "{{ document.body.innerHTML = '<input id=before maxlength=1 {attributes}><div>' +
+            '<span><input class=box style=\"width:40px\" {attributes}></span>'.repeat(6) +
+            '</div><input id=other>';
+         const all = [...document.querySelectorAll('.box')];
+         all[0].id = 'first'; window.code = () => all.map(b => b.value || '-').join('') + '|' + before.value + other.value;
+         all.forEach((b, i) => b.addEventListener('input', () => {{ {advance} }})) }}"
+    ))
+    .discard()
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_code_follows_the_focus_from_box_to_box() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let next = "if (b.value) all[i + 1]?.focus()";
+    let late = "setTimeout(() => all[i + 1]?.focus(), 60)";
+    let upper = "b.value = b.value.toUpperCase(); all[i + 1]?.focus()";
+    let one = "maxlength=1";
+    let human = Some(eoka::InputMode::Human);
+    for (attributes, advance, mode, text, held) in [
+        (one, next, None, "123456", "123456|"),
+        ("maxlength=1 type=tel", next, human, "123456", "123456|"),
+        ("", next, None, "123456", "123456|"),
+        (one, late, None, "123456", "123456|"),
+        (one, upper, None, "a1b2c3", "A1B2C3|"),
+        (one, next, None, "1234", "1234--|"),
+    ] {
+        for fill in [true, false] {
+            code_boxes(&page, attributes, advance).await;
+            let target = LocatorSpec::css("#first");
+            let action = if fill {
+                Action::Fill {
+                    target,
+                    value: text.into(),
+                    input_mode: mode,
+                }
+            } else {
+                Action::Type {
+                    target: Some(target),
+                    text: text.into(),
+                    input_mode: mode,
+                }
+            };
+            let receipt = page.act(action).await.unwrap();
+            assert_eq!(
+                page.eval::<String>("code()").await.unwrap(),
+                held,
+                "{advance}"
+            );
+            if fill {
+                assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+            }
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn typing_follows_the_focus_nowhere_else() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let next = "all[i + 1]?.focus()";
+    let one = "maxlength=1";
+    let stopped = "actionability_changed";
+    for (attributes, advance, text, error, held) in [
+        // Focus on an unrelated field, a box further on or one before.
+        (one, "other.focus()", "123456", stopped, "1-----|"),
+        (one, "before.focus()", "123456", stopped, "1-----|"),
+        (one, "all[i + 2].focus()", "123456", stopped, "1-----|"),
+        (
+            one,
+            "i < 2 ? all[i + 1].focus() : other.focus()",
+            "123456",
+            stopped,
+            "123---|",
+        ),
+        // A next box that holds something, takes nothing, or is no box.
+        (
+            one,
+            "all[1].value = '9'; all[1].focus()",
+            "123456",
+            stopped,
+            "19----|",
+        ),
+        (
+            one,
+            "all[1].readOnly = true; all[1].focus()",
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        (
+            one,
+            "all[1].maxLength = 30; all[1].focus()",
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        // More characters than boxes, or a page that refuses one.
+        (one, next, "1234567", stopped, "123456|"),
+        (
+            one,
+            "if (i === 1) b.value = ''; else all[i + 1]?.focus()",
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        // Fields of two characters, and passwords.
+        ("maxlength=2", next, "123456", stopped, "1-----|"),
+        (
+            "maxlength=1 type=password",
+            next,
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        // A page that moves the focus nowhere.
+        (one, "", "12", "value_mismatch", "1-----|"),
+        // A code that the page changes once it is complete.
+        (
+            one,
+            "all[i + 1]?.focus(); if (i === 5) all[2].value = '0'",
+            "123456",
+            "value_mismatch",
+            "120456|",
+        ),
+    ] {
+        code_boxes(&page, attributes, advance).await;
+        let filled = page.locator("#first").fill(text).await;
+        let held_now: String = page.eval("code()").await.unwrap();
+        assert_eq!(held_now, held, "{attributes} {advance}");
+        assert_eq!(filled.unwrap_err().code(), error, "{attributes} {advance}");
+    }
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn goto_to_an_attachment_fails_fast_as_aborted() {
