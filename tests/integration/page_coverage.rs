@@ -1084,3 +1084,116 @@ async fn element_reads_agree_with_expectations_on_aria_states_and_editors() {
         assert!(!element.is_enabled().await.unwrap(), "{id}");
     }
 }
+
+/// A page whose field `#t` moves down the first time the pointer reaches it,
+/// leaving a button in its place. `document.title` counts the presses that
+/// landed on anything but the field.
+const SHIFTING: &str = "<!doctype html><body style='margin:0'><div style='height:150px'></div>
+    <input id=t style='display:block;box-sizing:border-box;width:300px;height:40px'><script>
+    let wrong = 0;
+    const count = () => { document.title = document.body.dataset.wrong = wrong; };
+    count();
+    addEventListener('mousedown', (e) => { if (e.target !== t) wrong++; count(); }, true);
+    t.addEventListener('mousemove', () => {
+        const buy = document.createElement('button');
+        buy.textContent = 'Buy now';
+        buy.style.cssText = 'display:block;width:100%;height:60px';
+        t.before(buy);
+    }, { once: true });
+    </script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; layout shift fixture"]
+async fn human_fills_never_press_what_moved_into_the_fields_place() {
+    let field = support::HttpFixture::html(SHIFTING).await;
+    let framed = format!(
+        "<!doctype html><body style='margin:0'><iframe id=f style='border:0;width:600px;height:400px' src='http://localhost:{}/'></iframe>",
+        field.port()
+    );
+    let top = support::HttpFixture::start(move |_| {
+        let framed = framed.clone();
+        async move { support::Response::html(&framed) }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let wait = Duration::from_secs(30);
+
+    page.goto(&field.url).await.unwrap();
+    page.locator("#t")
+        .fill("ab")
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>("t.value").await.unwrap(), "ab");
+    assert_eq!(page.title().await.unwrap(), "0");
+
+    // A handle's action never starts over, so it follows the field itself.
+    page.goto(&field.url).await.unwrap();
+    let handle = page.locator("#t").element().await.unwrap();
+    handle.type_text("ab").human().timeout(wait).await.unwrap();
+    assert_eq!(handle.value().await.unwrap(), "ab");
+    assert_eq!(page.title().await.unwrap(), "0");
+
+    page.goto(&top.url).await.unwrap();
+    page.locator("#t")
+        .fill("ab")
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    let wrong: String = page
+        .eval("document.body.dataset.wrong")
+        .frame(eoka::Frame::element("#f"))
+        .await
+        .unwrap();
+    assert_eq!(wrong, "0");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; moving target fixture"]
+async fn human_input_follows_a_target_that_moves_and_fills_one_that_never_stops() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let wait = Duration::from_secs(30);
+
+    // Moves while the pointer is on its way, as an element that slides in does.
+    page.mouse().move_to(900.0, 500.0).await.unwrap();
+    page.eval(
+        "document.body.innerHTML = `<div id=menu style='position:absolute;left:50px;top:100px;width:120px;height:40px'>Menu</div>`;
+         document.addEventListener('mousemove', () => { menu.style.left = '500px'; }, { once: true });",
+    )
+    .discard()
+    .await
+    .unwrap();
+    let hovered = page
+        .locator("#menu")
+        .hover()
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    assert_eq!(hovered.outcome, ActionOutcome::VerifiedComplete);
+
+    // Jumps away whenever the pointer reaches it: no press can be aimed at it.
+    page.eval(
+        "document.body.innerHTML = `<input id=t style='position:absolute;left:50px;top:100px;width:120px;height:40px'>`;
+         window.presses = 0;
+         addEventListener('mousedown', () => presses++, true);
+         t.addEventListener('mousemove', () => { t.style.left = t.style.left === '50px' ? '500px' : '50px'; });",
+    )
+    .discard()
+    .await
+    .unwrap();
+    page.locator("#t")
+        .fill("ab")
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    let after: (String, u32) = page.eval("[t.value, presses]").await.unwrap();
+    assert_eq!(after, ("ab".to_owned(), 0));
+    browser.close().await.unwrap();
+}

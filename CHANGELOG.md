@@ -91,6 +91,13 @@ All notable changes to this project will be documented in this file.
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
   third less time, and one of 200 MB no longer loses the browser. (Over a
   WebSocket, uploads whose event passes 256 MiB still fail.)
+- Filling or typing at a person's pace no longer clicks whatever moved into the
+  field's place while the pointer was on its way, such as a button that a late
+  banner pushed there. The pointer goes after a field, link or button that
+  moved, also for an `Element`'s action, which failed with "target moved before
+  input". A field that never stops is focused without a click. Hovering an
+  element that is still sliding in no longer runs into the deadline, and
+  a human click works on a target that drifts slowly.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - `Element::bounding_box` and `center` are right for an element in an iframe

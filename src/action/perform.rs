@@ -293,7 +293,8 @@ fn is_human(action: &Action) -> bool {
 
 /// Focus an editable target the way a person does, by clicking it, unless it
 /// already has focus. A click that leaves focus elsewhere (a label that
-/// moves it, a handler that steals it) falls back to focusing it directly.
+/// moves it, a handler that steals it) falls back to focusing it directly, and
+/// so does a field that keeps moving: a click might press something else.
 async fn click_to_focus(
     page: &Page,
     node: &Node,
@@ -303,16 +304,80 @@ async fn click_to_focus(
     if node.properties().await?["focused"] == true {
         return Ok(());
     }
-    let (_, (x, y)) = aimed_point(page, node, true, true, dispatch).await?;
-    let size = target_size(node).await?;
-    input.human_move(dispatch, x, y, size, false).await?;
-    reach(page, node, input, dispatch, x, y).await?;
-    crate::stealth::human::profile::pre_press().await;
-    input.click(dispatch, x, y, 1, true).await?;
+    if let Some((x, y)) = follow(page, node, input, dispatch, true).await? {
+        input.click(dispatch, x, y, 1, true).await?;
+    }
     if node.properties().await?["focused"] != true {
         mutation(node, dispatch, FOCUS, vec![], true).await?;
     }
     Ok(())
+}
+
+/// How often the pointer goes after a target that moves before giving up.
+const FOLLOWS: u8 = 5;
+
+/// Move to the target at a person's pace, again if it moved on the way, and
+/// return the point to press or (without `press`, one point short of it) to
+/// hover; `None` if it kept moving. Whatever took the target's old place is
+/// never pressed.
+///
+/// It follows the node it was given, so it serves pinned targets too, which
+/// an action does not start over for.
+async fn follow(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    press: bool,
+) -> Result<Option<(f64, f64)>> {
+    for _ in 0..FOLLOWS {
+        let centre = shown_point(page, node, press, dispatch).await?;
+        let ((ox, oy), before) =
+            futures_util::future::try_join(aim_offset(node), node.properties()).await?;
+        let (x, y) = (centre.0 + ox, centre.1 + oy);
+        let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
+        input.human_move(dispatch, x, y, size, !press).await?;
+        if press {
+            reach(page, node, input, dispatch, x, y).await?;
+            crate::stealth::human::profile::pre_press().await;
+        }
+        if unmoved(page, node, press, &before, centre).await? {
+            dispatch.note_blocker(None);
+            dispatch.note("input dispatch");
+            return Ok(Some((x, y)));
+        }
+        dispatch.note("preparation: target moving");
+        dispatch.note_blocker(Some("target moving".to_owned()));
+        pause().await;
+    }
+    Ok(None)
+}
+
+/// How far, in pixels, a target may drift under the pointer on its way: a
+/// slowly sliding one never stands still. An [`aim_offset`] stays 20% of the
+/// target's size away from its edges, so the pointer is still on it.
+const DRIFT: f64 = 2.0;
+
+/// Whether the target still takes input where it did: at the point its
+/// properties `before` name in its own frame, and at `centre` on the page. Its
+/// own place is read last, one round trip before the press.
+async fn unmoved(
+    page: &Page,
+    node: &Node,
+    require_enabled: bool,
+    before: &Value,
+    centre: (f64, f64),
+) -> Result<bool> {
+    let Some(local) = before["x"].as_f64().zip(before["y"].as_f64()) else {
+        return Ok(false);
+    };
+    let on_page = match &node.frame_id {
+        Some(frame) => page.map_frame_point(frame, local, true).await?,
+        None => local,
+    };
+    let now = frame_point(node, require_enabled).await?;
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= DRIFT;
+    Ok(near(local, now) && near(centre, on_page))
 }
 
 /// How long a press waits for pointer input to reach a cross-site frame.
@@ -573,24 +638,6 @@ fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() <= 0.5 && (a.1 - b.1).abs() <= 0.5
 }
 
-/// The target's centre (see [`shown_point`]) and the point the pointer goes to:
-/// the centre itself, or with `human` the centre plus an [`aim_offset`].
-async fn aimed_point(
-    page: &Page,
-    node: &Node,
-    require_enabled: bool,
-    human: bool,
-    dispatch: &Dispatch,
-) -> Result<((f64, f64), (f64, f64))> {
-    let (cx, cy) = shown_point(page, node, require_enabled, dispatch).await?;
-    let (ox, oy) = if human {
-        aim_offset(node).await?
-    } else {
-        (0.0, 0.0)
-    };
-    Ok(((cx, cy), (cx + ox, cy + oy)))
-}
-
 /// `values` sorted and deduplicated, the form a select's `selected`
 /// property is compared in.
 pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
@@ -598,6 +645,10 @@ pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
     values.sort();
     values.dedup();
     values
+}
+
+fn moved() -> Error {
+    actionability_changed("target moved before input")
 }
 
 fn actionability_changed(message: &str) -> Error {
@@ -771,18 +822,19 @@ pub(super) async fn perform(
         } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
-            let (centre, (x, y)) = aimed_point(page, node, true, human, dispatch).await?;
-            if human {
-                let size = target_size(node).await?;
-                input.human_move(dispatch, x, y, size, false).await?;
-                crate::stealth::human::profile::pre_press().await;
+            let (x, y) = if human {
+                follow(page, node, input, dispatch, true)
+                    .await?
+                    .ok_or_else(moved)?
             } else {
+                let (x, y) = shown_point(page, node, true, dispatch).await?;
                 input.move_to(dispatch, x, y).await?;
-            }
-            reach(page, node, input, dispatch, x, y).await?;
-            if !same_point(centre, point(page, node, true).await?) {
-                return Err(actionability_changed("target moved before input"));
-            }
+                reach(page, node, input, dispatch, x, y).await?;
+                if !same_point((x, y), point(page, node, true).await?) {
+                    return Err(moved());
+                }
+                (x, y)
+            };
             input.click(dispatch, x, y, 1, human).await?;
             if *clicks == ClickCount::Double {
                 input.click(dispatch, x, y, 2, human).await?;
@@ -850,13 +902,15 @@ pub(super) async fn perform(
         Action::Hover { pace, .. } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
-            let (_, (x, y)) = aimed_point(page, node, false, human, dispatch).await?;
-            if human {
+            let (x, y) = if human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.
-                let size = target_size(node).await?;
-                input.human_move(dispatch, x, y, size, true).await?;
-            }
+                follow(page, node, input, dispatch, false)
+                    .await?
+                    .ok_or_else(moved)?
+            } else {
+                shown_point(page, node, false, dispatch).await?
+            };
             input.hover(dispatch, x, y).await?;
             Ok(property(Evidence::Hovered, json!(true)))
         }
@@ -1062,7 +1116,7 @@ async fn pick_from_popup(
     }
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
-    let (_, (x, y)) = aimed_point(page, node, true, false, dispatch).await?;
+    let (x, y) = shown_point(page, node, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
     input.click(dispatch, x, y, 1, false).await?;
     if !is_open(node).await? {
