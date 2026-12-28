@@ -148,11 +148,7 @@ impl Page {
             dispatch.note("preparation");
             cleanup.input = Some(ActionInput::acquire(self.session()).await?);
             let download_frames = if matches!(options.expect, Some(Expectation::DownloadStarted)) {
-                self.frames()
-                    .await?
-                    .into_iter()
-                    .map(|f| f.info.id.into_string())
-                    .collect::<Vec<_>>()
+                self.download_frames().await?
             } else {
                 Vec::new()
             };
@@ -186,7 +182,7 @@ impl Page {
                 )
                 .await?;
             if let Some(Expectation::DownloadStarted) = &options.expect {
-                receipt.download_guid = await_download(&mut events, &download_frames).await?;
+                receipt.download_guid = await_download(&mut events, download_frames).await?;
                 receipt.verification = Some(Evidence::DownloadStarted);
             } else if let Some(expect) = &options.expect {
                 let target = self
@@ -340,6 +336,18 @@ impl Page {
         futures_util::future::join(self.main_frame(action), ran)
             .await
             .0
+    }
+
+    /// The page's frames, for [`await_download`].
+    async fn download_frames(&self) -> Result<Vec<String>> {
+        // Before the caller listens to events: Chrome first announces the
+        // tabs that are open already as if they were new.
+        self.session().transport().ensure_target_discovery().await?;
+        let frames = self.frames().await?;
+        Ok(frames
+            .into_iter()
+            .map(|f| f.info.id.into_string())
+            .collect())
     }
 
     /// The page's main frame. A crashed renderer cannot answer, but navigation
@@ -694,6 +702,19 @@ impl Page {
         }
     }
 
+    async fn document_ready(&self) -> Result<bool> {
+        // In the isolated world: a page that wraps the `readyState`
+        // getter would otherwise see eoka poll it after every action.
+        let ready = crate::action::call_in_top_world(
+            self.session(),
+            "() => document.readyState === 'interactive' || document.readyState === 'complete'",
+            &[],
+        )
+        .await?;
+        // It never is once a script reopens the document and does not close it.
+        Ok(ready == Value::Bool(true) || self.session().document_left_open().await)
+    }
+
     /// Checks an expectation and describes what the page showed, so a
     /// verification timeout can say what was there instead. A form value is
     /// described only by its length.
@@ -705,15 +726,7 @@ impl Page {
     ) -> Result<Observed> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => {
-                // In the isolated world: a page that wraps the `readyState`
-                // getter would otherwise see eoka poll it after every action.
-                let holds = crate::action::call_in_top_world(
-                    self.session(),
-                    "() => document.readyState === 'interactive' || document.readyState === 'complete'",
-                    &[],
-                )
-                .await?
-                    == Value::Bool(true);
+                let holds = self.document_ready().await?;
                 return Ok(Observed::new(holds, "the document was still loading"));
             }
             // Callers validate first, so `conditions` is never empty.
@@ -1045,28 +1058,34 @@ async fn verify_boxes(action: &Action, node: &Node, expected: &str) -> Result<bo
     }
 }
 
-/// Waits for a download to begin in one of `frames` and returns its GUID.
+/// Waits for a download to begin in one of `frames`, or in a frame or tab that
+/// one of them made since, and returns its GUID.
 /// `Browser.downloadWillBegin` stops once download events are turned off
 /// (a stopped [`crate::DownloadWatch`] does that); Chrome always sends the
 /// page's own `Page.downloadWillBegin`.
 async fn await_download(
     events: &mut Events,
-    frames: &[String],
+    mut frames: Vec<String>,
 ) -> Result<Option<crate::DownloadId>> {
     loop {
-        match &*events.recv().await.map_err(|error| {
+        let event = events.recv().await.map_err(|error| {
             Error::transport_io("Download event stream lost", std::io::Error::other(error))
-        })? {
-            CdpEvent { method, params, .. }
-                if (method == "Browser.downloadWillBegin"
-                    || method == "Page.downloadWillBegin")
-                    && params["frameId"]
-                        .as_str()
-                        .is_some_and(|id| frames.iter().any(|f| f == id)) =>
-            {
+        })?;
+        let CdpEvent { method, params, .. } = &*event;
+        let known = |id: &Value| id.as_str().is_some_and(|id| frames.iter().any(|f| f == id));
+        let (maker, made) = match method.as_str() {
+            "Page.frameAttached" => (&params["parentFrameId"], &params["frameId"]),
+            "Target.targetCreated" => {
+                let target = &params["targetInfo"];
+                (&target["openerId"], &target["targetId"])
+            }
+            "Browser.downloadWillBegin" | "Page.downloadWillBegin" if known(&params["frameId"]) => {
                 return Ok(params["guid"].as_str().map(crate::DownloadId::from));
             }
-            _ => {}
+            _ => continue,
+        };
+        if known(maker) {
+            frames.extend(made.as_str().map(str::to_owned));
         }
     }
 }

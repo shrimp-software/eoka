@@ -1367,6 +1367,109 @@ async fn download_started_is_proven_without_a_download_watch() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// A page whose buttons and links start downloads outside its own frame.
+async fn download_page() -> support::HttpFixture {
+    support::HttpFixture::start(|request| async move {
+        if request.target.starts_with("/file") {
+            let mut response = support::Response::html("contents");
+            response
+                .headers
+                .push(("Content-Disposition".into(), "attachment".into()));
+            response
+        } else {
+            support::Response::html(
+                "<button id=frame onclick=\"load('/file-frame')\">frame</button>
+                 <a id=tab target=_blank href=/file-tab>tab</a>
+                 <button id=nothing>nothing</button>
+                 <script>
+                 function load(url) {
+                   const frame = document.createElement('iframe');
+                   frame.hidden = true;
+                   frame.src = url;
+                   document.body.append(frame);
+                 }
+                 </script>",
+            )
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; download fixture"]
+async fn a_download_from_a_frame_or_tab_the_click_opens_is_its_own() {
+    let server = download_page().await;
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let staging = support::Directory::new();
+        let mut downloads = browser.watch_downloads(&staging.0).await.unwrap();
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (button, file) in [("#frame", "/file-frame"), ("#tab", "/file-tab")] {
+            let receipt = page
+                .locator(button)
+                .click()
+                .expect(Expectation::DownloadStarted)
+                .timeout(Duration::from_secs(20))
+                .await
+                .unwrap();
+            let begun = next_download(&mut downloads).await;
+            assert!(begun.url.ends_with(file), "{}", begun.url);
+            assert_eq!(receipt.download_guid, Some(begun.guid));
+        }
+        downloads.stop().await.unwrap();
+        browser.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; download fixture"]
+async fn a_download_from_another_tab_is_not_the_clicks() {
+    let server = download_page().await;
+    let browser = support::browser().await;
+    let staging = support::Directory::new();
+    let mut downloads = browser.watch_downloads(&staging.0).await.unwrap();
+    let page = browser.new_page(&server.url).await.unwrap();
+    let other = browser.new_page(&server.url).await.unwrap();
+    // A frame of the other tab and a tab that it opens download meanwhile.
+    page.eval("nothing.onclick = () => { window.clicked = true }")
+        .discard()
+        .await
+        .unwrap();
+    let click = tokio::spawn({
+        let page = page.clone();
+        async move {
+            page.locator("#nothing")
+                .click()
+                .expect(Expectation::DownloadStarted)
+                .timeout(Duration::from_secs(8))
+                .await
+        }
+    });
+    page.wait_until(Expectation::visible("#nothing"))
+        .await
+        .unwrap();
+    while !page.eval::<bool>("window.clicked === true").await.unwrap() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    other.eval("load('/file-frame')").discard().await.unwrap();
+    next_download(&mut downloads).await;
+    other.locator("#tab").click().await.unwrap();
+    next_download(&mut downloads).await;
+    let error = click.await.unwrap().unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+    downloads.stop().await.unwrap();
+    browser.close().await.unwrap();
+}
+
+async fn next_download(downloads: &mut eoka::DownloadWatch) -> eoka::DownloadBeginning {
+    loop {
+        let event = downloads.next_event_timeout(Duration::from_secs(20)).await;
+        if let eoka::DownloadEvent::Beginning(begun) = event.unwrap().expect("a download") {
+            return begun;
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetDownloadBehavior<'a> {
@@ -1611,5 +1714,73 @@ async fn human_input_follows_a_target_that_moves_and_fills_one_that_never_stops(
         .unwrap();
     let after: (String, u32) = page.eval("[t.value, presses]").await.unwrap();
     assert_eq!(after, ("ab".to_owned(), 0));
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; document.open fixture"]
+async fn a_document_left_open_counts_as_ready_once_it_waits_for_nothing() {
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let held = gate.clone();
+    let server = support::HttpFixture::start(move |request| {
+        let held = held.clone();
+        async move {
+            match request.target.as_str() {
+                "/slow.js" => {
+                    let mut response =
+                        support::Response::html("document.write('<h1 id=t>written</h1>')");
+                    response.headers = vec![("Content-Type".into(), "text/javascript".into())];
+                    response.body_gate = Some(held);
+                    response
+                }
+                "/script" => support::Response::html(
+                    "<script>onload = () => {
+                       document.open();
+                       document.write('<script src=/slow.js></scr' + 'ipt><p id=after>after</p>');
+                     }</script>",
+                ),
+                _ => support::Response::html(
+                    "<script>onload = () => {
+                       document.open();
+                       document.write('<h1 id=t>written</h1>');
+                     }</script>",
+                ),
+            }
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.goto(&server.url)
+        .timeout(Duration::from_secs(20))
+        .await
+        .unwrap();
+    page.wait_until(Expectation::text("#t", "written"))
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(
+        page.eval::<String>("document.readyState").await.unwrap(),
+        "loading"
+    );
+    page.wait_until(Expectation::DocumentReady)
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    // The parser stands still until the script arrives.
+    let goto = tokio::spawn({
+        let (page, url) = (page.clone(), format!("{}script", server.url));
+        async move { page.goto(url).timeout(Duration::from_secs(20)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let early = goto.is_finished();
+    gate.add_permits(1);
+    goto.await.unwrap().unwrap();
+    assert!(!early, "the document was still waiting for its script");
+    page.wait_until(Expectation::text("#after", "after"))
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
     browser.close().await.unwrap();
 }

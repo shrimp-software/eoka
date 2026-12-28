@@ -185,6 +185,17 @@ All notable changes to this project will be documented in this file.
   breaks; it now also reads the editor line by line, as does
   `Expectation::value`. A fill of "ab" no longer counts as already done when
   the editor holds "a" and "b" on two lines.
+- `Expectation::network_idle` holds again after going back or forward to a page
+  that Chrome kept: such a page sends no load events, so the wait ran into its
+  deadline. Requests the page was left with still count. `replaceState`,
+  `pushState` and fragment changes no longer restart the quiet period, so pages
+  that update their URL all the time become idle too.
+- A click with `Expectation::DownloadStarted` accepts a download that starts in
+  an iframe or new tab the page opens for it. The file arrived, but the click
+  failed at its deadline.
+- `goto` and `Expectation::DocumentReady` no longer fail at the deadline on a
+  page that calls `document.open()` and never closes the document. It counts as
+  ready half a second after nothing it could still be waiting for is left.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.
