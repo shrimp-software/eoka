@@ -19,7 +19,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:57
+docs/actions.md:58
 
 ```rust,no_run
 #![allow(unused)]
@@ -35,7 +35,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:78
+docs/actions.md:79
 
 ```rust,no_run
 #![allow(unused)]
@@ -55,7 +55,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:139
+docs/actions.md:140
 
 ```rust,no_run
 #![allow(unused)]
@@ -81,7 +81,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:162
+docs/actions.md:163
 
 ```rust,no_run
 #![allow(unused)]
@@ -192,6 +192,7 @@ page.wait_until(Expectation::hidden(".loading"))
     .await?;
 page.wait_until(Expectation::visible("text:Success")).await?;
 page.wait_until(Expectation::url_contains("dashboard")).await?;
+page.wait_until(Expectation::url("/home?tab=1")).await?;    // path and query, on any host
 page.wait_until(Expectation::all([
     Expectation::url_contains("/done"),
     Expectation::DocumentReady,

@@ -14,6 +14,7 @@ use super::{
     effects::{self, Effect},
     locator::{resolve, Node},
     perform::{self, Verification},
+    reformat::reformatted,
     *,
 };
 use crate::{
@@ -169,7 +170,7 @@ impl Page {
 
             receipt.already_satisfied = matches!(verification, Verification::Noop);
             dispatch.note("verification");
-            receipt.verification = self
+            (receipt.verification, receipt.effect) = self
                 .verify_intrinsic(
                     &action,
                     node.as_ref(),
@@ -462,7 +463,8 @@ impl Page {
     }
 
     /// Waits for the action's intrinsic result and returns the receipt's
-    /// evidence for it, if any. With `download_expected` (a
+    /// evidence for it, if any, and `ValueChange` for a filled value that the
+    /// page reformatted. With `download_expected` (a
     /// `DownloadStarted` expectation) a navigation is not awaited: the download is the evidence.
     async fn verify_intrinsic(
         &self,
@@ -472,11 +474,14 @@ impl Page {
         download_expected: bool,
         events: &mut Events,
         main_frame: &MainFrame,
-    ) -> Result<Option<Evidence>> {
-        Ok(match verification {
+    ) -> Result<(Option<Evidence>, Option<ClickEffect>)> {
+        let mut effect = None;
+        let evidence = match verification {
             Verification::Properties { field, expected } => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                verify_properties(action, node, field.as_str(), expected).await?;
+                if verify_properties(action, node, field.as_str(), expected).await? {
+                    effect = Some(ClickEffect::ValueChange);
+                }
                 Some(field)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
@@ -507,7 +512,8 @@ impl Page {
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Explicit => None,
             Verification::NoOption { error, .. } => return Err(error),
-        })
+        };
+        Ok((evidence, effect))
     }
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never
@@ -719,7 +725,7 @@ impl Page {
                 let holds = if *matching == TextMatch::Contains {
                     url.contains(value)
                 } else {
-                    url == *value
+                    url_is(&url, value)
                 };
                 return Ok(Observed::new(holds, format!("the URL was {url}")));
             }
@@ -930,13 +936,14 @@ struct MainFrame {
 /// Waits until the target's `field` reads `expected`. A control that settles
 /// on another value (input masks, maxlength, trimming) will never match;
 /// report that once the value has been stable for a while instead of waiting
-/// out the deadline.
+/// out the deadline. Returns whether it settled on the same value in the
+/// page's own format, which only an `<input>` that holds no password may do.
 async fn verify_properties(
     action: &Action,
     node: &Node,
     field: &str,
     expected: Value,
-) -> Result<()> {
+) -> Result<bool> {
     let mut settled: Option<(Value, tokio::time::Instant)> = None;
     loop {
         let properties = node
@@ -951,16 +958,26 @@ async fn verify_properties(
         }
         let actual = Node::property(&properties, field);
         if actual == expected {
-            return Ok(());
+            return Ok(false);
         }
         if field == "value" {
             let shown = node.editor_shows(&properties, &expected).await;
             if shown.map_err(|error| perform::document_replaced(error, "after dispatch"))? {
-                return Ok(());
+                return Ok(false);
             }
             match &settled {
                 Some((value, since)) if *value == actual => {
                     if since.elapsed() >= VALUE_SETTLE {
+                        let formats = properties["input"] == true
+                            && properties["fillMode"] == "text"
+                            && properties["secret"] == false;
+                        if let (true, Some(wanted), Some(shown)) =
+                            (formats, expected.as_str(), actual.as_str())
+                        {
+                            if reformatted(wanted, shown) {
+                                return Ok(true);
+                            }
+                        }
                         return Err(value_mismatch(action, &expected, &actual));
                     }
                 }
@@ -1242,6 +1259,29 @@ fn describe(target: &LocatorSpec, field: &str, actual: &Value) -> String {
     }
 }
 
+/// Whether the page's URL is `wanted`: a full URL, or a path such as
+/// `/home?tab=1` on any host. A path without a fragment matches whatever
+/// fragment the page has.
+fn url_is(url: &str, wanted: &str) -> bool {
+    if !wanted.starts_with('/') || wanted.starts_with("//") {
+        return url == wanted;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    // The "://" of a data: or blob: URL belongs to its content.
+    if scheme.contains(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c)) {
+        return false;
+    }
+    let path = rest.trim_start_matches(|c| c != '/');
+    let path = if wanted.contains('#') {
+        path
+    } else {
+        path.split('#').next().unwrap_or(path)
+    };
+    path == wanted
+}
+
 /// `text` trimmed, with each run of whitespace as one space and without the
 /// invisible characters text locators ignore (soft hyphen, zero-width space,
 /// word joiner, BOM). The page side reads text in NFC.
@@ -1256,6 +1296,48 @@ fn squash_whitespace(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_expectation_compares_path_and_query() {
+        let page = "https://example.com:8443/home?tab=1#top";
+        for wanted in [page, "/home?tab=1", "/home?tab=1#top"] {
+            assert!(url_is(page, wanted), "{wanted}");
+        }
+        for wanted in [
+            "https://example.com:8443/home?tab=1",
+            "example.com:8443/home?tab=1#top",
+            "home?tab=1",
+            "/home",
+            "/home/?tab=1",
+            "/home?tab=1#",
+            "/home?tab=1#other",
+            "/Home?tab=1",
+            "/",
+            "",
+            "//example.com:8443/home?tab=1#top",
+        ] {
+            assert!(!url_is(page, wanted), "{wanted}");
+        }
+        for (page, wanted, same) in [
+            ("https://example.com/", "/", true),
+            ("https://example.com/a#/b", "/a", true),
+            ("https://example.com/a#/b", "/b", false),
+            ("https://example.com/go?to=https://x.y/home", "/home", false),
+            (
+                "https://example.com/go?to=https://x.y/home",
+                "/go?to=https://x.y/home",
+                true,
+            ),
+            ("file:///tmp/a.html", "/tmp/a.html", true),
+            // Two slashes name a host, even where the path has them.
+            ("https://example.com//home", "//home", false),
+            ("about:blank", "/home", false),
+            ("data:text/html,https://x.y/home", "/home", false),
+            ("blob:https://x.y/home", "/home", false),
+        ] {
+            assert_eq!(url_is(page, wanted), same, "{page} {wanted}");
+        }
+    }
 
     #[test]
     fn text_compares_without_whitespace_runs_or_invisible_characters() {

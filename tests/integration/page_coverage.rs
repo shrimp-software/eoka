@@ -406,6 +406,85 @@ async fn fill_reports_a_masked_value_before_the_deadline() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn fill_accepts_a_reformatted_value_and_says_so() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let digits = "v.replace(/\\D/g,'')";
+    let card = format!("{digits}.replace(/(.{{4}})(?=.)/g,'$1 ')");
+    let phone = format!("{digits}.replace(/^(...)(...)(....)$/,'($1) $2-$3')");
+    let amount = format!("{digits}.replace(/(.)(?=(...)+$)/g,'$1,')");
+    let upper = "v.toUpperCase()";
+    // The field, how it rewrites its value, what is filled, and what it then
+    // holds if that is the same value.
+    let cases = [
+        (
+            "<input>",
+            &*card,
+            "4242424242424242",
+            Some("4242 4242 4242 4242"),
+        ),
+        (
+            "<input type=tel>",
+            &phone,
+            "5551234567",
+            Some("(555) 123-4567"),
+        ),
+        ("<input>", &amount, "1500", Some("1,500")),
+        ("<input>", upper, "Jane Doe", Some("JANE DOE")),
+        ("<input>", digits, "555-123-4567", Some("5551234567")),
+        ("<input maxlength=12>", &card, "4242424242424242", None),
+        ("<input>", digits, "1.5", None),
+        ("<input>", digits, "-1500", None),
+        ("<input type=password>", upper, "Secret", None),
+        (
+            "<input autocomplete=current-password>",
+            upper,
+            "Secret",
+            None,
+        ),
+        ("<textarea></textarea>", upper, "Jane", None),
+        ("<div contenteditable></div>", upper, "Jane", None),
+    ];
+    for (html, rewrite, value, held) in cases {
+        let setup = format!(
+            "document.body.innerHTML = '{html}'; const f = document.body.firstChild; f.id = 'f';
+             const key = f.isContentEditable ? 'textContent' : 'value';
+             f.oninput = () => {{ const v = f[key]; const to = {rewrite}; if (to !== v) f[key] = to; }}"
+        );
+        page.eval(&format!("{{ {setup} }}"))
+            .discard()
+            .await
+            .unwrap();
+        let filled = page
+            .act(Action::Fill {
+                target: LocatorSpec::css("#f"),
+                value: value.into(),
+                input_mode: Some(eoka::InputMode::Bulk),
+            })
+            .await;
+        if let Some(held) = held {
+            let receipt = filled.unwrap();
+            assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+            assert_eq!(receipt.effect, Some(eoka::ClickEffect::ValueChange));
+            assert_eq!(page.eval::<String>("f.value").await.unwrap(), held);
+        } else {
+            let error = filled.unwrap_err();
+            assert_eq!(error.code(), "value_mismatch", "{html} {value}");
+        }
+    }
+    // A value kept as requested is not called reformatted.
+    page.eval("document.body.innerHTML = '<input id=f>'")
+        .discard()
+        .await
+        .unwrap();
+    let receipt = page.locator("#f").fill("Jane Doe").await.unwrap();
+    assert_eq!(receipt.effect, None);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn goto_to_an_attachment_fails_fast_as_aborted() {
     let fixture = support::HttpFixture::start(|_| async {
         support::Response {
@@ -465,6 +544,28 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    // A path names the page on whatever host it is.
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    page.eval("document.querySelector('#go').href = '/next?tab=1#top'")
+        .discard()
+        .await
+        .unwrap();
+    let receipt = page
+        .locator("#go")
+        .click()
+        .expect(Expectation::url("/next?tab=1"))
+        .await
+        .unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Url));
+    page.wait_until(Expectation::url("/next?tab=1#top"))
+        .await
+        .unwrap();
+    let error = page
+        .wait_until(Expectation::url("/next"))
+        .timeout(Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::Timeout);
     browser.close().await.unwrap();
 }
 

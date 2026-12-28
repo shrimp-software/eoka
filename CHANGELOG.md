@@ -114,6 +114,14 @@ All notable changes to this project will be documented in this file.
   Two cases still fail, because Chrome sends the input elsewhere: an iframe
   with another cross-site iframe between it and the page, and some iframes,
   such as one with rounded corners, which can be measured but not clicked.
+- A fill of an `<input>` that formats its text (card "4242 4242 4242 4242",
+  phone "(555) 123-4567", "1,500", a date, capitals) is verified instead of
+  failing with `value_mismatch`. The receipt's `effect` is `value_change` then.
+  A cut value, a changed digit, sign or decimal point, and any difference in a
+  password still fail.
+- `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
+  is compared with the page's path and query, and with the fragment if it has
+  one. Full URLs and `url_contains` match as before.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
