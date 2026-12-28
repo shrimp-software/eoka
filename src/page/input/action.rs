@@ -11,6 +11,9 @@ use tokio::sync::OwnedMutexGuard;
 /// Pause between the pointer moves of a drag.
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 
+/// How far the pointer moves to start an HTML drag; Chrome wants over 3px.
+const DRAG_START: f64 = 6.0;
+
 /// The profile engine human actions use.
 const HUMAN_SPEED: HumanSpeed = HumanSpeed::Normal;
 
@@ -21,7 +24,9 @@ pub(crate) struct ActionInput {
 
 impl ActionInput {
     pub(crate) fn has_held_input(&self) -> bool {
-        !self.state.keys.is_empty() || !self.state.mouse_buttons.is_empty()
+        !self.state.keys.is_empty()
+            || !self.state.mouse_buttons.is_empty()
+            || self.state.html_drag.is_some()
     }
 
     pub(crate) fn session(&self) -> &Session {
@@ -79,12 +84,13 @@ impl ActionInput {
         dispatch: &Dispatch,
         x: f64,
         y: f64,
+        button: Option<MouseButton>,
         preparation: bool,
     ) -> Result<()> {
         let buttons = self.state.mouse_button_mask();
         self.send_mouse(
             dispatch,
-            mouse_event(MouseEventType::MouseMoved, x, y, None, None, buttons),
+            mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons),
             preparation,
         )
         .await?;
@@ -120,12 +126,12 @@ impl ActionInput {
 
     /// Move the pointer before input; a preparation command.
     pub(crate) async fn move_to(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
-        self.pointer_to(dispatch, x, y, true).await
+        self.pointer_to(dispatch, x, y, None, true).await
     }
 
     /// Move the pointer as the action itself (hover).
     pub(crate) async fn hover(&mut self, dispatch: &Dispatch, x: f64, y: f64) -> Result<()> {
-        self.pointer_to(dispatch, x, y, false).await
+        self.pointer_to(dispatch, x, y, None, false).await
     }
 
     /// Follow the human profile's path from the real pointer. An untouched
@@ -377,29 +383,51 @@ impl ActionInput {
         Ok(())
     }
 
-    pub(crate) async fn drag(
+    /// Drag from `(x, y)` by `(dx, dy)`. `draggable` is asked once the button
+    /// is down (libraries mark their element draggable on the press) whether
+    /// the page takes this as HTML drag and drop. Chrome starts one only on
+    /// moves that name the left button, and then turns the rest of the drag
+    /// into drag events itself. Other drags send moves without it: naming it
+    /// also selects text and drags links and images away. Returns the
+    /// answer; if true, the caller ends the drag with [`Self::html_drag_ended`]
+    /// or [`Self::cleanup`].
+    pub(crate) async fn drag<F: std::future::Future<Output = bool>>(
         &mut self,
         dispatch: &Dispatch,
-        x: f64,
-        y: f64,
-        dx: f64,
-        dy: f64,
-    ) -> Result<()> {
+        (x, y): (f64, f64),
+        (dx, dy): (f64, f64),
+        draggable: impl FnOnce() -> F,
+    ) -> Result<bool> {
         self.move_to(dispatch, x, y).await?;
         self.press_left(dispatch, (x, y), 1).await?;
+        let draggable = draggable().await;
+        let button = draggable.then_some(MouseButton::Left);
+        if draggable {
+            self.state.html_drag = Some((x, y));
+            // The first step may already leave a small cross-site frame, which
+            // would then never see the pointer move: start the drag inside.
+            let part = (DRAG_START / dx.hypot(dy)).min(1.0);
+            self.pointer_to(dispatch, x + dx * part, y + dy * part, button, false)
+                .await?;
+        }
         for step in 1..=24 {
             let t = f64::from(step) / 24.0;
             let shifted = t - 1.0;
             let t = 1.0 + 2.70158 * shifted.powi(3) + 1.70158 * shifted.powi(2);
             let (px, py) = (x + dx * t, y + dy * t);
             self.state.mouse_buttons.insert(MouseButton::Left, (px, py));
-            self.pointer_to(dispatch, px, py, false).await?;
+            self.pointer_to(dispatch, px, py, button, false).await?;
             tokio::time::sleep(DRAG_STEP_PAUSE).await;
         }
         let (end_x, end_y) = (x + dx, y + dy);
         self.release_left(dispatch, (end_x, end_y), 1).await?;
         self.state.pointer = Some((end_x, end_y));
-        Ok(())
+        Ok(draggable)
+    }
+
+    /// The source page saw its HTML drag end, so cleanup need not end it.
+    pub(crate) fn html_drag_ended(&mut self) {
+        self.state.html_drag = None;
     }
 
     /// Release whatever this action still holds; stops at the first failure.

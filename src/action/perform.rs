@@ -47,6 +47,13 @@ const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){con
 /// Whether the target is a file input that accepts `n` files.
 const UPLOAD_VALID: &str =
     "function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}";
+/// Whether pressing the target can start an HTML drag because it or an
+/// ancestor is marked draggable (links and images, draggable by default, do
+/// not count). If so, notes in eoka's own world how that drag ends.
+const ARM_DRAG: &str = "function(){for(let e=this;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).webkitUserDrag==='element'){globalThis.__eoka_drop=null;e.addEventListener('dragend',e=>{globalThis.__eoka_drop=e.dataTransfer.dropEffect},{capture:true,once:true});return true}}return false}";
+/// How the drag [`ARM_DRAG`] watched ended: `"none"` when nothing took the
+/// drop, null when it has not ended for the source's page.
+const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
 
 pub(super) enum Verification {
     Properties {
@@ -547,8 +554,24 @@ pub(super) async fn perform(
             if !dx.is_finite() || !dy.is_finite() {
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
-            let (x, y) = point(page, required()?, true).await?;
-            input.drag(dispatch, x, y, *dx, *dy).await?;
+            let node = required()?;
+            let start = point(page, node, true).await?;
+            let html = input
+                .drag(dispatch, start, (*dx, *dy), || async {
+                    node.call(ARM_DRAG, vec![]).await.is_ok_and(|v| v == true)
+                })
+                .await?;
+            if html {
+                match node.call(DROP_EFFECT, vec![]).await {
+                    Ok(Value::String(effect)) => {
+                        input.html_drag_ended();
+                        if effect == "none" {
+                            dispatch.note_blocker(Some("the page did not accept the drop".into()));
+                        }
+                    }
+                    _ => input.cleanup().await?,
+                }
+            }
             Ok(Verification::Explicit)
         }
         Action::Click {

@@ -42,6 +42,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
+  `drop` listeners: boards, file lists, sortable lists). The page never got a
+  `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
+  about 0.3 s. If the page did not accept the drop, the error says so. Other
+  drags send the same input as before.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
