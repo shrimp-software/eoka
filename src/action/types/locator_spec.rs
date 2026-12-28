@@ -69,7 +69,7 @@ pub enum LocatorQuery {
 
 /// ARIA roles a role locator can match: WAI-ARIA 1.2 and 1.3 concrete roles,
 /// plus the DPUB (`doc-*`) and graphics (`graphics-*`) modules.
-const ARIA_ROLES: &[&str] = &[
+pub(crate) const ARIA_ROLES: &[&str] = &[
     "alert",
     "alertdialog",
     "application",

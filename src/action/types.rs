@@ -16,7 +16,7 @@ mod text_match;
 pub(crate) use action::validate_headers;
 pub use action::{Action, ClickCount, OptionMatch, Pace};
 pub use expectation::Expectation;
-pub(crate) use locator_spec::validate_query;
+pub(crate) use locator_spec::{validate_query, ARIA_ROLES};
 pub use locator_spec::{LocatorQuery, LocatorSpec};
 pub(crate) use options::duration_to_ms;
 pub use options::{

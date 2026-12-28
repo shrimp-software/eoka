@@ -214,6 +214,20 @@ cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
 text match case-insensitively as substrings; set `matching: TextMatch::Exact`
 for a whole, case-sensitive match (`"exact": true` in JSON).
 
+When no control has the name that way, in no frame and no shadow root, a role
+locator goes by the full name in Chrome's accessibility tree: with the `alt` of
+an image inside, the `aria-label` of an icon, the value of an inner field and
+text that style sheets add, and without `aria-hidden` parts. So
+`role:button:Search` finds `<button><img alt="Search"></button>`, but never
+instead of a button that shows "Search". This search also passes over `role`
+values that Chrome ignores, such as `role="xyz"`, or `role="none"` on a button.
+An action waits half a second for a control of the first kind before it takes
+such a match.
+
+A control that is inert, by itself or because a modal dialog is open in front
+of it, matches only when no other control does. Pages inside iframes do not know
+of a dialog in the page around them.
+
 A text locator matches the innermost rendered element whose text matches,
 never an ancestor that only contains it and never an element that is not
 rendered (`display:none`, `visibility:hidden`), so a hidden duplicate does not

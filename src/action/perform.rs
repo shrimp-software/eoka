@@ -194,8 +194,9 @@ pub(super) async fn prepare(
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
-        // The text is there, but in no element people press. A page that is
-        // still being built may be about to add the button of that name.
+        // The text is there, but in no element people press, or only an icon
+        // has the name. A page that is still being built may be about to add
+        // the button with that text.
         let unusual_only = wait.is_some() && resolved.as_ref().is_some_and(|node| node.unusual);
         if unusual_only && !overdue(&mut unusual, page, UNUSUAL_SETTLES) {
             dispatch.note("preparation: waiting for a control with this text");

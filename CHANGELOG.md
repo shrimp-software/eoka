@@ -247,6 +247,13 @@ All notable changes to this project will be documented in this file.
   scripts, at most 5 s and never into the last 3 s before the action's deadline
   (three quarters of a deadline under 4 s). `goto` and reads are as fast as before, and so is
   input to a page whose scripts have run.
+- Role locators find a control by the name Chrome's accessibility tree gives it.
+  `role:button:Search` on `<button><img alt="Search"></button>` ran into the
+  deadline; so did image links, icons with an `aria-label` and text that a style
+  sheet adds. What a role locator found before is still found, and comes first.
+  A control that is inert or behind an open modal dialog no longer makes the
+  one in front ambiguous, and a `role` that is none (`role="xyz"`) no longer
+  hides a button.
 - The error for a new page that does not answer names another possible cause:
   a suspended client of the same Chrome, which stops every other client's new
   pages.

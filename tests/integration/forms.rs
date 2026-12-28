@@ -668,7 +668,16 @@ async fn fields_in_sandboxed_iframes_are_filled_and_typed_into() {
         onmessage=e=>e.source.postMessage(used(),'*')</script>";
     let server = support::HttpFixture::start(|request| async move {
         support::Response::html(&if request.target.starts_with("/field") {
-            FIELD.replace("id=i", &format!("id=i value='{}'", request.target.split_once('?').map_or("", |(_, value)| value)))
+            FIELD.replace(
+                "id=i",
+                &format!(
+                    "id=i value='{}'",
+                    request
+                        .target
+                        .split_once('?')
+                        .map_or("", |(_, value)| value)
+                ),
+            )
         } else {
             let port = request.headers["host"].rsplit(':').next().unwrap();
             let frame = |id: &str, sandbox: &str| {
