@@ -9,10 +9,15 @@ use serde_json::Value;
 fn resolver(matcher: &str) -> String {
     include_str!("../../src/action/resolve.js")
         .replace("TEXT_CANDIDATES", matcher)
+        .replace(
+            "EXPOSED_NAMES",
+            include_str!("../../src/action/exposed_names.js"),
+        )
+        .replace("ARIA_ROLES", "['button', 'row', 'treeitem']")
         .replace("AMBIGUOUS", "'ambiguous'")
 }
 
-fn current() -> String {
+pub(crate) fn current() -> String {
     resolver(include_str!("../../src/page/text_candidates.js"))
 }
 

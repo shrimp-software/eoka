@@ -65,6 +65,7 @@ mod proxy_contexts;
 mod recording;
 mod reliability;
 mod request_capture;
+mod role_names;
 mod runtime_launch;
 mod shadow_click;
 mod shared_chrome;
