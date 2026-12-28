@@ -249,17 +249,20 @@ pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<(
 
 /// Type one character as a trusted keydown/keyup pair with the held
 /// modifiers, holding the input lock so other input cannot interleave.
+/// The key stays down for `hold`.
 pub(crate) async fn coordinated_type_char(
     session: &Session,
     ch: char,
     hold: std::time::Duration,
 ) -> Result<()> {
     let mut state = session.held_input().lock().await;
-    type_char(session, &mut state, Sink::Direct, ch, hold).await
+    type_char(session, &mut state, Sink::Direct, ch, Some(hold)).await
 }
 
 /// Type `ch` as a keyboard does: a capital or shifted symbol presses Shift
-/// first and releases it after, unless the caller already holds Shift. Each
+/// first and releases it after, unless the caller already holds Shift. `hold`
+/// is how long the key stays down at a person's pace, which also waits around
+/// Shift; `None` sends the same events at machine speed, with no waits. Each
 /// key is reserved in `state` before its keydown, so a future cancelled
 /// between down and up leaves the release to cleanup.
 pub(super) async fn type_char(
@@ -267,7 +270,7 @@ pub(super) async fn type_char(
     state: &mut HeldInputState,
     sink: Sink<'_>,
     ch: char,
-    hold: std::time::Duration,
+    hold: Option<std::time::Duration>,
 ) -> Result<()> {
     use crate::cdp::{modifiers::SHIFT, KeyEventType};
     use crate::stealth::human::profile;
@@ -285,7 +288,9 @@ pub(super) async fn type_char(
             state.forget_key(&id);
             return Err(error);
         }
-        profile::shift_lead().await;
+        if hold.is_some() {
+            profile::shift_lead().await;
+        }
         Some(id)
     } else {
         None
@@ -302,14 +307,18 @@ pub(super) async fn type_char(
         state.forget_key(&id);
         return Err(error);
     }
-    tokio::time::sleep(hold).await;
+    if let Some(hold) = hold {
+        tokio::time::sleep(hold).await;
+    }
     let result = sink
         .send(session, "Input.dispatchKeyEvent", up, false)
         .await;
     state.forget_key(&id);
     result?;
     if let Some(id) = shift_key {
-        profile::shift_trail().await;
+        if hold.is_some() {
+            profile::shift_trail().await;
+        }
         let (held, modifiers) = state.key_up_event(&id).map_err(crate::Error::input_state)?;
         let up = key_event(&held, KeyEventType::KeyUp, modifiers);
         let result = sink

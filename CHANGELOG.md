@@ -48,6 +48,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Machine-speed typing (`InputMode::Sequential`, the default in `Mode::Plain`)
+  no longer waits about 100 ms for each capital or shifted symbol. 424
+  characters of prose take about 1 s instead of 10, and a fill of 1,300 no
+  longer runs out of its 30 s. Pages get the same key events in the same
+  order, and typing at a person's pace is unchanged.
 - A page whose response breaks off (a wrong `Content-Length`, a missing last
   chunk, broken compression, a connection reset mid-body) no longer keeps a
   navigation waiting for its whole deadline. It fails after about 0.5s with
