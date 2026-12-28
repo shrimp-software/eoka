@@ -8,11 +8,10 @@ use crate::stealth::human::profile::{self, HumanSpeed};
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
-/// Pause between the pointer moves of a drag.
-const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
-
 /// Key events a popup may have on the wire at once.
 const POPUP_KEYS_IN_FLIGHT: usize = 32;
+/// Pause between the pointer moves of a drag.
+const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 
 /// The profile engine human actions use.
 const HUMAN_SPEED: HumanSpeed = HumanSpeed::Normal;
