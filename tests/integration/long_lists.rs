@@ -190,3 +190,60 @@ async fn a_far_option_in_a_cross_site_iframe() {
     }
     browser.close().await.unwrap();
 }
+
+/// A drop-down with three options, among `body`, that records its events.
+fn short(body: &str) -> String {
+    format!(
+        "data:text/html,<body style='margin:0'>{body}<script>events=[];\
+         for(const o of ['v0','v1','v2'])s.add(new Option(o,o));\
+         for(const t of ['input','change'])\
+         s.addEventListener(t,e=>events.push([t,e.isTrusted,s.value]))</script>"
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_drop_down_out_of_view_is_scrolled_to() {
+    let browser = support::browser().await;
+    let bodies = [
+        "<div style='height:3000px'></div><select id=s></select>",
+        "<div style='height:90px;overflow:auto'><div style='height:900px'></div><select id=s></select></div>",
+        // Under a header that stays.
+        "<div style='position:fixed;top:0;width:100%;height:80px;background:red'></div>\
+         <div style='height:3000px'><select id=s style='margin-top:1000px'></select></div>\
+         <script>onload=()=>scrollTo(0,980)</script>",
+    ];
+    for body in bodies {
+        let page = browser.new_page(&short(body)).await.unwrap();
+        pick(&page, "v2", None).await;
+        pick(&page, "v1", None).await;
+    }
+    browser.close().await.unwrap();
+}
+
+/// Where a click would not reach the drop-down, the value is assigned and
+/// nothing else is clicked.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_drop_down_a_click_cannot_reach_is_assigned() {
+    let assigned = serde_json::json!([["input", false, "v2"], ["change", false, "v2"]]);
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let covered = "<div style='position:relative'><select id=s style='width:200px'></select>\
+        <div style='position:absolute;inset:0;background:white' onclick='events.push(1)'>v0</div></div>";
+    let moving = "<style>@keyframes m{from{top:0}to{top:900px}}</style>\
+        <div style='height:3000px'></div>\
+        <select id=s style='position:relative;animation:m .5s linear infinite alternate'></select>";
+    for body in [covered, moving, "<select id=s></select>"] {
+        let page = browser.new_page(&short(body)).await.unwrap();
+        if !body.contains("style") {
+            // A new tab of the window hides this one.
+            browser.new_blank_page().await.unwrap();
+            let state: String = page.eval("document.visibilityState").await.unwrap();
+            assert_eq!(state, "hidden");
+        }
+        page.locator("#s").select(["v2"]).await.unwrap();
+        let events: serde_json::Value = page.eval("events").await.unwrap();
+        assert_eq!(events, assigned, "{body}");
+    }
+    browser.close().await.unwrap();
+}

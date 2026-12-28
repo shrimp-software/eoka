@@ -99,6 +99,10 @@ All notable changes to this project will be documented in this file.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.
+- `select` on a drop-down that is out of view, under another element (a styled
+  stand-in, a fixed header) or in a hidden tab no longer runs into its 30s
+  deadline. eoka scrolls to it first, and where a click still would not reach it,
+  sets the value by script, as on macOS, without clicking what covers it.
 - Selecting an option past a hidden one no longer picks a neighbour first, so
   the page no longer sees a `change` to a value nobody asked for. The same goes
   for an option more than five away in a list that changes as it opens; if the
