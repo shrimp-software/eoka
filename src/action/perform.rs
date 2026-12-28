@@ -19,6 +19,9 @@ const FOCUS: &str = "function(){this.focus()}";
 /// that delegates focus, inside it. `focus()` is synchronous, so false means
 /// the element cannot take focus at all.
 const FOCUS_CHECKED: &str = "function(){this.focus();let focused=this.isConnected;for(let node=this,root=this.getRootNode();focused;node=root.host,root=node.getRootNode()){focused=root.activeElement===node;if(!(root instanceof ShadowRoot))break}return focused||!!(this.shadowRoot&&this.shadowRoot.activeElement)}";
+/// How often a drop-down scrolled into view is looked at before it counts as
+/// moving for good.
+const SETTLE_CHECKS: u8 = 20;
 const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
 /// [`SCROLL_CENTER`] for a target in a frame. Chrome does not scroll the outer
@@ -995,13 +998,33 @@ async fn no_option(node: &Node, entry: &str, by: OptionMatch, matched: usize) ->
     )
 }
 
+/// Scroll the target to where a click reaches it. False if something else
+/// covers it there, or it does not come to rest.
+async fn uncover(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<bool> {
+    scroll_to(page, node, false, input, dispatch).await?;
+    for _ in 0..SETTLE_CHECKS {
+        if node.call(STABLE_BOX, vec![]).await? == true {
+            return Ok(node.properties().await?["receives"] == true);
+        }
+        pause().await;
+    }
+    Ok(false)
+}
+
 /// Pick `value` in a drop-down as a person does: click it open, arrow to the
 /// option (or, far down, type to it: see [`Route`]) and press Enter, so the
 /// page gets one trusted `input` and `change`. A script assignment fires
 /// untrusted ones (`isTrusted` false), which no person's choice produces. Returns false, having sent nothing, where the
 /// popup cannot be driven: lists and multiple selects (no popup), a select
 /// with no enabled current option, an option that is not rendered, and macOS,
-/// whose popup is a native menu that dispatched keys never reach. Returns
+/// whose popup is a native menu that dispatched keys never reach. The same
+/// goes for a drop-down in a hidden tab, which gets no input, or under another
+/// element, such as a styled stand-in, which would get the click. Returns
 /// false too if the popup did not open or reach the option, or Enter committed
 /// another option; the caller then assigns it.
 async fn pick_from_popup(
@@ -1014,9 +1037,14 @@ async fn pick_from_popup(
     if cfg!(target_os = "macos") {
         return Ok(false);
     }
-    let Some(way) = Way::find(node, value).await? else {
+    let (way, props) =
+        futures_util::future::try_join(Way::find(node, value), node.properties()).await?;
+    let Some(way) = way else {
         return Ok(false);
     };
+    if props["receives"] != true && !uncover(page, node, input, dispatch).await? {
+        return Ok(false);
+    }
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
     let (_, (x, y)) = aimed_point(page, node, true, false, dispatch).await?;

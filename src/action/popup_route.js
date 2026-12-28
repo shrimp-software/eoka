@@ -3,7 +3,7 @@
 // `steps`: how many arrow presses lead there from the current option
 // (negative: up), and `fromHome` and `fromEnd` from the first and last one.
 // `label` is what the control then shows. Null for a list, or if either option
-// is out of the arrows' reach.
+// is out of the arrows' reach, or the tab is hidden.
 //
 // `route`, for a long way: the keys `anchor` (Home, End or null), then the text
 // `typed`, which lands on the option labelled `landing`, then `arrows` steps,
@@ -16,7 +16,7 @@ function (value) {
   const NEAR = 10;
   const LONGEST = 32;
 
-  if (this.multiple || this.size > 1) return null;
+  if (this.multiple || this.size > 1 || document.hidden) return null;
   const current = this.options[this.selectedIndex];
   const enabled = Array.from(this.options).filter(
     (option) => !option.disabled && !option.closest('optgroup[disabled]'));
