@@ -161,9 +161,9 @@ async fn a_far_option_in_a_cross_site_iframe() {
     let list = format!("<select id=s></select><script>{}</script>", numbered(500));
     let fixture = support::HttpFixture::start(move |request| {
         let body = match request.target.as_str() {
-            "/" => "<iframe src='http://other.test:PORT/list'></iframe><script>\
-                    const f=document.querySelector('iframe');\
-                    f.src=f.src.replace('PORT',location.port)</script>"
+            "/" => "<body><script>const f=document.createElement('iframe');\
+                    f.src=`http://other.test:${location.port}/list`;\
+                    document.body.append(f)</script>"
                 .to_owned(),
             "/list" => list.clone(),
             _ => String::new(),
