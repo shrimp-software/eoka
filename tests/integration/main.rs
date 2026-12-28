@@ -34,6 +34,7 @@ mod drag;
 mod drag_cancellation;
 mod drag_coordination;
 mod edge_cases;
+mod editors;
 mod failure_injection;
 mod fetch;
 mod forms;

@@ -3,18 +3,18 @@
 //! follows it there. It follows nowhere else: only from a box that holds just
 //! the character typed into it, to the empty box after it in the same row.
 
-use super::{locator::Node, perform};
-use crate::{util::LockExt, Error, ErrorCode, Result};
+use super::{
+    locator::{Node, TAKES_TEXT},
+    perform,
+};
+use crate::{util::LockExt, Error, ErrorCode, Page, Result};
 use serde_json::{json, Value};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::Instant;
 
-/// `input_target.js` is the connected/focused/editable part of
-/// `properties.js`, without the layout reads that would force a layout per
-/// character.
-const TARGET: &str = include_str!("input_target.js");
 const FOLLOW: &str = concat!(
     "function(typed,followed){",
+    include_str!("focus.js"),
     include_str!("box_row.js"),
     "return ",
     include_str!("code_boxes.js"),
@@ -36,6 +36,7 @@ const FOCUS_MOVE: Duration = Duration::from_millis(300);
 
 /// The input that typing into `node` goes to.
 pub(super) struct Boxes<'a> {
+    page: &'a Page,
     node: &'a Node,
     text: Vec<char>,
     at: Mutex<At>,
@@ -51,8 +52,9 @@ struct At {
 }
 
 impl<'a> Boxes<'a> {
-    pub(super) fn new(node: &'a Node, text: &str) -> Self {
+    pub(super) fn new(page: &'a Page, node: &'a Node, text: &str) -> Self {
         Self {
+            page,
             node,
             text: text.chars().collect(),
             at: Mutex::default(),
@@ -68,25 +70,38 @@ impl<'a> Boxes<'a> {
     pub(super) async fn ready(&self) -> Result<()> {
         let mut at = self.at.lock_unpoisoned().clone();
         let last = at.typed.checked_sub(1).and_then(|i| self.text.get(i));
-        match last {
-            Some(last) if at.here == 1 => {
-                if let Some(next) = self.after(&at, *last).await? {
-                    at.followed = Some(next);
-                    at.here = 0;
-                }
+        let row = at.here == 1;
+        if let Some(last) = last.filter(|_| row) {
+            if let Some(next) = self.after(&at, *last).await? {
+                at.followed = Some(next);
+                at.here = 0;
             }
-            _ => {
-                let object = at.followed.as_ref().unwrap_or(&self.node.object);
-                let ready = self.node.call_at(object, TARGET, vec![]).await;
-                if ready.map_err(replaced)?["value"] != true {
-                    return Err(lost());
-                }
-            }
+        }
+        // `after` saw the focus inside the document; in a frame, the pages
+        // around it have a say too.
+        if last.is_none() || !row || self.node.frame_id.is_some() {
+            self.takes_text(at.followed.as_deref()).await?;
         }
         at.typed += 1;
         at.here += 1;
         *self.at.lock_unpoisoned() = at;
         Ok(())
+    }
+
+    async fn takes_text(&self, followed: Option<&str>) -> Result<()> {
+        let object = followed.unwrap_or(&self.node.object);
+        let ready = async {
+            let answer = self.node.call_at(object, TAKES_TEXT, vec![]).await?;
+            let focused = &answer["value"];
+            match followed {
+                Some(_) => self.node.has_focus(self.page, focused).await,
+                None => perform::kept_focus(self.page, self.node, focused.clone()).await,
+            }
+        };
+        if ready.await.map_err(replaced)? {
+            return Ok(());
+        }
+        Err(lost())
     }
 
     /// The box the page moved to after `typed` went into the current one, or

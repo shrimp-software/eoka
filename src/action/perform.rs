@@ -355,16 +355,36 @@ async fn click_to_focus(
     input: &mut ActionInput,
     dispatch: &Dispatch,
 ) -> Result<()> {
-    if node.properties().await?["focused"] == true {
+    let focused = &node.properties().await?["focused"];
+    if node.has_focus(page, focused).await? {
         return Ok(());
     }
     if let Some((x, y)) = follow(page, node, input, dispatch, true).await? {
         input.click(dispatch, x, y, 1, true).await?;
     }
-    if node.properties().await?["focused"] != true {
+    let focused = &node.properties().await?["focused"];
+    if !node.has_focus(page, focused).await? {
         mutation(node, dispatch, FOCUS, vec![], true).await?;
     }
     Ok(())
+}
+
+/// How long the pages around a frame get to learn that it has the focus.
+const FOCUS_WAIT: Duration = Duration::from_secs(1);
+
+/// [`Node::has_focus`] right after input or a script focused the node. In a
+/// tab without the focus, a frame's page hears of that a moment later when it
+/// is in another process.
+pub(super) async fn kept_focus(page: &Page, node: &Node, mut focused: Value) -> Result<bool> {
+    let until = Instant::now() + FOCUS_WAIT;
+    loop {
+        let has_focus = node.has_focus(page, &focused).await?;
+        if has_focus || !focused.is_null() || Instant::now() >= until {
+            return Ok(has_focus);
+        }
+        pause().await;
+        focused = node.properties().await?["focused"].clone();
+    }
 }
 
 /// How often the pointer goes after a target that moves before giving up.
@@ -738,6 +758,23 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
     Ok(())
 }
 
+/// Checked before every typed character, so it reads only what it needs:
+/// `input_target.js` is the connected/focused/editable part of
+/// `properties.js`, without the layout reads that would force a layout per
+/// character.
+async fn require_focused_editable(page: &Page, node: &Node) -> Result<()> {
+    let ready = async { kept_focus(page, node, node.takes_text().await?).await };
+    if !ready
+        .await
+        .map_err(|error| document_replaced(error, "during input"))?
+    {
+        return Err(actionability_changed(
+            "input target detached, lost focus or became readonly",
+        ));
+    }
+    Ok(())
+}
+
 /// Up to this many line breaks, `Input.insertText` alone is quick enough.
 const FEW_LINES: usize = 200;
 
@@ -793,7 +830,7 @@ async fn type_into(
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(page, node, text).await;
     }
-    let boxes = Boxes::new(node, text);
+    let boxes = Boxes::new(page, node, text);
     input.text(dispatch, text, mode, || boxes.ready()).await?;
     Ok(boxes.followed())
 }
@@ -938,9 +975,10 @@ pub(super) async fn perform(
             let node = required()?;
             mutation(node, dispatch, FOCUS, vec![], true).await?;
             let properties = node.properties().await?;
+            let focused = properties["focused"].clone();
             if properties["connected"] != true
-                || properties["focused"] != true
                 || properties["disabled"] == true
+                || !kept_focus(page, node, focused).await?
             {
                 return Err(actionability_changed("submit target did not retain focus"));
             }
@@ -1289,10 +1327,15 @@ async fn fill(
         }
         let cleared = value.is_empty()
             && props["input"] == true
-            && clear(node, input, dispatch, &props["value"]).await?;
-        if !cleared {
+            && clear(page, node, input, dispatch, &props["value"]).await?;
+        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r']) {
+            fill_lines(page, node, input, dispatch, value).await?;
+        } else if !cleared {
             boxes = type_into(page, node, input, dispatch, value, mode).await?;
         }
+    }
+    if value.is_empty() && props["editor"] == true {
+        clear_editor(page, node, input, dispatch, mode).await?;
     }
     if boxes {
         return Ok(Verification::Boxes {
@@ -1309,15 +1352,72 @@ async fn fill(
 /// an input mask handles the key, and takes text inserted over the selection,
 /// even none, as typing. False if the page kept the value `before`.
 async fn clear(
+    page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     before: &Value,
 ) -> Result<bool> {
-    Boxes::new(node, "").ready().await?;
+    require_focused_editable(page, node).await?;
     input.key(dispatch, "Delete").await?;
     let value = node.call("function(){return this.value}", vec![]).await;
     Ok(value.map_err(|error| document_replaced(error, "during input"))? != *before)
+}
+
+/// Whether Enter in this editor indents the next line, as in `CodeMirror`.
+const INDENTS: &str = "function(){return this.classList.contains('cm-content')}";
+
+/// Fills an editor whose old content is selected with text of several lines
+/// at machine speed. A key per character takes seconds for 200 lines.
+async fn fill_lines(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+) -> Result<()> {
+    // Code brings its own indentation. CodeMirror takes text as it is, but
+    // drops a line break at its start.
+    if !text.starts_with(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true {
+        type_into(page, node, input, dispatch, text, crate::InputMode::Bulk).await?;
+        return Ok(());
+    }
+    input
+        .lines(dispatch, text, || require_focused_editable(page, node))
+        .await
+}
+
+/// How often the content of an editor is deleted before it counts as one that
+/// refuses to be empty.
+const CLEARS: u8 = 5;
+
+/// Presses Delete in an editor that kept its text: some, Slate among them,
+/// ignore the empty insertion that replaces a selection elsewhere. The editor
+/// may learn of a selection late, so everything is selected before each press.
+async fn clear_editor(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    mode: crate::InputMode,
+) -> Result<()> {
+    let empty = json!("");
+    for _ in 0..CLEARS {
+        let props = node.properties().await?;
+        if props["editor"] != true || node.editor_shows(&props, &empty).await? {
+            return Ok(());
+        }
+        if mode == crate::InputMode::Human {
+            input.select_all(dispatch).await?;
+        } else {
+            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+        }
+        pause().await;
+        require_focused_editable(page, node).await?;
+        input.key(dispatch, "Delete").await?;
+        pause().await;
+    }
+    Ok(())
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {

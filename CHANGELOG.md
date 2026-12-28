@@ -34,6 +34,11 @@ All notable changes to this project will be documented in this file.
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the
   same elements.
+- With `Mode::Plain`, a `fill` of several lines into a rich-text editor
+  inserts each line at once and presses Enter between them: 200 lines take a
+  fifth to a ninth of the time. The editor builds the same document as from
+  keys, but text that its shortcuts would reformat, such as `# Title`, stays as
+  given. An explicit `InputMode::Sequential` still presses every key.
 - `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
   a finished recording from a remote Chrome no longer costs a round trip per
   64 KiB.
@@ -101,6 +106,18 @@ All notable changes to this project will be documented in this file.
   navigation waiting for its whole deadline. It fails after about 0.5s with
   `navigation_failed` and Chrome's network error instead of after 30s with
   `action_timeout`. The tab stays on the incomplete page.
+- Typing or filling at a person's pace into an editor that fills an iframe, as
+  TinyMCE does, no longer goes into the field that had the focus before while
+  reporting success. An element in an iframe counts as focused only if every
+  page around it has the focus on that iframe, across processes too.
+- `Action::insert_text` accepts a focused element with an `EditContext`, which
+  Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
+  element has focus".
+- `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
+  of an empty one, no longer makes a fill fail with `value_mismatch`.
+- `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
+  indentation, and lines that CodeMirror does not draw because they are out of
+  view no longer make the fill fail with `value_mismatch`.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a

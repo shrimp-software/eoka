@@ -391,12 +391,14 @@ impl Press {
     }
 }
 
-/// A script that calls `spot`, which `spot.js` defines for it.
-macro_rules! with_spot {
+/// A script that calls `spot` or `focused`, which `spot.js` and `focus.js`
+/// define for it.
+macro_rules! with_helpers {
     ($file:literal) => {
         concat!(
             "function(...args){",
             include_str!("spot.js"),
+            include_str!("focus.js"),
             "return (",
             include_str!($file),
             ").apply(this,args)}"
@@ -415,6 +417,15 @@ pub(super) struct Node {
     hover_observer: Option<String>,
     effect_probe: Option<String>,
 }
+
+/// `focus.js` answers for an editable node, `false` for any other.
+pub(super) const TAKES_TEXT: &str = concat!(
+    "function(){",
+    include_str!("focus.js"),
+    "return (",
+    include_str!("input_target.js"),
+    ").call(this)}"
+);
 
 impl Node {
     /// A node, not yet holding an object, with its own object group.
@@ -462,16 +473,67 @@ impl Node {
     /// (its `value` property is `textContent`, which has none). `false` for
     /// any other element.
     pub(super) async fn editor_shows(&self, properties: &Value, text: &Value) -> Result<bool> {
+        Ok(self
+            .editor_text(properties, text)
+            .await?
+            .is_some_and(|(shown, text)| shown == text))
+    }
+
+    /// [`Self::editor_shows`], where lines that `CodeMirror` does not draw, out
+    /// of view, may read anything.
+    pub(super) async fn editor_agrees(&self, properties: &Value, text: &Value) -> Result<bool> {
+        let texts = self.editor_text(properties, text).await?;
+        Ok(texts.is_some_and(|(shown, text)| agrees(&shown, &text)))
+    }
+
+    /// What a contenteditable editor shows, and `text` spelled the same way.
+    async fn editor_text(
+        &self,
+        properties: &Value,
+        text: &Value,
+    ) -> Result<Option<(String, String)>> {
         let (true, Some(text)) = (properties["editor"] == true, text.as_str()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let shown = self.call(include_str!("editor_text.js"), vec![]).await?;
-        Ok(shown == text.replace('\u{a0}', " "))
+        let shown = shown.as_str().unwrap_or_default().to_owned();
+        Ok(Some((shown, text.replace('\u{a0}', " "))))
+    }
+
+    /// Whether keys go to the node, given what `focus.js` answered: the pages
+    /// around its frame are asked when only they know.
+    pub(super) async fn has_focus(&self, page: &Page, focused: &Value) -> Result<bool> {
+        match &self.frame_id {
+            Some(frame) if focused.is_null() => page.frame_has_focus(frame).await,
+            // Without a frame, the page itself is an iframe's target.
+            _ => Ok(*focused != false),
+        }
+    }
+
+    /// `focus.js` answers for an editable node, `false` for any other.
+    pub(super) async fn takes_text(&self) -> Result<Value> {
+        self.call(TAKES_TEXT, vec![]).await
+    }
+
+    /// The property `field`, with `focused` decided by [`Self::has_focus`].
+    pub(super) async fn settled_property(
+        &self,
+        page: &Page,
+        properties: &Value,
+        field: &str,
+    ) -> Result<Value> {
+        if field == "focused" {
+            return Ok(json!(self.has_focus(page, &properties[field]).await?));
+        }
+        Ok(Self::property(properties, field))
     }
 
     pub(super) async fn properties(&self) -> Result<Value> {
         let mut properties = self
-            .call(with_spot!("properties.js"), vec![json!(self.press.name())])
+            .call(
+                with_helpers!("properties.js"),
+                vec![json!(self.press.name())],
+            )
             .await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
@@ -513,7 +575,7 @@ impl Node {
     /// visible piece of its label, which a person clicks instead. False,
     /// changing nothing, if there is none or the control itself shows.
     pub(super) async fn stand_in(&mut self) -> Result<bool> {
-        let Some(part) = self.arm(with_spot!("stand_in.js"), vec![]).await? else {
+        let Some(part) = self.arm(with_helpers!("stand_in.js"), vec![]).await? else {
             return Ok(false);
         };
         self.object = part;
@@ -524,7 +586,7 @@ impl Node {
     /// The offset `aim.js` gives for these fractions of the target's half-size.
     pub(super) async fn aim(&self, fx: f64, fy: f64) -> Result<Value> {
         let args = vec![json!(self.press.name()), json!(fx), json!(fy)];
-        self.call(with_spot!("aim.js"), args).await
+        self.call(with_helpers!("aim.js"), args).await
     }
 
     /// Starts recording what the page does in this node's document once
@@ -566,9 +628,12 @@ impl Node {
 
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
         self.hover_observer = Some(
-            self.arm(with_spot!("arm_hover.js"), vec![json!(self.press.name())])
-                .await?
-                .ok_or_else(|| Error::cdp_msg("Could not arm hover observation"))?,
+            self.arm(
+                with_helpers!("arm_hover.js"),
+                vec![json!(self.press.name())],
+            )
+            .await?
+            .ok_or_else(|| Error::cdp_msg("Could not arm hover observation"))?,
         );
         Ok(())
     }
@@ -1460,5 +1525,25 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
         // An unreadable state (a throwing page) must not keep the action waiting.
         loaded: value["loaded"].as_bool().unwrap_or(true),
         similar,
+    })
+}
+
+/// Whether `shown`, with a NUL line for each run of lines not drawn, can be
+/// `text`.
+fn agrees(shown: &str, text: &str) -> bool {
+    let Some((first, rest)) = shown.split_once('\0') else {
+        return shown == text;
+    };
+    let (middle, last) = rest.rsplit_once('\0').unwrap_or(("", rest));
+    let Some(mut left) = text
+        .strip_prefix(first)
+        .and_then(|text| text.strip_suffix(last))
+    else {
+        return false;
+    };
+    middle.split('\0').all(|part| {
+        let found = left.split_once(part);
+        left = found.map_or("", |(_, after)| after);
+        found.is_some()
     })
 }

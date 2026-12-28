@@ -1,0 +1,341 @@
+//! Text for the editors that pages build themselves: ones that fill an iframe,
+//! ones that keep a document of their own, and code editors.
+
+use std::time::Duration;
+
+use crate::support::{self, HttpFixture, Response};
+use eoka::{
+    Action, Browser, ErrorCode, Expectation, Frame, FrameId, InputMode, LocatorSpec, Mode, Page,
+};
+
+/// An iframe whose whole `<body>` is the editor, as `TinyMCE` draws it. The
+/// body is the active element of its document while another frame has the focus.
+///
+/// `/top?a,b` has a title field and an iframe on `a`, with a field and an iframe
+/// on `b`, whose `<body>` is the editor. `/design?a,b` turns that one into an
+/// editor with `designMode`.
+async fn fixture() -> HttpFixture {
+    let mut fixture = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        let (kind, hosts) = request.target.split_once('?').unwrap_or_default();
+        let Some((host, rest)) = hosts.split_once(',') else {
+            return Response::html(match kind {
+                "/design" => "<body>Old<script>document.designMode='on'</script></body>",
+                "/top" => "<body contenteditable>Old</body>",
+                _ => "",
+            });
+        };
+        Response::html(&format!(
+            "<input id=field><iframe style='display:block;width:500px;height:300px' \
+             src='http://{host}:{port}{kind}?{rest}'></iframe>"
+        ))
+    })
+    .await;
+    fixture.url = format!("http://a.test:{}", fixture.port());
+    fixture
+}
+
+/// The page's frames from the top down, once `depth` of them have loaded.
+async fn frames(page: &Page, depth: usize) -> Vec<FrameId> {
+    let wait = async {
+        loop {
+            let frames = page.frames().await.unwrap_or_default();
+            let mut loaded = Vec::new();
+            for frame in &frames {
+                let complete = page
+                    .eval::<bool>("location.host !== '' && document.readyState === 'complete'")
+                    .frame(Frame::Id(frame.info.id.clone()))
+                    .await;
+                if complete.unwrap_or(false) {
+                    loaded.push(frame.info.id.clone());
+                }
+            }
+            if loaded.len() == depth {
+                return loaded;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("the iframes did not load")
+}
+
+/// What each frame's field, or the editor in the last one, holds.
+async fn texts(page: &Page, frames: &[FrameId]) -> Vec<String> {
+    let mut texts = Vec::new();
+    for frame in frames {
+        let text = page
+            .eval::<String>("document.querySelector('#field')?.value ?? document.body.innerText")
+            .frame(Frame::Id(frame.clone()))
+            .await
+            .unwrap();
+        texts.push(text.replace('\u{a0}', " ").trim_end().to_owned());
+    }
+    texts
+}
+
+/// Fills and types into the title and the editor in turn, with every other
+/// field watched.
+async fn check(page: &Page, depth: usize, mode: InputMode, case: &str) {
+    let frames = frames(page, depth).await;
+    let field = |n: usize| LocatorSpec::css("#field").in_frame(frames[n].clone());
+    let editor = LocatorSpec::css("body").in_frame(frames[depth - 1].clone());
+    let fill = |target: LocatorSpec, value: &str| {
+        page.act(Action::Fill {
+            target,
+            value: value.into(),
+            input_mode: Some(mode),
+        })
+    };
+    let type_x = || {
+        page.act(Action::Type {
+            target: Some(editor.clone()),
+            text: "x".into(),
+            input_mode: Some(mode),
+        })
+    };
+    let mut want = vec![String::new(); depth];
+
+    // The first input of all, which finds a background tab without the focus.
+    type_x().await.expect(case);
+    fill(field(0), "Ab").await.expect(case);
+    type_x().await.expect(case);
+    want[0] = "Ab".into();
+    let typed = texts(page, &frames).await;
+    assert_eq!(typed[..depth - 1], want[..depth - 1], "{case}: typed");
+    let left = typed[depth - 1].replace('x', "");
+    assert_eq!((&*left, typed[depth - 1].len()), ("Old", 5), "{case}");
+
+    for n in 0..depth - 1 {
+        fill(field(n), "cd").await.expect(case);
+        want[n] = "cd".into();
+        let body = format!("no{n}");
+        fill(editor.clone(), &body).await.expect(case);
+        want[depth - 1] = body;
+        assert_eq!(texts(page, &frames).await, want, "{case}: filled {n}");
+    }
+}
+
+async fn open(browser: &Browser, url: &str, background: bool) -> Page {
+    let page = browser.new_page(url).await.unwrap();
+    if background {
+        let front = browser.new_page("about:blank").await.unwrap();
+        front.mouse().click(5.0, 5.0).await.unwrap();
+    }
+    page
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local iframe fixture"]
+async fn text_for_an_editor_that_fills_an_iframe_goes_nowhere_else() {
+    let server = fixture().await;
+    let stealth = support::site_isolated_browser().await;
+    // Its background tabs do not have the focus, as `document.hasFocus()` says.
+    let plain = support::launch(|c| {
+        c.mode = Mode::Plain;
+        c.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+            "--site-per-process".into(),
+        ]);
+    })
+    .await;
+    for (n, hosts) in [
+        "a.test,",            // same origin
+        "b.test,",            // another process
+        "sub.a.test,",        // another origin in the page's process
+        "a.test,a.test,",     // nested
+        "b.test,b.test,",     // nested in another process
+        "b.test,a.test,",     // the page's process again, below another
+        "a.test,sub.a.test,", // another origin, nested
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A person's pace takes seconds a page, and clicks the same way in all.
+        let human = matches!(n, 0 | 1 | 2 | 5).then_some((InputMode::Human, n % 2 == 1));
+        let machine = [
+            (InputMode::Sequential, false),
+            (InputMode::Sequential, true),
+            (InputMode::Bulk, true),
+        ];
+        for (mode, background) in human.into_iter().chain(machine) {
+            let kind = if n % 2 == 0 { "top" } else { "design" };
+            let url = format!("{}/{kind}?{hosts}", server.url);
+            let browser = if mode == InputMode::Human {
+                &stealth
+            } else {
+                &plain
+            };
+            let page = open(browser, &url, background).await;
+            let case = format!("{kind} {hosts} {mode:?}, background: {background}");
+            check(&page, hosts.matches(',').count() + 1, mode, &case).await;
+            browser.close_tab(page.target_id()).await.unwrap();
+        }
+    }
+    stealth.close().await.unwrap();
+    plain.close().await.unwrap();
+}
+
+async fn plain_browser() -> Browser {
+    support::launch(|c| c.mode = Mode::Plain).await
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn an_edit_context_is_an_editable_focus() {
+    let server = HttpFixture::html(
+        "<div id=e tabindex=0 style='width:300px;height:50px'></div><button id=b>B</button><p id=out></p><script>
+         const context = e.editContext = new EditContext();
+         context.ontextupdate = () => { out.textContent = context.text; };</script>",
+    )
+    .await;
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("#b").focus().await.unwrap();
+    let refused = page.act(Action::insert_text("x")).await.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::InputState);
+    page.locator("#e").click().await.unwrap();
+    page.act(Action::insert_text("let a = 1;"))
+        .expect(Expectation::text("#out", "let a = 1;"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// An editor with a document of its own, `lines`, drawn after each edit. Like
+/// Slate it cancels every edit of Chrome's, holds an empty line open with a
+/// zero-width character, draws its placeholder inside, ignores an insertion of
+/// nothing and keeps an inserted line break inside the paragraph.
+const DOCUMENT_EDITOR: &str =
+    "<div id=e contenteditable style='white-space:pre-wrap'></div><script>
+    let lines = ['Old text'], keys = 0;
+    const draw = () => {
+        const rows = lines.map(line => {
+            const row = document.createElement('div');
+            if (line) row.textContent = line; else row.innerHTML = '<span>\\ufeff<br></span>';
+            return row;
+        });
+        if (lines.join('') === '' && lines.length === 1) {
+            rows[0].insertAdjacentHTML('afterbegin',
+                '<span data-slate-placeholder contenteditable=false>Write here</span>');
+        }
+        e.replaceChildren(...rows);
+        getSelection().selectAllChildren(rows.at(-1));
+        getSelection().collapseToEnd();
+    };
+    draw();
+    e.onkeydown = () => { keys++; };
+    e.onbeforeinput = event => {
+        event.preventDefault();
+        if (event.inputType === 'insertText' && !event.data) return;
+        if (!getSelection().isCollapsed) lines = [''];
+        if (event.inputType === 'insertText') lines[lines.length - 1] += event.data;
+        if (event.inputType === 'insertParagraph') lines.push('');
+        draw();
+    };</script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn an_editor_that_ignores_empty_insertions_is_cleared_and_may_hold_blank_lines() {
+    let server = HttpFixture::html(DOCUMENT_EDITOR).await;
+    let browser = support::browser().await;
+    for mode in [InputMode::Human, InputMode::Sequential, InputMode::Bulk] {
+        let page = browser.new_page(&server.url).await.unwrap();
+        for value in ["", "a\n\nb", ""] {
+            if mode == InputMode::Bulk && !value.is_empty() {
+                continue;
+            }
+            page.act(Action::Fill {
+                target: "#e".into(),
+                value: value.into(),
+                input_mode: Some(mode),
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{mode:?} {value:?}: {error}"));
+            let lines: Vec<String> = page.eval("lines").await.unwrap();
+            assert_eq!(lines.join("\n"), value, "{mode:?}");
+        }
+        browser.close_tab(page.target_id()).await.unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn many_lines_reach_an_editor_as_paragraphs_with_a_key_per_line() {
+    let server = HttpFixture::html(DOCUMENT_EDITOR).await;
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let text: Vec<String> = (0..60)
+        .map(|n| match n % 3 {
+            0 => format!("line {n}"),
+            1 => format!("    if a  b {n}"),
+            _ => String::new(),
+        })
+        .collect();
+    page.locator("#e").fill(text.join("\n")).await.unwrap();
+    let (lines, keys): (Vec<String>, u32) = page.eval("[lines, keys]").await.unwrap();
+    assert_eq!(lines, text);
+    // Enter for each line break and a space for each gap in a line.
+    assert_eq!(keys, 59 + 20);
+
+    // A mode that is asked for presses every key.
+    page.act(Action::Fill {
+        target: "#e".into(),
+        value: "ab\nc".into(),
+        input_mode: Some(InputMode::Sequential),
+    })
+    .await
+    .unwrap();
+    let (lines, all): (Vec<String>, u32) = page.eval("[lines, keys]").await.unwrap();
+    assert_eq!((lines, all - keys), (vec!["ab".into(), "c".into()], 4));
+    browser.close().await.unwrap();
+}
+
+/// Like `CodeMirror`: Enter indents the next line, and of more than ten lines
+/// only the first and the last three are drawn.
+const CODE_EDITOR: &str = "<div id=e class=cm-content contenteditable style='white-space:pre'><div>old</div></div><script>
+    let text = 'old';
+    const draw = () => {
+        const lines = text.split('\\n').map(line => {
+            const row = document.createElement('div');
+            if (line) row.textContent = line; else row.innerHTML = '<br>';
+            return row;
+        });
+        if (lines.length > 10) {
+            const gap = document.createElement('div');
+            gap.className = 'cm-gap';
+            gap.style.height = '200px';
+            lines.splice(3, lines.length - 6, gap);
+        }
+        e.replaceChildren(...lines);
+        getSelection().selectAllChildren(e);
+        getSelection().collapseToEnd();
+    };
+    e.onbeforeinput = event => {
+        event.preventDefault();
+        if (!getSelection().isCollapsed) text = '';
+        text += event.inputType === 'insertParagraph' ? '\\n    ' : event.data ?? '';
+        if (window.spoil) text = text.replace('last', 'lost');
+        draw();
+    };</script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn code_keeps_its_indentation_and_its_undrawn_lines_are_no_mismatch() {
+    let server = HttpFixture::html(CODE_EDITOR).await;
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let long = format!("{}last", "if a:\n    b\n\n".repeat(20));
+    for code in ["if a:\n  b\nelse:\n  c", &long] {
+        page.locator("#e").fill(code).await.unwrap();
+        assert_eq!(page.eval::<String>("text").await.unwrap(), code);
+    }
+    // What is drawn still has to agree.
+    page.eval::<bool>("window.spoil = true").await.unwrap();
+    let error = page.locator("#e").fill(&*long).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ValueMismatch);
+    browser.close().await.unwrap();
+}
