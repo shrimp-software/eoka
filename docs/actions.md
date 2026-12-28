@@ -105,7 +105,7 @@ A serialized `Action` is a `kind`-tagged object: `click`, `hover`, `fill`,
 `pace` (`native` or `human`) and a click `count` (`single` or `double`);
 `fill` and `type` take `input_mode` (`sequential`, `bulk` or `human`). Left
 out, pace and input mode are a person's in `Mode::Stealth` and machine speed in
-`Mode::Plain`;
+`Mode::Plain` (see below for long text);
 `select` takes `by` (`value`, `label` or `value_or_label`); `type` without a
 `target` types into the focused control; `navigate` takes optional `referrer`
 and `headers`; `history` takes a `delta` (-1 back, 1 forward, 0 reload).
@@ -342,7 +342,9 @@ page.act(Action::Fill { target: "#q".into(), value: "fast".into(), input_mode: S
 In `Mode::Stealth`, the default, a fill or typing with no `input_mode` types
 like a person (`InputMode::Human`): it clicks the field, then types about four
 characters a second (Dhakal et al. press-to-press timing, plus Shift for
-capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`);
+capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`),
+about 3ms a character. A fill of a textarea with over 200 line breaks that names
+no `input_mode` goes in at once there (`InputMode::Bulk`), without key presses.
 `.human()` asks for a person's pace there too. Human typing shares the action's
 one deadline, 30s by default: text too long to type at a person's pace in time
 (past roughly 100 characters) types faster, down to machine speed, so it still
@@ -514,10 +516,18 @@ page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // an
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
 
+An upload succeeds once the input held exactly these files (names, sizes and
+count) as the page was told of them. The page may empty or replace the input
+right after, as upload widgets do. Whether it then accepts or sends the files is
+its own business: name an expectation for that.
+
 ## Horizontal dragging and cleanup
 
-`page.locator(selector).drag(dx, dy)`, `element.drag(dx, dy)` and
-`Human::drag_by(x, y, dx)` drag with human-like motion, overshoot and settling.
+`page.locator(selector).drag(dx, dy)` and `element.drag(dx, dy)` speed up, slow
+down into the end point and let go there at rest. They never pass it or turn
+back, so a carousel moves the way of the drag. A gesture that needs speed at the
+release (a flick) takes `page.mouse()`.
+`Human::drag_by(x, y, dx)` drags with human-like motion, overshoot and settling.
 `Human::drag_horizontal_by(x, y, dx)` keeps Y fixed and X monotonic.
 Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:

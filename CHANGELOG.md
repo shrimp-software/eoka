@@ -50,6 +50,10 @@ All notable changes to this project will be documented in this file.
   page still gets the trusted `beforeinput` with the whole text and can refuse
   it; then it gets one trusted `input` event (with an empty `inputType`)
   instead of two per line. Pages that enforce Trusted Types keep the old way.
+- In `Mode::Plain`, a fill of a textarea with more than 200 line breaks that
+  names no `input_mode` goes in at once (`InputMode::Bulk`) instead of a key press
+  per character: 800 lines take under 50 ms instead of failing after 30 s. The
+  page gets no key events for such a text. `InputMode::Sequential` still types it.
 - Reading, measuring or acting on an element inside a cross-site iframe no
   longer attaches to every other cross-site iframe on the page. In stealth mode
   it uses the session eoka already holds on the iframe; otherwise it attaches
@@ -109,6 +113,16 @@ All notable changes to this project will be documented in this file.
   input". A field that never stops is focused without a click. Hovering an
   element that is still sliding in no longer runs into the deadline, and
   a human click works on a target that drifts slowly.
+- An upload to a page that empties its file input as soon as it has the files
+  (`e.target.value = ''`), or replaces it (Dropzone.js, Uppy), succeeds. It ran
+  into the deadline or failed with `target_stale` although the page had the
+  files, so a retry uploaded them twice. The check now reads what the input held
+  before the page's own handlers ran. It also wins over a page that submits its
+  form at once, which failed now and then.
+- `drag` on a locator or element no longer runs 10% past its end point and
+  back. Carousels such as Swiper took the way back for the direction of the
+  swipe and did not turn. The pointer now speeds up and slows into the end point.
+  `Human::drag_by` is unchanged.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - `Element::bounding_box` and `center` are right for an element in an iframe

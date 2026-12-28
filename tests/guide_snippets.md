@@ -179,7 +179,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:367
+docs/actions.md:369
 
 ```rust,no_run
 #![allow(unused)]

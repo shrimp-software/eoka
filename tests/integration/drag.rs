@@ -26,75 +26,50 @@ async fn fixture(browser: &Browser) -> Page {
         .unwrap()
 }
 
+// It ran 10% past its end and came back: a carousel that goes by the last
+// movement took a swipe to the left for one to the right.
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn drag_by_produces_human_shaped_trajectory() {
+async fn drag_moves_on_to_its_end_and_never_turns_back() {
     let browser = support::pinned(|_| {}).await.unwrap();
     let page = fixture(&browser).await;
-    let dx = 150.0;
-    page.locator("#handle")
-        .drag(dx, 0.0)
-        .expect(eoka::Expectation::text("#result", "done"))
+    let at = page
+        .locator("#handle")
+        .element()
         .await
-        .expect("drag");
-
-    let log: Vec<Value> = page.eval("window.__log").no_await().await.unwrap();
-    browser.close().await.unwrap();
-
-    let down = log
-        .iter()
-        .position(|e| e["t"] == "mousedown")
-        .expect("mousedown");
-    let up = log
-        .iter()
-        .rposition(|e| e["t"] == "mouseup")
-        .expect("mouseup");
-    assert!(down < up, "mousedown must precede mouseup");
-    assert_eq!(
-        log[down]["b"].as_u64(),
-        Some(1),
-        "mousedown must report left held"
-    );
-    assert_eq!(
-        log[up]["b"].as_u64(),
-        Some(0),
-        "mouseup must report no buttons held"
-    );
-
-    let drag_moves: Vec<&Value> = log[down + 1..up]
-        .iter()
-        .filter(|e| e["t"] == "mousemove")
-        .collect();
-    assert!(
-        drag_moves.len() >= 10,
-        "expected a rich move stream, got {}",
-        drag_moves.len()
-    );
-
-    for m in &drag_moves {
-        assert_eq!(
-            m["b"].as_u64(),
-            Some(1),
-            "move without left button held: {m}"
-        );
+        .unwrap()
+        .center()
+        .await
+        .unwrap();
+    for dx in [150.0, -110.0] {
+        page.eval("window.__log=[];document.getElementById('result').textContent='pending'")
+            .discard()
+            .await
+            .unwrap();
+        page.locator("#handle")
+            .drag(dx, 0.0)
+            .expect(eoka::Expectation::text("#result", "done"))
+            .await
+            .unwrap();
+        let log: Vec<Value> = page.eval("window.__log").await.unwrap();
+        let down = log.iter().position(|e| e["t"] == "mousedown").unwrap();
+        let up = log.iter().rposition(|e| e["t"] == "mouseup").unwrap();
+        assert!(down < up);
+        assert_eq!(log[down]["b"], 1);
+        assert_eq!(log[up]["b"], 0);
+        assert_eq!(log[up]["x"].as_f64(), Some(at.0 + dx));
+        let moves = &log[down + 1..up];
+        assert!(moves.len() >= 10, "{moves:?}");
+        let mut last = at.0;
+        for step in moves {
+            let x = step["x"].as_f64().unwrap();
+            assert_eq!(step["b"], 1, "move without the button held: {step}");
+            assert!((x - last) * dx > 0.0, "stood still or turned back: {log:?}");
+            last = x;
+        }
+        assert_eq!(last, at.0 + dx);
     }
-
-    let start_x = log[down]["x"].as_f64().unwrap();
-    let end_x = log[up]["x"].as_f64().unwrap();
-    let max_x = drag_moves
-        .iter()
-        .map(|m| m["x"].as_f64().unwrap())
-        .fold(f64::NEG_INFINITY, f64::max);
-
-    assert!(
-        (end_x - (start_x + dx)).abs() <= 3.0,
-        "release x {end_x} should be ~{}",
-        start_x + dx
-    );
-    assert!(
-        max_x > end_x + 2.0,
-        "expected overshoot past {end_x}, max was {max_x}"
-    );
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]
