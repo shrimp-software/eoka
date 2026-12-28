@@ -922,7 +922,13 @@ async fn fill(
         // Text controls store line breaks as "\n"; typing "\r\n" would insert two.
         json!(crate::util::line_feeds(value))
     };
-    if props["value"] == expected {
+    let filled = if props["editor"] == true {
+        // Lines "a" and "b" have the `textContent` "ab", but are not "ab".
+        node.editor_shows(&props, &expected).await?
+    } else {
+        props["value"] == expected
+    };
+    if filled {
         return Ok(Verification::Noop);
     }
     if props["fillMode"] == "native" {

@@ -406,6 +406,17 @@ impl Node {
         actual
     }
 
+    /// Whether a contenteditable editor shows `text`, line breaks included
+    /// (its `value` property is `textContent`, which has none). `false` for
+    /// any other element.
+    pub(super) async fn editor_shows(&self, properties: &Value, text: &Value) -> Result<bool> {
+        let (true, Some(text)) = (properties["editor"] == true, text.as_str()) else {
+            return Ok(false);
+        };
+        let shown = self.call(include_str!("editor_text.js"), vec![]).await?;
+        Ok(shown == text.replace('\u{a0}', " "))
+    }
+
     pub(super) async fn properties(&self) -> Result<Value> {
         let mut properties = self.call(include_str!("properties.js"), vec![]).await?;
         if self.hover_observer.is_some() {

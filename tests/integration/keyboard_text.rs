@@ -473,3 +473,55 @@ async fn bulk_text_with_many_lines_raises_no_trusted_types_violation() {
     assert_eq!(page.eval::<u32>("violations").await.unwrap(), 0);
     browser.close().await.unwrap();
 }
+
+// The fill read `textContent`, which has no line breaks, and reported
+// `value_mismatch` though the editor held the text.
+#[tokio::test]
+#[ignore = "requires Chrome; contenteditable fixture"]
+async fn multi_line_fills_of_an_editor_verify_its_lines() {
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    let editor = || LocatorSpec::css("#e");
+    let fill = |text: &str, mode| {
+        page.act(Action::Fill {
+            target: editor(),
+            value: text.into(),
+            input_mode: Some(mode),
+        })
+    };
+    for html in ["", "<p>old</p><p>text</p>"] {
+        for mode in [InputMode::Bulk, InputMode::Sequential, InputMode::Human] {
+            let reset =
+                format!("document.body.innerHTML = '<div id=e contenteditable>{html}</div>'");
+            page.eval(&reset).discard().await.unwrap();
+            let text = "Hi Ann,\n\n  See  you.\nBob";
+            let receipt = fill(text, mode).await.unwrap();
+            assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+            page.wait_until(value("#e", text)).await.unwrap();
+            let again = fill(text, mode).await.unwrap();
+            assert!(again.already_satisfied, "{html}");
+        }
+    }
+    // Text that is really different still fails: joined, split or spaced lines.
+    for (html, wanted) in [
+        ("ab", "a\nb"),
+        ("a<div>b</div>", "a\n\nb"),
+        ("a<div><br></div><div>b</div>", "a\nb"),
+        ("<p>a</p><p>c</p>", "a\nb"),
+    ] {
+        let keep = format!(
+            "document.body.innerHTML = '<div id=e contenteditable></div>'; e.oninput = () => {{ e.innerHTML = '{html}' }}"
+        );
+        page.eval(&keep).discard().await.unwrap();
+        let error = fill(wanted, InputMode::Bulk).await.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::ValueMismatch, "{html}");
+    }
+    // "a" and "b" on two lines are not the "ab" their `textContent` reads.
+    page.eval("document.body.innerHTML = '<div id=e contenteditable>a<div>b</div></div>'")
+        .discard()
+        .await
+        .unwrap();
+    fill("ab", InputMode::Bulk).await.unwrap();
+    assert_eq!(page.eval::<String>("e.innerText").await.unwrap(), "ab");
+    browser.close().await.unwrap();
+}

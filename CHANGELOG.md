@@ -48,6 +48,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Filling a contenteditable editor with several lines, or with text whose
+  spaces Chrome writes as no-break ones, no longer fails with `value_mismatch`
+  though the text is there. The check read `textContent`, which drops line
+  breaks; it now also reads the editor line by line, as does
+  `Expectation::value`. A fill of "ab" no longer counts as already done when
+  the editor holds "a" and "b" on two lines.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
