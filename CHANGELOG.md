@@ -151,6 +151,11 @@ All notable changes to this project will be documented in this file.
   when `Content-Length` bytes have arrived. Without a reliable length (chunked,
   compressed over HTTP/2, service workers), or when the last bytes of a
   compressed body come apart from the rest, the wait is as before.
+- Tabs that share a window (plain mode, a connected Chrome, or popups in stealth
+  mode) can click, hover and drag at the same time. Each had to be shown to act,
+  which hid the others, so several at once could hide one another until all
+  timed out after 30s. They now take turns at the front. Nothing waits until a
+  tab has been found hidden, and tabs in other windows never wait for it.
 - A direct mouse-wheel event reports the buttons held at the time, as Chrome
   does for a wheel turned mid-drag.
 - One crashed cross-site iframe no longer makes `Page::frames`, text searches

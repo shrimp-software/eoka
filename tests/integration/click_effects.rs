@@ -141,3 +141,30 @@ async fn a_click_on_a_tab_a_popup_hid_shows_it_and_lands() {
     assert_eq!(shown, "visible");
     browser.close().await.unwrap();
 }
+
+/// Tabs opened without stealth share a window, where showing one hides the
+/// rest. Acting at once they used to hide one another until every action
+/// timed out; now each click lands, once.
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn tabs_sharing_a_window_can_all_act_at_once() {
+    let server = support::HttpFixture::html(
+        "<button onclick='out.textContent=++n'>Go</button><p id=out>0</p><script>n=0</script>",
+    )
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let tabs = (0..5).map(|_| async {
+        let page = browser.new_page(&server.url).await?;
+        for n in 1..=5 {
+            page.locator("button")
+                .click()
+                .expect(Expectation::text(LocatorSpec::css("#out"), n.to_string()))
+                .await?;
+        }
+        eoka::Result::Ok(())
+    });
+    for tab in futures_util::future::join_all(tabs).await {
+        tab.unwrap();
+    }
+    browser.close().await.unwrap();
+}

@@ -5,6 +5,7 @@ use super::{
     Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
+    cdp::WindowTurn,
     error::classify::document_gone,
     page::{classify_navigation, ActionInput, NavigationStart},
     Error, ErrorCode, Page, Result,
@@ -24,9 +25,9 @@ const SCROLL_CENTER: &str =
 const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
 /// Whether the target's box is unchanged one animation frame later (or a
 /// second later when no frame comes: real sites sometimes drew none for a
-/// whole action deadline on a visible tab), or `"hidden"` at once in a hidden
-/// tab, which renders no frames.
-const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
+/// whole action deadline on a visible tab), or `"hidden"` at once in a tab
+/// that is hidden or becomes so, which renders no frames.
+const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
 /// The values of enabled options matching `t` by value (with `byValue`),
 /// else by exact trimmed label.
 const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}";
@@ -92,6 +93,9 @@ pub(super) async fn mutation(
 /// the document is still loading, so late elements still resolve, but a
 /// typo fails in seconds rather than at the action deadline. A target that
 /// exists but is not actionable yet waits out the deadline.
+///
+/// `turn` is left holding the window's front when tabs contend for it; keep
+/// it until the input is out.
 pub(super) async fn prepare(
     page: &Page,
     action: &Action,
@@ -99,6 +103,7 @@ pub(super) async fn prepare(
     dispatch: &Dispatch,
     wait: Option<Duration>,
     document: Option<u64>,
+    turn: &mut Option<WindowTurn>,
 ) -> Result<Option<Node>> {
     let Some(target) = action.target() else {
         return Ok(None);
@@ -106,6 +111,8 @@ pub(super) async fn prepare(
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
     loop {
+        // Kept only by a tab just shown: any other wait lets the next tab act.
+        let mut held = turn.take();
         let resolved = resolve(page, target).await?;
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
@@ -151,15 +158,7 @@ pub(super) async fn prepare(
             || (!upload && props["visible"] != true)
             || (editable && props["editable"] != true)
         {
-            dispatch.note(if props["connected"] != true {
-                "preparation: target disconnected"
-            } else if props["disabled"] == true {
-                "preparation: target disabled"
-            } else if props["visible"] != true {
-                "preparation: target hidden"
-            } else {
-                "preparation: target readonly or not editable"
-            });
+            dispatch.note(not_actionable(&props));
             if wait.is_none() {
                 return Err(Error::element_not_visible("Action target"));
             }
@@ -170,6 +169,10 @@ pub(super) async fn prepare(
             if props["inViewport"] != true || (pointer && props["receives"] != true) {
                 scroll_to(page, &node, is_human(action), input, dispatch).await?;
             }
+            if held.is_none() {
+                dispatch.note("preparation: waiting for another tab in this window");
+                held = page.session().window_turn(false).await;
+            }
             dispatch
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
             // One frame apart: animations advance before rAF callbacks, so a moving
@@ -179,7 +182,11 @@ pub(super) async fn prepare(
                 // A tab another tab hid (a popup opened in front of it) draws
                 // nothing until shown; switch to it, as a user would.
                 dispatch.note("preparation: showing the hidden tab");
+                if held.is_none() {
+                    held = page.session().window_turn(true).await;
+                }
                 page.session().bring_to_front().await?;
+                *turn = held;
                 pause().await;
                 continue;
             }
@@ -196,7 +203,21 @@ pub(super) async fn prepare(
             }
         }
         dispatch.note("input dispatch");
+        *turn = held;
         return Ok(Some(node));
+    }
+}
+
+/// The note for a target that cannot be acted on yet.
+fn not_actionable(props: &Value) -> &'static str {
+    if props["connected"] != true {
+        "preparation: target disconnected"
+    } else if props["disabled"] == true {
+        "preparation: target disabled"
+    } else if props["visible"] != true {
+        "preparation: target hidden"
+    } else {
+        "preparation: target readonly or not editable"
     }
 }
 

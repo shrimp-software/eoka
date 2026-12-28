@@ -141,6 +141,9 @@ changing it:
 - Human input has one timing profile (`src/stealth/human/profile.rs`), and
   every input event is built by `page/input/coordinated.rs`. `drag_by`'s path
   shape is what the eoka-tools solvers depend on.
+- A hidden tab draws no frames and holds each pointer move for 5s, so an
+  action shows its tab first and keeps the window's front until its input is
+  out (`src/cdp/window_turns.rs`). Never bring a tab to the front without a turn.
 - `with_retry` retries only `Error::is_retryable`: never input that may have
   landed. Persistence and file policy live in eoka-tools, not here.
 - Browser regressions for actions live in `tests/integration/page_coverage.rs`.

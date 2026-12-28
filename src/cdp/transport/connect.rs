@@ -251,6 +251,7 @@ impl Transport {
             pending,
             sessions,
             completion_routes,
+            windows: crate::cdp::window_turns::Windows::default(),
             event_tx,
             request_routes: Arc::clone(&interception.requests),
             response_routes: Arc::clone(&interception.responses),
