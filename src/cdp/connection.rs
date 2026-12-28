@@ -34,6 +34,8 @@ struct TargetState {
     viewport: Arc<tokio::sync::Mutex<page::ViewportState>>,
     recording: crate::recording::RecordingSlot,
     child_frames: Arc<Mutex<page::ChildFrames>>,
+    /// The window this tab takes turns in, once it had to.
+    window: tokio::sync::OnceCell<super::window_turns::Window>,
 }
 
 fn state_for_target(
@@ -53,6 +55,7 @@ fn state_for_target(
         viewport: page::viewport_for_target(transport.browser_endpoint(), target_id),
         recording: crate::recording::recording_for_target(transport.browser_endpoint(), target_id),
         child_frames: Arc::default(),
+        window: tokio::sync::OnceCell::new(),
     });
     targets.insert(target_id.to_owned(), Arc::clone(&state));
     state

@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::Session;
 use crate::cdp::types::*;
-use crate::cdp::Transport;
+use crate::cdp::{Transport, WindowTurn};
 use crate::util::LockExt;
 use crate::{Error, Result};
 
@@ -204,6 +204,32 @@ impl Session {
     pub(crate) async fn bring_to_front(&self) -> Result<()> {
         self.send_void("Page.bringToFront", &serde_json::json!({}))
             .await
+    }
+
+    /// Wait for this tab's turn at the front of its window. Without
+    /// `hidden`, `None` at once unless some tab of this browser had to be
+    /// shown before. `None` too when Chrome does not name the window.
+    pub(crate) async fn window_turn(&self, hidden: bool) -> Option<WindowTurn> {
+        let windows = &self.transport.windows;
+        if !hidden && !self.target.window.initialized() && !windows.contended() {
+            return None;
+        }
+        let window = self
+            .target
+            .window
+            .get_or_try_init(|| async {
+                let window: serde_json::Value = self
+                    .send("Browser.getWindowForTarget", &serde_json::json!({}))
+                    .await?;
+                window["windowId"]
+                    .as_i64()
+                    .map(|id| windows.window(id))
+                    .ok_or_else(|| Error::cdp_msg("No window id"))
+            })
+            .await
+            .inspect_err(|error| tracing::debug!(%error, "no turns in this tab's window"))
+            .ok()?;
+        Some(WindowTurn::take(Arc::clone(window)).await)
     }
 
     /// Bypass CSP enforcement for the current page.

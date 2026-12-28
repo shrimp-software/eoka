@@ -237,6 +237,7 @@ pub struct Transport {
     /// Crashed sessions and document counts, kept by the reader.
     sessions: Arc<Sessions>,
     completion_routes: Arc<CompletionRoutes>,
+    pub(super) windows: super::window_turns::Windows,
     /// Weak reference: only the reader keeps the event stream open.
     event_tx: broadcast::WeakSender<Arc<CdpEvent>>,
     response_routes: ResponseRoutes,
