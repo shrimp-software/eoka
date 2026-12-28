@@ -124,6 +124,15 @@ All notable changes to this project will be documented in this file.
 - `Action::insert_text` accepts a focused element with an `EditContext`, which
   Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
   element has focus".
+- `type_text` into a field that already holds text adds to it, as documented.
+  The text went where the click fell, in the middle of a word, or with
+  `Mode::Plain` to the start, and the action reported success. A field that
+  already has the focus keeps its caret, and so does one whose page places it.
+- A `fill` with a tab in its text puts the tab into the field. It pressed the Tab
+  key, left the field after the first part and failed.
+- A `fill` no longer fails with `value_mismatch` when the field composes accents
+  (Unicode NFC) or shows `ß` as `SS`, or when Chrome takes the spaces off an email
+  address or writes its domain in ASCII. `receipt.effect` is `value_change`.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own

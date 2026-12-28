@@ -8,7 +8,7 @@ use super::{
 use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
-    page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, MOUSE_DRAG},
+    page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, Tab, MOUSE_DRAG},
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
@@ -16,6 +16,14 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 const FOCUS: &str = "function(){this.focus()}";
+/// Puts the caret behind the text of the field that `type_text` appends to.
+const APPEND: &str = concat!(
+    "function(step){",
+    include_str!("focus.js"),
+    "return ",
+    include_str!("append.js"),
+    "(this,step)}"
+);
 /// Focus the element and report whether focus landed on it or, for a host
 /// that delegates focus, inside it. `focus()` is synchronous, so false means
 /// the element cannot take focus at all.
@@ -427,15 +435,23 @@ fn is_human(action: &Action) -> bool {
 /// already has focus. A click that leaves focus elsewhere (a label that
 /// moves it, a handler that steals it) falls back to focusing it directly, and
 /// so does a field that keeps moving: a click might press something else.
+///
+/// With `append`, returns whether [`APPEND`] is to choose the caret's place:
+/// the field did not have the focus, and holds text.
 async fn click_to_focus(
     page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
-) -> Result<()> {
-    let focused = &node.properties().await?["focused"];
-    if node.has_focus(page, focused).await? {
-        return Ok(());
+    append: bool,
+) -> Result<bool> {
+    let props = node.properties().await?;
+    if node.has_focus(page, &props["focused"]).await? {
+        return Ok(false);
+    }
+    let append = append && props["value"] != "";
+    if append {
+        node.call(APPEND, vec![json!("arm")]).await?;
     }
     if let Some((x, y)) = follow(page, node, input, dispatch, true).await? {
         input.click(dispatch, x, y, 1, true).await?;
@@ -444,7 +460,44 @@ async fn click_to_focus(
     if !node.has_focus(page, focused).await? {
         mutation(node, dispatch, FOCUS, vec![], true).await?;
     }
-    Ok(())
+    Ok(append)
+}
+
+/// Focus a field for text that goes behind what it holds. A field that has the
+/// focus keeps its caret, and so does one where the page places it, as input
+/// masks do.
+async fn focus_to_append(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    human: bool,
+) -> Result<()> {
+    if !human {
+        let key = mutation(node, dispatch, APPEND, vec![json!("focus")], true).await?;
+        if key == "document" {
+            // Slate, for one, puts its own caret back once it learns of the focus.
+            pause().await;
+            require_focused_editable(page, node).await?;
+            input.end_key(dispatch, true, false).await?;
+        }
+        return Ok(());
+    }
+    if !click_to_focus(page, node, input, dispatch, true).await? {
+        return Ok(());
+    }
+    // The hand goes back to the keyboard. Masks place the caret in a timer.
+    crate::stealth::human::profile::after_click().await;
+    let replaced = |error| document_replaced(error, "during input");
+    let key = node.call(APPEND, vec![json!("choose")]).await;
+    let key = key.map_err(replaced)?;
+    if key.is_null() {
+        return Ok(());
+    }
+    require_focused_editable(page, node).await?;
+    input.end_key(dispatch, key == "document", true).await?;
+    let checked = node.call(APPEND, vec![json!("check")]).await;
+    checked.map(drop).map_err(replaced)
 }
 
 /// How long the pages around a frame get to learn that it has the focus.
@@ -904,12 +957,15 @@ async fn type_into(
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
+    tab: Tab,
 ) -> Result<bool> {
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(page, node, text).await;
     }
     let boxes = Boxes::new(page, node, text);
-    input.text(dispatch, text, mode, || boxes.ready()).await?;
+    input
+        .text(dispatch, text, mode, tab, || boxes.ready())
+        .await?;
     Ok(boxes.followed())
 }
 
@@ -1012,12 +1068,10 @@ pub(super) async fn perform(
             input_mode,
         } => {
             let node = required()?;
-            if mode(*input_mode) == crate::InputMode::Human {
-                click_to_focus(page, node, input, dispatch).await?;
-            } else {
-                mutation(node, dispatch, FOCUS, vec![], true).await?;
-            }
-            type_into(page, node, input, dispatch, text, mode(*input_mode)).await?;
+            let mode = mode(*input_mode);
+            let human = mode == crate::InputMode::Human;
+            focus_to_append(page, node, input, dispatch, human).await?;
+            type_into(page, node, input, dispatch, text, mode, Tab::Key).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -1027,7 +1081,9 @@ pub(super) async fn perform(
         } => {
             require_editable_focus(page).await?;
             input
-                .text(dispatch, text, mode(*input_mode), || async { Ok(()) })
+                .text(dispatch, text, mode(*input_mode), Tab::Key, || async {
+                    Ok(())
+                })
                 .await?;
             Ok(Verification::Explicit)
         }
@@ -1395,7 +1451,7 @@ async fn fill(
         mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
     } else {
         if mode == crate::InputMode::Human {
-            click_to_focus(page, node, input, dispatch).await?;
+            click_to_focus(page, node, input, dispatch, false).await?;
             let empty = props["value"].as_str().is_some_and(str::is_empty);
             if !empty {
                 input.select_all(dispatch).await?;
@@ -1406,10 +1462,10 @@ async fn fill(
         let cleared = value.is_empty()
             && props["input"] == true
             && clear(page, node, input, dispatch, &props["value"]).await?;
-        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r']) {
+        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r', '\t']) {
             fill_lines(page, node, input, dispatch, value).await?;
         } else if !cleared {
-            boxes = type_into(page, node, input, dispatch, value, mode).await?;
+            boxes = type_into(page, node, input, dispatch, value, mode, Tab::Text).await?;
         }
     }
     if value.is_empty() && props["editor"] == true {
@@ -1457,7 +1513,16 @@ async fn fill_lines(
     // Code brings its own indentation. CodeMirror takes text as it is, but
     // drops a line break at its start.
     if !text.starts_with(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true {
-        type_into(page, node, input, dispatch, text, crate::InputMode::Bulk).await?;
+        type_into(
+            page,
+            node,
+            input,
+            dispatch,
+            text,
+            crate::InputMode::Bulk,
+            Tab::Text,
+        )
+        .await?;
         return Ok(());
     }
     input

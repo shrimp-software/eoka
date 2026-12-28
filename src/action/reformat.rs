@@ -15,13 +15,14 @@ const MIN_DIGITS_TO_DROP: usize = 8;
 const MIN_PHONE_DIGITS: usize = 7;
 
 /// Whether `shown` is `requested` as a page formats it. These count: another
-/// letter case; other separators between the digits of a number, date, phone or
+/// letter case, also where capitals are spelled otherwise ("ß" and "SS"); other separators between the digits of a number, date, phone or
 /// card; spaces put into a code such as a postcode or an IBAN; a currency or
 /// percent sign put next to an amount; and, in a `telephone` field, a country
 /// code put before the number. Every letter, digit, sign and decimal point must
 /// be there, in order.
 pub(super) fn reformatted(requested: &str, shown: &str, telephone: bool) -> bool {
     requested.to_lowercase() == shown.to_lowercase()
+        || requested.to_uppercase() == shown
         || same_digits(requested, shown)
         || spaced_code(requested, shown)
         || same_amount(requested, shown)
@@ -306,6 +307,7 @@ mod tests {
             ("Jane Doe", "JANE DOE"),
             ("USER@Example.com", "user@example.com"),
             ("\u{e9}cole", "\u{c9}COLE"),
+            ("Stra\u{df}e", "STRASSE"),
             ("sw1a1aa", "SW1A 1AA"),
             ("DE89370400440532013000", "DE89 3704 0044 0532 0130 00"),
         ] {
@@ -319,6 +321,9 @@ mod tests {
     #[test]
     fn a_changed_value_is_not() {
         for (requested, shown) in [
+            // Another spelling.
+            ("Stra\u{df}e", "Strasse"),
+            ("Strasse", "Stra\u{df}e"),
             // Decimal points and commas.
             ("1.5", "15"),
             ("15", "1.5"),

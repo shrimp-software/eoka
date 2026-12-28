@@ -2,7 +2,7 @@ mod action;
 mod coordinated;
 mod drag;
 mod held;
-pub(crate) use action::{ActionInput, HeldMoves};
+pub(crate) use action::{ActionInput, HeldMoves, Tab};
 use coordinated::{char_key_events, key_event, mouse_event, release_held, type_char};
 pub(crate) use coordinated::{
     coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,

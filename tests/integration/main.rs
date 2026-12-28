@@ -17,6 +17,7 @@
 mod support;
 
 mod actions;
+mod append_text;
 mod binary_post;
 mod canvas_consistency;
 mod cdp_lifecycle;
