@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use futures_util::future::{join, join_all, try_join, try_join_all, BoxFuture};
+use futures_util::future::{join, join_all, try_join, try_join3, try_join_all, BoxFuture};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -329,8 +329,8 @@ struct Owner {
 }
 
 impl Owner {
-    /// Fails unless the element shows a viewport of `size` on screen, upright.
-    fn shows(&self, size: [f64; 2]) -> Result<()> {
+    /// Fails unless the element is shown on screen, upright.
+    fn is_shown(&self) -> Result<()> {
         let geometry = &self.geometry;
         if geometry.unsupported
             || geometry.width <= 0.0
@@ -343,13 +343,16 @@ impl Owner {
                 "Unsupported transformed or hidden frame owner",
             ));
         }
-        if (geometry.width - size[0]).abs() > 1.0 || (geometry.height - size[1]).abs() > 1.0 {
-            return Err(Error::coded(
-                ErrorCode::PreconditionFailed,
-                "Frame owner and viewport dimensions differ",
-            ));
-        }
         Ok(())
+    }
+
+    /// Whether a viewport of `size` is this element's content box, sized
+    /// `ratio` times too large.
+    fn fits(&self, size: [f64; 2], ratio: f64) -> bool {
+        // One pixel of the element is `ratio` pixels of the viewport.
+        let slack = ratio.max(1.0);
+        (self.geometry.width * ratio - size[0]).abs() <= slack
+            && (self.geometry.height * ratio - size[1]).abs() <= slack
     }
 
     /// Fails unless its document hits the element at this point.
@@ -386,6 +389,48 @@ async fn viewport_size(frame: &PathFrame) -> Result<[f64; 2]> {
             .evaluate("[innerWidth, innerHeight]", Some(context), true)
             .await?,
     )
+}
+
+/// How many times too large Chrome makes the viewports of the page's
+/// out-of-process iframes, one answer for each screen the page may be on.
+///
+/// Chrome sizes such an iframe in pixels of the real screen, and its renderer
+/// divides them by the emulated device scale. The iframe's content is still
+/// drawn, and hit, at the page's own CSS scale from the iframe's top left
+/// corner: only the viewport's size is wrong.
+async fn viewport_ratios(page: &PathFrame) -> Result<Vec<f64>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Screens {
+        screen_infos: Vec<Screen>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Screen {
+        device_pixel_ratio: f64,
+    }
+
+    let session = page.session()?;
+    let pixel_ratio = async {
+        let context = session.create_isolated_world(&page.id).await?;
+        let ratio = session.evaluate("devicePixelRatio", Some(context), true);
+        decode_lenient::<f64>(ratio.await?)
+    };
+    let (pixel_ratio, layout, screens) = try_join3(
+        pixel_ratio,
+        session.send::<_, Value>("Page.getLayoutMetrics", &Empty {}),
+        // The real screens, whatever is emulated.
+        session.send::<_, Screens>("Emulation.getScreenInfos", &Empty {}),
+    )
+    .await?;
+    // Browser zoom is part of `devicePixelRatio`, but not of the mismatch.
+    let zoom = layout["cssVisualViewport"]["zoom"].as_f64().unwrap_or(1.0);
+    Ok(screens
+        .screen_infos
+        .iter()
+        .map(|screen| screen.device_pixel_ratio * zoom / pixel_ratio)
+        .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+        .collect())
 }
 
 /// The element of `parent` that shows `frame`, as rendered now.
@@ -502,13 +547,50 @@ const OWNER_HIT_TEST: &str = r"function(x, y) {
     return hit === this;
 }";
 
+/// How far a box may reach past its frame's viewport, which Chrome reports in
+/// whole CSS pixels.
+const EDGE_SLACK: f64 = 1.0;
+
+/// Whether the frame at `level` of `path` is out of its parent's process and
+/// no other frame on the path is. Under a device scale that is not the
+/// screen's, Chrome sends input for an iframe behind a second such boundary to
+/// the wrong place, and may draw it at another scale.
+fn only_process_boundary(path: &[PathFrame], level: usize) -> bool {
+    let session = |frame: &PathFrame| frame.session.as_ref().map(|s| s.session_id().clone());
+    let mut boundaries = path
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair.first().map(session) != pair.last().map(session))
+        .map(|(level, _)| level);
+    boundaries.next() == Some(level) && boundaries.next().is_none()
+}
+
 /// Map `points` of the path's first frame to top-level viewport coordinates.
-/// Every frame is measured once for all of them.
+/// Every frame is measured once for all of them. A point outside a viewport on
+/// the way fails, and so does one on its right or bottom edge unless `slack`
+/// allows for it: a box that fills its frame has its corners there.
 async fn map_points(
     path: &[PathFrame],
     points: &[(f64, f64)],
+    slack: Option<f64>,
     hit_test: bool,
 ) -> Result<Vec<(f64, f64)>> {
+    let outside = |points: &[(f64, f64)], size: [f64; 2]| {
+        let outside = |at: f64, size: f64| match slack {
+            Some(slack) => at < -slack || at > size + slack,
+            None => at < 0.0 || at >= size,
+        };
+        if points
+            .iter()
+            .any(|&(x, y)| outside(x, size[0]) || outside(y, size[1]))
+        {
+            return Err(Error::coded(
+                ErrorCode::TargetUnavailable,
+                "Frame point is outside a viewport in its ancestor chain",
+            ));
+        }
+        Ok(())
+    };
     let mut points = points.to_vec();
     // Measured together, then checked from the frame up.
     let measured = join_all(path.iter().enumerate().map(|(level, entry)| {
@@ -521,21 +603,29 @@ async fn map_points(
         })
     }))
     .await;
-    for (size, owner) in measured {
+    for (level, (size, owner)) in measured.into_iter().enumerate() {
         let size = size?;
-        if points
-            .iter()
-            .any(|&(x, y)| x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1])
-        {
-            return Err(Error::coded(
-                ErrorCode::TargetUnavailable,
-                "Frame point is outside a viewport in its ancestor chain",
-            ));
-        }
+        outside(&points, size)?;
         let Some(owner) = owner? else {
             return Ok(points);
         };
-        owner.shows(size)?;
+        owner.is_shown()?;
+        if !owner.fits(size, 1.0) {
+            let ratios = match path.last() {
+                Some(page) if only_process_boundary(path, level) => {
+                    Box::pin(viewport_ratios(page)).await?
+                }
+                _ => Vec::new(),
+            };
+            if !ratios.iter().any(|ratio| owner.fits(size, *ratio)) {
+                return Err(Error::coded(
+                    ErrorCode::PreconditionFailed,
+                    "Frame owner and viewport dimensions differ",
+                ));
+            }
+            // A viewport larger than its iframe is cut off at the iframe.
+            outside(&points, [owner.geometry.width, owner.geometry.height])?;
+        }
         for (x, y) in &mut points {
             *x = owner.geometry.x + *x * owner.geometry.scale_x;
             *y = owner.geometry.y + *y * owner.geometry.scale_y;
@@ -616,7 +706,9 @@ impl Page {
     /// Accounts for borders, padding, scrolling, positive axis-aligned scale
     /// and translation. Unsupported owner transforms and hidden owners fail,
     /// including reflection through closed shadow slots. Points outside any
-    /// ancestor viewport are rejected.
+    /// ancestor viewport are rejected. When the page's device scale is not the
+    /// screen's, so is a frame with more than one process boundary above it:
+    /// Chrome sends its input to the wrong place.
     ///
     /// [`PointCheck::Geometry`] stops there: it is not an overlay hit-test
     /// guarantee. [`PointCheck::Input`] also requires each parent document to
@@ -651,16 +743,32 @@ impl Page {
             return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
         let map = |path: Vec<PathFrame>| async move {
-            let mapped = map_points(&path, &[point], hit_test).await?;
+            let mapped = map_points(&path, &[point], None, hit_test).await?;
             Ok(mapped.first().copied().unwrap_or(point))
         };
         self.on_frame_path(frame_id, map).await
     }
 
+    /// Whether Chrome sized an iframe on the way from the frame `id` up to the
+    /// main frame wrongly (see [`viewport_ratios`]). It then sends input for
+    /// some of them, such as one with rounded corners, to the page around it.
+    pub(crate) async fn frame_is_missized(&self, id: &str) -> Result<bool> {
+        let missized = |path: Vec<PathFrame>| async move {
+            let fits = path.iter().zip(path.iter().skip(1));
+            let fits = fits.map(|(frame, parent)| async move {
+                let (size, owner) = try_join(viewport_size(frame), owner(frame, parent)).await?;
+                Ok::<_, Error>(owner.fits(size, 1.0))
+            });
+            Ok(try_join_all(fits).await?.contains(&false))
+        };
+        self.on_frame_path(id, missized).await
+    }
+
     /// The boxes of a node of the frame `frame_id`, in top-level viewport
-    /// coordinates. An out-of-process frame's node is measured on its own
-    /// session and mapped out of the frame; the page's session already reports
-    /// a same-process frame's node in viewport coordinates.
+    /// coordinates. Chrome reports a box in the viewport of the outermost frame
+    /// its session shows: the page for a frame in the page's process, otherwise
+    /// the out-of-process frame that `frame_id` is or is inside of. The box is
+    /// mapped out of that one.
     pub(crate) async fn box_model_in_frame(
         &self,
         frame_id: &str,
@@ -679,7 +787,12 @@ impl Page {
                     .chunks_exact(2)
                     .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
                     .collect();
-                let mapped = map_points(&path, &corners, false).await?;
+                let root = path.iter().rposition(|above| {
+                    let above = above.session.as_ref().map(Session::session_id);
+                    above == Some(session.session_id())
+                });
+                let path = path.get(root.unwrap_or(0)..).unwrap_or_default();
+                let mapped = map_points(path, &corners, Some(EDGE_SLACK), false).await?;
                 model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
             }
             Ok(model)

@@ -308,6 +308,12 @@ async fn reach(
     let until = Instant::now() + REACH_WAIT;
     while !node.pointer_arrived().await? {
         if Instant::now() >= until {
+            if Box::pin(missized(page, node)).await? {
+                return Err(Error::coded(
+                    ErrorCode::PreconditionFailed,
+                    "Chrome keeps pointer input from this iframe while the page's device scale is not the screen's",
+                ));
+            }
             return Err(actionability_changed(
                 "pointer input does not reach the target's frame",
             ));
@@ -317,6 +323,15 @@ async fn reach(
         input.move_to(dispatch, x, y).await?;
     }
     Ok(())
+}
+
+/// Whether the node is in a cross-site iframe that Chrome sized wrongly, and
+/// may keep input from.
+async fn missized(page: &Page, node: &Node) -> Result<bool> {
+    match &node.frame_id {
+        Some(frame) if node.out_of_process(page) => page.frame_is_missized(frame).await,
+        _ => Ok(false),
+    }
 }
 
 /// Scroll a target into view: by wheel first at a person's pace, then by
@@ -595,7 +610,19 @@ pub(super) async fn perform(
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let node = required()?;
-            let start = point(page, node, true).await?;
+            let (mut start, missized) = Box::pin(futures_util::future::try_join(
+                point(page, node, true),
+                missized(page, node),
+            ))
+            .await?;
+            if missized {
+                let size = target_size(node).await?;
+                input
+                    .human_move(dispatch, start.0, start.1, size, false)
+                    .await?;
+                reach(page, node, input, dispatch, start.0, start.1).await?;
+                start = point(page, node, true).await?;
+            }
             let html = input
                 .drag(dispatch, start, (*dx, *dy), || async {
                     node.call(ARM_DRAG, vec![]).await.is_ok_and(|v| v == true)

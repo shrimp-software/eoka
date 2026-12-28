@@ -93,6 +93,16 @@ All notable changes to this project will be documented in this file.
   WebSocket, uploads whose event passes 256 MiB still fail.)
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
+- `Element::bounding_box` and `center` are right for an element in an iframe
+  whose parent is a cross-site iframe of the same site. They added the inner
+  iframe's position twice. An element that fills a cross-site iframe up to its
+  right or bottom edge, such as a card field, is measured instead of failing.
+- Clicks, drags and measurements work in a cross-site iframe while the page's
+  device scale is not the screen's (`Viewport::scaled`, or a page at scale 1 on
+  a 2x screen). They failed with "Frame owner and viewport dimensions differ".
+  Two cases still fail, because Chrome sends the input elsewhere: an iframe
+  with another cross-site iframe between it and the page, and some iframes,
+  such as one with rounded corners, which can be measured but not clicked.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
