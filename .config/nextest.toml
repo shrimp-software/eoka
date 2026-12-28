@@ -62,6 +62,7 @@ test(=fetch::browser_fetch_closes_idle_tabs_and_keeps_what_their_sites_stored)
 | test(=fetch::many_sites_at_once_get_their_own_answers_while_tabs_close)
 | test(=fetch::requests_given_up_while_tabs_open_leave_one_tab_per_site_and_none_after)
 | test(=proxy_auth::an_upload_too_large_for_one_message_keeps_the_browser)
+| test(=request_capture::captures_large_and_streamed_bodies)
 """
 threads-required = "num-test-threads"
 priority = 100
