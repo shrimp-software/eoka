@@ -753,12 +753,12 @@ pub(crate) async fn open_top_world(session: &crate::cdp::Session) -> Result<()> 
 /// starts is replaced; once it may have run, nothing is retried, so a
 /// request it sends is never sent twice.
 pub(crate) async fn call_in_top_world(
-    page: &Page,
+    session: &Session,
     function: &str,
     args: &[Value],
 ) -> Result<Value> {
-    let node = Node::new(page.session().clone(), None, None);
-    let frame_id = page.target_id().as_str();
+    let node = Node::new(session.clone(), None, None);
+    let frame_id = session.target_id().as_str();
     let arguments: Vec<Value> = args.iter().map(|value| json!({ "value": value })).collect();
     let reply = in_world(&node, frame_id, |world| {
         let params = json!({

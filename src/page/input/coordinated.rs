@@ -6,18 +6,56 @@ use crate::cdp::{MouseEventType, Session};
 use crate::error::Result;
 use crate::keyboard::{key_for_modifiers, key_text};
 
+/// Keeps the moves of the held left button mouse moves, see the script.
+pub(crate) const MOUSE_DRAG: &str = include_str!("mouse_drag.js");
+
+/// The held button a move names, as a real mouse's does. A move without one
+/// ends the page's pointer capture and neither slides a range input nor
+/// selects text. Naming the left button also lets Chrome start drag and drop
+/// on links, images and selections, which takes the mouse away from the page:
+/// it is named only once [`MOUSE_DRAG`] prevents that. A press in a frame of
+/// another site is out of its reach, and those moves go without.
+async fn named_button(session: &Session, state: &mut HeldInputState) -> Option<MouseButton> {
+    use futures_util::future::{select, Either};
+    use std::pin::pin;
+    use MouseButton::{Back, Forward, Left, Middle, Right};
+    let Some(&(x, y)) = state.mouse_buttons.get(&Left) else {
+        // The order in which Chrome names several held buttons.
+        return [Middle, Right, Back, Forward]
+            .into_iter()
+            .find(|button| state.mouse_buttons.contains_key(button));
+    };
+    let named = if let Some(named) = state.left_named {
+        named
+    } else {
+        let script = format!("(x,y)=>({MOUSE_DRAG})(document,x,y)");
+        let args = [x.round().into(), y.round().into()];
+        let session_id = session.session_id().as_str();
+        // A dialog blocks the page's scripts until it is answered.
+        let dialog = pin!(session.transport().dialog_opened(session_id));
+        let answer = pin!(crate::action::call_in_top_world(session, &script, &args));
+        match select(dialog, answer).await {
+            Either::Left(_) => false,
+            Either::Right((answer, _)) => answer.is_ok_and(|named| named == true),
+        }
+    };
+    state.left_named = Some(named);
+    named.then_some(Left)
+}
+
 pub(crate) async fn held_mouse_move(
     session: &Session,
     state: &mut HeldInputState,
     x: f64,
     y: f64,
 ) -> Result<()> {
+    let button = named_button(session, state).await;
     dispatch_coordinated_mouse_event(
         session,
         MouseEventType::MouseMoved,
         x,
         y,
-        None,
+        button,
         None,
         state.mouse_button_mask(),
     )
@@ -45,12 +83,13 @@ pub(crate) async fn paced_moves(
     mut pacer: crate::stealth::human::profile::Pacer,
 ) -> Result<()> {
     use futures_util::stream::{FuturesOrdered, StreamExt};
+    let button = named_button(session, state).await;
     let buttons = state.mouse_button_mask();
     let send = |(x, y): (f64, f64)| async move {
         sink.send(
             session,
             "Input.dispatchMouseEvent",
-            mouse_event(MouseEventType::MouseMoved, x, y, None, None, buttons),
+            mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons),
             true,
         )
         .await
