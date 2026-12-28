@@ -178,6 +178,67 @@ async fn text_for_an_editor_that_fills_an_iframe_goes_nowhere_else() {
     plain.close().await.unwrap();
 }
 
+/// A page with one iframe on the other host: six one-character boxes that pass
+/// the focus on as they are filled.
+#[tokio::test]
+#[ignore = "requires Chrome; local iframe fixture"]
+async fn a_code_follows_the_focus_from_box_to_box_in_an_iframe() {
+    let server = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        Response::html(&match request.target.split_once('?') {
+            Some((_, host)) => format!("<input id=field><iframe src='http://{host}:{port}/'></iframe>"),
+            None => "<div id=row></div><script>
+                row.innerHTML = '<input class=box maxlength=1 style=\"width:30px\">'.repeat(6);
+                const all = [...document.querySelectorAll('.box')];
+                all.forEach((b, i) => b.addEventListener('input', () => { if (b.value) all[i + 1]?.focus() }));
+                </script>"
+                .to_owned(),
+        })
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    for host in ["a.test", "b.test"] {
+        let url = format!("http://a.test:{}/top?{host}", server.port());
+        let page = browser.new_page(&url).await.unwrap();
+        let frames = frames(&page, 2).await;
+        let frame = Frame::Id(frames[1].clone());
+        for (mode, fill) in [
+            (InputMode::Sequential, true),
+            (InputMode::Sequential, false),
+            (InputMode::Human, true),
+        ] {
+            page.eval("document.querySelectorAll('.box').forEach(b => b.value = '')")
+                .frame(frame.clone())
+                .discard()
+                .await
+                .unwrap();
+            let target = LocatorSpec::css(".box:first-child").in_frame(frames[1].clone());
+            let action = if fill {
+                Action::Fill {
+                    target,
+                    value: "123456".into(),
+                    input_mode: Some(mode),
+                }
+            } else {
+                Action::Type {
+                    target: Some(target),
+                    text: "123456".into(),
+                    input_mode: Some(mode),
+                }
+            };
+            let result = page.act(action).await;
+            let held: String = page
+                .eval("[...document.querySelectorAll('.box')].map(b => b.value).join('')")
+                .frame(frame.clone())
+                .await
+                .unwrap();
+            assert_eq!(held, "123456", "{host} {mode:?} fill: {fill}: {result:?}");
+            result.unwrap();
+        }
+    }
+    browser.close().await.unwrap();
+}
+
 async fn plain_browser() -> Browser {
     support::launch(|c| c.mode = Mode::Plain).await
 }
