@@ -29,19 +29,13 @@ function(by) {
         const owner = hit.parentElement && hit.parentElement.closest('[id]');
         if (owner && owner !== hit && owner !== document.body && owner !== document.documentElement) coveredBy += ' in ' + name(owner);
     }
-    // Focus is retargeted at each shadow host, so each root up the chain must
-    // name the node below it. Unlike host.shadowRoot, this sees closed roots.
-    let focused = this.isConnected;
-    for(let node = this, root = this.getRootNode(); focused; node = root.host, root = node.getRootNode()) {
-        focused = root.activeElement === node;
-        if(!(root instanceof ShadowRoot)) break;
-    }
     return {connected:this.isConnected,boxed,visible,disabled,editable,editor:this.isContentEditable,input,fillMode,receives,byLabel:taker === 'label',coveredBy,x,y,
         rect:[rect.left,rect.top,rect.width,rect.height],value:this.isContentEditable ? this.textContent : this.value,
         text:(this.innerText || this.textContent || '').normalize('NFC'),checked:typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true',
         selected:this.selectedOptions ? Array.from(this.selectedOptions,o=>o.value) : [],
         files:this.files ? Array.from(this.files,f=>({name:f.name,size:f.size})) : [],
-        focused,hovered:this.matches(':hover'),type:this.type || '',
+        focused:focused(this),hovered:this.matches(':hover'),type:this.type || '',placeholder:this.placeholder || '',
+        telephone:this.type === 'tel' || /(^|\s)tel/i.test(this.getAttribute('autocomplete') || ''),
         secret:this.type === 'password' || /password/i.test(this.getAttribute('autocomplete') || ''),
         inViewport:rect.bottom>0 && rect.right>0 && rect.top<innerHeight && rect.left<innerWidth};
 }

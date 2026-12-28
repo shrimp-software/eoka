@@ -1,6 +1,7 @@
 use super::{
+    code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, Node},
+    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Node},
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -56,9 +57,15 @@ const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
-/// Whether the target is a file input that accepts `n` files.
-const UPLOAD_VALID: &str =
-    "function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}";
+/// Whether the target is a file input that accepts `n` files. If so, notes
+/// the files its next `input` event brings; see [`RECEIVED_FILES`].
+const ARM_UPLOAD: &str = include_str!("arm_upload.js");
+/// The files [`ARM_UPLOAD`] notes for the target, as soon as they arrive.
+const ARRIVING_FILES: &str = "function(){return globalThis.eokaUpload?.arrived}";
+/// The files [`ARM_UPLOAD`] noted for the target, once; null without any. Ends
+/// [`ARRIVING_FILES`].
+const RECEIVED_FILES: &str =
+    "function(){const noted=globalThis.eokaUpload;delete globalThis.eokaUpload;noted?.stop();return noted?.files??null}";
 /// Whether pressing the target can start an HTML drag because it or an
 /// ancestor is marked draggable (links and images, draggable by default, do
 /// not count). If so, notes in eoka's own world how that drag ends.
@@ -81,12 +88,18 @@ pub(super) enum Verification {
         download: bool,
     },
     Explicit,
+    /// The action itself saw the result.
+    Seen(Evidence),
     Noop,
     /// Nothing was sent: the drop-down lacks a requested option, as `error`
     /// says, but may still get it. `loaded`: its document has finished loading.
     NoOption {
         error: Error,
         loaded: bool,
+    },
+    /// The text went one character each into boxes, the target first.
+    Boxes {
+        expected: String,
     },
 }
 
@@ -129,27 +142,30 @@ pub(super) async fn prepare(
     };
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
+    // The same for a target found only among unusual elements.
+    let mut unusual: Option<(Instant, u64)> = None;
+    let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
         let mut held = turn.take();
-        let resolved = resolve(page, target).await?;
+        let resolved = look_up(page, target, wait.is_some(), dispatch).await?;
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
+        }
+        // The text is there, but in no element people press. A page that is
+        // still being built may be about to add the button of that name.
+        let unusual_only = wait.is_some() && resolved.as_ref().is_some_and(|node| node.unusual);
+        if unusual_only && !overdue(&mut unusual, page, UNUSUAL_SETTLES) {
+            dispatch.note("preparation: waiting for a control with this text");
+            pause().await;
+            continue;
         }
         let Some(mut node) = resolved else {
             dispatch.note("preparation: target not found");
             let Some(grace) = wait else {
                 return Err(Error::element_not_found("Action target"));
             };
-            if overdue(&mut missing, page, grace) {
-                if let Some(error) = give_up(page, target, grace).await? {
-                    return Err(error);
-                }
-                // Still loading: look again a little later.
-                if let Some((until, _)) = &mut missing {
-                    *until = Instant::now() + LOADING_RECHECK;
-                }
-            }
+            still_missing(page, target, grace, &mut missing).await?;
             pause().await;
             continue;
         };
@@ -163,10 +179,11 @@ pub(super) async fn prepare(
             }
         }
         // A human fill or typing clicks its field, so it prepares like a click.
+        // A native control (a slider, a date) is set by script, with no pointer.
         let pointer = matches!(
             action,
             Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. }
-        ) || (is_human(action) && editable);
+        ) || (is_human(action) && editable && props["fillMode"] != "native");
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
@@ -177,6 +194,11 @@ pub(super) async fn prepare(
             if wait.is_none() {
                 return Err(Error::element_not_visible("Action target"));
             }
+            pause().await;
+            continue;
+        }
+        if props["scriptsPending"] == true && Instant::now() < scripts_until {
+            dispatch.note(SCRIPTS_PENDING);
             pause().await;
             continue;
         }
@@ -223,6 +245,70 @@ pub(super) async fn prepare(
     }
 }
 
+/// The action's target. An action that waits also waits for a list whose rows
+/// are animating to settle on one match.
+async fn look_up(
+    page: &Page,
+    target: &LocatorSpec,
+    waits: bool,
+    dispatch: &Dispatch,
+) -> Result<Option<Node>> {
+    if !waits {
+        return resolve(page, target).await;
+    }
+    resolve_settled(page, target, || {
+        dispatch.note("preparation: target matches several elements, one animating");
+    })
+    .await
+}
+
+/// Fails once a target has been missing for `grace` in a loaded page.
+async fn still_missing(
+    page: &Page,
+    target: &LocatorSpec,
+    grace: Duration,
+    missing: &mut Option<(Instant, u64)>,
+) -> Result<()> {
+    if overdue(missing, page, grace) {
+        if let Some(error) = give_up(page, target, grace).await? {
+            return Err(error);
+        }
+        // Still loading: look again a little later.
+        if let Some((until, _)) = missing {
+            *until = Instant::now() + LOADING_RECHECK;
+        }
+    }
+    Ok(())
+}
+
+/// The phase of an action that waits for the page's scripts.
+const SCRIPTS_PENDING: &str = "preparation: waiting for the page's scripts";
+
+/// The time an action keeps for its input and verification when it waits for
+/// the page's scripts, or three quarters of what it has if that is less.
+const INPUT_RESERVE: Duration = Duration::from_secs(3);
+
+/// Until when an action that starts now may wait for the page's scripts.
+fn scripts_until(dispatch: &Dispatch) -> Instant {
+    let deadline = Instant::from_std(dispatch.deadline());
+    let left = deadline.saturating_duration_since(Instant::now());
+    deadline - INPUT_RESERVE.min(left * 3 / 4)
+}
+
+/// [`prepare`]'s wait for the page's scripts, for input that goes to the
+/// focus and so has no target: a key press, or text.
+pub(super) async fn scripts_ran(page: &Page, action: &Action, dispatch: &Dispatch) {
+    if action.target().is_some() || action.is_navigation() {
+        return;
+    }
+    let until = scripts_until(dispatch);
+    while scripts_pending(page.session()).await && Instant::now() < until {
+        dispatch.note(SCRIPTS_PENDING);
+        pause().await;
+        dispatch.note("preparation");
+    }
+}
+
 /// Whether what `missing` tracks (when to give up, and in which document it
 /// went missing) has been missing for `grace`. A navigation starts it anew.
 pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: Duration) -> bool {
@@ -240,18 +326,21 @@ pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: 
 /// typing may press the label that covers its control, and a click on a hidden
 /// checkbox or radio button turns `node` into the visible part of its label.
 async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
+    if matches!(action, Action::Focus { .. } | Action::ScrollIntoView { .. }) {
+        return node.properties().await;
+    }
     let click = matches!(action, Action::Click { .. });
     if click || matches!(action, Action::Fill { .. } | Action::Type { .. }) {
         node.accept_label();
     }
-    let props = node.properties().await?;
+    let props = node.properties_before_input().await?;
     if click
         && matches!(props["type"].as_str(), Some("checkbox" | "radio"))
         && props["disabled"] != true
         && (props["receives"] != true || props["byLabel"] == true)
         && node.stand_in().await?
     {
-        return node.properties().await;
+        return node.properties_before_input().await;
     }
     Ok(props)
 }
@@ -317,8 +406,8 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
     })
 }
 
-/// A text action's mode. `Page::run_action` has filled in the page's
-/// default, so `None` does not reach here.
+/// A text action's mode. `None` is left only on a page without stealth; see
+/// `Action::default_pace`.
 fn mode(input_mode: Option<crate::InputMode>) -> crate::InputMode {
     input_mode.unwrap_or(crate::InputMode::Sequential)
 }
@@ -344,16 +433,36 @@ async fn click_to_focus(
     input: &mut ActionInput,
     dispatch: &Dispatch,
 ) -> Result<()> {
-    if node.properties().await?["focused"] == true {
+    let focused = &node.properties().await?["focused"];
+    if node.has_focus(page, focused).await? {
         return Ok(());
     }
     if let Some((x, y)) = follow(page, node, input, dispatch, true).await? {
         input.click(dispatch, x, y, 1, true).await?;
     }
-    if node.properties().await?["focused"] != true {
+    let focused = &node.properties().await?["focused"];
+    if !node.has_focus(page, focused).await? {
         mutation(node, dispatch, FOCUS, vec![], true).await?;
     }
     Ok(())
+}
+
+/// How long the pages around a frame get to learn that it has the focus.
+const FOCUS_WAIT: Duration = Duration::from_secs(1);
+
+/// [`Node::has_focus`] right after input or a script focused the node. In a
+/// tab without the focus, a frame's page hears of that a moment later when it
+/// is in another process.
+pub(super) async fn kept_focus(page: &Page, node: &Node, mut focused: Value) -> Result<bool> {
+    let until = Instant::now() + FOCUS_WAIT;
+    loop {
+        let has_focus = node.has_focus(page, &focused).await?;
+        if has_focus || !focused.is_null() || Instant::now() >= until {
+            return Ok(has_focus);
+        }
+        pause().await;
+        focused = node.properties().await?["focused"].clone();
+    }
 }
 
 /// How often the pointer goes after a target that moves before giving up.
@@ -731,12 +840,12 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
 /// `input_target.js` is the connected/focused/editable part of
 /// `properties.js`, without the layout reads that would force a layout per
 /// character.
-async fn require_focused_editable(node: &Node) -> Result<()> {
-    let ready = node
-        .call(include_str!("input_target.js"), vec![])
+async fn require_focused_editable(page: &Page, node: &Node) -> Result<()> {
+    let ready = async { kept_focus(page, node, node.takes_text().await?).await };
+    if !ready
         .await
-        .map_err(|error| document_replaced(error, "during input"))?;
-    if ready != true {
+        .map_err(|error| document_replaced(error, "during input"))?
+    {
         return Err(actionability_changed(
             "input target detached, lost focus or became readonly",
         ));
@@ -747,12 +856,16 @@ async fn require_focused_editable(node: &Node) -> Result<()> {
 /// Up to this many line breaks, `Input.insertText` alone is quick enough.
 const FEW_LINES: usize = 200;
 
+fn many_lines(text: &str) -> bool {
+    text.matches(['\n', '\r']).nth(FEW_LINES).is_some()
+}
+
 /// Has a bulk insertion of many lines into a textarea run as one edit; see
 /// `insert_lines.js`. Left to Chrome, 2,000 lines take seconds and 4,000
 /// miss the default deadline. Best effort: without it the text still goes in.
 async fn insert_lines_at_once(page: &Page, node: &Node, text: &str) {
     // HTML, which carries the text, cannot hold a NUL.
-    if text.contains('\0') || text.matches(['\n', '\r']).nth(FEW_LINES).is_none() {
+    if text.contains('\0') || !many_lines(text) {
         return;
     }
     let frame = node.frame_id.as_deref();
@@ -782,6 +895,8 @@ async fn insert_lines_at_once(page: &Page, node: &Node, text: &str) {
     }
 }
 
+/// Type into the node. True if the text went one character each into a row of
+/// boxes that starts with it.
 async fn type_into(
     page: &Page,
     node: &Node,
@@ -789,13 +904,13 @@ async fn type_into(
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
-) -> Result<()> {
+) -> Result<bool> {
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(page, node, text).await;
     }
-    input
-        .text(dispatch, text, mode, || require_focused_editable(node))
-        .await
+    let boxes = Boxes::new(page, node, text);
+    input.text(dispatch, text, mode, || boxes.ready()).await?;
+    Ok(boxes.followed())
 }
 
 #[expect(clippy::too_many_lines, reason = "one match over every action kind")]
@@ -890,7 +1005,7 @@ pub(super) async fn perform(
         }
         Action::Fill {
             value, input_mode, ..
-        } => fill(page, required()?, input, dispatch, value, mode(*input_mode)).await,
+        } => fill(page, required()?, input, dispatch, value, *input_mode).await,
         Action::Type {
             target: Some(_),
             text,
@@ -938,9 +1053,10 @@ pub(super) async fn perform(
             let node = required()?;
             mutation(node, dispatch, FOCUS, vec![], true).await?;
             let properties = node.properties().await?;
+            let focused = properties["focused"].clone();
             if properties["connected"] != true
-                || properties["focused"] != true
                 || properties["disabled"] == true
+                || !kept_focus(page, node, focused).await?
             {
                 return Err(actionability_changed("submit target did not retain focus"));
             }
@@ -1211,7 +1327,7 @@ async fn pick_from_popup(
             input.key(dispatch, key).await?;
         }
     }
-    input.key(dispatch, "Enter").await?;
+    input.popup_enter(dispatch).await?;
     let selected = node.properties().await?["selected"].clone();
     Ok(selected == json!([value]))
 }
@@ -1237,9 +1353,15 @@ async fn fill(
     input: &mut ActionInput,
     dispatch: &Dispatch,
     value: &str,
-    mode: crate::InputMode,
+    input_mode: Option<crate::InputMode>,
 ) -> Result<Verification> {
     let props = node.properties().await?;
+    // A key press per character takes 800 lines past the default deadline.
+    let mode = if input_mode.is_none() && props["type"] == "textarea" && many_lines(value) {
+        crate::InputMode::Bulk
+    } else {
+        mode(input_mode)
+    };
     let expected = if props["fillMode"] == "native" {
         let normalized = node
             .call(include_str!("normalize_fill.js"), vec![json!(value)])
@@ -1268,18 +1390,35 @@ async fn fill(
     if filled {
         return Ok(Verification::Noop);
     }
+    let mut boxes = false;
     if props["fillMode"] == "native" {
         mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
-    } else if mode == crate::InputMode::Human {
-        click_to_focus(page, node, input, dispatch).await?;
-        let empty = props["value"].as_str().is_some_and(str::is_empty);
-        if !empty {
-            input.select_all(dispatch).await?;
-        }
-        type_into(page, node, input, dispatch, value, mode).await?;
     } else {
-        mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(page, node, input, dispatch, value, mode).await?;
+        if mode == crate::InputMode::Human {
+            click_to_focus(page, node, input, dispatch).await?;
+            let empty = props["value"].as_str().is_some_and(str::is_empty);
+            if !empty {
+                input.select_all(dispatch).await?;
+            }
+        } else {
+            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+        }
+        let cleared = value.is_empty()
+            && props["input"] == true
+            && clear(page, node, input, dispatch, &props["value"]).await?;
+        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r']) {
+            fill_lines(page, node, input, dispatch, value).await?;
+        } else if !cleared {
+            boxes = type_into(page, node, input, dispatch, value, mode).await?;
+        }
+    }
+    if value.is_empty() && props["editor"] == true {
+        clear_editor(page, node, input, dispatch, mode).await?;
+    }
+    if boxes {
+        return Ok(Verification::Boxes {
+            expected: value.to_owned(),
+        });
     }
     Ok(Verification::Properties {
         field: Evidence::Value,
@@ -1287,8 +1426,80 @@ async fn fill(
     })
 }
 
+/// Press Delete on the selected content of an `<input>`, as a person does:
+/// an input mask handles the key, and takes text inserted over the selection,
+/// even none, as typing. False if the page kept the value `before`.
+async fn clear(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    before: &Value,
+) -> Result<bool> {
+    require_focused_editable(page, node).await?;
+    input.key(dispatch, "Delete").await?;
+    let value = node.call("function(){return this.value}", vec![]).await;
+    Ok(value.map_err(|error| document_replaced(error, "during input"))? != *before)
+}
+
+/// Whether Enter in this editor indents the next line, as in `CodeMirror`.
+const INDENTS: &str = "function(){return this.classList.contains('cm-content')}";
+
+/// Fills an editor whose old content is selected with text of several lines
+/// at machine speed. A key per character takes seconds for 200 lines.
+async fn fill_lines(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+) -> Result<()> {
+    // Code brings its own indentation. CodeMirror takes text as it is, but
+    // drops a line break at its start.
+    if !text.starts_with(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true {
+        type_into(page, node, input, dispatch, text, crate::InputMode::Bulk).await?;
+        return Ok(());
+    }
+    input
+        .lines(dispatch, text, || require_focused_editable(page, node))
+        .await
+}
+
+/// How often the content of an editor is deleted before it counts as one that
+/// refuses to be empty.
+const CLEARS: u8 = 5;
+
+/// Presses Delete in an editor that kept its text: some, Slate among them,
+/// ignore the empty insertion that replaces a selection elsewhere. The editor
+/// may learn of a selection late, so everything is selected before each press.
+async fn clear_editor(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    mode: crate::InputMode,
+) -> Result<()> {
+    let empty = json!("");
+    for _ in 0..CLEARS {
+        let props = node.properties().await?;
+        if props["editor"] != true || node.editor_shows(&props, &empty).await? {
+            return Ok(());
+        }
+        if mode == crate::InputMode::Human {
+            input.select_all(dispatch).await?;
+        } else {
+            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+        }
+        pause().await;
+        require_focused_editable(page, node).await?;
+        input.key(dispatch, "Delete").await?;
+        pause().await;
+    }
+    Ok(())
+}
+
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {
-    let valid = node.call(UPLOAD_VALID, vec![json!(files.len())]).await?;
+    let valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
     if valid != true {
         return Err(Error::coded(
             ErrorCode::UnsupportedInput,
@@ -1304,14 +1515,31 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
                 std::io::Error::other(error),
             )
         })??;
-    dispatch
-        .send(
-            &node.session,
-            "DOM.setFileInputFiles",
-            json!({"objectId":node.object,"files":files}),
-            false,
-        )
-        .await?;
+    let sent = dispatch.send(
+        &node.session,
+        "DOM.setFileInputFiles",
+        json!({"objectId":node.object,"files":files}),
+        false,
+    );
+    // Pages empty or replace their input as soon as they have its files, so
+    // what it holds now proves less than what it held as they arrived. A page
+    // may even leave its document at once, so that is asked ahead of the
+    // command: the answer goes out before the page's own handlers run.
+    let (arrived, left) = futures_util::future::try_join(
+        async { Ok(node.call(ARRIVING_FILES, vec![]).await) },
+        async {
+            sent.await?;
+            Ok::<_, Error>(node.call(RECEIVED_FILES, vec![]).await)
+        },
+    )
+    .await?;
+    let received = match arrived {
+        Ok(files) if !files.is_null() => files,
+        _ => left.map_err(|error| document_replaced(error, "after dispatch"))?,
+    };
+    if received == expected {
+        return Ok(Verification::Seen(Evidence::Files));
+    }
     Ok(Verification::Properties {
         field: Evidence::Files,
         expected,
@@ -1350,6 +1578,10 @@ pub(super) const PAUSE: Duration = Duration::from_millis(25);
 
 /// How often a missing target's document is checked again while it loads.
 const LOADING_RECHECK: Duration = Duration::from_millis(500);
+
+/// How long an action looks for a control or usual text element before it takes
+/// another element that holds the text.
+const UNUSUAL_SETTLES: Duration = Duration::from_millis(500);
 
 /// The error for a target that has matched nothing for `grace`, naming the
 /// locator and elements that resemble it; `None` while the document is still

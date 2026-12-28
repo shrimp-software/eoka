@@ -649,3 +649,43 @@ async fn a_timeout_among_machine_speed_capitals_leaves_no_key_down() {
     }
     browser.close().await.unwrap();
 }
+
+// 800 lines of text, a key press per character, missed the default deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_plain_fill_of_very_many_lines_presses_no_keys() {
+    let browser = support::pinned(|config| config.mode = eoka::Mode::Plain)
+        .await
+        .unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    let fill = |lines: usize, input_mode| {
+        page.act(Action::Fill {
+            target: LocatorSpec::css("#e"),
+            value: "\n".repeat(lines) + "end",
+            input_mode,
+        })
+    };
+    for (lines, input_mode, keys) in [
+        (200, None, 203),
+        (201, None, 0),
+        (201, Some(InputMode::Sequential), 204),
+        (800, None, 0),
+    ] {
+        page.eval("document.body.innerHTML='<textarea id=e>old</textarea>';window.keys=0;window.inputs=0;e.onkeydown=()=>keys++;e.oninput=()=>inputs++")
+            .discard()
+            .await
+            .unwrap();
+        let receipt = fill(lines, input_mode).await.unwrap();
+        assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+        let seen: (usize, usize, usize) = page
+            .eval("[keys, inputs, document.querySelector('#e').value.length]")
+            .await
+            .unwrap();
+        assert_eq!(
+            seen,
+            (keys, keys.max(1), lines + 3),
+            "{lines} {input_mode:?}"
+        );
+    }
+    browser.close().await.unwrap();
+}

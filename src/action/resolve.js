@@ -3,11 +3,14 @@ function(query, pick, scope, closed) {
     // come in from CDP; open roots are read from their hosts.
     const closedOf = new Map(closed.map(root => [root.host, root]));
     const shadowOf = el => el.shadowRoot || closedOf.get(el);
+    // Whether the document has no shadow roots, looked up once.
+    let light = null;
+    const unshadowed = () => light ??= !closed.length
+        && !Array.prototype.some.call(document.querySelectorAll('*'), el => el.shadowRoot);
     // Every element matching `selector` in the document and its shadow
     // roots, in composed order: a host's shadow matches follow the host.
     const deepAll = selector => {
-        const everything = document.querySelectorAll('*');
-        if (!closed.length && !Array.prototype.some.call(everything, el => el.shadowRoot)) {
+        if (unshadowed()) {
             return Array.from(document.querySelectorAll(selector));
         }
         const out = [];
@@ -21,10 +24,48 @@ function(query, pick, scope, closed) {
         walk(document);
         return out;
     };
+    // The document and every shadow root in it, outer ones first.
+    const allRoots = () => {
+        const roots = [document];
+        if (unshadowed()) return roots;
+        for (const root of roots) {
+            for (const el of root.querySelectorAll('*')) {
+                const shadow = shadowOf(el);
+                if (shadow) roots.push(shadow);
+            }
+        }
+        return roots;
+    };
     // As text_candidates.js: one space per whitespace run, NFC, no
     // soft hyphens or zero-width spaces.
     const squash = s => (s || '').normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-    const textOf = el => squash(el.innerText || el.textContent);
+    // `innerText` leaves out what a <slot> shows, the light text of the shadow
+    // host, so an element that holds slots is read as it is drawn.
+    const slotted = el => el.getRootNode() instanceof ShadowRoot && el.querySelector('slot') !== null;
+    const drawn = node => {
+        if (node.nodeType === Node.TEXT_NODE) return node.data;
+        if (node.nodeType !== Node.ELEMENT_NODE || node.localName === 'style' || node.localName === 'script') return '';
+        if (node.localName === 'slot') {
+            const assigned = node.assignedNodes({ flatten: true });
+            return Array.from(assigned.length ? assigned : node.childNodes, drawn).join('');
+        }
+        const { display } = getComputedStyle(node);
+        if (display !== 'contents' && !node.checkVisibility({ visibilityProperty: true })) return '';
+        const text = Array.from((shadowOf(node) || node).childNodes, drawn).join('');
+        return node.localName !== 'br' && /^(inline|contents)/.test(display) ? text : ` ${text} `;
+    };
+    const textOf = el => squash(slotted(el) ? drawn(el) : el.innerText || el.textContent);
+    // A host with a role or label and the control in its shadow root that it
+    // stands for are one control: the host.
+    const withoutInner = found => {
+        const all = new Set(found);
+        return found.filter(el => {
+            for (let host = el.getRootNode().host; host; host = host.getRootNode().host) {
+                if (all.has(host)) return false;
+            }
+            return true;
+        });
+    };
     const same = (value, needle, exact) => {
         value = squash(value);
         needle = squash(needle);
@@ -199,37 +240,68 @@ function(query, pick, scope, closed) {
         const similar = Array.from(ranked).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([locator]) => locator);
         return { loaded: document.readyState === 'complete', similar };
     }
+    let wider = null;
     let all = (() => {
         switch (query.kind) {
             case 'css': return deepAll(query.selector);
             case 'placeholder': return deepAll('[placeholder]').filter(el => el.getAttribute('placeholder') === query.text);
             case 'role': {
                 const role = query.role.trim().toLowerCase();
-                return deepAll('*').filter(el => roleOf(el) === role && !hidden(el)
+                const found = deepAll('*').filter(el => roleOf(el) === role && !hidden(el)
                     && (query.name == null || same(nameOf(el, role), query.name, query.exact)));
+                return query.name == null ? found : withoutInner(found);
             }
             case 'label':
                 return deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
                     .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el))
                     .filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
                         .some(name => squash(name) && same(name, query.text, query.exact)));
-            case 'text': return (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains');
+            case 'text': {
+                const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains');
+                wider = text.wider;
+                return text.usual;
+            }
             default: throw new Error('Unsupported locator');
         }
     })();
     // A scoped query keeps the scope's descendants, across shadow roots.
-    if (scope) {
-        const inside = el => {
-            for (let node = el.parentNode || el.host; node; node = node.parentNode || node.host) {
-                if (node === scope) return true;
-            }
-            return false;
-        };
-        all = all.filter(inside);
+    const inside = el => {
+        for (let node = el.parentNode || el.host; node; node = node.parentNode || node.host) {
+            if (node === scope) return true;
+        }
+        return false;
+    };
+    const scoped = found => scope ? found.filter(inside) : found;
+    all = scoped(all);
+    // Text in any other element answers only when the usual ones have it
+    // nowhere, in no frame and no closed shadow root either. So a miss just
+    // says that there is some (`true`), and a second search (`query.wider`)
+    // returns it.
+    if (query.kind === 'text' && !all.length) {
+        all = scoped(wider());
+        if (!query.wider) return all.length ? true : null;
     }
+    // How the elements or their ancestors move: a list item on its way out
+    // still matches beside its replacement. 'running' for an animation that
+    // will end, 'possible' for a CSS transition that is set up but not running.
+    const motion = found => {
+        const seen = new Set();
+        const ending = animation => animation.playState === 'running'
+            && animation.timeline instanceof DocumentTimeline
+            && animation.effect.getComputedTiming().endTime !== Infinity;
+        for (let el of found) {
+            for (; el && !seen.has(el); el = el.assignedSlot || el.parentElement || el.getRootNode().host) {
+                seen.add(el);
+                if (el.getAnimations().some(ending)) return 'running';
+            }
+        }
+        return Array.from(seen).some(el => /[1-9]/.test(getComputedStyle(el).transitionDuration)) ? 'possible' : 'none';
+    };
     // No pick: every match, or null for none. Otherwise one element or
     // null; without an index, more than one match is ambiguous.
     if (pick === null) return all.length ? all : null;
-    if (pick.index === null && all.length > 1) throw new Error(`${AMBIGUOUS} (${all.length} matches)`);
+    if (pick.index === null && all.length > 1) {
+        throw new Error(`${AMBIGUOUS} (${all.length} matches, motion ${motion(all)})`);
+    }
     return all[pick.index ?? 0] ?? null;
 }

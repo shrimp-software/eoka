@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -9,9 +9,10 @@ use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
+use crate::error::{classify, Motion};
 use crate::page::{AttachedFrame, FrameSession};
 use crate::util::LockExt;
-use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
+use crate::{cdp::Session, Element, Error, ErrorCode, Page, Result};
 
 mod batch;
 mod closed;
@@ -312,7 +313,8 @@ impl Locator {
             target: self.spec.clone(),
         })
     }
-    /// Set the file input's files and verify their names and sizes. A path
+    /// Set the file input's files and verify that their names and sizes
+    /// reached it; the page may empty or replace the input right after. A path
     /// that is not valid UTF-8 fails when awaited, before anything is sent.
     pub fn upload<P: AsRef<std::path::Path>>(
         &self,
@@ -320,8 +322,9 @@ impl Locator {
     ) -> ActionCall {
         crate::page::upload_call(&self.page, self.spec.clone(), files)
     }
-    /// Drag the target by a viewport offset in CSS pixels. A target the page
-    /// marks `draggable` takes part in HTML drag and drop.
+    /// Drag the target by a viewport offset in CSS pixels. The pointer slows
+    /// into the end point and never passes it. A target the page marks
+    /// `draggable` takes part in HTML drag and drop.
     pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
         self.call(Action::Drag {
             target: self.spec.clone(),
@@ -388,18 +391,37 @@ impl Press {
     }
 }
 
-/// A script that calls `spot`, which `spot.js` defines for it.
-macro_rules! with_spot {
+/// A script that calls `spot` or `focused`, which `spot.js` and `focus.js`
+/// define for it.
+macro_rules! with_helpers {
     ($file:literal) => {
         concat!(
             "function(...args){",
             include_str!("spot.js"),
+            include_str!("focus.js"),
             "return (",
             include_str!($file),
             ").apply(this,args)}"
         )
     };
 }
+
+/// [`Node::properties`], and whether the node's document still has scripts to
+/// run before its first input.
+const BEFORE_INPUT: &str = concat!(
+    "function(by){const properties=(",
+    with_helpers!("properties.js"),
+    ").call(this,by);",
+    include_str!("first_input.js"),
+    "properties.scriptsPending=scriptsPending();return properties}"
+);
+
+/// The same question about the top document alone.
+const SCRIPTS_PENDING: &str = concat!(
+    "()=>{",
+    include_str!("first_input.js"),
+    "return scriptsPending()}"
+);
 
 pub(super) struct Node {
     pub session: Session,
@@ -409,9 +431,22 @@ pub(super) struct Node {
     /// Keeps an out-of-process frame's session attached while the node lives.
     frame: Option<Arc<AttachedFrame>>,
     press: Press,
+    /// Whether a text query found it only among elements that hold none of a
+    /// page's usual text; see [`Reach`].
+    pub unusual: bool,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
+    effects_armed: Option<tokio::time::Instant>,
 }
+
+/// `focus.js` answers for an editable node, `false` for any other.
+pub(super) const TAKES_TEXT: &str = concat!(
+    "function(){",
+    include_str!("focus.js"),
+    "return (",
+    include_str!("input_target.js"),
+    ").call(this)}"
+);
 
 impl Node {
     /// A node, not yet holding an object, with its own object group.
@@ -424,8 +459,10 @@ impl Node {
             group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
             frame,
             press: Press::Target,
+            unusual: false,
             hover_observer: None,
             effect_probe: None,
+            effects_armed: None,
         }
     }
 
@@ -459,17 +496,73 @@ impl Node {
     /// (its `value` property is `textContent`, which has none). `false` for
     /// any other element.
     pub(super) async fn editor_shows(&self, properties: &Value, text: &Value) -> Result<bool> {
+        Ok(self
+            .editor_text(properties, text)
+            .await?
+            .is_some_and(|(shown, text)| shown == text))
+    }
+
+    /// [`Self::editor_shows`], where lines that `CodeMirror` does not draw, out
+    /// of view, may read anything.
+    pub(super) async fn editor_agrees(&self, properties: &Value, text: &Value) -> Result<bool> {
+        let texts = self.editor_text(properties, text).await?;
+        Ok(texts.is_some_and(|(shown, text)| agrees(&shown, &text)))
+    }
+
+    /// What a contenteditable editor shows, and `text` spelled the same way.
+    async fn editor_text(
+        &self,
+        properties: &Value,
+        text: &Value,
+    ) -> Result<Option<(String, String)>> {
         let (true, Some(text)) = (properties["editor"] == true, text.as_str()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let shown = self.call(include_str!("editor_text.js"), vec![]).await?;
-        Ok(shown == text.replace('\u{a0}', " "))
+        let shown = shown.as_str().unwrap_or_default().to_owned();
+        Ok(Some((shown, text.replace('\u{a0}', " "))))
+    }
+
+    /// Whether keys go to the node, given what `focus.js` answered: the pages
+    /// around its frame are asked when only they know.
+    pub(super) async fn has_focus(&self, page: &Page, focused: &Value) -> Result<bool> {
+        match &self.frame_id {
+            Some(frame) if focused.is_null() => page.frame_has_focus(frame).await,
+            // Without a frame, the page itself is an iframe's target.
+            _ => Ok(*focused != false),
+        }
+    }
+
+    /// `focus.js` answers for an editable node, `false` for any other.
+    pub(super) async fn takes_text(&self) -> Result<Value> {
+        self.call(TAKES_TEXT, vec![]).await
+    }
+
+    /// The property `field`, with `focused` decided by [`Self::has_focus`].
+    pub(super) async fn settled_property(
+        &self,
+        page: &Page,
+        properties: &Value,
+        field: &str,
+    ) -> Result<Value> {
+        if field == "focused" {
+            return Ok(json!(self.has_focus(page, &properties[field]).await?));
+        }
+        Ok(Self::property(properties, field))
     }
 
     pub(super) async fn properties(&self) -> Result<Value> {
-        let mut properties = self
-            .call(with_spot!("properties.js"), vec![json!(self.press.name())])
-            .await?;
+        self.read(with_helpers!("properties.js")).await
+    }
+
+    /// [`Self::properties`] for a node about to get input: `scriptsPending`
+    /// tells whether to wait for its document; see `first_input.js`.
+    pub(super) async fn properties_before_input(&self) -> Result<Value> {
+        self.read(BEFORE_INPUT).await
+    }
+
+    async fn read(&self, script: &str) -> Result<Value> {
+        let mut properties = self.call(script, vec![json!(self.press.name())]).await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
         }
@@ -479,16 +572,25 @@ impl Node {
     /// Runs `script` on the node and returns the id of the object it returns,
     /// kept in the node's object group.
     async fn arm(&self, script: &str) -> Result<Option<String>> {
-        let result: Value = self
-            .session
-            .send(
-                "Runtime.callFunctionOn",
-                &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
-            "functionDeclaration":script}),
-            )
-            .await?;
+        let armed = self.call_at(&self.object, script, vec![]).await?;
+        Ok(armed["objectId"].as_str().map(Into::into))
+    }
+
+    /// Runs `script` on another object of the node's world and returns what
+    /// it returns as a `RemoteObject`, kept in the node's object group.
+    pub(super) async fn call_at(
+        &self,
+        object: &str,
+        script: &str,
+        args: Vec<Value>,
+    ) -> Result<Value> {
+        let mut params = self.call_params(script, args);
+        params["objectId"] = json!(object);
+        params["objectGroup"] = json!(self.group);
+        params["returnByValue"] = json!(false);
+        let mut result: Value = self.session.send("Runtime.callFunctionOn", &params).await?;
         call_value(&result)?;
-        Ok(result["result"]["objectId"].as_str().map(Into::into))
+        Ok(result["result"].take())
     }
 
     /// Lets a press on the node's own label count as one on the node.
@@ -500,7 +602,7 @@ impl Node {
     /// visible piece of its label, which a person clicks instead. False,
     /// changing nothing, if there is none or the control itself shows.
     pub(super) async fn stand_in(&mut self) -> Result<bool> {
-        let Some(part) = self.arm(with_spot!("stand_in.js")).await? else {
+        let Some(part) = self.arm(with_helpers!("stand_in.js")).await? else {
             return Ok(false);
         };
         self.object = part;
@@ -511,14 +613,20 @@ impl Node {
     /// The offset `aim.js` gives for these fractions of the target's half-size.
     pub(super) async fn aim(&self, fx: f64, fy: f64) -> Result<Value> {
         let args = vec![json!(self.press.name()), json!(fx), json!(fy)];
-        self.call(with_spot!("aim.js"), args).await
+        self.call(with_helpers!("aim.js"), args).await
     }
 
     /// Starts recording what the page does in this node's document once
     /// trusted input arrives; see [`super::effects`].
     pub(super) async fn arm_effects(&mut self) -> Result<()> {
+        self.effects_armed = Some(tokio::time::Instant::now());
         self.effect_probe = self.arm(super::effects::ARM).await?;
         Ok(())
+    }
+
+    /// When [`Self::arm_effects`] began.
+    pub(super) fn effects_armed(&self) -> Option<tokio::time::Instant> {
+        self.effects_armed
     }
 
     /// What the armed probe has recorded so far, or `None` without one.
@@ -853,6 +961,15 @@ pub(crate) async fn call_in_top_world(
     Ok(reply.result.value.unwrap_or(Value::Null))
 }
 
+/// Whether the top document still has scripts to run before its first input.
+/// `false` if it cannot tell: the input then goes out as it would have.
+pub(super) async fn scripts_pending(session: &Session) -> bool {
+    call_in_top_world(session, SCRIPTS_PENDING, &[])
+        .await
+        .unwrap_or_else(|error| Value::Bool(classify::document_gone(&error)))
+        == true
+}
+
 /// The `DOM.resolveNode` parameters for a pinned query, or `None`.
 fn pinned(spec: &LocatorSpec) -> Option<Value> {
     match spec.query {
@@ -876,6 +993,50 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
         return resolve_pinned(page, spec, params, true).await.map(Some);
     }
     query(page, spec, spec.index.map_or(Pick::Strict, Pick::Index)).await
+}
+
+/// How long several matches may animate before they count as ambiguous.
+const ANIMATING_GRACE: Duration = Duration::from_secs(2);
+/// Looks that may find several matches just before the animation starts, or
+/// just after it ended.
+const LOOKS_AROUND_ANIMATION: u32 = 3;
+/// How long several matches may stay after an animation was seen running:
+/// frameworks remove the item in a later task, which a busy machine delays.
+const REMOVAL_GRACE: Duration = Duration::from_millis(500);
+
+/// [`resolve`] for actions and expectations. A list item that animates out
+/// matches beside its replacement for a moment, so while one of several
+/// matches animates this looks again, calling `on_wait` before each pause,
+/// instead of failing with `ambiguous_target`.
+pub(super) async fn resolve_settled(
+    page: &Page,
+    spec: &LocatorSpec,
+    on_wait: impl Fn(),
+) -> Result<Option<Node>> {
+    let started = Instant::now();
+    let mut looks_left = None;
+    let mut last_running: Option<Instant> = None;
+    loop {
+        let error = match resolve(page, spec).await {
+            Err(error) if error.code() == ErrorCode::AmbiguousTarget => error,
+            result => return result,
+        };
+        let looks = match error.motion() {
+            Motion::Running => {
+                last_running = Some(Instant::now());
+                LOOKS_AROUND_ANIMATION
+            }
+            Motion::Possible => looks_left.unwrap_or(LOOKS_AROUND_ANIMATION),
+            Motion::None => looks_left.unwrap_or(0),
+        };
+        let removing = last_running.is_some_and(|at| at.elapsed() < REMOVAL_GRACE);
+        if (looks == 0 && !removing) || started.elapsed() >= ANIMATING_GRACE {
+            return Err(error);
+        }
+        looks_left = Some(looks.saturating_sub(1));
+        on_wait();
+        super::perform::pause().await;
+    }
 }
 
 /// The frame whose owner element (`iframe` or `frame`) `spec` matches.
@@ -1143,6 +1304,18 @@ pub(super) enum Pick {
     Index(usize),
 }
 
+/// Which elements a text query looks at. Controls and the usual text elements
+/// come first, in every frame and shadow root. Any other element (`<pre>`,
+/// `<section>`, a custom element, `<body>`) answers only when those hold the
+/// text nowhere, so it never takes the place of a match among them.
+#[derive(Default)]
+struct Reach {
+    wider: bool,
+    /// Set by a search that is not `wider` when a wider one finds something. A
+    /// miss thus costs no second search.
+    more: AtomicBool,
+}
+
 /// Runs a non-pinned query. Returns the node holding the picked element,
 /// or the array of every match for [`Pick::All`]; `None` when nothing
 /// matches.
@@ -1153,17 +1326,37 @@ pub(super) enum Pick {
 /// hand to the isolated world. Without a `frame_id` the page's other frames
 /// follow in tree order, same-process and out-of-process alike, and the
 /// first frame with a match answers alone: a strict query is ambiguous only
-/// within that frame.
+/// within that frame. A text query that found nothing then looks in the
+/// elements it left out; see [`Reach`].
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     super::types::validate_query(&spec.query)?;
+    let reach = Reach::default();
+    let found = query_reach(page, spec, pick, &reach).await?;
+    if found.is_some() || !reach.more.load(Ordering::Relaxed) {
+        return Ok(found);
+    }
+    let reach = Reach {
+        wider: true,
+        ..Reach::default()
+    };
+    query_reach(page, spec, pick, &reach).await
+}
+
+/// [`query`] among the elements `reach` allows.
+async fn query_reach(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    reach: &Reach,
+) -> Result<Option<Node>> {
     if let Some(scope) = &spec.within {
-        return query_within(page, scope, spec, pick).await;
+        return query_within(page, scope, spec, pick, reach).await;
     }
     let found = on_frame(page, spec, |node, frame_id| {
-        query_frame(node, frame_id, spec, pick, None)
+        query_frame(node, frame_id, spec, pick, reach, None)
     });
     match found.await {
-        Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
+        Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick, reach).await,
         result => result,
     }
 }
@@ -1176,6 +1369,7 @@ async fn query_within(
     scope: &LocatorSpec,
     spec: &LocatorSpec,
     pick: Pick,
+    reach: &Reach,
 ) -> Result<Option<Node>> {
     if spec.frame_id.is_some() || is_pinned(spec) {
         return Err(Error::invalid_argument(format!(
@@ -1195,7 +1389,7 @@ async fn query_within(
             inner.within = None;
             inner.frame_id = Some(id.as_str().into());
             let result = on_frame(page, &inner, |node, frame_id| {
-                query_frame(node, frame_id, spec, pick, None)
+                query_frame(node, frame_id, spec, pick, reach, None)
             })
             .await;
             return match result {
@@ -1219,7 +1413,7 @@ async fn query_within(
         .clone()
         .unwrap_or_else(|| page.target_id().as_str().to_owned());
     let scope_object = node.object.clone();
-    query_frame(node, frame_id, spec, pick, Some(&scope_object)).await
+    query_frame(node, frame_id, spec, pick, reach, Some(&scope_object)).await
 }
 
 /// Child frames a search looks at together: at first in a distant browser, and
@@ -1239,7 +1433,12 @@ const FRAME_ANSWERS_SOON: Duration = Duration::from_secs(2);
 /// near browser starts with one frame. Same-process frames share one thread,
 /// and large ones a slow link: when they answer slowly, fewer are searched
 /// together, or the last would wait long enough to look hung.
-async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
+async fn query_child_frames(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    reach: &Reach,
+) -> Result<Option<Node>> {
     let started = Instant::now();
     let mut frames = page.frames().await?.into_iter().skip(1);
     let mut together = if started.elapsed() < NEAR {
@@ -1254,7 +1453,7 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
             frames
                 .by_ref()
                 .take(free)
-                .map(|frame| query_child_frame(frame, spec, pick).boxed()),
+                .map(|frame| query_child_frame(frame, spec, pick, reach).boxed()),
         );
         let Some((frame_id, took, found)) = searches.next().await else {
             return Ok(None);
@@ -1286,6 +1485,7 @@ async fn query_child_frame(
     frame: FrameSession,
     spec: &LocatorSpec,
     pick: Pick,
+    reach: &Reach,
 ) -> (String, Duration, Result<Option<Node>>) {
     let started = Instant::now();
     let frame_id = frame.info.id.as_str().to_owned();
@@ -1294,7 +1494,7 @@ async fn query_child_frame(
         Some(frame_id.clone()),
         frame.into_attachment(),
     );
-    let found = query_frame(node, frame_id.clone(), spec, pick, None).await;
+    let found = query_frame(node, frame_id.clone(), spec, pick, reach, None).await;
     (frame_id, started.elapsed(), found)
 }
 
@@ -1306,9 +1506,11 @@ async fn query_frame(
     frame_id: String,
     spec: &LocatorSpec,
     pick: Pick,
+    reach: &Reach,
     scope: Option<&str>,
 ) -> Result<Option<Node>> {
-    let query = serde_json::to_value(&spec.query)?;
+    let mut query = serde_json::to_value(&spec.query)?;
+    query["wider"] = json!(reach.wider);
     let pick = match pick {
         Pick::All => Value::Null,
         Pick::Strict => json!({ "index": null }),
@@ -1330,18 +1532,30 @@ async fn query_frame(
                     .split_once(" (")
                     .and_then(|(_, rest)| rest.split_once(' '))
                     .map_or("several", |(count, _)| count);
-                return Err(Error::coded(
-                    ErrorCode::AmbiguousTarget,
+                let motion = if description.contains("motion running)") {
+                    Motion::Running
+                } else if description.contains("motion possible)") {
+                    Motion::Possible
+                } else {
+                    Motion::None
+                };
+                return Err(Error::ambiguous_target(
                     format!("{spec} matched {matches} elements; pick one with .first() or .nth(i)"),
+                    motion,
                 ));
             }
             // Any other exception means the query itself is invalid, such
             // as a CSS selector that does not parse.
             return Err(Error::invalid_argument(invalid_query(spec)));
         }
-        // A miss is `null`, which has no object id.
+        // A miss is `null`, or `true` when a wider search finds something;
+        // neither has an object id.
+        if result["result"]["value"] == true {
+            reach.more.store(true, Ordering::Relaxed);
+        }
         if let Some(object) = result["result"]["objectId"].as_str() {
             node.object = object.into();
+            node.unusual = reach.wider;
             return Ok(Some(node));
         }
     }
@@ -1447,5 +1661,25 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
         // An unreadable state (a throwing page) must not keep the action waiting.
         loaded: value["loaded"].as_bool().unwrap_or(true),
         similar,
+    })
+}
+
+/// Whether `shown`, with a NUL line for each run of lines not drawn, can be
+/// `text`.
+fn agrees(shown: &str, text: &str) -> bool {
+    let Some((first, rest)) = shown.split_once('\0') else {
+        return shown == text;
+    };
+    let (middle, last) = rest.rsplit_once('\0').unwrap_or(("", rest));
+    let Some(mut left) = text
+        .strip_prefix(first)
+        .and_then(|text| text.strip_suffix(last))
+    else {
+        return false;
+    };
+    middle.split('\0').all(|part| {
+        let found = left.split_once(part);
+        left = found.map_or("", |(_, after)| after);
+        found.is_some()
     })
 }

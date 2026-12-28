@@ -433,8 +433,9 @@ async fn viewport_ratios(page: &PathFrame) -> Result<Vec<f64>> {
         .collect())
 }
 
-/// The element of `parent` that shows `frame`, as rendered now.
-async fn owner(frame: &PathFrame, parent: &PathFrame) -> Result<Owner> {
+/// The object id of the element of `parent` that shows `frame`, held in the
+/// returned group.
+async fn owner_element(frame: &PathFrame, parent: &PathFrame) -> Result<(String, ObjectGroup)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct FrameOwner {
@@ -464,6 +465,13 @@ async fn owner(frame: &PathFrame, parent: &PathFrame) -> Result<Owner> {
             "Frame owner could not be resolved",
         )
     })?;
+    Ok((object_id.to_owned(), objects))
+}
+
+/// The element of `parent` that shows `frame`, as rendered now.
+async fn owner(frame: &PathFrame, parent: &PathFrame) -> Result<Owner> {
+    let session = parent.session()?;
+    let (object_id, objects) = owner_element(frame, parent).await?;
     let (model, geometry) = (
         json!({"objectId": object_id}),
         json!({
@@ -492,7 +500,7 @@ async fn owner(frame: &PathFrame, parent: &PathFrame) -> Result<Owner> {
     Ok(Owner {
         geometry: decode_lenient(geometry?)?,
         session: session.clone(),
-        object_id: object_id.to_owned(),
+        object_id,
         _objects: objects,
     })
 }
@@ -507,6 +515,12 @@ struct Geometry {
     scale_y: f64,
     unsupported: bool,
 }
+
+const OWNER_FOCUSED: &str = concat!(
+    "function(){",
+    include_str!("../action/focus.js"),
+    "return active(this)}"
+);
 
 const OWNER_GEOMETRY: &str = r"function() {
     let unsupported = typeof this.checkVisibility !== 'function' || !this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,contentVisibilityAuto:true});
@@ -762,6 +776,29 @@ impl Page {
             Ok(try_join_all(fits).await?.contains(&false))
         };
         self.on_frame_path(id, missized).await
+    }
+
+    /// Whether each document on the way from the frame `id` up to the main
+    /// frame names the iframe below it as its active element: then keys go to
+    /// that frame once the tab has the focus.
+    pub(crate) async fn frame_has_focus(&self, id: &str) -> Result<bool> {
+        let focused = |path: Vec<PathFrame>| async move {
+            let owners = path.iter().zip(path.iter().skip(1));
+            let owners = owners.map(|(frame, parent)| async move {
+                let (object_id, _objects) = owner_element(frame, parent).await?;
+                let call = json!({
+                    "objectId": object_id, "functionDeclaration": OWNER_FOCUSED,
+                    "returnByValue": true,
+                });
+                let reply = parent
+                    .session()?
+                    .send("Runtime.callFunctionOn", &call)
+                    .await?;
+                decode_lenient::<bool>(reply)
+            });
+            Ok(!try_join_all(owners).await?.contains(&false))
+        };
+        self.on_frame_path(id, focused).await
     }
 
     /// The boxes of a node of the frame `frame_id`, in top-level viewport

@@ -132,7 +132,9 @@ Navigate to an attachment with
 began (its GUID is `receipt.download_guid`); that alone never proves a file
 downloaded. Wait for native
 completion and verify the regular file under its GUID. Untrusted suggested names
-must not determine filesystem paths. Destination handling, jobs and no-overwrite
+must not determine filesystem paths. A click with that expectation also takes a
+download from a frame or tab that the page opened since; for a new tab in
+`Mode::Plain`, Chrome reports it only while a `DownloadWatch` runs. Destination handling, jobs and no-overwrite
 publication live in the sister `eoka-tools` repository. Core regression:
 `cargo test --lib download::`.
 

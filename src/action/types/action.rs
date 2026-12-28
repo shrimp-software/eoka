@@ -385,12 +385,14 @@ impl Action {
 
     /// Give input that names no pace the page's default: a person's on a
     /// stealth page ([`Pace::Human`], [`InputMode::Human`]), else machine
-    /// speed ([`Pace::Native`], [`InputMode::Sequential`]).
+    /// speed ([`Pace::Native`], [`InputMode::Sequential`]). A machine-speed
+    /// fill still names none, so that long text may skip the keys.
     pub(crate) fn default_pace(&mut self, stealth: bool) {
         match self {
             Self::Click { pace, .. } | Self::Hover { pace, .. } => {
                 pace.get_or_insert(if stealth { Pace::Human } else { Pace::Native });
             }
+            Self::Fill { .. } if !stealth => {}
             Self::Fill { input_mode, .. } | Self::Type { input_mode, .. } => {
                 input_mode.get_or_insert(if stealth {
                     InputMode::Human

@@ -653,3 +653,17 @@ async fn counting_matches_describes_none_of_them() {
     }
     assert_eq!(count.await.unwrap().unwrap(), 40);
 }
+
+#[test]
+fn lines_an_editor_does_not_draw_may_read_anything() {
+    use super::agrees;
+    assert!(agrees("a\nb", "a\nb"));
+    assert!(!agrees("a\nb", "a\nb\nc"));
+    assert!(agrees("a\n\0\nc", "a\nb\nc"));
+    assert!(!agrees("a\n\0\nc", "a\nb\nd"));
+    assert!(!agrees("a\n\0\nc", "x\nb\nc"));
+    // The lines around a gap are never the same ones.
+    assert!(!agrees("a\nb\n\0\nb\nc", "a\nb\nc"));
+    assert!(agrees("a\n\0\nc\n\0\ne", "a\nb\nc\nd\ne"));
+    assert!(!agrees("a\n\0\nx\n\0\ne", "a\nb\nc\nd\ne"));
+}

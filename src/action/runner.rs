@@ -9,12 +9,13 @@ use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::time::Instant;
 
 use super::{
+    code_boxes,
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve, Node},
+    locator::{resolve_settled, Node},
     perform::{self, Verification},
-    reformat::reformatted,
+    reformat::{emptied, reformatted},
     *,
 };
 use crate::{
@@ -25,6 +26,10 @@ use crate::{
 /// How long a filled value must stay unchanged and wrong before fill reports
 /// [`ErrorCode::ValueMismatch`].
 const VALUE_SETTLE: Duration = Duration::from_millis(750);
+
+/// How long the filled value in the page's own format must stay unchanged. The
+/// exact value is not waited for at all.
+const FORMAT_SETTLE: Duration = Duration::from_millis(100);
 
 /// Sets a timer to learn its number, and leaves out the ones eoka set. A
 /// frame with the focus may have taken the input, so its host counts none.
@@ -143,15 +148,11 @@ impl Page {
             dispatch.note("preparation");
             cleanup.input = Some(ActionInput::acquire(self.session()).await?);
             let download_frames = if matches!(options.expect, Some(Expectation::DownloadStarted)) {
-                self.frames()
-                    .await?
-                    .into_iter()
-                    .map(|f| f.info.id.into_string())
-                    .collect::<Vec<_>>()
+                self.download_frames().await?
             } else {
                 Vec::new()
             };
-            let main_frame = self.main_frame(&action).await?;
+            let main_frame = self.main_frame_before(&action, &dispatch).await?;
             let mut events = self.session().transport().subscribe();
             // A plain click reports what it visibly did; see `effects`.
             let probe =
@@ -181,7 +182,7 @@ impl Page {
                 )
                 .await?;
             if let Some(Expectation::DownloadStarted) = &options.expect {
-                receipt.download_guid = await_download(&mut events, &download_frames).await?;
+                receipt.download_guid = await_download(&mut events, download_frames).await?;
                 receipt.verification = Some(Evidence::DownloadStarted);
             } else if let Some(expect) = &options.expect {
                 let target = self
@@ -326,6 +327,27 @@ impl Page {
         if let (Some(timers), true) = (timers, in_top_document) {
             self.session().action_sent(timers).await;
         }
+    }
+
+    /// The main frame, once input without a target need not wait for the
+    /// page's scripts. Asked together, so that it costs no round trip more.
+    async fn main_frame_before(&self, action: &Action, dispatch: &Dispatch) -> Result<MainFrame> {
+        let ran = perform::scripts_ran(self, action, dispatch);
+        futures_util::future::join(self.main_frame(action), ran)
+            .await
+            .0
+    }
+
+    /// The page's frames, for [`await_download`].
+    async fn download_frames(&self) -> Result<Vec<String>> {
+        // Before the caller listens to events: Chrome first announces the
+        // tabs that are open already as if they were new.
+        self.session().transport().ensure_target_discovery().await?;
+        let frames = self.frames().await?;
+        Ok(frames
+            .into_iter()
+            .map(|f| f.info.id.into_string())
+            .collect())
     }
 
     /// The page's main frame. A crashed renderer cannot answer, but navigation
@@ -480,10 +502,17 @@ impl Page {
         let evidence = match verification {
             Verification::Properties { field, expected } => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                if verify_properties(action, node, field.as_str(), expected).await? {
+                if verify_properties(self, action, node, field.as_str(), expected).await? {
                     effect = Some(ClickEffect::ValueChange);
                 }
                 Some(field)
+            }
+            Verification::Boxes { expected } => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                if verify_boxes(action, node, &expected).await? {
+                    effect = Some(ClickEffect::ValueChange);
+                }
+                Some(Evidence::Value)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
                 if download_expected =>
@@ -511,6 +540,7 @@ impl Page {
                 Some(Evidence::DocumentReady)
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
+            Verification::Seen(evidence) => Some(evidence),
             Verification::Explicit => None,
             Verification::NoOption { error, .. } => return Err(error),
         };
@@ -519,8 +549,8 @@ impl Page {
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never
     /// past half the time left before `deadline`: returns the strongest
-    /// effect seen, ending early on a strong one or [`effects::SETTLE`]
-    /// after one that settles.
+    /// effect seen, ending early on a strong one, [`effects::SETTLE`] after
+    /// one that settles, or once the page is [`effects::done`].
     async fn observe_effect(
         &self,
         node: &Node,
@@ -535,26 +565,33 @@ impl Page {
         let mut first_seen = None;
         let mut probe_alive = true;
         loop {
+            let mut reading = Value::Null;
+            if probe_alive {
+                // A renderer busy with a navigation can leave the read unanswered.
+                let left = window.saturating_sub(start.elapsed());
+                match tokio::time::timeout(left, node.read_effects()).await {
+                    Ok(Ok(Some(answer))) => {
+                        best = best.max(effects::from_probe(&answer));
+                        reading = answer;
+                    }
+                    // A navigation destroys the probe's context; its events say so.
+                    Ok(Ok(None) | Err(_)) | Err(_) => probe_alive = false,
+                }
+            }
+            // After the read, so that a page counts as done only with every
+            // event it caused before its answer.
             loop {
                 match events.try_recv() {
                     Ok(message) => {
                         best = best.then(effects::from_event(&message, &session, main_frame));
                     }
-                    Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => reading = Value::Null,
                     Err(_) => break,
                 }
             }
-            if probe_alive {
-                // A renderer busy with a navigation can leave the read unanswered.
-                let left = window.saturating_sub(start.elapsed());
-                match tokio::time::timeout(left, node.read_effects()).await {
-                    Ok(Ok(Some(reading))) => best = best.max(effects::from_probe(&reading)),
-                    // A navigation destroys the probe's context; its events say so.
-                    Ok(Ok(None) | Err(_)) | Err(_) => probe_alive = false,
-                }
-            }
+            let done = effects::done(best, &reading) && self.asked_nothing(node).await;
             let now = Instant::now();
-            if best.strong() || now.duration_since(start) >= window {
+            if done || best.strong() || now.duration_since(start) >= window {
                 return best;
             }
             if best.settles()
@@ -563,6 +600,19 @@ impl Page {
                 return best;
             }
             tokio::time::sleep(effects::POLL).await;
+        }
+    }
+
+    /// Whether the page has sent nothing since the click's probe was armed.
+    /// False when that is unknown, as for a node in a frame.
+    async fn asked_nothing(&self, node: &Node) -> bool {
+        let in_frame = node
+            .frame_id
+            .as_deref()
+            .is_some_and(|frame| frame != self.target_id().as_str());
+        match node.effects_armed() {
+            Some(armed) if !in_frame => self.session().asked_nothing_since(armed).await,
+            _ => false,
         }
     }
 
@@ -672,6 +722,19 @@ impl Page {
         }
     }
 
+    async fn document_ready(&self) -> Result<bool> {
+        // In the isolated world: a page that wraps the `readyState`
+        // getter would otherwise see eoka poll it after every action.
+        let ready = crate::action::call_in_top_world(
+            self.session(),
+            "() => document.readyState === 'interactive' || document.readyState === 'complete'",
+            &[],
+        )
+        .await?;
+        // It never is once a script reopens the document and does not close it.
+        Ok(ready == Value::Bool(true) || self.session().document_left_open().await)
+    }
+
     /// Checks an expectation and describes what the page showed, so a
     /// verification timeout can say what was there instead. A form value is
     /// described only by its length.
@@ -683,15 +746,7 @@ impl Page {
     ) -> Result<Observed> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => {
-                // In the isolated world: a page that wraps the `readyState`
-                // getter would otherwise see eoka poll it after every action.
-                let holds = crate::action::call_in_top_world(
-                    self.session(),
-                    "() => document.readyState === 'interactive' || document.readyState === 'complete'",
-                    &[],
-                )
-                .await?
-                    == Value::Bool(true);
+                let holds = self.document_ready().await?;
                 return Ok(Observed::new(holds, "the document was still loading"));
             }
             // Callers validate first, so `conditions` is never empty.
@@ -755,7 +810,7 @@ impl Page {
                 false,
             ),
         };
-        let Some(node) = resolve(self, target).await? else {
+        let Some(node) = resolve_settled(self, target, || {}).await? else {
             return Ok(Observed::new(
                 matches!(expect, Expectation::Hidden { .. }),
                 format!("{target} was not found"),
@@ -765,7 +820,7 @@ impl Page {
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
             return Ok(Observed::new(false, format!("{target} was not visible")));
         }
-        let actual = Node::property(&properties, field);
+        let actual = node.settled_property(self, &properties, field).await?;
         let holds = match (field, actual.as_str(), expected.as_str()) {
             // Rendered text: runs of whitespace (no-break spaces, line
             // breaks) compare as one space, as text locators match.
@@ -944,6 +999,7 @@ struct MainFrame {
 /// out the deadline. Returns whether it settled on the same value in the
 /// page's own format, which only an `<input>` that holds no password may do.
 async fn verify_properties(
+    page: &Page,
     action: &Action,
     node: &Node,
     field: &str,
@@ -961,28 +1017,24 @@ async fn verify_properties(
                 "target detached after dispatch",
             ));
         }
-        let actual = Node::property(&properties, field);
+        let actual = node.settled_property(page, &properties, field).await;
+        let actual = actual.map_err(|error| perform::document_replaced(error, "after dispatch"))?;
         if actual == expected {
             return Ok(false);
         }
         if field == "value" {
-            let shown = node.editor_shows(&properties, &expected).await;
+            let shown = node.editor_agrees(&properties, &expected).await;
             if shown.map_err(|error| perform::document_replaced(error, "after dispatch"))? {
                 return Ok(false);
             }
             match &settled {
                 Some((value, since)) if *value == actual => {
+                    if since.elapsed() >= FORMAT_SETTLE
+                        && in_page_format(&properties, &expected, &actual)
+                    {
+                        return Ok(true);
+                    }
                     if since.elapsed() >= VALUE_SETTLE {
-                        let formats = properties["input"] == true
-                            && properties["fillMode"] == "text"
-                            && properties["secret"] == false;
-                        if let (true, Some(wanted), Some(shown)) =
-                            (formats, expected.as_str(), actual.as_str())
-                        {
-                            if reformatted(wanted, shown) {
-                                return Ok(true);
-                            }
-                        }
                         return Err(value_mismatch(action, &expected, &actual));
                     }
                 }
@@ -993,28 +1045,67 @@ async fn verify_properties(
     }
 }
 
-/// Waits for a download to begin in one of `frames` and returns its GUID.
+/// Whether a control shows the `expected` value in the page's own format.
+fn in_page_format(properties: &Value, expected: &Value, actual: &Value) -> bool {
+    let formats = properties["input"] == true
+        && properties["fillMode"] == "text"
+        && properties["secret"] == false;
+    let (true, Some(wanted), Some(shown)) = (formats, expected.as_str(), actual.as_str()) else {
+        return false;
+    };
+    if wanted.is_empty() {
+        emptied(shown, properties["placeholder"].as_str())
+    } else {
+        reformatted(wanted, shown, properties["telephone"] == true)
+    }
+}
+
+/// Waits until the row of one-character boxes that starts with `node` holds
+/// `expected`. Returns whether the page changed the case of its letters.
+async fn verify_boxes(action: &Action, node: &Node, expected: &str) -> Result<bool> {
+    let since = Instant::now();
+    loop {
+        let held = code_boxes::held(node, expected.chars().count()).await?;
+        match held.as_str() {
+            Some(held) if held.to_lowercase() == expected.to_lowercase() => {
+                return Ok(held != expected);
+            }
+            _ if since.elapsed() >= VALUE_SETTLE => {
+                return Err(value_mismatch(action, &expected.into(), &held));
+            }
+            _ => perform::pause().await,
+        }
+    }
+}
+
+/// Waits for a download to begin in one of `frames`, or in a frame or tab that
+/// one of them made since, and returns its GUID.
 /// `Browser.downloadWillBegin` stops once download events are turned off
 /// (a stopped [`crate::DownloadWatch`] does that); Chrome always sends the
 /// page's own `Page.downloadWillBegin`.
 async fn await_download(
     events: &mut Events,
-    frames: &[String],
+    mut frames: Vec<String>,
 ) -> Result<Option<crate::DownloadId>> {
     loop {
-        match &*events.recv().await.map_err(|error| {
+        let event = events.recv().await.map_err(|error| {
             Error::transport_io("Download event stream lost", std::io::Error::other(error))
-        })? {
-            CdpEvent { method, params, .. }
-                if (method == "Browser.downloadWillBegin"
-                    || method == "Page.downloadWillBegin")
-                    && params["frameId"]
-                        .as_str()
-                        .is_some_and(|id| frames.iter().any(|f| f == id)) =>
-            {
+        })?;
+        let CdpEvent { method, params, .. } = &*event;
+        let known = |id: &Value| id.as_str().is_some_and(|id| frames.iter().any(|f| f == id));
+        let (maker, made) = match method.as_str() {
+            "Page.frameAttached" => (&params["parentFrameId"], &params["frameId"]),
+            "Target.targetCreated" => {
+                let target = &params["targetInfo"];
+                (&target["openerId"], &target["targetId"])
+            }
+            "Browser.downloadWillBegin" | "Page.downloadWillBegin" if known(&params["frameId"]) => {
                 return Ok(params["guid"].as_str().map(crate::DownloadId::from));
             }
-            _ => {}
+            _ => continue,
+        };
+        if known(maker) {
+            frames.extend(made.as_str().map(str::to_owned));
         }
     }
 }

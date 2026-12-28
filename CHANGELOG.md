@@ -15,6 +15,12 @@ All notable changes to this project will be documented in this file.
   blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
   (stealth), which shows on a remote Chrome. A page that fails to attach no
   longer keeps part of its setup.
+- A click without an expectation no longer always waits to see whether more
+  comes of it. Once the page is idle and has set no timer, asked for no
+  animation frame and sent nothing since the click, it returns: at machine speed
+  a click into a text field takes about 50 ms instead of 300, and one that ticks
+  a checkbox 55 ms instead of 105. A click elsewhere that shows no effect still
+  gets the whole 250 ms before the receipt says `none`.
 - The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
   the network to acknowledge the one before it.
 - Messages to and from a distant Chrome are compressed
@@ -34,6 +40,11 @@ All notable changes to this project will be documented in this file.
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the
   same elements.
+- With `Mode::Plain`, a `fill` of several lines into a rich-text editor
+  inserts each line at once and presses Enter between them: 200 lines take a
+  fifth to a ninth of the time. The editor builds the same document as from
+  keys, but text that its shortcuts would reformat, such as `# Title`, stays as
+  given. An explicit `InputMode::Sequential` still presses every key.
 - `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
   a finished recording from a remote Chrome no longer costs a round trip per
   64 KiB.
@@ -50,6 +61,10 @@ All notable changes to this project will be documented in this file.
   page still gets the trusted `beforeinput` with the whole text and can refuse
   it; then it gets one trusted `input` event (with an empty `inputType`)
   instead of two per line. Pages that enforce Trusted Types keep the old way.
+- In `Mode::Plain`, a fill of a textarea with more than 200 line breaks that
+  names no `input_mode` goes in at once (`InputMode::Bulk`) instead of a key press
+  per character: 800 lines take under 50 ms instead of failing after 30 s. The
+  page gets no key events for such a text. `InputMode::Sequential` still types it.
 - Reading, measuring or acting on an element inside a cross-site iframe no
   longer attaches to every other cross-site iframe on the page. In stealth mode
   it uses the session eoka already holds on the iframe; otherwise it attaches
@@ -87,6 +102,11 @@ All notable changes to this project will be documented in this file.
 - `Page::capture_frame_responses` with bodies reads up to 16 responses at a
   time. One endless response used to hold up every response after it for 5 s.
   Records are now in the order their capture finished.
+- `text:` locators, and waits and expectations with them, find text that stands
+  right in a `<pre>`, `<section>`, `<blockquote>`, custom element or `<body>`, and
+  on plain-text and JSON pages. They knew only a fixed list of elements, so a
+  wait for such a text ran into its deadline and a wait for it to go ended at
+  once. Pages where a listed element shows the text match as before.
 - `DownloadWatch` no longer fails with "Download target ancestry limit
   exceeded" after 256 popups. It remembers the last 256 that closed.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
@@ -97,6 +117,18 @@ All notable changes to this project will be documented in this file.
   navigation waiting for its whole deadline. It fails after about 0.5s with
   `navigation_failed` and Chrome's network error instead of after 30s with
   `action_timeout`. The tab stays on the incomplete page.
+- Typing or filling at a person's pace into an editor that fills an iframe, as
+  TinyMCE does, no longer goes into the field that had the focus before while
+  reporting success. An element in an iframe counts as focused only if every
+  page around it has the focus on that iframe, across processes too.
+- `Action::insert_text` accepts a focused element with an `EditContext`, which
+  Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
+  element has focus".
+- `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
+  of an empty one, no longer makes a fill fail with `value_mismatch`.
+- `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
+  indentation, and lines that CodeMirror does not draw because they are out of
+  view no longer make the fill fail with `value_mismatch`.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
@@ -109,6 +141,16 @@ All notable changes to this project will be documented in this file.
   input". A field that never stops is focused without a click. Hovering an
   element that is still sliding in no longer runs into the deadline, and
   a human click works on a target that drifts slowly.
+- An upload to a page that empties its file input as soon as it has the files
+  (`e.target.value = ''`), or replaces it (Dropzone.js, Uppy), succeeds. It ran
+  into the deadline or failed with `target_stale` although the page had the
+  files, so a retry uploaded them twice. The check now reads what the input held
+  before the page's own handlers ran. It also wins over a page that submits its
+  form at once, which failed now and then.
+- `drag` on a locator or element no longer runs 10% past its end point and
+  back. Carousels such as Swiper took the way back for the direction of the
+  swipe and did not turn. The pointer now speeds up and slows into the end point.
+  `Human::drag_by` is unchanged.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - `Element::bounding_box` and `center` are right for an element in an iframe
@@ -126,6 +168,24 @@ All notable changes to this project will be documented in this file.
   failing with `value_mismatch`. The receipt's `effect` is `value_change` then.
   A cut value, a changed digit, sign or decimal point, and any difference in a
   password still fail.
+- A currency or percent sign that the page puts next to an amount (`$2,500.50`)
+  counts as formatting too, and so does a country code that a telephone field
+  (`type=tel` or `autocomplete=tel`) puts before the number. These fills
+  failed with `value_mismatch` although the field was right.
+- `fill("")` empties a field with an input mask: it presses Delete, where the
+  empty insertion left a digit behind in Inputmask fields. A field that then
+  shows its placeholder or an empty template, `(___) ___-____`, counts as empty.
+- A fill that the page reformats is verified after 100 ms without another
+  change instead of 750.
+- A code filled or typed into the first of four or more one-character boxes goes
+  on in the box the page moves the focus to, if that is the next one and empty.
+  It stopped after one character. A focus that moves anywhere else still stops
+  the typing with `actionability_changed`.
+- An action or expectation no longer fails at once with `ambiguous_target` while
+  a list item animates out beside the item that replaces it, as in Vue and
+  Svelte lists. While an animation that will end runs on one of several matches
+  or around it, eoka looks again for up to 2 s (and 0.5 s after it ends) and uses the match that stays.
+  `ActionOptions::fail_fast` still fails at once.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
@@ -141,9 +201,27 @@ All notable changes to this project will be documented in this file.
   breaks; it now also reads the editor line by line, as does
   `Expectation::value`. A fill of "ab" no longer counts as already done when
   the editor holds "a" and "b" on two lines.
+- `Expectation::network_idle` holds again after going back or forward to a page
+  that Chrome kept: such a page sends no load events, so the wait ran into its
+  deadline. Requests the page was left with still count. `replaceState`,
+  `pushState` and fragment changes no longer restart the quiet period, so pages
+  that update their URL all the time become idle too.
+- A click with `Expectation::DownloadStarted` accepts a download that starts in
+  an iframe or new tab the page opens for it. The file arrived, but the click
+  failed at its deadline.
+- `goto` and `Expectation::DocumentReady` no longer fail at the deadline on a
+  page that calls `document.open()` and never closes the document. It counts as
+  ready half a second after nothing it could still be waiting for is left.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.
+- A click, fill or key press right after `goto` is no longer lost on a page
+  whose deferred, module or async scripts are still loading. eoka reported it
+  as done, but a server-rendered app (React, Next.js, SvelteKit) never saw it. The
+  first input to each document, in a frame too, now waits for the page's own
+  scripts, at most 5 s and never into the last 3 s before the action's deadline
+  (three quarters of a deadline under 4 s). `goto` and reads are as fast as before, and so is
+  input to a page whose scripts have run.
 - The error for a new page that does not answer names another possible cause:
   a suspended client of the same Chrome, which stops every other client's new
   pages.
@@ -167,6 +245,13 @@ All notable changes to this project will be documented in this file.
   wraps over several lines; and a custom element filled by a button in its
   shadow root. The last two also work for hovers and double clicks, and a human
   fill or typing works in a field under its own label.
+- Role, label and text locators find the controls of web components (Shoelace,
+  Ionic) by the text the component shows in them, as in
+  `<sl-button>Create</sl-button>`. They had no name, and clicking one that was
+  found another way ran into the deadline as "covered by sl-button".
+- A human `fill` of a slider, date or color input no longer waits for the input
+  to be uncovered, as under the thumb of a Material UI slider. Its value is set
+  by script, without the pointer.
 - `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
   `drop` listeners: boards, file lists, sortable lists). The page never got a
   `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
@@ -184,6 +269,9 @@ All notable changes to this project will be documented in this file.
   for an option more than five away in a list that changes as it opens; if the
   option disappears then, the action fails at once instead of emptying the
   selection.
+- `select` no longer lets the page see the release of the Enter that picks the
+  option. Chrome keeps a real one from the page. flatpickr took it for the end
+  of typing a year, so choosing August moved the calendar to 1907.
 - `select` waits for an option that is not in the drop-down yet, such as a state
   that loads once a country is chosen, for as long as an action waits for a
   target that matches nothing (`missing_target_ms`, 5s by default). It failed at

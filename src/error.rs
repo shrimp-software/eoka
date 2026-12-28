@@ -58,6 +58,20 @@ pub struct Error {
     source: Option<Arc<dyn StdError + Send + Sync>>,
     /// A raw input command (mouse, key, text) was sent and may have landed.
     input_sent: bool,
+    /// For an `ambiguous_target`, whether one of the matches may be leaving.
+    motion: Motion,
+}
+
+/// Whether one of several matches is on its way out of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Motion {
+    #[default]
+    None,
+    /// A CSS transition is set up but does not run: Vue starts one a frame or
+    /// two after it put the replacement in.
+    Possible,
+    /// An animation that will end is running.
+    Running,
 }
 
 /// Structured context of an [`Error`]. Each variant owns its codes:
@@ -280,7 +294,21 @@ impl Error {
             detail,
             source: None,
             input_sent: false,
+            motion: Motion::None,
         }
+    }
+
+    /// Several elements match a strict locator.
+    pub(crate) fn ambiguous_target(message: impl Into<String>, motion: Motion) -> Self {
+        Self {
+            motion,
+            ..Self::coded(ErrorCode::AmbiguousTarget, message)
+        }
+    }
+
+    /// How the matches of an `ambiguous_target` were moving.
+    pub(crate) fn motion(&self) -> Motion {
+        self.motion
     }
 
     /// Marks an error from sending a raw input command: the input may have

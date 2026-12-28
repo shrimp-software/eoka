@@ -105,7 +105,7 @@ A serialized `Action` is a `kind`-tagged object: `click`, `hover`, `fill`,
 `pace` (`native` or `human`) and a click `count` (`single` or `double`);
 `fill` and `type` take `input_mode` (`sequential`, `bulk` or `human`). Left
 out, pace and input mode are a person's in `Mode::Stealth` and machine speed in
-`Mode::Plain`;
+`Mode::Plain` (see below for long text);
 `select` takes `by` (`value`, `label` or `value_or_label`); `type` without a
 `target` types into the focused control; `navigate` takes optional `referrer`
 and `headers`; `history` takes a `delta` (-1 back, 1 forward, 0 reload).
@@ -190,6 +190,13 @@ match in the top document hides any in a frame. Use `in_frame(frame_id)` to
 search one frame only (no fallback to others), and `Page::frames` to
 list them. An `Element` found in a frame stays pinned to that frame.
 
+Several matches of a strict query fail with `ambiguous_target`. Actions and
+expectations first look again, for up to 2s, while an animation that will end
+runs on one of the matches or around it: a list item that fades out still matches
+beside the one that replaces it. They keep looking for 0.5s after it ends. If one
+has a CSS transition that is not running yet, they look for under 0.1s more.
+`ActionOptions::fail_fast` and `Locator` reads such as `state` do not wait.
+
 Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
 element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
 a combobox, `h1`..`h6` headings, ...) and skip elements hidden from assistive
@@ -209,7 +216,18 @@ button, an `[onclick]` element other than `<body>`) shows exactly the same
 text, the match is the control: `text:Save` on `<a><span>Save</span></a>` is
 the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
-`Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
+`Locator::count` and `all` see the same list.
+
+Text that stands right in any other element (`<pre>`, `<section>`, a custom
+element, `<body>`, a plain-text or JSON page) is found too, but only when no
+control and none of the usual text elements (`<p>`, `<div>`, `<span>`, `<li>`,
+headings, ...) shows it, in no frame and no shadow root. The match is then the
+innermost element that has at least part of the text as its own; a `<tr>` that
+only joins the texts of its cells is none. An action waits half a second for a
+usual element with the text before it takes such a match. Text of a `<select>`,
+`<textarea>`, `<script>`, `<style>` or `<noscript>` never matches this way.
+
+Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
 locators and `Expectation::text` read each run of whitespace (line breaks,
@@ -218,6 +236,20 @@ soft hyphens and zero-width spaces, and read page text in Unicode NFC, so
 `text:Café` matches a page that writes `e` and a combining accent. Text,
 label and placeholder queries that are blank (`text:`) fail with
 `invalid_argument`, since they would match every element.
+
+### Input right after a navigation
+
+`goto` returns once the document is parsed, often before its deferred, module
+and async scripts have run. Reads work at once, but a click or a fill would
+reach no handler, and a framework that takes over server-rendered HTML would
+drop it. So the first input to each document, in a frame too, waits for the
+scripts named in its HTML: deferred and module ones, preloaded modules, and async
+ones from the page's own site or from where it gets its styles. Other sites' async scripts
+(ads, analytics) are not waited for. The wait ends after 5s, once per document,
+and leaves the action the last 3s before its deadline (three quarters of a
+deadline under 4s), so a script that never answers delays input but does not
+stop it. Code that starts later, such as a part of the page loaded on demand,
+needs its own condition.
 
 ### A target that matches nothing
 
@@ -260,11 +292,11 @@ A plain `.await` checks that the target is actionable and dispatches the input.
 `OutcomeUnknown`. Add `.expect(...)` to prove the result. Missing, covered or
 disabled targets are errors, and an action is never replayed after dispatch.
 
-A click without an expectation also watches the page for up to 250ms and names
-what it visibly did in `receipt.effect`, a `ClickEffect`: `navigation`, `new_tab`, `download`,
-`form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
-on a page that was quiet before the click) or `none`. It is a hint for
-choosing the next step, such as trying another target after `none`, not proof:
+A click without an expectation also watches the page for up to 250ms, less once it is idle with nothing
+scheduled or requested, and names what it visibly did in `receipt.effect`, a `ClickEffect`: `navigation`,
+`new_tab`, `download`, `form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only on a
+page that was quiet before the click) or `none` (after the whole 250ms, unless the click went into a text
+field). It is a hint for choosing the next step, such as trying another target after `none`, not proof:
 the outcome stays `OutcomeUnknown`.
 
 ```rust
@@ -342,12 +374,20 @@ page.act(Action::Fill { target: "#q".into(), value: "fast".into(), input_mode: S
 In `Mode::Stealth`, the default, a fill or typing with no `input_mode` types
 like a person (`InputMode::Human`): it clicks the field, then types about four
 characters a second (Dhakal et al. press-to-press timing, plus Shift for
-capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`);
+capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`),
+about 3ms a character. A fill of a textarea with over 200 line breaks that names
+no `input_mode` goes in at once there (`InputMode::Bulk`), without key presses.
 `.human()` asks for a person's pace there too. Human typing shares the action's
 one deadline, 30s by default: text too long to type at a person's pace in time
 (past roughly 100 characters) types faster, down to machine speed, so it still
 finishes. Give long text a larger deadline to keep a person's pace, for example
 `.timeout(Duration::from_secs(120))`.
+
+In `Mode::Plain`, a `fill` of a rich-text or code editor with text of several
+lines inserts each line at once and presses Enter between them, so the editor
+gets its paragraphs without a key per character. `CodeMirror`, whose Enter
+indents, gets the whole text at once. An explicit `InputMode::Sequential`
+still presses every key.
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields, and `color` inputs, which take
@@ -381,6 +421,13 @@ Only these differences count as formatting:
   may not become `12`.
 - Commas between groups of three digits.
 - Spaces added to a code of letters and digits (`SW1A 1AA`, an IBAN).
+- A currency or percent sign put next to an amount, with `.00` or not:
+  `2500.5` may become `$2,500.50`.
+- In a telephone field (`type=tel` or `autocomplete=tel`), a country code put
+  before a number of seven or more digits: `+1 (555) 123-4567`.
+
+A field filled with `""` counts as empty if it then shows its placeholder or a
+template without a letter or digit, such as `(___) ___-____`.
 
 Everything else fails with `value_mismatch` once the value has settled: a cut
 value, a missing, added or moved digit, a lost sign, a changed decimal point
@@ -388,7 +435,7 @@ value, a missing, added or moved digit, a lost sign, a changed decimal point
 `<textarea>`s and contenteditable editors must hold exactly the requested text,
 and so must a field checked with `Expectation::value`.
 
-In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. If the target moves while the pointer is on its way, the pointer goes after it; a field that never stops is focused without a click. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
+In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. If the target moves while the pointer is on its way, the pointer goes after it; a field that never stops is focused without a click. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. The one move it follows is that of a code's boxes: in a row of four or more alike that take one character each (no passwords), from the box just filled to the empty one after it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; a document that a script reopened with `document.open()` and never closes also counts, half a second after the last script, style sheet or fetch it waited for. Application completion requires its own expectation.
 
 ## Waiting
 
@@ -436,8 +483,11 @@ never reads; such a request ends when `Content-Length` bytes have arrived, and
 without a usable `Content-Length` it stays active until Chrome drops it.
 Workers, subframes, and WebSockets are outside this scope. A previously untracked
 tab attached with `attach_page` needs a full navigation or reload before this
-wait can succeed; changing only the URL fragment is insufficient. Disconnection
-or tracking failure returns an error, and the timeout bounds the entire wait.
+wait can succeed; changing only the URL fragment is insufficient. A page that
+back or forward restores as it was counts as loaded, and requests it was left
+with still count; if it was already open when the tab was attached, it needs a
+reload. `pushState`, `replaceState` and fragment changes are no activity.
+Disconnection or tracking failure returns an error, and the timeout bounds the entire wait.
 Quiet time counts from when the wait starts or, after an action, from when
 verification starts, so a key or click that triggers a request a moment later
 is not reported idle before it begins; `network_idle` never holds before an
@@ -507,10 +557,18 @@ page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // an
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
 
+An upload succeeds once the input held exactly these files (names, sizes and
+count) as the page was told of them. The page may empty or replace the input
+right after, as upload widgets do. Whether it then accepts or sends the files is
+its own business: name an expectation for that.
+
 ## Horizontal dragging and cleanup
 
-`page.locator(selector).drag(dx, dy)`, `element.drag(dx, dy)` and
-`Human::drag_by(x, y, dx)` drag with human-like motion, overshoot and settling.
+`page.locator(selector).drag(dx, dy)` and `element.drag(dx, dy)` speed up, slow
+down into the end point and let go there at rest. They never pass it or turn
+back, so a carousel moves the way of the drag. A gesture that needs speed at the
+release (a flick) takes `page.mouse()`.
+`Human::drag_by(x, y, dx)` drags with human-like motion, overshoot and settling.
 `Human::drag_horizontal_by(x, y, dx)` keeps Y fixed and X monotonic.
 Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:
