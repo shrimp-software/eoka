@@ -405,6 +405,16 @@ gets its paragraphs without a key per character. `CodeMirror`, whose Enter
 indents, gets the whole text at once. An explicit `InputMode::Sequential`
 still presses every key.
 
+`type_text` adds to what the field holds: it puts the caret behind the text
+first, at a person's pace with the End key. The caret stays where it is in a
+field that already has the focus, and where the page puts it when the field
+gets the focus. A page that selects the field's text then has it replaced, as it
+does for a person. In an input mask such as `(555) 1__-____` the text goes into
+the first blank.
+
+A tab in `type_text` presses the Tab key, which moves on to the next field. In a
+`fill` it is text and goes into the field.
+
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields, and `color` inputs, which take
 `#rrggbb`. It verifies the value as Chrome
@@ -439,7 +449,10 @@ if receipt.effect == Some(ClickEffect::ValueChange) {
 
 Only these differences count as formatting:
 
-- The case of letters.
+- The case of letters, also where capitals are spelled otherwise (`ß` and `SS`).
+- Accents composed with their letters (Unicode NFC) or not.
+- In an email field, what Chrome itself does to an address: no spaces around it,
+  and a domain such as `příklad.cz` in ASCII (`xn--pklad-zsa96e.cz`).
 - Spaces, `-`, `(`, `)`, `/` and the points of a date or phone number, added
   between four or more digits.
 - The same separators left out or replaced, if the value has eight or more

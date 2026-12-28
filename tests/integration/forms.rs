@@ -668,7 +668,7 @@ async fn fields_in_sandboxed_iframes_are_filled_and_typed_into() {
         onmessage=e=>e.source.postMessage(used(),'*')</script>";
     let server = support::HttpFixture::start(|request| async move {
         support::Response::html(&if request.target.starts_with("/field") {
-            FIELD.to_owned()
+            FIELD.replace("id=i", &format!("id=i value='{}'", request.target.split_once('?').map_or("", |(_, value)| value)))
         } else {
             let port = request.headers["host"].rsplit(':').next().unwrap();
             let frame = |id: &str, sandbox: &str| {
@@ -678,9 +678,10 @@ async fn fields_in_sandboxed_iframes_are_filled_and_typed_into() {
             };
             let sandbox = "sandbox='allow-scripts allow-forms'";
             format!(
-                "<input id=top>{}{}{}",
+                "<input id=top>{}{}{}{}",
                 frame("card", sandbox),
                 frame("code", sandbox),
+                frame("held", sandbox).replace("/field", "/field?12"),
                 frame("open", "")
             )
         })
@@ -716,8 +717,11 @@ async fn fields_in_sandboxed_iframes_are_filled_and_typed_into() {
     page.locator("#top").focus().await.unwrap();
     // Its document still names the field, but no longer has the focus.
     field("#card").fill("5555").await.unwrap();
-    field("#code").focus().await.unwrap();
-    for (frame, value) in [("#card", "5555"), ("#code", "12")] {
+    field("#code").type_text("34").await.unwrap();
+    page.locator("#top").focus().await.unwrap();
+    // One that never had the focus, with text of its own.
+    field("#held").type_text("56").await.unwrap();
+    for (frame, value) in [("#card", "5555"), ("#code", "1234"), ("#held", "1256")] {
         let field = field(frame).element().await.unwrap();
         assert_eq!(field.value().await.unwrap(), value, "{frame}");
     }

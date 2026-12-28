@@ -1,3 +1,4 @@
+use super::held::HeldKeyId;
 use super::{
     char_key_events, held_key_from_combo, key_event, mouse_event, release_held, type_char,
     typed_key, HeldInputState, MouseButton, MouseEventType, Session, Sink,
@@ -20,6 +21,22 @@ const DRAG_START: f64 = 6.0;
 
 /// The profile engine human actions use.
 const HUMAN_SPEED: HumanSpeed = HumanSpeed::Normal;
+
+/// The key that shortcuts such as "select all" are held with.
+const SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Meta"
+} else {
+    "Control"
+};
+
+/// What becomes of a tab in typed text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    /// The Tab key is pressed, which moves on to the next field.
+    Key,
+    /// It goes into the field like any other text.
+    Text,
+}
 
 /// What the moves of a drag may do, asked once its button is down.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,26 +311,7 @@ impl ActionInput {
     /// does before retyping it: the platform's shortcut modifier goes down,
     /// then A, then the modifier comes up.
     pub(crate) async fn select_all(&mut self, dispatch: &Dispatch) -> Result<()> {
-        let modifier = if cfg!(target_os = "macos") {
-            "Meta"
-        } else {
-            "Control"
-        };
-        let (id, held) = held_key_from_combo(modifier);
-        let modifiers = self
-            .state
-            .reserve_key_down(id.clone(), held.clone())
-            .map_err(crate::Error::input_state)?;
-        if let Err(error) = self
-            .send_key(
-                dispatch,
-                key_event(&held, crate::cdp::KeyEventType::KeyDown, modifiers),
-            )
-            .await
-        {
-            self.state.forget_key(&id);
-            return Err(error);
-        }
+        let modifier = self.hold_key(dispatch, SHORTCUT).await?;
         profile::shift_lead().await;
         let typed = type_char(
             &self.session,
@@ -324,18 +322,74 @@ impl ActionInput {
         )
         .await;
         profile::shift_trail().await;
+        typed.and(self.let_go(dispatch, &modifier).await)
+    }
+
+    /// Move the caret to the end of its line or, with `document`, of all the
+    /// text, with the platform's key for it.
+    pub(crate) async fn end_key(
+        &mut self,
+        dispatch: &Dispatch,
+        document: bool,
+        human: bool,
+    ) -> Result<()> {
+        let (shortcut, key) = match (cfg!(target_os = "macos"), document) {
+            (true, true) => (true, "ArrowDown"),
+            (true, false) => (true, "ArrowRight"),
+            (false, document) => (document, "End"),
+        };
+        if !human {
+            let combo = if shortcut {
+                format!("{SHORTCUT}+{key}")
+            } else {
+                key.to_owned()
+            };
+            return self.key(dispatch, &combo).await;
+        }
+        let (hold, gap) = HUMAN_SPEED.keystroke();
+        let modifier = if shortcut {
+            let id = self.hold_key(dispatch, SHORTCUT).await?;
+            profile::shift_lead().await;
+            Some(id)
+        } else {
+            None
+        };
+        let key = self.hold_key(dispatch, key).await?;
+        tokio::time::sleep(hold).await;
+        self.let_go(dispatch, &key).await?;
+        if let Some(id) = modifier {
+            profile::shift_trail().await;
+            self.let_go(dispatch, &id).await?;
+        }
+        tokio::time::sleep(gap).await;
+        Ok(())
+    }
+
+    /// Press a key and keep it down.
+    async fn hold_key(&mut self, dispatch: &Dispatch, key: &str) -> Result<HeldKeyId> {
+        let (id, held) = held_key_from_combo(key);
+        let modifiers = self
+            .state
+            .reserve_key_down(id.clone(), held.clone())
+            .map_err(crate::Error::input_state)?;
+        let down = key_event(&held, crate::cdp::KeyEventType::KeyDown, modifiers);
+        if let Err(error) = self.send_key(dispatch, down).await {
+            self.state.forget_key(&id);
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    /// Release a key that [`Self::hold_key`] pressed.
+    async fn let_go(&mut self, dispatch: &Dispatch, id: &HeldKeyId) -> Result<()> {
         let (held, modifiers) = self
             .state
-            .key_up_event(&id)
+            .key_up_event(id)
             .map_err(crate::Error::input_state)?;
-        let released = self
-            .send_key(
-                dispatch,
-                key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers),
-            )
-            .await;
-        self.state.forget_key(&id);
-        typed.and(released)
+        let up = key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers);
+        let released = self.send_key(dispatch, up).await;
+        self.state.forget_key(id);
+        released
     }
 
     pub(crate) async fn key(&mut self, dispatch: &Dispatch, key: &str) -> Result<()> {
@@ -426,6 +480,7 @@ impl ActionInput {
         dispatch: &Dispatch,
         text: &str,
         mode: crate::InputMode,
+        tab: Tab,
         mut before_insert: impl FnMut() -> F,
     ) -> Result<()> {
         let text = &*crate::util::line_feeds(text);
@@ -439,14 +494,7 @@ impl ActionInput {
                 let pace = profile::fit_typing(total - typed, end);
                 let (hold, gap) = HUMAN_SPEED.keystroke();
                 let (hold, gap) = (hold.mul_f64(pace), gap.mul_f64(pace));
-                type_char(
-                    &self.session,
-                    &mut self.state,
-                    Sink::Tracked(dispatch),
-                    ch,
-                    Some(hold),
-                )
-                .await?;
+                self.character(dispatch, ch, tab, Some(hold)).await?;
                 tokio::time::sleep(gap).await;
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
@@ -454,27 +502,40 @@ impl ActionInput {
             // and keyup around each input event, as it does from a keyboard.
             for ch in text.chars() {
                 before_insert().await?;
-                type_char(
-                    &self.session,
-                    &mut self.state,
-                    Sink::Tracked(dispatch),
-                    ch,
-                    None,
-                )
-                .await?;
+                self.character(dispatch, ch, tab, None).await?;
             }
         } else {
             before_insert().await?;
-            Sink::Tracked(dispatch)
-                .send(
-                    &self.session,
-                    "Input.insertText",
-                    serde_json::json!({"text":text}),
-                    false,
-                )
-                .await?;
+            self.insert(dispatch, text).await?;
         }
         Ok(())
+    }
+
+    /// Type one character of a text, holding its key for `hold`.
+    async fn character(
+        &mut self,
+        dispatch: &Dispatch,
+        ch: char,
+        tab: Tab,
+        hold: Option<Duration>,
+    ) -> Result<()> {
+        if ch == '\t' && tab == Tab::Text {
+            self.insert(dispatch, "\t").await?;
+            if let Some(hold) = hold {
+                tokio::time::sleep(hold).await;
+            }
+            return Ok(());
+        }
+        let sink = Sink::Tracked(dispatch);
+        type_char(&self.session, &mut self.state, sink, ch, hold).await
+    }
+
+    /// Insert `text` without key presses.
+    async fn insert(&self, dispatch: &Dispatch, text: &str) -> Result<()> {
+        let text = serde_json::json!({ "text": text });
+        Sink::Tracked(dispatch)
+            .send(&self.session, "Input.insertText", text, false)
+            .await
     }
 
     /// Types `text` like [`crate::InputMode::Sequential`], but with one
@@ -487,16 +548,9 @@ impl ActionInput {
     ) -> Result<()> {
         for stroke in strokes(&crate::util::line_feeds(text)) {
             before_insert().await?;
-            let sink = Sink::Tracked(dispatch);
             match stroke {
-                Stroke::Key(ch) => {
-                    type_char(&self.session, &mut self.state, sink, ch, None).await?;
-                }
-                Stroke::Text(text) => {
-                    let text = serde_json::json!({ "text": text });
-                    sink.send(&self.session, "Input.insertText", text, false)
-                        .await?;
-                }
+                Stroke::Key(ch) => self.character(dispatch, ch, Tab::Text, None).await?,
+                Stroke::Text(text) => self.insert(dispatch, &text).await?,
             }
         }
         Ok(())
@@ -710,7 +764,7 @@ mod tests {
             }
         };
         tokio::select! {
-            result = input.text(&dispatch, text, mode, || async { Ok(()) }) => result.unwrap(),
+            result = input.text(&dispatch, text, mode, Tab::Key, || async { Ok(()) }) => result.unwrap(),
             () = serve(&mut peer, &mut seen, usize::MAX) => panic!("connection closed"),
             () = clock => {}
         }
@@ -768,7 +822,7 @@ mod tests {
             let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
             let mut seen = Vec::new();
             tokio::select! {
-                _ = input.text(&dispatch, "A", InputMode::Sequential, || async { Ok(()) }) => {
+                _ = input.text(&dispatch, "A", InputMode::Sequential, Tab::Key, || async { Ok(()) }) => {
                     panic!("event {last} was not answered")
                 }
                 () = serve(&mut peer, &mut seen, last) => {}

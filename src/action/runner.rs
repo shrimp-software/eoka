@@ -1032,7 +1032,7 @@ async fn verify_properties(
             match &settled {
                 Some((value, since)) if *value == actual => {
                     if since.elapsed() >= FORMAT_SETTLE
-                        && in_page_format(&properties, &expected, &actual)
+                        && in_page_format(node, &properties, &expected, &actual).await?
                     {
                         return Ok(true);
                     }
@@ -1065,18 +1065,27 @@ fn left_by_input(
 }
 
 /// Whether a control shows the `expected` value in the page's own format.
-fn in_page_format(properties: &Value, expected: &Value, actual: &Value) -> bool {
+async fn in_page_format(
+    node: &Node,
+    properties: &Value,
+    expected: &Value,
+    actual: &Value,
+) -> Result<bool> {
     let formats = properties["input"] == true
         && properties["fillMode"] == "text"
         && properties["secret"] == false;
     let (true, Some(wanted), Some(shown)) = (formats, expected.as_str(), actual.as_str()) else {
-        return false;
+        return Ok(false);
     };
     if wanted.is_empty() {
-        emptied(shown, properties["placeholder"].as_str())
-    } else {
-        reformatted(wanted, shown, properties["telephone"] == true)
+        return Ok(emptied(shown, properties["placeholder"].as_str()));
     }
+    if reformatted(wanted, shown, properties["telephone"] == true) {
+        return Ok(true);
+    }
+    let args = vec![expected.clone(), actual.clone()];
+    let same = node.call(include_str!("same_text.js"), args).await;
+    Ok(same.map_err(|error| perform::document_replaced(error, "after dispatch"))? == true)
 }
 
 /// Waits until the row of one-character boxes that starts with `node` holds
