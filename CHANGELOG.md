@@ -51,6 +51,11 @@ All notable changes to this project will be documented in this file.
   Chrome, version 156 or later, which leaves them out. It is no tab, and it
   closes with the tab it watches, with the connection, or after 5 minutes without
   word from eoka. A request capture on the page still receives them.
+- A page whose response breaks off (a wrong `Content-Length`, a missing last
+  chunk, broken compression, a connection reset mid-body) no longer keeps a
+  navigation waiting for its whole deadline. It fails after about 0.5s with
+  `navigation_failed` and Chrome's network error instead of after 30s with
+  `action_timeout`. The tab stays on the incomplete page.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a

@@ -33,6 +33,12 @@ deadline, or whose future is dropped, stops its navigation and the old page
 answers again; a new `goto` replaces a navigation still waiting (one a click
 started, say).
 
+A page whose response breaks off never finishes loading. Unless a script on it
+navigates or rewrites the document within half a second, the navigation fails
+with `navigation_failed` and Chrome's network error, such as
+`net::ERR_CONTENT_LENGTH_MISMATCH`. The tab stays on that page, and what Chrome
+shows of it can still be read and used, but part or all of it is missing.
+
 `goto(..).headers(..)` clears extra headers to an empty map after navigation, error,
 or cancellation; it does not restore earlier persistent headers. Navigation and
 header changes through handles for the same target are serialized. After
