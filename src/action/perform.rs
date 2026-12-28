@@ -2,7 +2,7 @@ use super::{
     dispatch::Dispatch,
     locator::{is_pinned, resolve, Node},
     popup::{is_open, Route, Way},
-    Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
+    Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
     cdp::WindowTurn,
@@ -42,6 +42,11 @@ const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=n
 /// The labels of a select's enabled options (at most 20), or null for an
 /// element that is not a select.
 const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
+/// Whether the document has loaded, for a select that lacks some entry of `v`
+/// (values with `byValue`, labels with `byLabel`). Null if more options would
+/// not help: the element is not a select, takes one option only, or has two
+/// with the label.
+const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof HTMLSelectElement)||(v.length>1&&!this.multiple))return null;const values=new Set(),labels=new Map();for(const o of Array.from(this.options)){if(o.disabled||o.closest('optgroup[disabled]'))continue;values.add(o.value);const label=o.text.trim();labels.set(label,(labels.get(label)||0)+1)}if(byLabel&&v.some(t=>!(byValue&&values.has(t))&&labels.get(t)>1))return null;return this.ownerDocument.readyState==='complete'}";
 /// Whether a select can take every value in `v`, each an enabled option.
 const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
@@ -77,6 +82,12 @@ pub(super) enum Verification {
     },
     Explicit,
     Noop,
+    /// Nothing was sent: the drop-down lacks a requested option, as `error`
+    /// says, but may still get it. `loaded`: its document has finished loading.
+    NoOption {
+        error: Error,
+        loaded: bool,
+    },
 }
 
 pub(super) async fn mutation(
@@ -130,18 +141,14 @@ pub(super) async fn prepare(
             let Some(grace) = wait else {
                 return Err(Error::element_not_found("Action target"));
             };
-            let current = page.document();
-            match missing {
-                Some((until, seen)) if seen == current => {
-                    if Instant::now() >= until {
-                        if let Some(error) = give_up(page, target, grace).await? {
-                            return Err(error);
-                        }
-                        // Still loading: look again a little later.
-                        missing = Some((Instant::now() + LOADING_RECHECK, current));
-                    }
+            if overdue(&mut missing, page, grace) {
+                if let Some(error) = give_up(page, target, grace).await? {
+                    return Err(error);
                 }
-                _ => missing = Some((Instant::now() + grace, current)),
+                // Still loading: look again a little later.
+                if let Some((until, _)) = &mut missing {
+                    *until = Instant::now() + LOADING_RECHECK;
+                }
             }
             pause().await;
             continue;
@@ -163,7 +170,7 @@ pub(super) async fn prepare(
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
-            || (!upload && props["visible"] != true)
+            || (!upload && props["boxed"] != true)
             || (editable && props["editable"] != true)
         {
             dispatch.note(not_actionable(&props));
@@ -216,13 +223,26 @@ pub(super) async fn prepare(
     }
 }
 
+/// Whether what `missing` tracks (when to give up, and in which document it
+/// went missing) has been missing for `grace`. A navigation starts it anew.
+pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: Duration) -> bool {
+    let current = page.document();
+    match missing {
+        Some((until, seen)) if *seen == current => Instant::now() >= *until,
+        _ => {
+            *missing = Some((Instant::now() + grace, current));
+            false
+        }
+    }
+}
+
 /// The note for a target that cannot be acted on yet.
 fn not_actionable(props: &Value) -> &'static str {
     if props["connected"] != true {
         "preparation: target disconnected"
     } else if props["disabled"] == true {
         "preparation: target disabled"
-    } else if props["visible"] != true {
+    } else if props["boxed"] != true {
         "preparation: target hidden"
     } else {
         "preparation: target readonly or not editable"
@@ -263,7 +283,9 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
         return None;
     }
     if props["fillMode"] == "native" && matches!(action, Action::Type { .. }) {
-        return Some("type_text cannot enter a native date, time or range control; use fill");
+        return Some(
+            "type_text cannot enter a native date, time, range or color control; use fill",
+        );
     }
     if !props["fillMode"].is_null() {
         return None;
@@ -828,7 +850,17 @@ pub(super) async fn perform(
             Ok(Verification::Explicit)
         }
         Action::Select { values, by, .. } => {
-            select_values(page, required()?, input, dispatch, values, *by).await
+            let node = required()?;
+            match select_values(page, node, input, dispatch, values, *by).await {
+                Err(error)
+                    if error.code() == ErrorCode::TargetUnavailable
+                        && !dispatch.prepared()
+                        && dispatch.state() == DispatchState::NotSent =>
+                {
+                    missing_option(node, values, *by, error).await
+                }
+                result => result,
+            }
         }
         Action::Upload { files, .. } => upload(required()?, dispatch, files).await,
         Action::PressKey { key } => {
@@ -963,6 +995,7 @@ async fn select_values(
         }
         return Err(options_unavailable());
     }
+    dispatch.note_blocker(None);
     let expected = normalized_values(&values);
     let mut existing: Vec<String> =
         serde_json::from_value(node.properties().await?["selected"].clone())?;
@@ -989,6 +1022,25 @@ fn options_unavailable() -> Error {
         ErrorCode::TargetUnavailable,
         "requested select options are unavailable",
     )
+}
+
+/// Whether the options that `error` says are missing may still load, as states
+/// do once a country is chosen. If not, `error` is the answer.
+async fn missing_option(
+    node: &Node,
+    entries: &[String],
+    by: OptionMatch,
+    error: Error,
+) -> Result<Verification> {
+    let args = vec![
+        json!(entries),
+        json!(by != OptionMatch::Label),
+        json!(by != OptionMatch::Value),
+    ];
+    match node.call(OPTIONS_LOADED, args).await? {
+        Value::Bool(loaded) => Ok(Verification::NoOption { error, loaded }),
+        _ => Err(error),
+    }
 }
 
 /// Why `entry` picked no single option: the element is not a select, the
@@ -1104,6 +1156,7 @@ fn native_format(kind: &str) -> &'static str {
         "datetime-local" => " (type=datetime-local takes YYYY-MM-DDTHH:MM)",
         "month" => " (type=month takes YYYY-MM)",
         "week" => " (type=week takes YYYY-Www)",
+        "color" => " (type=color takes #rrggbb)",
         "range" => " (type=range takes a number within its min, max and step)",
         _ => "",
     }

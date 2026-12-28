@@ -263,7 +263,8 @@ impl ActionOptions {
     }
 
     /// Set how long a target that matches nothing is waited for (default
-    /// 5s) before the action fails with `target_unavailable`. Raise it for
+    /// 5s) before the action fails with `target_unavailable`. `select` waits
+    /// as long for an option its drop-down lacks. Raise it for
     /// elements that appear late; the action deadline still bounds it.
     #[must_use]
     pub fn with_missing_target(mut self, wait: Duration) -> Self {

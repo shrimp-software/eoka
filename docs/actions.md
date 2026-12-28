@@ -235,7 +235,10 @@ placeholder:Search matched nothing after 5s; similar: placeholder:Search product
 Raise it for something slower, such as
 `page.action_options().with_missing_target(Duration::from_secs(20))`; the
 action deadline still bounds it. A target that exists but is hidden, disabled
-or covered keeps waiting until the deadline. `ActionOptions::fail_fast()`
+or covered keeps waiting until the deadline. `select` waits for an option that
+its drop-down lacks as it would for a missing target, since options often load
+late (states, once a country is chosen); the error then lists the options there
+are. `ActionOptions::fail_fast()`
 (`wait_for_target: false` on the wire) fails at once.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
@@ -313,7 +316,8 @@ page.wait_until(Expectation::text("#status", "Deleted")).await?;
 High-level clicks scroll a clipped target into view through its scroll
 containers before checking stability and interception. `is_visible` and
 `wait_until(Expectation::visible(..))` use the action engine's rendered-box and CSS visibility
-rules, as does `Expectation::Visible`. Visible does not mean enabled or clickable.
+rules, as does `Expectation::Visible`. Content of a closed `<details>` or under
+`content-visibility: hidden` is not visible. Visible does not mean enabled or clickable.
 
 ## Typing
 
@@ -338,10 +342,11 @@ finishes. Give long text a larger deadline to keep a person's pace, for example
 `.timeout(Duration::from_secs(120))`.
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
-inputs, including clearing required fields. It verifies the value as Chrome
+inputs, including clearing required fields, and `color` inputs, which take
+`#rrggbb`. It verifies the value as Chrome
 normalizes it and emits input and change events. An invalid native value fails
 with `invalid_input_value` before anything changes, and typing into a native
-date/time input fails with `unsupported_input`: use `fill` for those.
+date/time or color input fails with `unsupported_input`: use `fill` for those.
 
 In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
 
