@@ -215,6 +215,22 @@ impl State {
         self.reopened = None;
     }
 
+    /// Forgets a request that finished or failed. False if it was not followed.
+    fn request_ended(&mut self, params: &Value) -> bool {
+        let Some(id) = params["requestId"].as_str() else {
+            return false;
+        };
+        // A navigation's request carries its loader's id. One that
+        // `window.stop()`, `document.open()` or a new navigation ends is
+        // canceled instead.
+        if id == self.loader && params["canceled"] != true {
+            self.cut_off = params["errorText"].as_str().map(str::to_owned);
+        }
+        self.requests()
+            .find_map(|active| active.remove(id))
+            .is_some()
+    }
+
     /// The top document starts or stops loading, or moves within itself. False
     /// if that is no activity: Chrome reports `pushState`, `replaceState` and a
     /// fragment as a load that starts, moves within the document and stops.
@@ -438,20 +454,7 @@ impl IdleState {
                 }
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {
-                let Some(id) = params["requestId"].as_str() else {
-                    return;
-                };
-                // A navigation's request carries its loader's id. One that
-                // `window.stop()`, `document.open()` or a new navigation ends
-                // is canceled instead.
-                if id == state.loader && params["canceled"] != true {
-                    state.cut_off = params["errorText"].as_str().map(str::to_owned);
-                }
-                if state
-                    .requests()
-                    .find_map(|active| active.remove(id))
-                    .is_none()
-                {
+                if !state.request_ended(params) {
                     return;
                 }
             }
