@@ -394,7 +394,10 @@ impl Page {
                         || (node.out_of_process(self)
                             && matches!(
                                 action,
-                                Action::Click { .. } | Action::Fill { .. } | Action::Type { .. }
+                                Action::Click { .. }
+                                    | Action::Drag { .. }
+                                    | Action::Fill { .. }
+                                    | Action::Type { .. }
                             ))
                     {
                         node.arm_hover().await?;
