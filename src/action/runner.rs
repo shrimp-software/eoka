@@ -1304,7 +1304,7 @@ mod tests {
 
     #[test]
     fn a_deadline_during_another_look_at_the_options_still_lists_them() {
-        let dispatch = Dispatch::new(None, Instant::now());
+        let dispatch = Dispatch::new(None, std::time::Instant::now());
         dispatch.note_missing_option("options: Red, Blue".to_owned());
         // The next look clears why the target was waited for.
         dispatch.note_blocker(None);
