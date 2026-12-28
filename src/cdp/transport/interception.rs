@@ -24,6 +24,7 @@ pub(super) enum EventAction {
 /// proxy needs no credentials, so the browser's must not leak to it.
 pub(super) type SessionAuth = Arc<std::sync::Mutex<HashMap<String, Option<(String, String)>>>>;
 
+#[derive(Default)]
 pub(super) struct FetchInterceptor {
     pub responses: ResponseRoutes,
     pub requests: RequestRoutes,
@@ -32,6 +33,22 @@ pub(super) struct FetchInterceptor {
 }
 
 impl FetchInterceptor {
+    /// Whether `frame`, from its first bytes, is a pause whose body nobody
+    /// reads: one eoka answers by itself, as no route claims any session's
+    /// pauses. The session comes last in a frame, too late to ask for its own.
+    pub(super) fn ignores_body(&self, frame: &[u8]) -> bool {
+        if frame.starts_with(br#"{"method":"Fetch.requestPaused","#) {
+            self.requests.lock_unpoisoned().is_empty()
+                && self.responses.lock_unpoisoned().is_empty()
+        } else {
+            // A challenge nobody has credentials for goes to subscribers, whole.
+            let sessions = self.session_auth.lock_unpoisoned();
+            frame.starts_with(br#"{"method":"Fetch.authRequired","#)
+                && (self.proxy_auth.is_some() || !sessions.is_empty())
+                && sessions.values().all(Option::is_some)
+        }
+    }
+
     pub(super) fn shutdown(&self) {
         close_routes(&self.requests, &self.responses);
     }
@@ -80,8 +97,11 @@ impl FetchInterceptor {
     }
 
     fn paused_request(&self, session: Option<&str>, params: &mut Value) -> EventAction {
-        if route_response_pause(&self.responses, session, params)
-            || route_request_pause(&self.requests, session, params)
+        // A pause that lost its body arrived before any route was installed.
+        let whole = !super::pause_body::is_dropped(params);
+        if whole
+            && (route_response_pause(&self.responses, session, params)
+                || route_request_pause(&self.requests, session, params))
         {
             return EventAction::Consumed;
         }
@@ -239,6 +259,27 @@ mod tests {
         let (_, params) = request_interception_command(false, Some(pattern.clone()));
         assert_eq!(params["patterns"], json!(pattern));
         assert_eq!(params["handleAuthRequests"], false);
+    }
+
+    /// The pause was on its way before the route existed.
+    #[test]
+    fn a_pause_without_its_body_is_continued_not_routed() {
+        let interceptor = FetchInterceptor::default();
+        let (events, mut pauses) = mpsc::channel(1);
+        interceptor.requests.lock().unwrap().insert(
+            "late".into(),
+            Route {
+                events,
+                dropped: Arc::default(),
+            },
+        );
+        let mut pause = json!({"requestId":"r", "request":{"postData":null, "hasPostData":true}});
+        let action = interceptor.on_event("Fetch.requestPaused", Some("late"), &mut pause);
+        assert!(matches!(
+            action,
+            EventAction::Reply { method: "Fetch.continueRequest", params } if params == json!({"requestId":"r"})
+        ));
+        assert!(pauses.try_recv().is_err());
     }
 
     #[test]

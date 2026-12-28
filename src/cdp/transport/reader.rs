@@ -1,6 +1,7 @@
 //! WebSocket framing, command replies and event dispatch.
 
 use super::interception::{EventAction, FetchInterceptor};
+use super::pause_body::{BodyFilter, LARGE_FRAME};
 use super::*;
 
 /// The routing fields of a CDP message. A reply's result stays raw text:
@@ -90,7 +91,7 @@ impl Transport {
         event_tx: broadcast::Sender<Arc<CdpEvent>>,
         replies: WriteQueue,
         idle_routes: IdleRoutes,
-        interception: FetchInterceptor,
+        interception: Arc<FetchInterceptor>,
     ) {
         let ReaderCompletionState {
             closed,
@@ -107,7 +108,7 @@ impl Transport {
 
         let exit_reason = loop {
             let message = match read_frame(&mut source, &writer_failed, &replies).await {
-                Ok(Some(message)) => message,
+                Ok(Some(message)) => without_unread_body(message, &interception),
                 Ok(None) => continue,
                 Err(reason) => break reason,
             };
@@ -232,6 +233,22 @@ async fn read_frame(
         }
         Some(Err(e)) => Err(format!("WebSocket read error: {e}")),
         None => Err("WebSocket stream ended".to_string()),
+    }
+}
+
+/// A large pause without the body nobody reads. A pipe drops it on arrival;
+/// a WebSocket message arrives whole, but need not be parsed whole.
+fn without_unread_body(message: Message, interception: &FetchInterceptor) -> Message {
+    match &message {
+        Message::Text(text)
+            if text.len() > LARGE_FRAME && interception.ignores_body(text.as_bytes()) =>
+        {
+            let mut filter = BodyFilter::default();
+            filter.feed(text.as_bytes());
+            // Cut only at quotes and brackets, so still valid text.
+            String::from_utf8(filter.finish()).map_or(message, |kept| Message::Text(kept.into()))
+        }
+        _ => message,
     }
 }
 
@@ -479,6 +496,23 @@ fn unicode_unit(bytes: &[u8]) -> (u16, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_unread_body_is_not_parsed() {
+        let pause = |size: usize| {
+            let body = "x".repeat(size);
+            Message::Text(format!(r#"{{"method":"Fetch.requestPaused","params":{{"requestId":"r","request":{{"postData":"{body}"}}}}}}"#).into())
+        };
+        let interception = FetchInterceptor::default();
+        assert_eq!(
+            without_unread_body(pause(2 * LARGE_FRAME), &interception)
+                .to_text()
+                .unwrap(),
+            r#"{"method":"Fetch.requestPaused","params":{"requestId":"r","request":{"postData":null}}}"#
+        );
+        let small = pause(1024);
+        assert_eq!(without_unread_body(small.clone(), &interception), small);
+    }
 
     #[test]
     fn valid_unicode_and_literal_escapes_need_no_repair() {
