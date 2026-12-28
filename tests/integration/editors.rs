@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use crate::support::{self, HttpFixture, Response};
-use eoka::{Action, Browser, Frame, FrameId, InputMode, LocatorSpec, Mode, Page};
+use eoka::{
+    Action, Browser, ErrorCode, Expectation, Frame, FrameId, InputMode, LocatorSpec, Mode, Page,
+};
 
 /// An iframe whose whole `<body>` is the editor, as `TinyMCE` draws it. The
 /// body is the active element of its document while another frame has the focus.
@@ -174,4 +176,30 @@ async fn text_for_an_editor_that_fills_an_iframe_goes_nowhere_else() {
     }
     stealth.close().await.unwrap();
     plain.close().await.unwrap();
+}
+
+async fn plain_browser() -> Browser {
+    support::launch(|c| c.mode = Mode::Plain).await
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn an_edit_context_is_an_editable_focus() {
+    let server = HttpFixture::html(
+        "<div id=e tabindex=0 style='width:300px;height:50px'></div><button id=b>B</button><p id=out></p><script>
+         const context = e.editContext = new EditContext();
+         context.ontextupdate = () => { out.textContent = context.text; };</script>",
+    )
+    .await;
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("#b").focus().await.unwrap();
+    let refused = page.act(Action::insert_text("x")).await.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::InputState);
+    page.locator("#e").click().await.unwrap();
+    page.act(Action::insert_text("let a = 1;"))
+        .expect(Expectation::text("#out", "let a = 1;"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
 }

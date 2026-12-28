@@ -101,6 +101,9 @@ All notable changes to this project will be documented in this file.
   TinyMCE does, no longer goes into the field that had the focus before while
   reporting success. An element in an iframe counts as focused only if every
   page around it has the focus on that iframe, across processes too.
+- `Action::insert_text` accepts a focused element with an `EditContext`, which
+  Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
+  element has focus".
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
