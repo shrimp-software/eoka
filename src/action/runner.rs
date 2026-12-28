@@ -968,15 +968,8 @@ async fn verify_properties(
             match &settled {
                 Some((value, since)) if *value == actual => {
                     if since.elapsed() >= VALUE_SETTLE {
-                        let formats = properties["input"] == true
-                            && properties["fillMode"] == "text"
-                            && properties["secret"] == false;
-                        if let (true, Some(wanted), Some(shown)) =
-                            (formats, expected.as_str(), actual.as_str())
-                        {
-                            if reformatted(wanted, shown) {
-                                return Ok(true);
-                            }
+                        if in_page_format(&properties, &expected, &actual) {
+                            return Ok(true);
                         }
                         return Err(value_mismatch(action, &expected, &actual));
                     }
@@ -986,6 +979,17 @@ async fn verify_properties(
         }
         perform::pause().await;
     }
+}
+
+/// Whether a control shows the `expected` value in the page's own format.
+fn in_page_format(properties: &Value, expected: &Value, actual: &Value) -> bool {
+    let formats = properties["input"] == true
+        && properties["fillMode"] == "text"
+        && properties["secret"] == false;
+    let (true, Some(wanted), Some(shown)) = (formats, expected.as_str(), actual.as_str()) else {
+        return false;
+    };
+    reformatted(wanted, shown, properties["telephone"] == true)
 }
 
 /// Waits for a download to begin in one of `frames` and returns its GUID.

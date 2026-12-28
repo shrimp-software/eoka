@@ -126,6 +126,10 @@ All notable changes to this project will be documented in this file.
   failing with `value_mismatch`. The receipt's `effect` is `value_change` then.
   A cut value, a changed digit, sign or decimal point, and any difference in a
   password still fail.
+- A currency or percent sign that the page puts next to an amount (`$2,500.50`)
+  counts as formatting too, and so does a country code that a telephone field
+  (`type=tel` or `autocomplete=tel`) puts before the number. These fills
+  failed with `value_mismatch` although the field was right.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.

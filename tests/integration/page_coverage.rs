@@ -413,6 +413,8 @@ async fn fill_accepts_a_reformatted_value_and_says_so() {
     let card = format!("{digits}.replace(/(.{{4}})(?=.)/g,'$1 ')");
     let phone = format!("{digits}.replace(/^(...)(...)(....)$/,'($1) $2-$3')");
     let amount = format!("{digits}.replace(/(.)(?=(...)+$)/g,'$1,')");
+    let dollars = format!("'$'+{amount}");
+    let country = format!("'+1 '+{digits}.replace(/^1/,'')");
     let upper = "v.toUpperCase()";
     // The field, how it rewrites its value, what is filled, and what it then
     // holds if that is the same value.
@@ -430,6 +432,24 @@ async fn fill_accepts_a_reformatted_value_and_says_so() {
             Some("(555) 123-4567"),
         ),
         ("<input>", &amount, "1500", Some("1,500")),
+        ("<input>", &dollars, "1500", Some("$1,500")),
+        ("<input>", &dollars, "-1500", None),
+        ("<input>", &dollars, "1.5", None),
+        ("<input>", "v+' %'", "45", Some("45 %")),
+        ("<input type=password>", "v+'%'", "45", None),
+        (
+            "<input type=tel>",
+            &country,
+            "5551234567",
+            Some("+1 5551234567"),
+        ),
+        (
+            "<input autocomplete=\"shipping tel\">",
+            &country,
+            "5551234567",
+            Some("+1 5551234567"),
+        ),
+        ("<input>", &country, "5551234567", None),
         ("<input>", upper, "Jane Doe", Some("JANE DOE")),
         ("<input>", digits, "555-123-4567", Some("5551234567")),
         ("<input maxlength=12>", &card, "4242424242424242", None),

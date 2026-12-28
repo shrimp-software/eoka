@@ -11,14 +11,111 @@ const MIN_DIGITS: usize = 4;
 /// "10-20" and "1/12/2025" do not.
 const MIN_DIGITS_TO_DROP: usize = 8;
 
-/// Whether `shown` is `requested` as a page formats it. Three things count:
-/// another letter case; other separators between the digits of a number, date,
-/// phone or card; and spaces put into a code such as a postcode or an IBAN.
-/// Every letter, digit, sign and decimal point must be there, in order.
-pub(super) fn reformatted(requested: &str, shown: &str) -> bool {
+/// Digits of the shortest phone number that a country code may be put before.
+const MIN_PHONE_DIGITS: usize = 7;
+
+/// Whether `shown` is `requested` as a page formats it. These count: another
+/// letter case; other separators between the digits of a number, date, phone or
+/// card; spaces put into a code such as a postcode or an IBAN; a currency or
+/// percent sign put next to an amount; and, in a `telephone` field, a country
+/// code put before the number. Every letter, digit, sign and decimal point must
+/// be there, in order.
+pub(super) fn reformatted(requested: &str, shown: &str, telephone: bool) -> bool {
     requested.to_lowercase() == shown.to_lowercase()
         || same_digits(requested, shown)
         || spaced_code(requested, shown)
+        || same_amount(requested, shown)
+        || (telephone && with_country_code(requested, shown))
+}
+
+/// `%` and the currency signs of whole units (no cents).
+fn is_amount_sign(c: char) -> bool {
+    matches!(c, '%' | '$' | '\u{a3}'..='\u{a5}' | '\u{e3f}' | '\u{20a0}'..='\u{20cf}')
+}
+
+/// An amount that the page shows with a sign, as `$2,500.50` for `2500.5`. A
+/// sign the caller wrote must be the one shown.
+fn same_amount(requested: &str, shown: &str) -> bool {
+    let (requested, wanted_sign) = without_sign(requested);
+    let (shown, sign) = without_sign(shown);
+    if sign.is_none() || (wanted_sign.is_some() && wanted_sign != sign) {
+        return false;
+    }
+    let numeric = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-');
+    let is_number =
+        requested.contains(|c: char| c.is_ascii_digit()) && requested.chars().all(numeric);
+    (is_number && requested == shown)
+        || amount(&requested).is_some_and(|wanted| amount(&shown) == Some(wanted))
+}
+
+/// `text` without a sign before or after its number, and the sign. A minus
+/// before either stays in front.
+fn without_sign(text: &str) -> (String, Option<char>) {
+    let text = text.trim();
+    let (minus, rest) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest.trim_start()),
+        None => ("", text),
+    };
+    let first = rest.chars().next().filter(|c| is_amount_sign(*c));
+    let last = rest.chars().next_back().filter(|c| is_amount_sign(*c));
+    let number = match (first, last) {
+        (Some(sign), _) => rest.strip_prefix(sign),
+        (None, Some(sign)) => rest.strip_suffix(sign),
+        (None, None) => None,
+    };
+    let number = number.unwrap_or(rest).trim();
+    (format!("{minus}{number}"), first.or(last))
+}
+
+/// The sign, whole digits and decimals of an amount. Commas or spaces may only
+/// split groups of three, and `.00` is no decimals: a point before two digits
+/// is a decimal point in every notation.
+fn amount(text: &str) -> Option<(bool, String, String)> {
+    let digits = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, decimals) = match text.split_once('.') {
+        Some((whole, decimals)) if digits(decimals) => (whole, decimals),
+        Some(_) => return None,
+        None => (text, ""),
+    };
+    let decimals = if decimals.len() == 2 {
+        decimals.trim_end_matches('0')
+    } else {
+        decimals
+    };
+    let mark = whole.chars().find(|c| *c == ',' || c.is_whitespace());
+    let groups: Vec<&str> = match mark {
+        Some(mark) => whole.split(mark).collect(),
+        None => vec![whole],
+    };
+    let grouped = groups.split_first().is_some_and(|(first, rest)| {
+        rest.is_empty()
+            || (first.len() <= 3 && !first.starts_with('0') && rest.iter().all(|g| g.len() == 3))
+    });
+    (grouped && groups.iter().all(|group| digits(group)))
+        .then(|| (negative, groups.concat(), decimals.to_owned()))
+}
+
+/// A phone number that the page put a country code before. A number that
+/// already starts with that code would hold it twice.
+fn with_country_code(requested: &str, shown: &str) -> bool {
+    let national = |c: char| c.is_ascii_digit() || c.is_whitespace() || "().-".contains(c);
+    let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+    let requested = requested.trim();
+    let Some(shown) = shown.trim().strip_prefix('+') else {
+        return false;
+    };
+    let (number, all) = (digits(requested), digits(shown));
+    number.len() >= MIN_PHONE_DIGITS
+        && !requested.starts_with('-')
+        && requested.chars().all(national)
+        && shown.chars().all(national)
+        && all.strip_suffix(number.as_str()).is_some_and(|code| {
+            matches!(code.len(), 1..=3) && !code.starts_with('0') && !number.starts_with(code)
+        })
 }
 
 /// A code of letters and digits, written without a space, that the page split
@@ -200,7 +297,10 @@ mod tests {
             ("sw1a1aa", "SW1A 1AA"),
             ("DE89370400440532013000", "DE89 3704 0044 0532 0130 00"),
         ] {
-            assert!(reformatted(requested, shown), "{requested:?} {shown:?}");
+            assert!(
+                reformatted(requested, shown, false),
+                "{requested:?} {shown:?}"
+            );
         }
     }
 
@@ -270,7 +370,116 @@ mod tests {
             ("$1500", "1500"),
             ("x", ""),
         ] {
-            assert!(!reformatted(requested, shown), "{requested:?} {shown:?}");
+            assert!(
+                !reformatted(requested, shown, false),
+                "{requested:?} {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sign_put_next_to_an_amount_is_formatting() {
+        for (requested, shown) in [
+            ("5", "$5"),
+            ("1500", "$1500"),
+            ("1500", "$1,500"),
+            ("2500", "$ 2,500"),
+            ("1234567.89", "$1,234,567.89"),
+            ("2500.5", "$2,500.50"),
+            ("1500", "$1,500.00"),
+            ("$1500", "$1,500"),
+            ("1500", "1 500 \u{20ac}"),
+            ("1500", "1\u{202f}500\u{a0}\u{20ac}"),
+            ("1,5", "1,5 \u{20ac}"),
+            ("-1500", "-$1,500"),
+            ("-1500", "$-1,500"),
+            ("45", "45 %"),
+            ("0.5", "0.5%"),
+        ] {
+            assert!(
+                reformatted(requested, shown, false),
+                "{requested:?} {shown:?}"
+            );
+        }
+        for (requested, shown) in [
+            // Another amount.
+            ("1500", "$150"),
+            ("1500", "$15.00"),
+            ("1500", "$1.500"),
+            ("1500", "$15,00"),
+            ("1500", "$15 00"),
+            ("1500", "$15-00"),
+            ("1.5", "\u{20ac}1.500"),
+            ("1.5", "$15"),
+            ("1.55", "$1.5"),
+            ("0.5", "50%"),
+            ("50", "0.5%"),
+            ("50", "50\u{a2}"),
+            ("0500", "$500"),
+            ("0,500", "$500"),
+            // A sign lost, added or moved.
+            ("-1500", "$1,500"),
+            ("-1500", "($1,500)"),
+            ("1500", "-$1,500"),
+            ("1500", "$-1,500"),
+            ("1500", "($1,500)"),
+            ("1500", "$1500-"),
+            ("1500", "1500-$"),
+            ("1500-", "$1500"),
+            ("--5", "$-5"),
+            // Another currency, or no amount.
+            ("$1500", "\u{20ac}1,500"),
+            ("$1500", "1500"),
+            ("15%", "$15"),
+            ("15%", "15"),
+            ("5", "$5%"),
+            ("abc", "$abc"),
+            ("1500", "USD 1,500"),
+        ] {
+            assert!(
+                !reformatted(requested, shown, false),
+                "{requested:?} {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_country_code_is_formatting_in_a_telephone_field_only() {
+        for (requested, shown) in [
+            ("5551234567", "+1 555 123 4567"),
+            ("(555) 123-4567", "+1 (555) 123-4567"),
+            ("5551234567", "+15551234567"),
+            ("5551234", "+354 555 1234"),
+            ("612345678", "+31 6 12345678"),
+        ] {
+            assert!(
+                reformatted(requested, shown, true),
+                "{requested:?} {shown:?}"
+            );
+            assert!(
+                !reformatted(requested, shown, false),
+                "{requested:?} {shown:?}"
+            );
+        }
+        for (requested, shown) in [
+            ("5551234567", "1 555 123 4567"),
+            ("5551234567", "+1 555 123 456"),
+            ("5551234567", "+1 555 123 456_"),
+            ("5551234567", "+1 555 123 45678"),
+            ("5551234567", "+1234 555 123 4567"),
+            ("5551234567", "+0 555 123 4567"),
+            ("555123", "+1 555123"),
+            // The code twice.
+            ("15551234567", "+1 1555 123 4567"),
+            ("+15551234567", "+1 1555 123 4567"),
+            ("+15551234567", "1 555 123 4567"),
+            ("-5551234567", "+1 555 123 4567"),
+            ("5551234567", "+1 555 123 4567 x2"),
+        ] {
+            assert!(
+                !reformatted(requested, shown, true),
+                "{requested:?} {shown:?}"
+            );
         }
     }
 }

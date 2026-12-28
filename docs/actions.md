@@ -381,6 +381,10 @@ Only these differences count as formatting:
   may not become `12`.
 - Commas between groups of three digits.
 - Spaces added to a code of letters and digits (`SW1A 1AA`, an IBAN).
+- A currency or percent sign put next to an amount, with `.00` or not:
+  `2500.5` may become `$2,500.50`.
+- In a telephone field (`type=tel` or `autocomplete=tel`), a country code put
+  before a number of seven or more digits: `+1 (555) 123-4567`.
 
 Everything else fails with `value_mismatch` once the value has settled: a cut
 value, a missing, added or moved digit, a lost sign, a changed decimal point
