@@ -748,6 +748,9 @@ impl Page {
                 }
             }
             (_, Some(text), Some(wanted)) if contains => text.contains(wanted),
+            ("value", ..) if actual != expected => {
+                node.editor_shows(&properties, &expected).await?
+            }
             _ => !contains && actual == expected,
         };
         Ok(Observed::new(holds, describe(target, field, &actual)))
@@ -927,6 +930,10 @@ async fn verify_properties(
             return Ok(());
         }
         if field == "value" {
+            let shown = node.editor_shows(&properties, &expected).await;
+            if shown.map_err(|error| perform::document_replaced(error, "after dispatch"))? {
+                return Ok(());
+            }
             match &settled {
                 Some((value, since)) if *value == actual => {
                     if since.elapsed() >= VALUE_SETTLE {

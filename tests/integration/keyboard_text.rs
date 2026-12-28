@@ -357,3 +357,171 @@ async fn default_typing_speeds_up_to_fit_a_long_text_in_the_deadline() {
     assert!(started.elapsed() < std::time::Duration::from_secs(15));
     browser.close().await.unwrap();
 }
+
+/// Bulk text goes in through a page that logs its events.
+async fn bulk_fill(page: &Page, target: LocatorSpec, value: &str) -> eoka::Result<()> {
+    page.act(Action::Fill {
+        target,
+        value: value.into(),
+        input_mode: Some(InputMode::Bulk),
+    })
+    .await
+    .map(drop)
+}
+
+const LOG_AREA: &str = "<body><textarea id=t>old</textarea><script>
+    const events = [];
+    for (const type of ['beforeinput', 'textInput', 'input'])
+        t.addEventListener(type, e => events.push([type, e.isTrusted, (e.data ?? '').length]));
+</script>";
+
+// `Input.insertText` alone inserts line by line, two input events a line,
+// each slower than the last: 4,000 lines missed the default deadline.
+#[tokio::test]
+#[ignore = "requires Chrome; textarea fixture"]
+async fn bulk_text_with_many_lines_is_one_trusted_edit() {
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let url = format!("data:text/html,{LOG_AREA}");
+    let page = browser.new_page(&url).await.unwrap();
+    let line = "a <b>x</b> &amp; & \"q\"\t\u{a0} two  spaces \u{1f600}</textarea>";
+    let text = format!("\n\n{}  \n\n", format!("{line}\n").repeat(1_000));
+    bulk_fill(&page, LocatorSpec::css("#t"), &text)
+        .await
+        .unwrap();
+    let held: String = page.eval("t.value").await.unwrap();
+    assert!(held == text, "{} characters", held.len());
+    let events: Vec<(String, bool, usize)> = page.eval("events").await.unwrap();
+    let length = text.encode_utf16().count();
+    // A page can still see the whole text first, and refuse it.
+    assert_eq!(
+        events,
+        [
+            ("beforeinput".to_owned(), true, length),
+            ("textInput".to_owned(), true, length),
+            ("input".to_owned(), true, 0),
+        ]
+    );
+    page.act(Action::press_key("ControlOrMeta+Z"))
+        .expect(value("#t", "old"))
+        .await
+        .unwrap();
+    // The same inside a frame, whose own document takes the text.
+    let frame = "document.body.innerHTML = '<iframe></iframe>';
+        const inner = document.querySelector('iframe').contentDocument;
+        inner.body.innerHTML = '<textarea id=inner></textarea>';
+        inner.querySelector('textarea').oninput = () => events.push(['frame', true, 0]);
+        events.length = 0;";
+    page.eval(frame).discard().await.unwrap();
+    bulk_fill(&page, LocatorSpec::css("#inner"), &text)
+        .await
+        .unwrap();
+    let edits: Vec<(String, bool, usize)> = page.eval("events").await.unwrap();
+    assert_eq!(edits, [("frame".to_owned(), true, 0)]);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; textarea fixture"]
+async fn bulk_text_with_many_lines_respects_the_page() {
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let url = format!("data:text/html,{LOG_AREA}");
+    let page = browser.new_page(&url).await.unwrap();
+    let area = || LocatorSpec::css("#t");
+    let text = "word\n".repeat(300);
+    // Input the page rewrites, as controlled inputs do.
+    let rewrite = "t.oninput = () => { t.value = t.value.toUpperCase() }";
+    page.eval(rewrite).discard().await.unwrap();
+    let error = bulk_fill(&page, area(), &text).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ValueMismatch);
+    let held: String = page.eval("t.value").await.unwrap();
+    assert_eq!(held, text.to_uppercase());
+    // A length limit cuts the text; HTML has no NUL, so that text goes the
+    // slow way whole.
+    let limit = "t.oninput = null; t.value = ''; t.maxLength = 12";
+    page.eval(limit).discard().await.unwrap();
+    bulk_fill(&page, area(), &text).await.unwrap_err();
+    let held: String = page.eval("t.value").await.unwrap();
+    assert_eq!(held, "word\nword\nwo");
+    let unlimited = "t.removeAttribute('maxlength')";
+    page.eval(unlimited).discard().await.unwrap();
+    let nul = "a\0b\n".repeat(300);
+    bulk_fill(&page, area(), &nul).await.unwrap();
+    // A page that refuses the text gets none of it, and typing still works.
+    let refuse = "t.value = ''; t.addEventListener('beforeinput', e => { if (e.data?.length > 1) e.preventDefault() })";
+    page.eval(refuse).discard().await.unwrap();
+    bulk_fill(&page, area(), &text).await.unwrap_err();
+    assert_eq!(page.eval::<String>("t.value").await.unwrap(), "");
+    page.act(Action::press_key("x"))
+        .expect(value("#t", "x"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+// The one-edit insertion is an HTML sink, which Trusted Types refuses and
+// reports to the page.
+#[tokio::test]
+#[ignore = "requires Chrome; Trusted Types fixture"]
+async fn bulk_text_with_many_lines_raises_no_trusted_types_violation() {
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let url = "data:text/html,<meta http-equiv=content-security-policy content=\"require-trusted-types-for 'script'\"><body><textarea id=t></textarea><script>let violations = 0; document.addEventListener('securitypolicyviolation', () => violations++)</script>";
+    let page = browser.new_page(url).await.unwrap();
+    let text = "word\n".repeat(300);
+    bulk_fill(&page, LocatorSpec::css("#t"), &text)
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<u32>("violations").await.unwrap(), 0);
+    browser.close().await.unwrap();
+}
+
+// The fill read `textContent`, which has no line breaks, and reported
+// `value_mismatch` though the editor held the text.
+#[tokio::test]
+#[ignore = "requires Chrome; contenteditable fixture"]
+async fn multi_line_fills_of_an_editor_verify_its_lines() {
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    let editor = || LocatorSpec::css("#e");
+    let fill = |text: &str, mode| {
+        page.act(Action::Fill {
+            target: editor(),
+            value: text.into(),
+            input_mode: Some(mode),
+        })
+    };
+    for html in ["", "<p>old</p><p>text</p>"] {
+        for mode in [InputMode::Bulk, InputMode::Sequential, InputMode::Human] {
+            let reset =
+                format!("document.body.innerHTML = '<div id=e contenteditable>{html}</div>'");
+            page.eval(&reset).discard().await.unwrap();
+            let text = "Hi Ann,\n\n  See  you.\nBob";
+            let receipt = fill(text, mode).await.unwrap();
+            assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+            page.wait_until(value("#e", text)).await.unwrap();
+            let again = fill(text, mode).await.unwrap();
+            assert!(again.already_satisfied, "{html}");
+        }
+    }
+    // Text that is really different still fails: joined, split or spaced lines.
+    for (html, wanted) in [
+        ("ab", "a\nb"),
+        ("a<div>b</div>", "a\n\nb"),
+        ("a<div><br></div><div>b</div>", "a\nb"),
+        ("<p>a</p><p>c</p>", "a\nb"),
+    ] {
+        let keep = format!(
+            "document.body.innerHTML = '<div id=e contenteditable></div>'; e.oninput = () => {{ e.innerHTML = '{html}' }}"
+        );
+        page.eval(&keep).discard().await.unwrap();
+        let error = fill(wanted, InputMode::Bulk).await.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::ValueMismatch, "{html}");
+    }
+    // "a" and "b" on two lines are not the "ab" their `textContent` reads.
+    page.eval("document.body.innerHTML = '<div id=e contenteditable>a<div>b</div></div>'")
+        .discard()
+        .await
+        .unwrap();
+    fill("ab", InputMode::Bulk).await.unwrap();
+    assert_eq!(page.eval::<String>("e.innerText").await.unwrap(), "ab");
+    browser.close().await.unwrap();
+}

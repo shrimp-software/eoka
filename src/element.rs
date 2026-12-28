@@ -273,8 +273,10 @@ impl Element {
         .await
     }
 
-    /// Get the value of a form control, or the text of a contenteditable
-    /// editor, as [`Expectation::value`](crate::Expectation::value) reads it
+    /// Get the value of a form control, or the `textContent` of a
+    /// contenteditable editor, which has no line breaks between its blocks
+    /// ([`Expectation::value`](crate::Expectation::value) also matches the
+    /// text with them)
     pub async fn value(&self) -> Result<String> {
         self.eval_str(
             "function(){return this.isContentEditable ? this.textContent : this.value ?? ''}",
