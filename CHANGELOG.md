@@ -25,6 +25,12 @@ All notable changes to this project will be documented in this file.
 - `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
   a finished recording from a remote Chrome no longer costs a round trip per
   64 KiB.
+- Bulk fills and typing of more than 200 lines into a textarea go in as one
+  edit instead of line by line, which got slower with every line: 2,000 lines
+  take about 50 ms instead of 4 s, and 4,000 or more no longer time out. The
+  page still gets the trusted `beforeinput` with the whole text and can refuse
+  it; then it gets one trusted `input` event (with an empty `inputType`)
+  instead of two per line. Pages that enforce Trusted Types keep the old way.
 - Reading, measuring or acting on an element inside a cross-site iframe no
   longer attaches to every other cross-site iframe on the page. In stealth mode
   it uses the session eoka already holds on the iframe; otherwise it attaches
@@ -39,21 +45,14 @@ All notable changes to this project will be documented in this file.
   A request given up while its tab opens no longer leaves that tab behind.
   Opening one takes about half as many round trips: the first request to a site
   over a 50 ms link takes about 0.5 s instead of 1.1.
-- Bulk fills and typing of more than 200 lines into a textarea go in as one
-  edit instead of line by line, which got slower with every line: 2,000 lines
-  take about 50 ms instead of 4 s, and 4,000 or more no longer time out. The
-  page still gets the trusted `beforeinput` with the whole text and can refuse
-  it; then it gets one trusted `input` event (with an empty `inputType`)
-  instead of two per line. Pages that enforce Trusted Types keep the old way.
 
 ### Fixed
 
-- Filling a contenteditable editor with several lines, or with text whose
-  spaces Chrome writes as no-break ones, no longer fails with `value_mismatch`
-  though the text is there. The check read `textContent`, which drops line
-  breaks; it now also reads the editor line by line, as does
-  `Expectation::value`. A fill of "ab" no longer counts as already done when
-  the editor holds "a" and "b" on two lines.
+- A page whose response breaks off (a wrong `Content-Length`, a missing last
+  chunk, broken compression, a connection reset mid-body) no longer keeps a
+  navigation waiting for its whole deadline. It fails after about 0.5s with
+  `navigation_failed` and Chrome's network error instead of after 30s with
+  `action_timeout`. The tab stays on the incomplete page.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
@@ -67,6 +66,12 @@ All notable changes to this project will be documented in this file.
   `wait_until(network_idle)` after an action run into its timeout. The wait
   ignores a load that was stuck before the action when nothing else on the page
   can still bring a result.
+- Filling a contenteditable editor with several lines, or with text whose
+  spaces Chrome writes as no-break ones, no longer fails with `value_mismatch`
+  though the text is there. The check read `textContent`, which drops line
+  breaks; it now also reads the editor line by line, as does
+  `Expectation::value`. A fill of "ab" no longer counts as already done when
+  the editor holds "a" and "b" on two lines.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.
