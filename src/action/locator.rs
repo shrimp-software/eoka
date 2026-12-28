@@ -4,10 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures_util::stream::FuturesOrdered;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
-use crate::page::AttachedFrame;
+use crate::page::{AttachedFrame, FrameSession};
 use crate::util::LockExt;
 use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
 
@@ -154,8 +156,7 @@ impl Locator {
 
     /// Whether anything matches now (the [`nth`](Self::nth) match, if set).
     /// A miss is `Ok(false)`; a failure to look (a closed connection, an
-    /// invalid selector) is an error. Cheaper than [`count`](Self::count),
-    /// which pins every match.
+    /// invalid selector) is an error.
     ///
     /// # Examples
     ///
@@ -182,7 +183,17 @@ impl Locator {
 
     /// How many elements match right now.
     pub async fn count(&self) -> Result<usize> {
-        Ok(self.all().await?.len())
+        self.live()?;
+        in_one_document(&self.page, |_| async {
+            let Some(matches) = query(&self.page, &self.spec, Pick::All).await? else {
+                return Ok(0);
+            };
+            let length = matches
+                .call("function(){return this.length}", vec![])
+                .await?;
+            Ok(serde_json::from_value(length)?)
+        })
+        .await
     }
 
     /// Inspect the current match without dispatching input or generating a selector.
@@ -1148,16 +1159,44 @@ async fn query_within(
     query_frame(node, frame_id, spec, pick, Some(&scope_object)).await
 }
 
+/// Child frames a search looks at together: at first in a distant browser, and
+/// at most.
+const FIRST_FRAMES: usize = 8;
+const MOST_FRAMES: usize = 32;
+/// A browser that takes longer to list the page's frames is distant.
+const NEAR: Duration = Duration::from_millis(5);
+/// A frame that takes longer counts as slow.
+const FRAME_ANSWERS_SOON: Duration = Duration::from_secs(2);
+
 /// The first of the page's child frames, in tree order, where `spec` matches.
+///
+/// Several frames are searched together, because in a distant browser each
+/// takes a few round trips. They are read in tree order, so the result is that
+/// of searching them in turn. What is searched past the match is wasted, so a
+/// near browser starts with one frame. Same-process frames share one thread,
+/// and large ones a slow link: when they answer slowly, fewer are searched
+/// together, or the last would wait long enough to look hung.
 async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
-    for frame in page.frames().await?.into_iter().skip(1) {
-        let frame_id = frame.info.id.as_str().to_owned();
-        let node = Node::new(
-            frame.session().clone(),
-            Some(frame_id.clone()),
-            frame.into_attachment(),
+    let started = Instant::now();
+    let mut frames = page.frames().await?.into_iter().skip(1);
+    let mut together = if started.elapsed() < NEAR {
+        1
+    } else {
+        FIRST_FRAMES
+    };
+    let mut searches = FuturesOrdered::new();
+    loop {
+        let free = together.saturating_sub(searches.len());
+        searches.extend(
+            frames
+                .by_ref()
+                .take(free)
+                .map(|frame| query_child_frame(frame, spec, pick).boxed()),
         );
-        match query_frame(node, frame_id.clone(), spec, pick, None).await {
+        let Some((frame_id, took, found)) = searches.next().await else {
+            return Ok(None);
+        };
+        match found {
             Ok(None) => {}
             // A frame that went away or navigated while it was searched, or
             // that crashed: it shows nothing to find.
@@ -1166,8 +1205,34 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
             }
             result => return result,
         }
+        together = frames_together(together, took);
     }
-    Ok(None)
+}
+
+/// How many frames to search together after one that `took` this long.
+fn frames_together(now: usize, took: Duration) -> usize {
+    if took < FRAME_ANSWERS_SOON {
+        (now + 1).min(MOST_FRAMES)
+    } else {
+        (now / 2).max(1)
+    }
+}
+
+/// Searches one child frame; also returns its id and how long that took.
+async fn query_child_frame(
+    frame: FrameSession,
+    spec: &LocatorSpec,
+    pick: Pick,
+) -> (String, Duration, Result<Option<Node>>) {
+    let started = Instant::now();
+    let frame_id = frame.info.id.as_str().to_owned();
+    let node = Node::new(
+        frame.session().clone(),
+        Some(frame_id.clone()),
+        frame.into_attachment(),
+    );
+    let found = query_frame(node, frame_id.clone(), spec, pick, None).await;
+    (frame_id, started.elapsed(), found)
 }
 
 /// Runs the query in one frame: its open DOM, then with its closed shadow
