@@ -166,6 +166,11 @@ All notable changes to this project will be documented in this file.
   connection and its pages are kept, and calls work again once the browser
   answers. Idle connections send nothing, and a Chrome eoka launched is not
   watched.
+- A connection to a remote Chrome that died without a word (a laptop that slept,
+  a new network, a VPN switch) is reported as lost, with `transport`, after
+  about 70s of silence instead of about 16 minutes, so callers can connect
+  again. eoka gives it up only if the same browser keeps answering
+  `/json/version` at its address meanwhile; otherwise it waits as before.
 - `Target.*` and session replies that carry no id are errors. They used to
   become an empty id that failed later, somewhere else.
 - An empty `<li value="3">` no longer fails every text lookup on the page as an

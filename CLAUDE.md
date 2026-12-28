@@ -175,7 +175,10 @@ above it. Nearby it costs more than it saves (a 10 MB reply takes 2.2 times as
 long, mostly in Chrome). Loopback says nothing about distance (SSH tunnels),
 so a slow upgrade at `/devtools/` is repeated once with the offer. The reader counts
 main-frame navigations per session (`document_epoch`); an `Element` is
-`target_stale` once it changes, since a new renderer reuses node ids. Command
+`target_stale` once it changes, since a new renderer reuses node ids. A
+connected Chrome gone silent keeps its connection (`transport/link.rs`) until the
+same browser has kept answering `/json/version` at its address for longer than
+TCP waits between retries (`transport/outlived.rs`). Command
 ids use 1..=999,999,999 and automatic replies 1e9..=i32::MAX (DevTools drops
 ids above int32). `tests/integration/failure_injection.rs` covers these paths.
 

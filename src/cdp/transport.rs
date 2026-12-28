@@ -25,6 +25,7 @@ mod connect;
 mod deflate;
 mod interception;
 mod link;
+mod outlived;
 mod pause_body;
 mod pending;
 #[cfg(unix)]
@@ -147,10 +148,21 @@ struct ReaderCompletionState {
     lifecycle: LifecycleSink,
     attach_routes: AttachRoutes,
     sessions: Arc<Sessions>,
-    /// Signalled by the writer when it gives up. Shutting the socket down does
-    /// not wake a pending read on every platform (Windows), so the reader also
-    /// stops on this.
+    /// Signalled by the writer when it gives up, and when a silent connection
+    /// turns out to be over. Shutting the socket down does not wake a pending
+    /// read on every platform (Windows), so the reader also stops on this.
     writer_failed: Arc<tokio::sync::Notify>,
+}
+
+impl ReaderCompletionState {
+    /// Ends the reader from outside, for the reason given.
+    fn give_up(&self) -> impl FnOnce(&str) {
+        let (reason, stop) = (Arc::clone(&self.reason), Arc::clone(&self.writer_failed));
+        move |why| {
+            record_close_reason(&reason, why);
+            stop.notify_one();
+        }
+    }
 }
 
 /// Target lifecycle notifications for the connection's per-target state.

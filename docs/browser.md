@@ -254,6 +254,16 @@ are still sent and wait as usual. `is_connected()` stays `true`: the pages are
 kept, and everything works again when the browser answers. An idle connection is
 never pinged, and a Chrome eoka launched is exempt.
 
+After a sleep, a new network or a VPN switch the browser is often back within
+reach while the old connection is dead for good. So during the silence eoka also
+asks the browser's address for `/json/version`. If the same browser keeps
+answering there while the connection stays silent, for at least 70s of silence
+in all (longer after a longer outage, because TCP may still revive the
+connection), the connection counts as closed: calls fail with
+`ErrorCode::Transport` and you can connect again. eoka asks only when it was
+given Chrome's own `ws://host:port/devtools/browser/<id>` address, without a
+token, and never opens a second `DevTools` session.
+
 A page whose main thread is stuck (a script that never yields, an open
 `alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.
 After a command has waited 5s, eoka sends the page a trivial
