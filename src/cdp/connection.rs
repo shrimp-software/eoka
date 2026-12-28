@@ -528,6 +528,11 @@ impl Session {
         }
     }
 
+    /// See [`NetworkMonitor::cut_off`](super::network_idle::NetworkMonitor::cut_off).
+    pub(crate) async fn document_cut_off(&self) -> Option<String> {
+        self.monitor().await?.cut_off()
+    }
+
     async fn monitor(&self) -> Option<Arc<super::network_idle::NetworkMonitor>> {
         self.target.monitor.lock().await.clone()
     }

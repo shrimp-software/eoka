@@ -47,11 +47,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Selecting an option past a hidden one no longer picks a neighbour first, so
-  the page no longer sees a `change` to a value nobody asked for. The same goes
-  for an option more than five away in a list that changes as it opens; if the
-  option disappears then, the action fails at once instead of emptying the
-  selection.
+- A page whose response breaks off (a wrong `Content-Length`, a missing last
+  chunk, broken compression, a connection reset mid-body) no longer keeps a
+  navigation waiting for its whole deadline. It fails after about 0.5s with
+  `navigation_failed` and Chrome's network error instead of after 30s with
+  `action_timeout`. The tab stays on the incomplete page.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
@@ -82,6 +82,11 @@ All notable changes to this project will be documented in this file.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.
+- Selecting an option past a hidden one no longer picks a neighbour first, so
+  the page no longer sees a `change` to a value nobody asked for. The same goes
+  for an option more than five away in a list that changes as it opens; if the
+  option disappears then, the action fails at once instead of emptying the
+  selection.
 - Human typing that has to hurry to fit its deadline now adjusts as it goes, so
   a slow machine shortens its pauses instead of timing out with part of the
   text typed.
