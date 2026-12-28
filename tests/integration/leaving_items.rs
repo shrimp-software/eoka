@@ -15,6 +15,8 @@ const row=id=>{const li=document.createElement('li');li.id=id;li.className='tea'
 li.querySelector('button').onclick=()=>{log.textContent+=id;if(id==='saved')leave(li)};return li};
 const leave=(li,ms=600)=>{li.animate([{opacity:1},{opacity:0}],{duration:ms,fill:'forwards'}).onfinish=()=>setTimeout(()=>li.remove(),20)};
 const swap=(root,first)=>{const temp=row('temp'),saved=row('saved');root.append(...(first?[temp,saved]:[saved,temp]));leave(temp)};
+const vueSwap=()=>{const temp=row('temp');temp.style.transition='opacity .4s';list.append(temp,row('saved'));
+temp.ontransitionend=()=>temp.remove();setTimeout(()=>temp.style.opacity=0,20)};
 const twins=()=>list.append(row('a'),row('b'));
 const spin=(el,iterations,duration=1000)=>{el.animate([{rotate:'0deg'},{rotate:'360deg'}],{duration,iterations})};
 </script>";
@@ -38,6 +40,8 @@ async fn an_action_waits_for_the_leaving_item_and_uses_the_one_that_stays() {
     for (name, swap, target) in [
         ("old first", "swap(list,true)", DELETE.into()),
         ("old last", "swap(list,false)", DELETE.into()),
+        // Starts its transition a little late, as Vue does.
+        ("css transition", "vueSwap()", DELETE.into()),
         ("a scope that matches twice", "swap(list,true)", within),
         (
             "shadow root",
@@ -111,6 +115,7 @@ async fn an_ambiguous_target_still_fails_at_once_unless_a_match_animates() {
             "paused animation on a match",
             "spin(a,60);a.getAnimations()[0].pause()",
         ),
+        ("hover transition", "a.style.transition='color .2s'"),
     ] {
         page.goto(&fixture.url).await.unwrap();
         run(&page, &format!("twins();{script}")).await;

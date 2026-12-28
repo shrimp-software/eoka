@@ -193,7 +193,8 @@ list them. An `Element` found in a frame stays pinned to that frame.
 Several matches of a strict query fail with `ambiguous_target`. Actions and
 expectations first look again, for up to 2s, while an animation that will end
 runs on one of the matches or around it: a list item that fades out still
-matches beside the one that replaces it. `ActionOptions::fail_fast` and
+matches beside the one that replaces it. If one has a CSS transition that is
+not running yet, they look for under 0.1s more. `ActionOptions::fail_fast` and
 `Locator` reads such as `state` do not wait.
 
 Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the

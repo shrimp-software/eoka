@@ -9,9 +9,10 @@ use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
+use crate::error::{classify, Motion};
 use crate::page::{AttachedFrame, FrameSession};
 use crate::util::LockExt;
-use crate::{cdp::Session, error::classify, Element, Error, ErrorCode, Page, Result};
+use crate::{cdp::Session, Element, Error, ErrorCode, Page, Result};
 
 mod batch;
 mod closed;
@@ -953,9 +954,9 @@ pub(super) async fn resolve(page: &Page, spec: &LocatorSpec) -> Result<Option<No
 
 /// How long several matches may animate before they count as ambiguous.
 const ANIMATING_GRACE: Duration = Duration::from_secs(2);
-/// Looks that may still find several matches after the animation ended: some
-/// frameworks remove the item in a later task.
-const LOOKS_AFTER_ANIMATION: u32 = 3;
+/// Looks that may find several matches just before the animation starts, or
+/// just after it ended: some frameworks remove the item in a later task.
+const LOOKS_AROUND_ANIMATION: u32 = 3;
 
 /// [`resolve`] for actions and expectations. A list item that animates out
 /// matches beside its replacement for a moment, so while one of several
@@ -967,19 +968,21 @@ pub(super) async fn resolve_settled(
     on_wait: impl Fn(),
 ) -> Result<Option<Node>> {
     let started = Instant::now();
-    let mut looks_left = 0;
+    let mut looks_left = None;
     loop {
         let error = match resolve(page, spec).await {
             Err(error) if error.code() == ErrorCode::AmbiguousTarget => error,
             result => return result,
         };
-        if error.matches_animating() {
-            looks_left = LOOKS_AFTER_ANIMATION;
-        }
-        if looks_left == 0 || started.elapsed() >= ANIMATING_GRACE {
+        let looks = match error.motion() {
+            Motion::Running => LOOKS_AROUND_ANIMATION,
+            Motion::Possible => looks_left.unwrap_or(LOOKS_AROUND_ANIMATION),
+            Motion::None => looks_left.unwrap_or(0),
+        };
+        if looks == 0 || started.elapsed() >= ANIMATING_GRACE {
             return Err(error);
         }
-        looks_left -= 1;
+        looks_left = Some(looks - 1);
         on_wait();
         super::perform::pause().await;
     }
@@ -1437,9 +1440,16 @@ async fn query_frame(
                     .split_once(" (")
                     .and_then(|(_, rest)| rest.split_once(' '))
                     .map_or("several", |(count, _)| count);
+                let motion = if description.contains("motion running)") {
+                    Motion::Running
+                } else if description.contains("motion possible)") {
+                    Motion::Possible
+                } else {
+                    Motion::None
+                };
                 return Err(Error::ambiguous_target(
                     format!("{spec} matched {matches} elements; pick one with .first() or .nth(i)"),
-                    description.contains(" matches, animating)"),
+                    motion,
                 ));
             }
             // Any other exception means the query itself is invalid, such

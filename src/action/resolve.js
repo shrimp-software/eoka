@@ -254,9 +254,10 @@ function(query, pick, scope, closed) {
         };
         all = all.filter(inside);
     }
-    // Whether an animation that will end runs on an element or an ancestor of
-    // one: a list item on its way out still matches beside its replacement.
-    const animating = found => {
+    // How the elements or their ancestors move: a list item on its way out
+    // still matches beside its replacement. 'running' for an animation that
+    // will end, 'possible' for a CSS transition that is set up but not running.
+    const motion = found => {
         const seen = new Set();
         const ending = animation => animation.playState === 'running'
             && animation.timeline instanceof DocumentTimeline
@@ -264,16 +265,16 @@ function(query, pick, scope, closed) {
         for (let el of found) {
             for (; el && !seen.has(el); el = el.assignedSlot || el.parentElement || el.getRootNode().host) {
                 seen.add(el);
-                if (el.getAnimations().some(ending)) return true;
+                if (el.getAnimations().some(ending)) return 'running';
             }
         }
-        return false;
+        return Array.from(seen).some(el => /[1-9]/.test(getComputedStyle(el).transitionDuration)) ? 'possible' : 'none';
     };
     // No pick: every match, or null for none. Otherwise one element or
     // null; without an index, more than one match is ambiguous.
     if (pick === null) return all.length ? all : null;
     if (pick.index === null && all.length > 1) {
-        throw new Error(`${AMBIGUOUS} (${all.length} matches${animating(all) ? ', animating' : ''})`);
+        throw new Error(`${AMBIGUOUS} (${all.length} matches, motion ${motion(all)})`);
     }
     return all[pick.index ?? 0] ?? null;
 }
