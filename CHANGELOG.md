@@ -151,6 +151,8 @@ All notable changes to this project will be documented in this file.
   target that matches nothing (`missing_target_ms`, 5s by default). It failed at
   once. A mistyped option therefore takes those 5s to fail, with the same error
   that lists the options; `ActionOptions::fail_fast()` still fails at once.
+- `fill` sets an `<input type=color>` to a `#rrggbb` value. It failed with
+  `unsupported_input`. Any other value fails with `invalid_input_value`.
 - Human typing that has to hurry to fit its deadline now adjusts as it goes, so
   a slow machine shortens its pauses instead of timing out with part of the
   text typed.

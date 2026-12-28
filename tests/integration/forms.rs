@@ -313,6 +313,32 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn fill_sets_a_color_input_and_refuses_what_it_cannot_show() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=c type=color value=#112233>';window.events=[];for(const e of ['input','change'])document.querySelector('#c').addEventListener(e,()=>events.push(e+c.value))")
+        .discard()
+        .await
+        .unwrap();
+    let color = page.locator("#c");
+    let receipt = color.fill("#FF8800").strict().await.unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+    let receipt = color.fill("#ff8800").strict().await.unwrap();
+    assert!(receipt.already_satisfied);
+    for value in ["", "red", "#f80", "ff8800", "#ff88000", "#ff8800\n"] {
+        let error = color.fill(value).await.unwrap_err();
+        assert_eq!(error.code(), "invalid_input_value", "{value:?}: {error}");
+        assert!(error.to_string().contains("#rrggbb"), "{error}");
+    }
+    let error = color.type_text("#00ff00").await.unwrap_err();
+    assert_eq!(error.code(), "unsupported_input", "{error}");
+    let events: Vec<String> = page.eval("window.events").await.unwrap();
+    assert_eq!(events, ["input#ff8800", "change#ff8800"]);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn test_upload_file() {
     let browser = support::pinned(|_| {})
         .await

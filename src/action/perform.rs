@@ -282,7 +282,9 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
         return None;
     }
     if props["fillMode"] == "native" && matches!(action, Action::Type { .. }) {
-        return Some("type_text cannot enter a native date, time or range control; use fill");
+        return Some(
+            "type_text cannot enter a native date, time, range or color control; use fill",
+        );
     }
     if !props["fillMode"].is_null() {
         return None;
@@ -1142,6 +1144,7 @@ fn native_format(kind: &str) -> &'static str {
         "datetime-local" => " (type=datetime-local takes YYYY-MM-DDTHH:MM)",
         "month" => " (type=month takes YYYY-MM)",
         "week" => " (type=week takes YYYY-Www)",
+        "color" => " (type=color takes #rrggbb)",
         "range" => " (type=range takes a number within its min, max and step)",
         _ => "",
     }
