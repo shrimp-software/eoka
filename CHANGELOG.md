@@ -140,6 +140,14 @@ All notable changes to this project will be documented in this file.
 - A download watch on a `BrowserContext` failed with "No target with given id
   found" when a page of that context closed at that moment, as a popup that
   only starts a download does.
+- Clicks, hovers, drags and human fills on a target in an iframe that is below
+  the fold, scrolled out of its container or under a fixed header scroll it into
+  view, as they do for a target in the page itself. They failed at their
+  deadline.
+- A human click, hover or fill on a target more than 60 wheel notches away turns
+  a few notches before it jumps there instead of all 60: about 1 s instead of
+  4.4, and 7 instead of 28 over a 150 ms link. Nearer targets are scrolled to as
+  before.
 
 ### Removed
 
