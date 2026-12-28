@@ -393,6 +393,7 @@ page.wait_until(Expectation::hidden(".loading"))
     .await?;
 page.wait_until(Expectation::visible("text:Success")).await?;
 page.wait_until(Expectation::url_contains("dashboard")).await?;
+page.wait_until(Expectation::url("/home?tab=1")).await?;    // path and query, on any host
 page.wait_until(Expectation::all([
     Expectation::url_contains("/done"),
     Expectation::DocumentReady,
@@ -407,6 +408,12 @@ page.locator("#load-more")
     .expect(Expectation::network_idle(Duration::from_millis(500)))
     .await?;
 ```
+
+`Expectation::url` takes a full URL, which must match exactly, or a path that
+starts with `/`. A path is compared with the page's whole path and query, so
+`/home` does not match `/home?tab=1`, nor `/home/`; the page's fragment counts
+only if the path has one (`/home#top`). `//host/..` is not a path.
+`Expectation::url_contains` looks for its text anywhere in the full URL.
 
 Network idle uses a private CDP session installed before a new page navigates.
 It waits for the top document to load and for its fetch/XHR requests, including

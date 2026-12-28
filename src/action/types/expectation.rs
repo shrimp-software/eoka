@@ -182,7 +182,9 @@ impl Expectation {
         }
     }
 
-    /// The page URL is exactly `url`.
+    /// The page URL is exactly `url`. One that starts with a single `/`
+    /// (`/home?tab=1`) is compared with the page's path and query, on any
+    /// host, and with its fragment only if `url` has one.
     pub fn url(url: impl Into<String>) -> Self {
         Self::Url {
             value: url.into(),

@@ -490,6 +490,28 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    // A path names the page on whatever host it is.
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    page.eval("document.querySelector('#go').href = '/next?tab=1#top'")
+        .discard()
+        .await
+        .unwrap();
+    let receipt = page
+        .locator("#go")
+        .click()
+        .expect(Expectation::url("/next?tab=1"))
+        .await
+        .unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Url));
+    page.wait_until(Expectation::url("/next?tab=1#top"))
+        .await
+        .unwrap();
+    let error = page
+        .wait_until(Expectation::url("/next"))
+        .timeout(Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::Timeout);
     browser.close().await.unwrap();
 }
 
