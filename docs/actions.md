@@ -244,7 +244,9 @@ are. `ActionOptions::fail_fast()`
 
 A press goes where the target takes it: on a link that wraps, to one of its
 lines. A control's own `<label>` does not count as covering it for a click,
-fill or typing. A click on a checkbox or radio button that the page hides to
+fill or typing. Nor does the chosen value or placeholder that a drop-down
+widget draws over its own `role=combobox` input, if that input is the widget's
+only control. A click on a checkbox or radio button that the page hides to
 draw its own goes to the visible part of its label, never to a link or another
 control in that label. With no such part to press, it waits like any hidden
 target.

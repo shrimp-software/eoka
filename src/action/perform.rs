@@ -173,10 +173,11 @@ pub(super) async fn prepare(
             }
         }
         // A human fill or typing clicks its field, so it prepares like a click.
+        // A native control (a slider, a date) is set by script, with no pointer.
         let pointer = matches!(
             action,
             Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. }
-        ) || (is_human(action) && editable);
+        ) || (is_human(action) && editable && props["fillMode"] != "native");
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
