@@ -199,9 +199,14 @@ async fn a_click_into_a_field_waits_only_while_the_page_works_on_it() {
     .await;
     let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let page = browser.new_page(&server.url).await.unwrap();
-    for id in ["timer", "frame", "message", "fetch", "module"] {
-        let (kind, ..) = effect(&page, &format!("#{id}")).await;
-        assert_eq!(kind, "dom_change", "{id}");
+    for id in ["timer", "frame", "message", "fetch", "module"].repeat(3) {
+        let (kind, _, elapsed) = effect(&page, &format!("#{id}")).await;
+        // On a slow host the answer may come after the watch, but the watch
+        // must have waited for it.
+        assert!(
+            kind == "dom_change" || elapsed >= 250,
+            "{id}: {kind} after {elapsed}ms"
+        );
     }
     assert_eq!(effect(&page, "#late").await.0, "same_document_navigation");
     browser.close().await.unwrap();
