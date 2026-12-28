@@ -19,7 +19,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:57
+docs/actions.md:58
 
 ```rust,no_run
 #![allow(unused)]
@@ -35,7 +35,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:78
+docs/actions.md:79
 
 ```rust,no_run
 #![allow(unused)]
@@ -55,7 +55,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:139
+docs/actions.md:140
 
 ```rust,no_run
 #![allow(unused)]
@@ -81,7 +81,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:162
+docs/actions.md:163
 
 ```rust,no_run
 #![allow(unused)]
@@ -99,7 +99,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:259
+docs/actions.md:270
 
 ```rust,no_run
 #![allow(unused)]
@@ -142,7 +142,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:304
+docs/actions.md:315
 
 ```rust,no_run
 #![allow(unused)]
@@ -160,7 +160,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:320
+docs/actions.md:332
 
 ```rust,no_run
 #![allow(unused)]
@@ -179,7 +179,23 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:356
+docs/actions.md:367
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+let receipt = page.locator("#card").fill("4242424242424242").await?;
+if receipt.effect == Some(ClickEffect::ValueChange) {
+    println!("{:?}", page.locator("#card").element().await?.value().await?);   // "4242 4242 4242 4242"
+}
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:401
 
 ```rust,no_run
 #![allow(unused)]
@@ -192,6 +208,7 @@ page.wait_until(Expectation::hidden(".loading"))
     .await?;
 page.wait_until(Expectation::visible("text:Success")).await?;
 page.wait_until(Expectation::url_contains("dashboard")).await?;
+page.wait_until(Expectation::url("/home?tab=1")).await?;    // path and query, on any host
 page.wait_until(Expectation::all([
     Expectation::url_contains("/done"),
     Expectation::DocumentReady,
@@ -210,7 +227,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:405
+docs/actions.md:457
 
 ```rust,no_run
 #![allow(unused)]
@@ -237,7 +254,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:438
+docs/actions.md:490
 
 ```rust,no_run
 #![allow(unused)]
@@ -266,7 +283,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:466
+docs/actions.md:518
 
 ```rust,no_run
 #![allow(unused)]
@@ -285,7 +302,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:499
+docs/actions.md:557
 
 ```rust,no_run
 #![allow(unused)]

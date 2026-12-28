@@ -279,6 +279,10 @@ impl<'a> Human<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cdp::test_peer::{self, send_json};
+    use crate::cdp::Connection;
+    use futures_util::StreamExt;
+    use serde_json::{json, Value};
 
     // Regression: wheel events landed at random coordinates regardless of
     // pointer or viewport.
@@ -286,5 +290,86 @@ mod tests {
     fn test_scrolls_start_at_the_known_pointer() {
         assert_eq!(scroll_origin(Some((5.0, 6.0)), (800.0, 600.0)), (5.0, 6.0));
         assert_eq!(scroll_origin(None, (640.0, 360.0)), (320.0, 180.0));
+    }
+
+    /// Every command of `drag_by` from one seed, the guard answering `named`.
+    async fn drag_commands(session_id: &str, named: bool) -> Vec<Value> {
+        let timeout = Duration::from_secs(600);
+        let (transport, mut peer) = test_peer::connect(None, timeout, true).await;
+        let connection = Connection::new(transport);
+        let mut seen = Vec::new();
+        let answer = async {
+            while let Some(Ok(message)) = peer.next().await {
+                let Ok(command) = serde_json::from_str::<Value>(message.to_text().unwrap()) else {
+                    continue;
+                };
+                let result = match command["method"].as_str().unwrap() {
+                    "Target.attachToTarget" => json!({ "sessionId": session_id }),
+                    "Page.createIsolatedWorld" => json!({"executionContextId":1}),
+                    "Runtime.evaluate" => json!({"result":{"type":"number","value":1}}),
+                    "Runtime.callFunctionOn" => {
+                        json!({"result":{"type":"boolean","value":named}})
+                    }
+                    _ => json!({}),
+                };
+                let id = command["id"].clone();
+                seen.push(command);
+                send_json(&mut peer, json!({"id":id,"result":result})).await;
+            }
+        };
+        let drag = async {
+            let session = connection.attach_to_target("page").await.unwrap();
+            // Its token is random too: draw it before the seed.
+            crate::action::open_top_world(&session).await.unwrap();
+            let human = Human {
+                session: &session,
+                speed: HumanSpeed::Fast,
+                pending_releases: Mutex::new(Vec::new()),
+                cleanup_wait: tokio::sync::Mutex::new(()),
+            };
+            human.move_to(20.0, 100.0).await.unwrap();
+            fastrand::seed(7);
+            human.drag_by(100.0, 100.0, 200.0).await.unwrap();
+        };
+        tokio::select! {
+            () = answer => panic!("connection closed"),
+            () = drag => {}
+        }
+        seen
+    }
+
+    // CAPTCHA solvers depend on the path; what the moves name must not touch it.
+    #[tokio::test]
+    async fn drag_by_asks_once_and_keeps_its_path_whatever_the_answer() {
+        let mut paths = Vec::new();
+        for (session, named) in [("drag-named", true), ("drag-unnamed", false)] {
+            let seen = drag_commands(session, named).await;
+            let asked = |method: &str| seen.iter().filter(|c| c["method"] == method).count();
+            assert_eq!(asked("Runtime.callFunctionOn"), 1);
+            let mouse: Vec<&Value> = seen
+                .iter()
+                .filter(|c| c["method"] == "Input.dispatchMouseEvent")
+                .map(|c| &c["params"])
+                .collect();
+            let held = mouse
+                .iter()
+                .filter(|e| e["type"] == "mouseMoved" && e["buttons"] == 1);
+            let button = if named { json!("left") } else { Value::Null };
+            assert!(held.clone().count() > 5);
+            assert!(held.clone().all(|e| e["button"] == button));
+            let hover = mouse
+                .iter()
+                .filter(|e| e["type"] == "mouseMoved" && e["buttons"] == 0);
+            assert!(hover.clone().count() > 0);
+            assert!(hover.clone().all(|e| e["button"].is_null()));
+            // From the press on: the approach before it runs on the clock.
+            let press = mouse.iter().position(|e| e["type"] == "mousePressed");
+            let path: Vec<String> = mouse[press.unwrap()..]
+                .iter()
+                .map(|e| format!("{} {} {}", e["type"], e["x"], e["y"]))
+                .collect();
+            paths.push(path);
+        }
+        assert_eq!(paths[0], paths[1]);
     }
 }

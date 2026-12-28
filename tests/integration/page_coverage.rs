@@ -178,6 +178,60 @@ async fn unsupported_input_reports_an_error_before_dispatch() {
     browser.close().await.unwrap();
 }
 
+// Content of a closed <details> and under content-visibility:hidden keeps its
+// box though nothing draws it. content-visibility:auto below the fold is not
+// drawn either, but is once scrolled to, so it stays visible and in reach.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn undrawn_content_is_hidden_unless_scrolling_draws_it() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML=`<details id=d><summary id=sum>More</summary><p id=closed>Text <b id=deep>deep</b></p><select id=pick><option value=a>A<option value=b>B</select></details><div id=box style='content-visibility:hidden;width:200px;height:50px'><p id=skipped>Skipped</p></div><div style='height:4000px'></div><section style='content-visibility:auto;contain-intrinsic-size:auto 500px'><div style='content-visibility:auto'><button id=auto onclick='this.textContent=&quot;done&quot;'>Go</button><input id=field></div></section><div style='height:4000px'></div>`")
+        .discard()
+        .await
+        .unwrap();
+    let visible = |selector: &'static str| {
+        let page = &page;
+        async move {
+            let state = page.locator(selector).state().await.unwrap().unwrap();
+            state.visible
+        }
+    };
+    for selector in ["#closed", "#deep", "#skipped"] {
+        assert!(!visible(selector).await, "{selector}");
+        page.wait_until(Expectation::hidden(selector))
+            .timeout(Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+    for selector in ["#d", "#sum", "#box", "#auto", "#field"] {
+        assert!(visible(selector).await, "{selector}");
+    }
+
+    // What needs no pointer still works in there.
+    page.locator("#pick").select(["b"]).await.unwrap();
+    page.locator("#sum")
+        .click()
+        .expect(Expectation::visible("#deep"))
+        .await
+        .unwrap();
+
+    page.locator("#auto")
+        .click()
+        .expect(Expectation::text("#auto", "done"))
+        .await
+        .unwrap();
+    page.eval("scrollTo(0,0)").discard().await.unwrap();
+    page.locator("#field").fill("ok").strict().await.unwrap();
+    page.eval("scrollTo(0,0)").discard().await.unwrap();
+    page.locator("#auto")
+        .scroll_into_view()
+        .strict()
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; shared visibility fixture"]
 async fn visibility_helpers_agree_with_rendering_and_preserve_transport_errors() {
@@ -352,6 +406,85 @@ async fn fill_reports_a_masked_value_before_the_deadline() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn fill_accepts_a_reformatted_value_and_says_so() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let digits = "v.replace(/\\D/g,'')";
+    let card = format!("{digits}.replace(/(.{{4}})(?=.)/g,'$1 ')");
+    let phone = format!("{digits}.replace(/^(...)(...)(....)$/,'($1) $2-$3')");
+    let amount = format!("{digits}.replace(/(.)(?=(...)+$)/g,'$1,')");
+    let upper = "v.toUpperCase()";
+    // The field, how it rewrites its value, what is filled, and what it then
+    // holds if that is the same value.
+    let cases = [
+        (
+            "<input>",
+            &*card,
+            "4242424242424242",
+            Some("4242 4242 4242 4242"),
+        ),
+        (
+            "<input type=tel>",
+            &phone,
+            "5551234567",
+            Some("(555) 123-4567"),
+        ),
+        ("<input>", &amount, "1500", Some("1,500")),
+        ("<input>", upper, "Jane Doe", Some("JANE DOE")),
+        ("<input>", digits, "555-123-4567", Some("5551234567")),
+        ("<input maxlength=12>", &card, "4242424242424242", None),
+        ("<input>", digits, "1.5", None),
+        ("<input>", digits, "-1500", None),
+        ("<input type=password>", upper, "Secret", None),
+        (
+            "<input autocomplete=current-password>",
+            upper,
+            "Secret",
+            None,
+        ),
+        ("<textarea></textarea>", upper, "Jane", None),
+        ("<div contenteditable></div>", upper, "Jane", None),
+    ];
+    for (html, rewrite, value, held) in cases {
+        let setup = format!(
+            "document.body.innerHTML = '{html}'; const f = document.body.firstChild; f.id = 'f';
+             const key = f.isContentEditable ? 'textContent' : 'value';
+             f.oninput = () => {{ const v = f[key]; const to = {rewrite}; if (to !== v) f[key] = to; }}"
+        );
+        page.eval(&format!("{{ {setup} }}"))
+            .discard()
+            .await
+            .unwrap();
+        let filled = page
+            .act(Action::Fill {
+                target: LocatorSpec::css("#f"),
+                value: value.into(),
+                input_mode: Some(eoka::InputMode::Bulk),
+            })
+            .await;
+        if let Some(held) = held {
+            let receipt = filled.unwrap();
+            assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+            assert_eq!(receipt.effect, Some(eoka::ClickEffect::ValueChange));
+            assert_eq!(page.eval::<String>("f.value").await.unwrap(), held);
+        } else {
+            let error = filled.unwrap_err();
+            assert_eq!(error.code(), "value_mismatch", "{html} {value}");
+        }
+    }
+    // A value kept as requested is not called reformatted.
+    page.eval("document.body.innerHTML = '<input id=f>'")
+        .discard()
+        .await
+        .unwrap();
+    let receipt = page.locator("#f").fill("Jane Doe").await.unwrap();
+    assert_eq!(receipt.effect, None);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn goto_to_an_attachment_fails_fast_as_aborted() {
     let fixture = support::HttpFixture::start(|_| async {
         support::Response {
@@ -411,6 +544,28 @@ async fn expectation_survives_a_navigation_started_by_the_click() {
         .await
         .unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    // A path names the page on whatever host it is.
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    page.eval("document.querySelector('#go').href = '/next?tab=1#top'")
+        .discard()
+        .await
+        .unwrap();
+    let receipt = page
+        .locator("#go")
+        .click()
+        .expect(Expectation::url("/next?tab=1"))
+        .await
+        .unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Url));
+    page.wait_until(Expectation::url("/next?tab=1#top"))
+        .await
+        .unwrap();
+    let error = page
+        .wait_until(Expectation::url("/next"))
+        .timeout(Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::Timeout);
     browser.close().await.unwrap();
 }
 
@@ -1083,4 +1238,117 @@ async fn element_reads_agree_with_expectations_on_aria_states_and_editors() {
         let element = page.locator(id).element().await.unwrap();
         assert!(!element.is_enabled().await.unwrap(), "{id}");
     }
+}
+
+/// A page whose field `#t` moves down the first time the pointer reaches it,
+/// leaving a button in its place. `document.title` counts the presses that
+/// landed on anything but the field.
+const SHIFTING: &str = "<!doctype html><body style='margin:0'><div style='height:150px'></div>
+    <input id=t style='display:block;box-sizing:border-box;width:300px;height:40px'><script>
+    let wrong = 0;
+    const count = () => { document.title = document.body.dataset.wrong = wrong; };
+    count();
+    addEventListener('mousedown', (e) => { if (e.target !== t) wrong++; count(); }, true);
+    t.addEventListener('mousemove', () => {
+        const buy = document.createElement('button');
+        buy.textContent = 'Buy now';
+        buy.style.cssText = 'display:block;width:100%;height:60px';
+        t.before(buy);
+    }, { once: true });
+    </script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; layout shift fixture"]
+async fn human_fills_never_press_what_moved_into_the_fields_place() {
+    let field = support::HttpFixture::html(SHIFTING).await;
+    let framed = format!(
+        "<!doctype html><body style='margin:0'><iframe id=f style='border:0;width:600px;height:400px' src='http://localhost:{}/'></iframe>",
+        field.port()
+    );
+    let top = support::HttpFixture::start(move |_| {
+        let framed = framed.clone();
+        async move { support::Response::html(&framed) }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let wait = Duration::from_secs(30);
+
+    page.goto(&field.url).await.unwrap();
+    page.locator("#t")
+        .fill("ab")
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>("t.value").await.unwrap(), "ab");
+    assert_eq!(page.title().await.unwrap(), "0");
+
+    // A handle's action never starts over, so it follows the field itself.
+    page.goto(&field.url).await.unwrap();
+    let handle = page.locator("#t").element().await.unwrap();
+    handle.type_text("ab").human().timeout(wait).await.unwrap();
+    assert_eq!(handle.value().await.unwrap(), "ab");
+    assert_eq!(page.title().await.unwrap(), "0");
+
+    page.goto(&top.url).await.unwrap();
+    page.locator("#t")
+        .fill("ab")
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    let wrong: String = page
+        .eval("document.body.dataset.wrong")
+        .frame(eoka::Frame::element("#f"))
+        .await
+        .unwrap();
+    assert_eq!(wrong, "0");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; moving target fixture"]
+async fn human_input_follows_a_target_that_moves_and_fills_one_that_never_stops() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let wait = Duration::from_secs(30);
+
+    // Moves while the pointer is on its way, as an element that slides in does.
+    page.mouse().move_to(900.0, 500.0).await.unwrap();
+    page.eval(
+        "document.body.innerHTML = `<div id=menu style='position:absolute;left:50px;top:100px;width:120px;height:40px'>Menu</div>`;
+         document.addEventListener('mousemove', () => { menu.style.left = '500px'; }, { once: true });",
+    )
+    .discard()
+    .await
+    .unwrap();
+    let hovered = page
+        .locator("#menu")
+        .hover()
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    assert_eq!(hovered.outcome, ActionOutcome::VerifiedComplete);
+
+    // Jumps away whenever the pointer reaches it: no press can be aimed at it.
+    page.eval(
+        "document.body.innerHTML = `<input id=t style='position:absolute;left:50px;top:100px;width:120px;height:40px'>`;
+         window.presses = 0;
+         addEventListener('mousedown', () => presses++, true);
+         t.addEventListener('mousemove', () => { t.style.left = t.style.left === '50px' ? '500px' : '50px'; });",
+    )
+    .discard()
+    .await
+    .unwrap();
+    page.locator("#t")
+        .fill("ab")
+        .human()
+        .timeout(wait)
+        .await
+        .unwrap();
+    let after: (String, u32) = page.eval("[t.value, presses]").await.unwrap();
+    assert_eq!(after, ("ab".to_owned(), 0));
+    browser.close().await.unwrap();
 }

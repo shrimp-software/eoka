@@ -2,12 +2,12 @@ use super::{
     dispatch::Dispatch,
     locator::{is_pinned, resolve, Node},
     popup::{is_open, Route, Way},
-    Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
+    Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
-    page::{classify_navigation, ActionInput, NavigationStart},
+    page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, MOUSE_DRAG},
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
@@ -35,17 +35,23 @@ const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('
 /// whole action deadline on a visible tab), or `"hidden"` at once in a tab
 /// that is hidden or becomes so, which renders no frames.
 const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
-/// The values of enabled options matching `t` by value (with `byValue`),
-/// else by exact trimmed label.
-const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}";
+/// For each entry of `v`, the enabled options matching it by value (with
+/// `byValue`), else by exact trimmed label: how many, and the value of the
+/// first. Null when there is none.
+const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}return v.map(t=>values.get(t)||labels.get(t)||null)}";
 /// The labels of a select's enabled options (at most 20), or null for an
 /// element that is not a select.
 const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
+/// Whether the document has loaded, for a select that lacks some entry of `v`
+/// (values with `byValue`, labels with `byLabel`). Null if more options would
+/// not help: the element is not a select, takes one option only, or has two
+/// with the label.
+const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof HTMLSelectElement)||(v.length>1&&!this.multiple))return null;const values=new Set(),labels=new Map();for(const o of Array.from(this.options)){if(o.disabled||o.closest('optgroup[disabled]'))continue;values.add(o.value);const label=o.text.trim();labels.set(label,(labels.get(label)||0)+1)}if(byLabel&&v.some(t=>!(byValue&&values.has(t))&&labels.get(t)>1))return null;return this.ownerDocument.readyState==='complete'}";
 /// Whether a select can take every value in `v`, each an enabled option.
-const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}";
+const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
 /// events. False, changing nothing, if the select lost one of them meanwhile.
-const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);if(!v.every(x=>options.some(o=>o.value===x)))return false;for(const o of options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
+const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
 /// Focus the target and select all of its content, so typing replaces it.
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
@@ -76,6 +82,12 @@ pub(super) enum Verification {
     },
     Explicit,
     Noop,
+    /// Nothing was sent: the drop-down lacks a requested option, as `error`
+    /// says, but may still get it. `loaded`: its document has finished loading.
+    NoOption {
+        error: Error,
+        loaded: bool,
+    },
 }
 
 pub(super) async fn mutation(
@@ -124,29 +136,25 @@ pub(super) async fn prepare(
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
-        let Some(node) = resolved else {
+        let Some(mut node) = resolved else {
             dispatch.note("preparation: target not found");
             let Some(grace) = wait else {
                 return Err(Error::element_not_found("Action target"));
             };
-            let current = page.document();
-            match missing {
-                Some((until, seen)) if seen == current => {
-                    if Instant::now() >= until {
-                        if let Some(error) = give_up(page, target, grace).await? {
-                            return Err(error);
-                        }
-                        // Still loading: look again a little later.
-                        missing = Some((Instant::now() + LOADING_RECHECK, current));
-                    }
+            if overdue(&mut missing, page, grace) {
+                if let Some(error) = give_up(page, target, grace).await? {
+                    return Err(error);
                 }
-                _ => missing = Some((Instant::now() + grace, current)),
+                // Still loading: look again a little later.
+                if let Some((until, _)) = &mut missing {
+                    *until = Instant::now() + LOADING_RECHECK;
+                }
             }
             pause().await;
             continue;
         };
         missing = None;
-        let props = node.properties().await?;
+        let props = pressable(&mut node, action).await?;
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
@@ -162,7 +170,7 @@ pub(super) async fn prepare(
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
-            || (!upload && props["visible"] != true)
+            || (!upload && props["boxed"] != true)
             || (editable && props["editable"] != true)
         {
             dispatch.note(not_actionable(&props));
@@ -215,13 +223,46 @@ pub(super) async fn prepare(
     }
 }
 
+/// Whether what `missing` tracks (when to give up, and in which document it
+/// went missing) has been missing for `grace`. A navigation starts it anew.
+pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: Duration) -> bool {
+    let current = page.document();
+    match missing {
+        Some((until, seen)) if *seen == current => Instant::now() >= *until,
+        _ => {
+            *missing = Some((Instant::now() + grace, current));
+            false
+        }
+    }
+}
+
+/// The node's properties, with its label taken into account: a click, fill or
+/// typing may press the label that covers its control, and a click on a hidden
+/// checkbox or radio button turns `node` into the visible part of its label.
+async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
+    let click = matches!(action, Action::Click { .. });
+    if click || matches!(action, Action::Fill { .. } | Action::Type { .. }) {
+        node.accept_label();
+    }
+    let props = node.properties().await?;
+    if click
+        && matches!(props["type"].as_str(), Some("checkbox" | "radio"))
+        && props["disabled"] != true
+        && (props["receives"] != true || props["byLabel"] == true)
+        && node.stand_in().await?
+    {
+        return node.properties().await;
+    }
+    Ok(props)
+}
+
 /// The note for a target that cannot be acted on yet.
 fn not_actionable(props: &Value) -> &'static str {
     if props["connected"] != true {
         "preparation: target disconnected"
     } else if props["disabled"] == true {
         "preparation: target disabled"
-    } else if props["visible"] != true {
+    } else if props["boxed"] != true {
         "preparation: target hidden"
     } else {
         "preparation: target readonly or not editable"
@@ -262,7 +303,9 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
         return None;
     }
     if props["fillMode"] == "native" && matches!(action, Action::Type { .. }) {
-        return Some("type_text cannot enter a native date, time or range control; use fill");
+        return Some(
+            "type_text cannot enter a native date, time, range or color control; use fill",
+        );
     }
     if !props["fillMode"].is_null() {
         return None;
@@ -293,7 +336,8 @@ fn is_human(action: &Action) -> bool {
 
 /// Focus an editable target the way a person does, by clicking it, unless it
 /// already has focus. A click that leaves focus elsewhere (a label that
-/// moves it, a handler that steals it) falls back to focusing it directly.
+/// moves it, a handler that steals it) falls back to focusing it directly, and
+/// so does a field that keeps moving: a click might press something else.
 async fn click_to_focus(
     page: &Page,
     node: &Node,
@@ -303,16 +347,80 @@ async fn click_to_focus(
     if node.properties().await?["focused"] == true {
         return Ok(());
     }
-    let (_, (x, y)) = aimed_point(page, node, true, true, dispatch).await?;
-    let size = target_size(node).await?;
-    input.human_move(dispatch, x, y, size, false).await?;
-    reach(page, node, input, dispatch, x, y).await?;
-    crate::stealth::human::profile::pre_press().await;
-    input.click(dispatch, x, y, 1, true).await?;
+    if let Some((x, y)) = follow(page, node, input, dispatch, true).await? {
+        input.click(dispatch, x, y, 1, true).await?;
+    }
     if node.properties().await?["focused"] != true {
         mutation(node, dispatch, FOCUS, vec![], true).await?;
     }
     Ok(())
+}
+
+/// How often the pointer goes after a target that moves before giving up.
+const FOLLOWS: u8 = 5;
+
+/// Move to the target at a person's pace, again if it moved on the way, and
+/// return the point to press or (without `press`, one point short of it) to
+/// hover; `None` if it kept moving. Whatever took the target's old place is
+/// never pressed.
+///
+/// It follows the node it was given, so it serves pinned targets too, which
+/// an action does not start over for.
+async fn follow(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    press: bool,
+) -> Result<Option<(f64, f64)>> {
+    for _ in 0..FOLLOWS {
+        let centre = shown_point(page, node, press, dispatch).await?;
+        let ((ox, oy), before) =
+            futures_util::future::try_join(aim_offset(node), node.properties()).await?;
+        let (x, y) = (centre.0 + ox, centre.1 + oy);
+        let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
+        input.human_move(dispatch, x, y, size, !press).await?;
+        if press {
+            reach(page, node, input, dispatch, x, y).await?;
+            crate::stealth::human::profile::pre_press().await;
+        }
+        if unmoved(page, node, press, &before, centre).await? {
+            dispatch.note_blocker(None);
+            dispatch.note("input dispatch");
+            return Ok(Some((x, y)));
+        }
+        dispatch.note("preparation: target moving");
+        dispatch.note_blocker(Some("target moving".to_owned()));
+        pause().await;
+    }
+    Ok(None)
+}
+
+/// How far, in pixels, a target may drift under the pointer on its way: a
+/// slowly sliding one never stands still. An [`aim_offset`] stays 20% of the
+/// target's size away from its edges, so the pointer is still on it.
+const DRIFT: f64 = 2.0;
+
+/// Whether the target still takes input where it did: at the point its
+/// properties `before` name in its own frame, and at `centre` on the page. Its
+/// own place is read last, one round trip before the press.
+async fn unmoved(
+    page: &Page,
+    node: &Node,
+    require_enabled: bool,
+    before: &Value,
+    centre: (f64, f64),
+) -> Result<bool> {
+    let Some(local) = before["x"].as_f64().zip(before["y"].as_f64()) else {
+        return Ok(false);
+    };
+    let on_page = match &node.frame_id {
+        Some(frame) => page.map_frame_point(frame, local, true).await?,
+        None => local,
+    };
+    let now = frame_point(node, require_enabled).await?;
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= DRIFT;
+    Ok(near(local, now) && near(centre, on_page))
 }
 
 /// How long a press waits for pointer input to reach a cross-site frame.
@@ -471,12 +579,7 @@ async fn wheel_into_view(
 /// on hover keeps its centre. No offset when the aimed point would miss.
 pub(super) async fn aim_offset(node: &Node) -> Result<(f64, f64)> {
     let fraction = || (fastrand::f64() + fastrand::f64() - 1.0) * 0.6;
-    let offset = node
-        .call(
-            include_str!("aim.js"),
-            vec![json!(fraction()), json!(fraction())],
-        )
-        .await?;
+    let offset = node.aim(fraction(), fraction()).await?;
     Ok(offset[0]
         .as_f64()
         .zip(offset[1].as_f64())
@@ -573,24 +676,6 @@ fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() <= 0.5 && (a.1 - b.1).abs() <= 0.5
 }
 
-/// The target's centre (see [`shown_point`]) and the point the pointer goes to:
-/// the centre itself, or with `human` the centre plus an [`aim_offset`].
-async fn aimed_point(
-    page: &Page,
-    node: &Node,
-    require_enabled: bool,
-    human: bool,
-    dispatch: &Dispatch,
-) -> Result<((f64, f64), (f64, f64))> {
-    let (cx, cy) = shown_point(page, node, require_enabled, dispatch).await?;
-    let (ox, oy) = if human {
-        aim_offset(node).await?
-    } else {
-        (0.0, 0.0)
-    };
-    Ok(((cx, cy), (cx + ox, cy + oy)))
-}
-
 /// `values` sorted and deduplicated, the form a select's `selected`
 /// property is compared in.
 pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
@@ -598,6 +683,10 @@ pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
     values.sort();
     values.dedup();
     values
+}
+
+fn moved() -> Error {
+    actionability_changed("target moved before input")
 }
 
 fn actionability_changed(message: &str) -> Error {
@@ -630,7 +719,7 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
 async fn require_editable_focus(page: &Page) -> Result<()> {
     // In the isolated world, so a page never sees eoka read its focus.
     let focus = format!("() => {}", include_str!("editable_focus.js").trim());
-    if crate::action::call_in_top_world(page, &focus, &[]).await? != Value::Bool(true) {
+    if crate::action::call_in_top_world(page.session(), &focus, &[]).await? != Value::Bool(true) {
         return Err(Error::input_state(
             "No editable element has focus; focus one, or type into a locator",
         ));
@@ -748,7 +837,16 @@ pub(super) async fn perform(
             }
             let html = input
                 .drag(dispatch, start, (*dx, *dy), || async {
-                    node.call(ARM_DRAG, vec![]).await.is_ok_and(|v| v == true)
+                    let arm = format!(
+                        "function(){{if(({ARM_DRAG}).call(this))return 'html';\
+                         const r=this.getBoundingClientRect();\
+                         return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
+                    );
+                    match node.call(&arm, vec![]).await {
+                        Ok(moves) if moves == "html" => HeldMoves::HtmlDrag,
+                        Ok(moves) if moves == true => HeldMoves::Named,
+                        _ => HeldMoves::Unnamed,
+                    }
                 })
                 .await?;
             if html {
@@ -771,18 +869,19 @@ pub(super) async fn perform(
         } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
-            let (centre, (x, y)) = aimed_point(page, node, true, human, dispatch).await?;
-            if human {
-                let size = target_size(node).await?;
-                input.human_move(dispatch, x, y, size, false).await?;
-                crate::stealth::human::profile::pre_press().await;
+            let (x, y) = if human {
+                follow(page, node, input, dispatch, true)
+                    .await?
+                    .ok_or_else(moved)?
             } else {
+                let (x, y) = shown_point(page, node, true, dispatch).await?;
                 input.move_to(dispatch, x, y).await?;
-            }
-            reach(page, node, input, dispatch, x, y).await?;
-            if !same_point(centre, point(page, node, true).await?) {
-                return Err(actionability_changed("target moved before input"));
-            }
+                reach(page, node, input, dispatch, x, y).await?;
+                if !same_point((x, y), point(page, node, true).await?) {
+                    return Err(moved());
+                }
+                (x, y)
+            };
             input.click(dispatch, x, y, 1, human).await?;
             if *clicks == ClickCount::Double {
                 input.click(dispatch, x, y, 2, human).await?;
@@ -818,7 +917,17 @@ pub(super) async fn perform(
             Ok(Verification::Explicit)
         }
         Action::Select { values, by, .. } => {
-            select_values(page, required()?, input, dispatch, values, *by).await
+            let node = required()?;
+            match select_values(page, node, input, dispatch, values, *by).await {
+                Err(error)
+                    if error.code() == ErrorCode::TargetUnavailable
+                        && !dispatch.prepared()
+                        && dispatch.state() == DispatchState::NotSent =>
+                {
+                    missing_option(node, values, *by, error).await
+                }
+                result => result,
+            }
         }
         Action::Upload { files, .. } => upload(required()?, dispatch, files).await,
         Action::PressKey { key } => {
@@ -850,13 +959,15 @@ pub(super) async fn perform(
         Action::Hover { pace, .. } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
-            let (_, (x, y)) = aimed_point(page, node, false, human, dispatch).await?;
-            if human {
+            let (x, y) = if human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.
-                let size = target_size(node).await?;
-                input.human_move(dispatch, x, y, size, true).await?;
-            }
+                follow(page, node, input, dispatch, false)
+                    .await?
+                    .ok_or_else(moved)?
+            } else {
+                shown_point(page, node, false, dispatch).await?
+            };
             input.hover(dispatch, x, y).await?;
             Ok(property(Evidence::Hovered, json!(true)))
         }
@@ -926,18 +1037,20 @@ async fn select_values(
     let values = match by {
         OptionMatch::Value => entries.to_vec(),
         OptionMatch::Label | OptionMatch::ValueOrLabel => {
+            let found = node
+                .call(
+                    SELECT_LOOKUP,
+                    vec![json!(entries), json!(by == OptionMatch::ValueOrLabel)],
+                )
+                .await?;
+            let found: Vec<Option<(usize, String)>> = serde_json::from_value(found)?;
             let mut values = Vec::with_capacity(entries.len());
-            for entry in entries {
-                let found = node
-                    .call(
-                        SELECT_LOOKUP,
-                        vec![json!(entry), json!(by == OptionMatch::ValueOrLabel)],
-                    )
-                    .await?;
-                match found.as_array().map(Vec::as_slice) {
-                    Some([Value::String(value)]) => values.push(value.clone()),
+            for (entry, found) in entries.iter().zip(found) {
+                match found {
+                    Some((1, value)) => values.push(value),
                     found => {
-                        return Err(no_option(node, entry, by, found.map_or(0, <[_]>::len)).await)
+                        let matched = found.map_or(0, |(matched, _)| matched);
+                        return Err(no_option(node, entry, by, matched).await);
                     }
                 }
             }
@@ -951,6 +1064,7 @@ async fn select_values(
         }
         return Err(options_unavailable());
     }
+    dispatch.note_blocker(None);
     let expected = normalized_values(&values);
     let mut existing: Vec<String> =
         serde_json::from_value(node.properties().await?["selected"].clone())?;
@@ -977,6 +1091,25 @@ fn options_unavailable() -> Error {
         ErrorCode::TargetUnavailable,
         "requested select options are unavailable",
     )
+}
+
+/// Whether the options that `error` says are missing may still load, as states
+/// do once a country is chosen. If not, `error` is the answer.
+async fn missing_option(
+    node: &Node,
+    entries: &[String],
+    by: OptionMatch,
+    error: Error,
+) -> Result<Verification> {
+    let args = vec![
+        json!(entries),
+        json!(by != OptionMatch::Label),
+        json!(by != OptionMatch::Value),
+    ];
+    match node.call(OPTIONS_LOADED, args).await? {
+        Value::Bool(loaded) => Ok(Verification::NoOption { error, loaded }),
+        _ => Err(error),
+    }
 }
 
 /// Why `entry` picked no single option: the element is not a select, the
@@ -1062,7 +1195,7 @@ async fn pick_from_popup(
     }
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
-    let (_, (x, y)) = aimed_point(page, node, true, false, dispatch).await?;
+    let (x, y) = shown_point(page, node, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
     input.click(dispatch, x, y, 1, false).await?;
     if !is_open(node).await? {
@@ -1092,6 +1225,7 @@ fn native_format(kind: &str) -> &'static str {
         "datetime-local" => " (type=datetime-local takes YYYY-MM-DDTHH:MM)",
         "month" => " (type=month takes YYYY-MM)",
         "week" => " (type=week takes YYYY-Www)",
+        "color" => " (type=color takes #rrggbb)",
         "range" => " (type=range takes a number within its min, max and step)",
         _ => "",
     }

@@ -157,6 +157,7 @@ kinds! {
 kinds! {
     /// What a click without an expectation visibly did in a short window
     /// after dispatch. A hint for exploration, never proof of completion.
+    /// On a verified fill, `ValueChange` says that the page reformatted the value.
     ClickEffect {
         /// Nothing observable.
         None => "none",
@@ -218,7 +219,9 @@ pub struct ActionReceipt {
     pub already_satisfied: bool,
     /// Whether input release is continuing after return.
     pub cleanup_pending: bool,
-    /// What a click without an expectation visibly did; absent otherwise.
+    /// What a click without an expectation visibly did, or `ValueChange` when
+    /// the page keeps a filled value in its own format ("4242 4242 ...");
+    /// absent otherwise.
     #[serde(default)]
     pub effect: Option<ClickEffect>,
     /// The kind of JavaScript dialog the action opened and left open, if any

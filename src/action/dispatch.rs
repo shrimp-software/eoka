@@ -22,6 +22,7 @@ pub(crate) struct Dispatch {
     /// Why preparation is waiting on the target (covered by what, out of
     /// view, moving), kept across the frame wait between checks.
     blocker: Mutex<Option<String>>,
+    missing_option: Mutex<Option<String>>,
     /// When the action's deadline passes.
     deadline: Instant,
 }
@@ -36,6 +37,7 @@ impl Dispatch {
             preparation_announced: AtomicBool::new(false),
             context: Mutex::new("queue admission"),
             blocker: Mutex::new(None),
+            missing_option: Mutex::new(None),
         }
     }
 
@@ -81,6 +83,16 @@ impl Dispatch {
 
     pub(crate) fn blocker(&self) -> Option<String> {
         self.blocker.lock_unpoisoned().clone()
+    }
+
+    /// What the last look at a drop-down found instead of the option, which
+    /// outlives the preparation of the next look.
+    pub(crate) fn note_missing_option(&self, found: String) {
+        *self.missing_option.lock_unpoisoned() = Some(found);
+    }
+
+    pub(crate) fn missing_option(&self) -> Option<String> {
+        self.missing_option.lock_unpoisoned().clone()
     }
 
     pub(crate) async fn send(

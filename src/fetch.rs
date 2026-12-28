@@ -178,7 +178,8 @@ impl Page {
         }
         let request = serde_json::to_value(request)?;
         let response =
-            crate::action::call_in_top_world(self, include_str!("fetch.js"), &[request]).await?;
+            crate::action::call_in_top_world(self.session(), include_str!("fetch.js"), &[request])
+                .await?;
         Ok(serde_json::from_value(response)?)
     }
 }

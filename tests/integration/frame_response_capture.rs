@@ -230,6 +230,54 @@ async fn limits_scope_and_metadata_only_are_explicit() {
     browser.close().await.unwrap();
 }
 
+// Bodies were read one at a time, so an endless one held up every response
+// after it for five seconds.
+#[tokio::test]
+#[ignore = "requires Chrome; local fixture only"]
+async fn an_endless_body_does_not_hold_up_other_responses() {
+    let fixture = Fixture::start(false).await;
+    let (browser, page, id) = open(&fixture).await;
+    let mut opts = options();
+    opts.max_responses = 3;
+    opts.max_total_body_bytes = PAYLOAD.len() + 4;
+    let capture = page.capture_frame_responses(&id, opts).await.unwrap();
+    let in_frame = |script: &'static str| page.eval::<Value>(script).frame(Frame::Id(id.clone()));
+    in_frame("(window.slow=fetch('/slow').then(r=>r.text()),null)")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while capture.snapshot().in_flight == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    in_frame(
+        "(async()=>{for(let i=0;i<3;i++)await (await fetch('/data?'+i)).text();return null})()",
+    )
+    .await
+    .unwrap();
+    let report = capture.snapshot();
+    assert_eq!(report.in_flight, 1, "{report:?}");
+    // The endless response counts towards the three records.
+    assert_eq!(report.responses.len(), 2, "{report:?}");
+    assert_eq!(report.dropped_responses, 1);
+    assert_eq!(report.responses[0].body.as_deref(), Some(PAYLOAD));
+    fixture.release.add_permits(1);
+    let slow = in_frame("slow").await.unwrap();
+    assert_eq!(slow.as_str().unwrap().as_bytes(), PAYLOAD);
+    let report = capture.stop().await;
+    assert_eq!(report.responses.len(), 3, "{report:?}");
+    let kept = |response: &eoka::CapturedFrameResponse| response.body.as_ref().map_or(0, Vec::len);
+    assert_eq!(
+        report.responses.iter().map(kept).sum::<usize>(),
+        PAYLOAD.len() + 4,
+        "the total limit holds across bodies read together"
+    );
+    assert_eq!(report.continuation_errors, 0);
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; local fixture only"]
 async fn cancellation_releases_paused_responses_and_sessions() {

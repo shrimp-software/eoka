@@ -1,5 +1,7 @@
 use crate::support;
-use std::time::Duration;
+use eoka::{ActionOptions, DispatchState};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
@@ -47,6 +49,147 @@ async fn test_select_dropdown() {
     browser.close().await.expect("Failed to close browser");
 }
 
+// States that load once a country is chosen, by value, by label and as several
+// values, also when the page puts a new drop-down in the place of the old one.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_waits_for_options_that_load_later() {
+    const STATES: &str = "<option value=ca>California<option value=ny>New York";
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for (attributes, late) in [
+        ("", "s.innerHTML=o"),
+        ("", "s.outerHTML='<select id=s>'+o+'</select>'"),
+        ("multiple", "s.innerHTML=o"),
+    ] {
+        for by_label in [false, true] {
+            page.eval(&format!(
+                "document.body.innerHTML='<select id=s {attributes}><option>Pick a country first</select>';\
+                 setTimeout(()=>{{const s=document.querySelector('#s'),o='{STATES}';{late}}},400)"
+            ))
+            .discard()
+            .await
+            .unwrap();
+            let states = page.locator("#s");
+            let wanted: &[&str] = match (attributes, by_label) {
+                ("multiple", true) => &["California", "New York"],
+                ("multiple", false) => &["ca", "ny"],
+                (_, true) => &["New York"],
+                (_, false) => &["ny"],
+            };
+            let call = if by_label {
+                states.select_by_label(wanted.iter().copied())
+            } else {
+                states.select(wanted.iter().copied())
+            };
+            let receipt = call.await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Selected));
+            let selected: Vec<String> = page
+                .eval("Array.from(document.querySelector('#s').selectedOptions,o=>o.value)")
+                .await
+                .unwrap();
+            let expected: &[&str] = if attributes == "multiple" {
+                &["ca", "ny"]
+            } else {
+                &["ny"]
+            };
+            assert_eq!(selected, expected, "{late}, by label: {by_label}");
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+// Until the document has loaded, more options may come, as a target may.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_waits_longer_for_an_option_while_the_page_loads() {
+    let stuck = Arc::new(Semaphore::new(0));
+    let gate = stuck.clone();
+    let server = support::HttpFixture::start(move |request| {
+        let gate = gate.clone();
+        async move {
+            if request.target == "/stuck.png" {
+                let mut response = support::Response::html("late");
+                response.body_gate = Some(gate);
+                return response;
+            }
+            support::Response::html(
+                "<select id=s><option>Pick</select><img src=/stuck.png>\
+                 <script>setTimeout(()=>s.innerHTML='<option value=ny>New York',1500)</script>",
+            )
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.goto(&server.url).await.unwrap();
+    let options = ActionOptions::default().with_missing_target(Duration::from_millis(100));
+    page.locator("#s")
+        .select(["ny"])
+        .options(options)
+        .await
+        .unwrap();
+    stuck.add_permits(1);
+    browser.close().await.unwrap();
+}
+
+// The wait for an option is the wait for a missing target: it ends with the
+// error that lists the options, and only when more options could help.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_gives_up_on_a_missing_option_like_on_a_missing_target() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<select id=s><option value=r>Red<option value=1>Blue<option value=2>Blue</select><input id=i>'")
+        .discard()
+        .await
+        .unwrap();
+    // Any wait here would end as `action_timeout` instead.
+    let endless = || {
+        ActionOptions::default()
+            .with_missing_target(Duration::from_secs(600))
+            .with_timeout(Duration::from_secs(10))
+    };
+    for (call, code) in [
+        (
+            page.locator("#s").select_by_label(["Blue"]),
+            "target_unavailable",
+        ),
+        (
+            page.locator("#s").select(["r", "missing"]),
+            "target_unavailable",
+        ),
+        (page.locator("#i").select(["r"]), "unsupported_input"),
+    ] {
+        let error = call.options(endless()).await.unwrap_err();
+        assert_eq!(error.code(), code, "{error}");
+    }
+
+    let missing =
+        |options: ActionOptions| page.locator("#s").select_by_label(["Rde"]).options(options);
+    let started = std::time::Instant::now();
+    let error = missing(endless().with_missing_target(Duration::from_millis(300)))
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_millis(300), "{error}");
+    let expected = "no enabled option has the label \"Rde\"; options: Red, Blue, Blue";
+    assert_eq!(error.code(), "target_unavailable", "{error}");
+    assert!(error.to_string().contains(expected), "{error}");
+    let receipt = error.receipt().unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::NotSent);
+
+    let error = missing(endless().fail_fast()).await.unwrap_err();
+    assert_eq!(error.code(), "target_unavailable", "{error}");
+
+    // The action's own deadline ends it too, and still says what is there.
+    let error = missing(endless().with_timeout(Duration::from_secs(1)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "action_timeout", "{error}");
+    assert!(error.to_string().contains(expected), "{error}");
+    browser.close().await.unwrap();
+}
+
 // A select that picks nothing says why: the options it has, or that the
 // element is not a select at all.
 #[tokio::test]
@@ -78,6 +221,66 @@ async fn select_without_a_match_lists_the_options_or_names_the_wrong_element() {
     );
     let input = page.locator("#i").select(["x"]).await.unwrap_err();
     assert_eq!(input.code(), eoka::ErrorCode::UnsupportedInput, "{input}");
+    browser.close().await.unwrap();
+}
+
+// Labels were looked up one call at a time over all options: 5,000 took 18 s,
+// and this many ran out of the action's 30 s.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn selecting_every_option_of_a_long_list_by_label_is_quick() {
+    let browser = support::launch(|_| {}).await;
+    let page = browser
+        .new_page(
+            "data:text/html,<select id=s multiple></select><script>for(let i=0;i<12000;i++)s.append(new Option('Option '+i,'v'+i))</script>",
+        )
+        .await
+        .unwrap();
+    let labels = (0..12_000).map(|i| format!("Option {i}"));
+    page.locator("#s").select_by_label(labels).await.unwrap();
+    let picked: usize = page.eval("s.selectedOptions.length").await.unwrap();
+    assert_eq!(picked, 12_000);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn several_labels_match_as_one_does() {
+    let browser = support::launch(|_| {}).await;
+    let page = browser
+        .new_page(
+            "data:text/html,<select id=s multiple><option value=a>One<option value=One disabled>Off<option value=b> Two <option value=c>Twin<option value=d>Twin<option value=Two>Three<optgroup disabled><option value=e>Grouped</optgroup></select>",
+        )
+        .await
+        .unwrap();
+    let select = |entries: &[&str], by| {
+        page.act(eoka::Action::Select {
+            target: eoka::LocatorSpec::css("#s"),
+            values: entries.iter().map(|entry| (*entry).to_owned()).collect(),
+            by,
+        })
+    };
+    let picked = "Array.from(s.selectedOptions,o=>o.value).join()";
+    select(&["Two", "One"], eoka::OptionMatch::Label)
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>(picked).await.unwrap(), "a,b");
+    // An enabled option's value wins over another's label.
+    select(&["Two", "One"], eoka::OptionMatch::ValueOrLabel)
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>(picked).await.unwrap(), "a,Two");
+    for (entry, why) in [
+        ("Twin", "2 enabled options have the label \"Twin\""),
+        ("Off", "no enabled option has the label \"Off\""),
+        ("Grouped", "no enabled option has the label \"Grouped\""),
+    ] {
+        let error = select(&["One", entry], eoka::OptionMatch::Label)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    assert_eq!(page.eval::<String>(picked).await.unwrap(), "a,Two");
     browser.close().await.unwrap();
 }
 
@@ -166,6 +369,32 @@ async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {
     );
 
     browser.close().await.expect("Failed to close browser");
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fill_sets_a_color_input_and_refuses_what_it_cannot_show() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=c type=color value=#112233>';window.events=[];for(const e of ['input','change'])document.querySelector('#c').addEventListener(e,()=>events.push(e+c.value))")
+        .discard()
+        .await
+        .unwrap();
+    let color = page.locator("#c");
+    let receipt = color.fill("#FF8800").strict().await.unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+    let receipt = color.fill("#ff8800").strict().await.unwrap();
+    assert!(receipt.already_satisfied);
+    for value in ["", "red", "#f80", "ff8800", "#ff88000", "#ff8800\n"] {
+        let error = color.fill(value).await.unwrap_err();
+        assert_eq!(error.code(), "invalid_input_value", "{value:?}: {error}");
+        assert!(error.to_string().contains("#rrggbb"), "{error}");
+    }
+    let error = color.type_text("#00ff00").await.unwrap_err();
+    assert_eq!(error.code(), "unsupported_input", "{error}");
+    let events: Vec<String> = page.eval("window.events").await.unwrap();
+    assert_eq!(events, ["input#ff8800", "change#ff8800"]);
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]

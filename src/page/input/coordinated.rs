@@ -6,18 +6,56 @@ use crate::cdp::{MouseEventType, Session};
 use crate::error::Result;
 use crate::keyboard::{key_for_modifiers, key_text};
 
+/// Keeps the moves of the held left button mouse moves, see the script.
+pub(crate) const MOUSE_DRAG: &str = include_str!("mouse_drag.js");
+
+/// The held button a move names, as a real mouse's does. A move without one
+/// ends the page's pointer capture and neither slides a range input nor
+/// selects text. Naming the left button also lets Chrome start drag and drop
+/// on links, images and selections, which takes the mouse away from the page:
+/// it is named only once [`MOUSE_DRAG`] prevents that. A press in a frame of
+/// another site is out of its reach, and those moves go without.
+async fn named_button(session: &Session, state: &mut HeldInputState) -> Option<MouseButton> {
+    use futures_util::future::{select, Either};
+    use std::pin::pin;
+    use MouseButton::{Back, Forward, Left, Middle, Right};
+    let Some(&(x, y)) = state.mouse_buttons.get(&Left) else {
+        // The order in which Chrome names several held buttons.
+        return [Middle, Right, Back, Forward]
+            .into_iter()
+            .find(|button| state.mouse_buttons.contains_key(button));
+    };
+    let named = if let Some(named) = state.left_named {
+        named
+    } else {
+        let script = format!("(x,y)=>({MOUSE_DRAG})(document,x,y)");
+        let args = [x.round().into(), y.round().into()];
+        let session_id = session.session_id().as_str();
+        // A dialog blocks the page's scripts until it is answered.
+        let dialog = pin!(session.transport().dialog_opened(session_id));
+        let answer = pin!(crate::action::call_in_top_world(session, &script, &args));
+        match select(dialog, answer).await {
+            Either::Left(_) => false,
+            Either::Right((answer, _)) => answer.is_ok_and(|named| named == true),
+        }
+    };
+    state.left_named = Some(named);
+    named.then_some(Left)
+}
+
 pub(crate) async fn held_mouse_move(
     session: &Session,
     state: &mut HeldInputState,
     x: f64,
     y: f64,
 ) -> Result<()> {
+    let button = named_button(session, state).await;
     dispatch_coordinated_mouse_event(
         session,
         MouseEventType::MouseMoved,
         x,
         y,
-        None,
+        button,
         None,
         state.mouse_button_mask(),
     )
@@ -45,12 +83,13 @@ pub(crate) async fn paced_moves(
     mut pacer: crate::stealth::human::profile::Pacer,
 ) -> Result<()> {
     use futures_util::stream::{FuturesOrdered, StreamExt};
+    let button = named_button(session, state).await;
     let buttons = state.mouse_button_mask();
     let send = |(x, y): (f64, f64)| async move {
         sink.send(
             session,
             "Input.dispatchMouseEvent",
-            mouse_event(MouseEventType::MouseMoved, x, y, None, None, buttons),
+            mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons),
             true,
         )
         .await
@@ -589,6 +628,9 @@ async fn dispatch_coordinated_mouse_event(
         .await
 }
 
+/// The event `held_key` sends under `modifiers`, its own included. As from a
+/// real keyboard, a modifier's keyup no longer reports that modifier, except
+/// Meta on Linux, where Chrome still does.
 pub(super) fn key_event(
     held_key: &HeldKey,
     event_type: crate::cdp::KeyEventType,
@@ -598,6 +640,13 @@ pub(super) fn key_event(
         modifiers::{ALT, CTRL, META},
         KeyEventType,
     };
+
+    let released = match (event_type, held_key.modifier_bit) {
+        (KeyEventType::KeyDown, _) => 0,
+        (KeyEventType::KeyUp, META) if cfg!(target_os = "linux") => 0,
+        (KeyEventType::KeyUp, own) => own,
+    };
+    let modifiers = modifiers & !released;
 
     let key = key_for_modifiers(&held_key.key, modifiers);
     let text =
@@ -776,6 +825,27 @@ mod tests {
         let (down, up) = char_key_events('a', META);
         assert_eq!(down.commands, expect("selectAll"));
         assert!(up.commands.is_empty());
+    }
+
+    // What Chrome reports for keys pressed on an X11 keyboard.
+    #[test]
+    fn a_released_modifier_is_no_longer_in_its_own_keyup() {
+        use crate::cdp::{
+            modifiers::{ALT, CTRL, META, SHIFT},
+            KeyEventType::{KeyDown, KeyUp},
+        };
+        let modifiers = |name: &str, event, held| {
+            let (_, key) = held_key_from_combo(name);
+            key_event(&key, event, held).modifiers
+        };
+        for (name, own) in [("Shift", SHIFT), ("Control", CTRL), ("Alt", ALT)] {
+            assert_eq!(modifiers(name, KeyDown, own), Some(own), "{name}");
+            assert_eq!(modifiers(name, KeyUp, own), None, "{name}");
+            assert_eq!(modifiers(name, KeyUp, own | META), Some(META), "{name}");
+        }
+        let meta = cfg!(target_os = "linux").then_some(META);
+        assert_eq!(modifiers("Meta", KeyUp, META), meta);
+        assert_eq!(modifiers("a", KeyUp, SHIFT), Some(SHIFT));
     }
 
     #[test]

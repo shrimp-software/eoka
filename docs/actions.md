@@ -49,7 +49,8 @@ to it too.
 
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
-`effect` a plain click's `ClickEffect`, `started_at`/`finished_at` are
+`effect` a plain click's `ClickEffect` (or `ValueChange` for a filled value
+the page [reformatted](#fields-that-format-their-text)), `started_at`/`finished_at` are
 `SystemTime`s and `elapsed` a `Duration`. Serialized, each enum is its
 `snake_case` name and the times are `started_at_ms`, `finished_at_ms` and
 `elapsed_ms`.
@@ -235,8 +236,18 @@ placeholder:Search matched nothing after 5s; similar: placeholder:Search product
 Raise it for something slower, such as
 `page.action_options().with_missing_target(Duration::from_secs(20))`; the
 action deadline still bounds it. A target that exists but is hidden, disabled
-or covered keeps waiting until the deadline. `ActionOptions::fail_fast()`
+or covered keeps waiting until the deadline. `select` waits for an option that
+its drop-down lacks as it would for a missing target, since options often load
+late (states, once a country is chosen); the error then lists the options there
+are. `ActionOptions::fail_fast()`
 (`wait_for_target: false` on the wire) fails at once.
+
+A press goes where the target takes it: on a link that wraps, to one of its
+lines. A control's own `<label>` does not count as covering it for a click,
+fill or typing. A click on a checkbox or radio button that the page hides to
+draw its own goes to the visible part of its label, never to a link or another
+control in that label. With no such part to press, it waits like any hidden
+target.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
@@ -313,7 +324,8 @@ page.wait_until(Expectation::text("#status", "Deleted")).await?;
 High-level clicks scroll a clipped target into view through its scroll
 containers before checking stability and interception. `is_visible` and
 `wait_until(Expectation::visible(..))` use the action engine's rendered-box and CSS visibility
-rules, as does `Expectation::Visible`. Visible does not mean enabled or clickable.
+rules, as does `Expectation::Visible`. Content of a closed `<details>` or under
+`content-visibility: hidden` is not visible. Visible does not mean enabled or clickable.
 
 ## Typing
 
@@ -338,12 +350,45 @@ finishes. Give long text a larger deadline to keep a person's pace, for example
 `.timeout(Duration::from_secs(120))`.
 
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
-inputs, including clearing required fields. It verifies the value as Chrome
+inputs, including clearing required fields, and `color` inputs, which take
+`#rrggbb`. It verifies the value as Chrome
 normalizes it and emits input and change events. An invalid native value fails
 with `invalid_input_value` before anything changes, and typing into a native
-date/time input fails with `unsupported_input`: use `fill` for those.
+date/time or color input fails with `unsupported_input`: use `fill` for those.
 
-In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
+### Fields that format their text
+
+Some fields rewrite what is typed: a card number in groups of four, a phone
+number as `(555) 123-4567`, `1500` as `1,500`, a postcode in capitals. A fill
+of such an `<input>` is verified, and `receipt.effect` is
+`ClickEffect::ValueChange` (`value_change`) to say that the field holds the
+value in another format. Read it with `Element::value` when the format matters.
+
+```rust
+let receipt = page.locator("#card").fill("4242424242424242").await?;
+if receipt.effect == Some(ClickEffect::ValueChange) {
+    println!("{:?}", page.locator("#card").element().await?.value().await?);   // "4242 4242 4242 4242"
+}
+```
+
+Only these differences count as formatting:
+
+- The case of letters.
+- Spaces, `-`, `(`, `)`, `/` and the points of a date or phone number, added
+  between four or more digits.
+- The same separators left out or replaced, if the value has eight or more
+  digits and no decimal point: `555-123-4567` may become `5551234567`, but `1-2`
+  may not become `12`.
+- Commas between groups of three digits.
+- Spaces added to a code of letters and digits (`SW1A 1AA`, an IBAN).
+
+Everything else fails with `value_mismatch` once the value has settled: a cut
+value, a missing, added or moved digit, a lost sign, a changed decimal point
+(`1.5` and `15`), a space or hyphen dropped from ordinary text. Passwords,
+`<textarea>`s and contenteditable editors must hold exactly the requested text,
+and so must a field checked with `Expectation::value`.
+
+In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. If the target moves while the pointer is on its way, the pointer goes after it; a field that never stops is focused without a click. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
 
 ## Waiting
 
@@ -360,6 +405,7 @@ page.wait_until(Expectation::hidden(".loading"))
     .await?;
 page.wait_until(Expectation::visible("text:Success")).await?;
 page.wait_until(Expectation::url_contains("dashboard")).await?;
+page.wait_until(Expectation::url("/home?tab=1")).await?;    // path and query, on any host
 page.wait_until(Expectation::all([
     Expectation::url_contains("/done"),
     Expectation::DocumentReady,
@@ -374,6 +420,12 @@ page.locator("#load-more")
     .expect(Expectation::network_idle(Duration::from_millis(500)))
     .await?;
 ```
+
+`Expectation::url` takes a full URL, which must match exactly, or a path that
+starts with `/`. A path is compared with the page's whole path and query, so
+`/home` does not match `/home?tab=1`, nor `/home/`; the page's fragment counts
+only if the path has one (`/home#top`). `//host/..` is not a path.
+`Expectation::url_contains` looks for its text anywhere in the full URL.
 
 Network idle uses a private CDP session installed before a new page navigates.
 It waits for the top document to load and for its fetch/XHR requests, including
@@ -480,7 +532,13 @@ dropping the helper only schedules best-effort release. Cleanup failures require
 or an ancestor is marked `draggable="true"`, also if a script marks it on the
 press, the page gets `dragstart`, `dragenter`, `dragover`, `drop` and `dragend`
 with its own `dataTransfer`. A link or image that is only draggable by default,
-`Human`'s drags and raw `page.mouse()` moves send mouse events alone. If the page
+`Human`'s drags and raw `page.mouse()` moves send mouse events alone. They slide
+range inputs and pointer-capture sliders and select text when pressed on it, as a
+person's do. Two cases get plain moves without the button, which keep neither
+a capture nor a selection: `Human` and `page.mouse()` in a frame of another
+site (a locator's `drag` works there), and an element without text that takes
+its capture only after the pointer has moved, if its page does not cancel the
+`mousedown`. If the page
 did not accept the drop, the error of an expectation that then fails says so. A
 drag given up midway is cancelled and drops nothing.
 Dropping into a frame of another site works, but the source's `dragend` reports

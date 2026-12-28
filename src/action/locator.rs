@@ -366,6 +366,41 @@ pub(super) fn call_value(result: &Value) -> Result<Value> {
     Ok(result["result"]["value"].clone())
 }
 
+/// What a press may land on to count as reaching a [`Node`]; `spot.js` tells.
+#[derive(Clone, Copy)]
+enum Press {
+    /// The node itself.
+    Target,
+    /// Also the node's own label, where that covers it.
+    Label,
+    /// The node, a piece of a hidden control's label, but no link or other
+    /// control in it.
+    Part,
+}
+
+impl Press {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Target => "target",
+            Self::Label => "label",
+            Self::Part => "part",
+        }
+    }
+}
+
+/// A script that calls `spot`, which `spot.js` defines for it.
+macro_rules! with_spot {
+    ($file:literal) => {
+        concat!(
+            "function(...args){",
+            include_str!("spot.js"),
+            "return (",
+            include_str!($file),
+            ").apply(this,args)}"
+        )
+    };
+}
+
 pub(super) struct Node {
     pub session: Session,
     pub object: String,
@@ -373,6 +408,7 @@ pub(super) struct Node {
     group: String,
     /// Keeps an out-of-process frame's session attached while the node lives.
     frame: Option<Arc<AttachedFrame>>,
+    press: Press,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
 }
@@ -387,6 +423,7 @@ impl Node {
             frame_id,
             group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
             frame,
+            press: Press::Target,
             hover_observer: None,
             effect_probe: None,
         }
@@ -430,7 +467,9 @@ impl Node {
     }
 
     pub(super) async fn properties(&self) -> Result<Value> {
-        let mut properties = self.call(include_str!("properties.js"), vec![]).await?;
+        let mut properties = self
+            .call(with_spot!("properties.js"), vec![json!(self.press.name())])
+            .await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
         }
@@ -448,7 +487,31 @@ impl Node {
             "functionDeclaration":script}),
             )
             .await?;
+        call_value(&result)?;
         Ok(result["result"]["objectId"].as_str().map(Into::into))
+    }
+
+    /// Lets a press on the node's own label count as one on the node.
+    pub(super) fn accept_label(&mut self) {
+        self.press = Press::Label;
+    }
+
+    /// For a checkbox or radio button that the page hides: makes this node the
+    /// visible piece of its label, which a person clicks instead. False,
+    /// changing nothing, if there is none or the control itself shows.
+    pub(super) async fn stand_in(&mut self) -> Result<bool> {
+        let Some(part) = self.arm(with_spot!("stand_in.js")).await? else {
+            return Ok(false);
+        };
+        self.object = part;
+        self.press = Press::Part;
+        Ok(true)
+    }
+
+    /// The offset `aim.js` gives for these fractions of the target's half-size.
+    pub(super) async fn aim(&self, fx: f64, fy: f64) -> Result<Value> {
+        let args = vec![json!(self.press.name()), json!(fx), json!(fy)];
+        self.call(with_spot!("aim.js"), args).await
     }
 
     /// Starts recording what the page does in this node's document once
@@ -753,12 +816,12 @@ pub(crate) async fn open_top_world(session: &crate::cdp::Session) -> Result<()> 
 /// starts is replaced; once it may have run, nothing is retried, so a
 /// request it sends is never sent twice.
 pub(crate) async fn call_in_top_world(
-    page: &Page,
+    session: &Session,
     function: &str,
     args: &[Value],
 ) -> Result<Value> {
-    let node = Node::new(page.session().clone(), None, None);
-    let frame_id = page.target_id().as_str();
+    let node = Node::new(session.clone(), None, None);
+    let frame_id = session.target_id().as_str();
     let arguments: Vec<Value> = args.iter().map(|value| json!({ "value": value })).collect();
     let reply = in_world(&node, frame_id, |world| {
         let params = json!({

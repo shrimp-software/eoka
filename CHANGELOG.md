@@ -55,6 +55,9 @@ All notable changes to this project will be documented in this file.
   it uses the session eoka already holds on the iframe; otherwise it attaches
   to that iframe and its ancestors only. With 40 iframes, `text()` takes 1.5 ms
   instead of 12 and `bounding_box()` 1.5 ms instead of 55.
+- Selecting many options of a multiple `<select>` at once looks them all up in
+  one call. All 5,000 options of a list take 0.1 s instead of 4 by value and 18
+  by label.
 - Reading a page's frames attaches its cross-site iframes together, up to 32
   at a time, instead of one after another: over a slow link a page with 20 of
   them reads about nine times faster. Closed shadow roots are looked up
@@ -81,6 +84,14 @@ All notable changes to this project will be documented in this file.
   characters of prose take about 1 s instead of 10, and a fill of 1,300 no
   longer runs out of its 30 s. Pages get the same key events in the same
   order, and typing at a person's pace is unchanged.
+- `Page::capture_frame_responses` with bodies reads up to 16 responses at a
+  time. One endless response used to hold up every response after it for 5 s.
+  Records are now in the order their capture finished.
+- `DownloadWatch` no longer fails with "Download target ancestry limit
+  exceeded" after 256 popups. It remembers the last 256 that closed.
+- The `keyup` of Shift, Control or Alt no longer reports its own key as still
+  held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
+  Meta, except on Linux, where Chrome does report it.
 - A page whose response breaks off (a wrong `Content-Length`, a missing last
   chunk, broken compression, a connection reset mid-body) no longer keeps a
   navigation waiting for its whole deadline. It fails after about 0.5s with
@@ -91,6 +102,13 @@ All notable changes to this project will be documented in this file.
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
   third less time, and one of 200 MB no longer loses the browser. (Over a
   WebSocket, uploads whose event passes 256 MiB still fail.)
+- Filling or typing at a person's pace no longer clicks whatever moved into the
+  field's place while the pointer was on its way, such as a button that a late
+  banner pushed there. The pointer goes after a field, link or button that
+  moved, also for an `Element`'s action, which failed with "target moved before
+  input". A field that never stops is focused without a click. Hovering an
+  element that is still sliding in no longer runs into the deadline, and
+  a human click works on a target that drifts slowly.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - `Element::bounding_box` and `center` are right for an element in an iframe
@@ -103,6 +121,14 @@ All notable changes to this project will be documented in this file.
   Two cases still fail, because Chrome sends the input elsewhere: an iframe
   with another cross-site iframe between it and the page, and some iframes,
   such as one with rounded corners, which can be measured but not clicked.
+- A fill of an `<input>` that formats its text (card "4242 4242 4242 4242",
+  phone "(555) 123-4567", "1,500", a date, capitals) is verified instead of
+  failing with `value_mismatch`. The receipt's `effect` is `value_change` then.
+  A cut value, a changed digit, sign or decimal point, and any difference in a
+  password still fail.
+- `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
+  is compared with the page's path and query, and with the fragment if it has
+  one. Full URLs and `url_contains` match as before.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
@@ -129,6 +155,18 @@ All notable changes to this project will be documented in this file.
   upload takes 0.06s instead of 2.2s, and one of 50 MB no longer closes the
   connection to Chrome. `RequestCapture` still reports bodies up to 64 KiB. The
   body of a classic form submission is still sent back.
+- Drags move sliders. `drag`, `page.mouse()` and `Human::drag_by` returned `Ok`
+  but did nothing on elements that use `setPointerCapture`, on
+  `<input type=range>` and for selecting text, and ended the drags of libraries
+  that check `event.which` (jQuery UI): their moves did not name the held
+  button. Images, links and draggable elements still get plain mouse moves.
+- Clicks on these ordinary targets no longer run into the deadline: a checkbox
+  or radio button that the page hides behind a styled label (Bootstrap,
+  Tailwind, W3Schools), which is clicked through the visible part of that label
+  but never on a link in it; one that lies under its own label; a link that
+  wraps over several lines; and a custom element filled by a button in its
+  shadow root. The last two also work for hovers and double clicks, and a human
+  fill or typing works in a field under its own label.
 - `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
   `drop` listeners: boards, file lists, sortable lists). The page never got a
   `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
@@ -146,6 +184,18 @@ All notable changes to this project will be documented in this file.
   for an option more than five away in a list that changes as it opens; if the
   option disappears then, the action fails at once instead of emptying the
   selection.
+- `select` waits for an option that is not in the drop-down yet, such as a state
+  that loads once a country is chosen, for as long as an action waits for a
+  target that matches nothing (`missing_target_ms`, 5s by default). It failed at
+  once. A mistyped option therefore takes those 5s to fail, with the same error
+  that lists the options; `ActionOptions::fail_fast()` still fails at once.
+- `fill` sets an `<input type=color>` to a `#rrggbb` value. It failed with
+  `unsupported_input`. Any other value fails with `invalid_input_value`.
+- Text in a closed `<details>`, or under `content-visibility: hidden`, counts as
+  hidden for `Expectation::hidden`, `visible` and `enabled`, `is_visible` and
+  `Locator::state`. It counted as visible, so a wait for it to go never ended.
+  `content-visibility: auto` content below the fold is still visible, and
+  actions reach the same elements as before.
 - Human typing that has to hurry to fit its deadline now adjusts as it goes, so
   a slow machine shortens its pauses instead of timing out with part of the
   text typed.
