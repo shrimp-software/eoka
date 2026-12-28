@@ -130,8 +130,7 @@ impl<'a> Boxes<'a> {
 /// What the row of `count` boxes that starts with `node` holds, if it is still
 /// there.
 pub(super) async fn held(node: &Node, count: usize) -> Result<Value> {
-    let held = node.call(HELD, vec![json!(count)]).await;
-    held.map_err(|error| perform::document_replaced(error, "after dispatch"))
+    node.call(HELD, vec![json!(count)]).await
 }
 
 fn replaced(error: Error) -> Error {

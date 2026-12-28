@@ -19,7 +19,10 @@ use super::{
     *,
 };
 use crate::{
-    cdp::transport::CdpEvent, error::classify::document_gone, page::ActionInput, util::LockExt,
+    cdp::transport::CdpEvent,
+    error::classify::{document_gone, target_left},
+    page::ActionInput,
+    util::LockExt,
     Error, ErrorCode, LocatorSpec, Page, Result,
 };
 
@@ -171,7 +174,7 @@ impl Page {
 
             receipt.already_satisfied = matches!(verification, Verification::Noop);
             dispatch.note("verification");
-            (receipt.verification, receipt.effect) = self
+            let intrinsic = self
                 .verify_intrinsic(
                     &action,
                     node.as_ref(),
@@ -180,7 +183,11 @@ impl Page {
                     &mut events,
                     &main_frame,
                 )
-                .await?;
+                .await;
+            (receipt.verification, receipt.effect) = match intrinsic {
+                Err(error) => left_by_input(error, &action, &options)?,
+                Ok(seen) => seen,
+            };
             if let Some(Expectation::DownloadStarted) = &options.expect {
                 receipt.download_guid = await_download(&mut events, download_frames).await?;
                 receipt.verification = Some(Evidence::DownloadStarted);
@@ -1007,24 +1014,19 @@ async fn verify_properties(
 ) -> Result<bool> {
     let mut settled: Option<(Value, tokio::time::Instant)> = None;
     loop {
-        let properties = node
-            .properties()
-            .await
-            .map_err(|error| perform::document_replaced(error, "after dispatch"))?;
+        let properties = node.properties().await?;
         if properties["connected"] != true {
             return Err(Error::coded(
                 ErrorCode::TargetStale,
                 "target detached after dispatch",
             ));
         }
-        let actual = node.settled_property(page, &properties, field).await;
-        let actual = actual.map_err(|error| perform::document_replaced(error, "after dispatch"))?;
+        let actual = node.settled_property(page, &properties, field).await?;
         if actual == expected {
             return Ok(false);
         }
         if field == "value" {
-            let shown = node.editor_agrees(&properties, &expected).await;
-            if shown.map_err(|error| perform::document_replaced(error, "after dispatch"))? {
+            if node.editor_agrees(&properties, &expected).await? {
                 return Ok(false);
             }
             match &settled {
@@ -1043,6 +1045,23 @@ async fn verify_properties(
         }
         perform::pause().await;
     }
+}
+
+/// What a failed look at the action's own result means. Input that made the
+/// page leave, as in a code box that submits its form, left no result to read:
+/// an expectation then decides alone, and without one the target is stale.
+fn left_by_input(
+    error: Error,
+    action: &Action,
+    options: &ActionOptions,
+) -> Result<(Option<Evidence>, Option<ClickEffect>)> {
+    if action.target().is_none() {
+        return Err(error);
+    }
+    if options.expect.is_some() && target_left(&error) {
+        return Ok((None, None));
+    }
+    Err(perform::document_replaced(error, "after dispatch"))
 }
 
 /// Whether a control shows the `expected` value in the page's own format.

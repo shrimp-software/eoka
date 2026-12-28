@@ -47,6 +47,10 @@ runs a serialized `Action` (from an agent's JSON, say) through the same
 builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
 to it too.
 
+If the input makes the page leave, as a code box that submits its form after the
+last digit does, there is no value left to verify. Such a fill or select fails with
+`target_stale`, unless it has an expectation: then that alone decides.
+
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
 `effect` a plain click's `ClickEffect` (or `ValueChange` for a filled value

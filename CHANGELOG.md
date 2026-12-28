@@ -129,6 +129,9 @@ All notable changes to this project will be documented in this file.
   ignores a script's `focus()` there without a user gesture, so eoka
   repeats an ignored one with a gesture, which the page can see in
   `navigator.userActivation`. Frames that take the focus get none.
+- A `fill` or `select` with an expectation no longer fails with `target_stale`
+  when its input makes the page leave, as a code box that submits its form
+  by itself does. The expectation then decides. Without one it still fails.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
