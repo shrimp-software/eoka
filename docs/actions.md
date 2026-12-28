@@ -507,6 +507,11 @@ page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // an
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
 
+An upload succeeds once the input held exactly these files (names, sizes and
+count) as the page was told of them. The page may empty or replace the input
+right after, as upload widgets do. Whether it then accepts or sends the files is
+its own business: name an expectation for that.
+
 ## Horizontal dragging and cleanup
 
 `page.locator(selector).drag(dx, dy)`, `element.drag(dx, dy)` and

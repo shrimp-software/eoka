@@ -510,6 +510,7 @@ impl Page {
                 Some(Evidence::DocumentReady)
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
+            Verification::Seen(evidence) => Some(evidence),
             Verification::Explicit => None,
             Verification::NoOption { error, .. } => return Err(error),
         };

@@ -1,0 +1,16 @@
+function(n) {
+    if (!(this instanceof HTMLInputElement) || this.type !== 'file' || (n > 1 && !this.multiple)) return false;
+    globalThis.eokaUpload?.stop();
+    const noted = { files: null };
+    const note = event => {
+        if (!event.isTrusted || noted.files || (event.currentTarget !== this && event.composedPath()[0] !== this)) return;
+        noted.files = Array.from(this.files, f => ({ name: f.name, size: f.size }));
+    };
+    // The window hears it before the page's own handlers; it cannot tell
+    // which input of a closed shadow root it was, so the input is asked too.
+    const places = [this.ownerDocument.defaultView, this];
+    for (const place of places) place.addEventListener('input', note, true);
+    noted.stop = () => { for (const place of places) place.removeEventListener('input', note, true); };
+    globalThis.eokaUpload = noted;
+    return true;
+}

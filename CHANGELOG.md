@@ -109,6 +109,12 @@ All notable changes to this project will be documented in this file.
   input". A field that never stops is focused without a click. Hovering an
   element that is still sliding in no longer runs into the deadline, and
   a human click works on a target that drifts slowly.
+- An upload to a page that empties its file input as soon as it has the files
+  (`e.target.value = ''`), or replaces it (Dropzone.js, Uppy), succeeds. It ran
+  into the deadline or failed with `target_stale` although the page had the
+  files, so a retry uploaded them twice. The check now reads what the input held
+  before the page's own handlers ran. It also wins over a page that submits its
+  form at once, which failed now and then.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - `Element::bounding_box` and `center` are right for an element in an iframe

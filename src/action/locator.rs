@@ -312,7 +312,8 @@ impl Locator {
             target: self.spec.clone(),
         })
     }
-    /// Set the file input's files and verify their names and sizes. A path
+    /// Set the file input's files and verify that their names and sizes
+    /// reached it; the page may empty or replace the input right after. A path
     /// that is not valid UTF-8 fails when awaited, before anything is sent.
     pub fn upload<P: AsRef<std::path::Path>>(
         &self,

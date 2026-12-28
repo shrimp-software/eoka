@@ -438,6 +438,125 @@ async fn test_upload_file() {
     browser.close().await.expect("Failed to close browser");
 }
 
+struct AllowAll;
+
+impl eoka::DispatchObserver for AllowAll {
+    fn before_dispatch(&self, _: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        Box::pin(async {
+            tokio::task::yield_now().await;
+            Ok(())
+        })
+    }
+}
+
+/// Puts the names and sizes of the files a page took into `window.took`.
+const TAKE: &str =
+    "window.took=[];const take=i=>took.push(...Array.from(i.files,f=>f.name+':'+f.size))";
+
+// Upload widgets empty or replace their input as soon as they have its files.
+// That read as a failed upload, and a retry uploaded the files twice.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_upload_the_page_takes_out_of_its_input_succeeds() {
+    let dir = support::Directory::new();
+    let files = [dir.0.join("a.txt"), dir.0.join("b.txt")];
+    std::fs::write(&files[0], "test").unwrap();
+    std::fs::write(&files[1], "content").unwrap();
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let browser = support::launch(|config| config.mode = mode).await;
+        for script in [
+            "f.onchange=()=>{take(f);f.value=''}",
+            "f.onchange=()=>{take(f);f.replaceWith(f.cloneNode())}",
+            "f.onchange=()=>{take(f);f.remove()}",
+            "document.addEventListener('input',()=>{take(f);f.value=''},true)",
+            "const h=document.body.appendChild(document.createElement('div'));h.attachShadow({mode:'closed'}).append(f);f.onchange=()=>{take(f);f.value=''}",
+            "f.onchange=()=>take(f)",
+        ] {
+            let page = browser.new_blank_page().await.unwrap();
+            let setup = format!(
+                "document.body.innerHTML='<input type=file id=f multiple>';const f=document.querySelector('#f');{TAKE};{script}"
+            );
+            page.eval(&setup).discard().await.unwrap();
+            let mut options = eoka::ActionOptions::default();
+            if script.contains("replaceWith") {
+                options.observer = Some(std::sync::Arc::new(AllowAll));
+            }
+            let upload = page.locator("#f").upload(&files).options(options);
+            let receipt = upload.await.unwrap();
+            assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+            let took: Vec<String> = page.eval("window.took").await.unwrap();
+            assert_eq!(took, ["a.txt:4", "b.txt:7"], "{script}");
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// The new document often replaced the input before the check could read it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_upload_that_submits_its_form_at_once_succeeds() {
+    let dir = support::Directory::new();
+    let file = dir.0.join("a.txt");
+    std::fs::write(&file, "test").unwrap();
+    let fixture = support::HttpFixture::html(
+        "<form method=post enctype=multipart/form-data><input type=file id=f name=f onchange='this.form.submit()'></form>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    for _ in 0..10 {
+        let receipt = page.locator("#f").upload([&file]).await.unwrap();
+        assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+        page.goto(&fixture.url).await.unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_upload_that_cannot_be_proven_is_not_reported_as_done() {
+    let dir = support::Directory::new();
+    let file = dir.0.join("a.txt");
+    std::fs::write(&file, "test").unwrap();
+    let browser = support::launch(|_| {}).await;
+    let page = browser.new_blank_page().await.unwrap();
+    let set = async |html: &str, script: &str| {
+        let setup = format!("document.body.innerHTML=`{html}`;{script}");
+        page.eval(&setup).discard().await.unwrap();
+    };
+    let upload = |target: &str, files: &[&std::path::PathBuf]| {
+        page.locator(target)
+            .upload(files)
+            .timeout(std::time::Duration::from_secs(3))
+    };
+
+    // One file too many: nothing is sent.
+    set("<input type=file id=f>", "").await;
+    let error = upload("#f", &[&file, &file]).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::UnsupportedInput);
+
+    // Synthetic events and the files of an earlier upload prove nothing.
+    set(
+        "<input type=file id=f>",
+        "addEventListener('input',e=>{if(!e.isTrusted)return;e.target.value='';e.target.dispatchEvent(new Event('input',{bubbles:true}))},true)",
+    )
+    .await;
+    let error = upload("#f", &[&file]).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout);
+    let receipt = error.receipt().unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown);
+
+    // The document that held the input is gone, and the proof with it.
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<iframe id=i></iframe>';const d=document.querySelector('#i').contentDocument;d.body.innerHTML='<input type=file id=f>';d.querySelector('#f').onchange=()=>document.querySelector('#i').remove()")
+        .discard()
+        .await
+        .unwrap();
+    let error = page.locator("#f").upload([&file]).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::TargetStale);
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_select_multiple() {

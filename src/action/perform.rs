@@ -56,9 +56,12 @@ const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
-/// Whether the target is a file input that accepts `n` files.
-const UPLOAD_VALID: &str =
-    "function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}";
+/// Whether the target is a file input that accepts `n` files. If so, notes
+/// the files its next `input` event brings; see [`RECEIVED_FILES`].
+const ARM_UPLOAD: &str = include_str!("arm_upload.js");
+/// The files [`ARM_UPLOAD`] noted for the target, once; null without any.
+const RECEIVED_FILES: &str =
+    "function(){const noted=globalThis.eokaUpload;delete globalThis.eokaUpload;noted?.stop();return noted?.files??null}";
 /// Whether pressing the target can start an HTML drag because it or an
 /// ancestor is marked draggable (links and images, draggable by default, do
 /// not count). If so, notes in eoka's own world how that drag ends.
@@ -81,6 +84,8 @@ pub(super) enum Verification {
         download: bool,
     },
     Explicit,
+    /// The action itself saw the result.
+    Seen(Evidence),
     Noop,
     /// Nothing was sent: the drop-down lacks a requested option, as `error`
     /// says, but may still get it. `loaded`: its document has finished loading.
@@ -1288,7 +1293,7 @@ async fn fill(
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {
-    let valid = node.call(UPLOAD_VALID, vec![json!(files.len())]).await?;
+    let valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
     if valid != true {
         return Err(Error::coded(
             ErrorCode::UnsupportedInput,
@@ -1304,14 +1309,29 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
                 std::io::Error::other(error),
             )
         })??;
-    dispatch
-        .send(
-            &node.session,
-            "DOM.setFileInputFiles",
-            json!({"objectId":node.object,"files":files}),
-            false,
-        )
-        .await?;
+    let sent = dispatch.send(
+        &node.session,
+        "DOM.setFileInputFiles",
+        json!({"objectId":node.object,"files":files}),
+        false,
+    );
+    // Pages empty or replace their input as soon as they have its files, so
+    // what it holds now proves less than what it held as they arrived.
+    let received = node.call(RECEIVED_FILES, vec![]);
+    let received = if dispatch.observed() {
+        sent.await?;
+        received.await
+    } else {
+        // Asked right behind the command: a page that sends the files off at
+        // once leaves its document soon after.
+        let (sent, received) = futures_util::future::join(sent, received).await;
+        sent?;
+        received
+    };
+    let received = received.map_err(|error| document_replaced(error, "after dispatch"))?;
+    if received == expected {
+        return Ok(Verification::Seen(Evidence::Files));
+    }
     Ok(Verification::Properties {
         field: Evidence::Files,
         expected,
