@@ -23,6 +23,8 @@ use crate::cdp::poll::poll_blocking;
 use crate::util::LockExt;
 use crate::{Error, Result};
 
+use super::interception::FetchInterceptor;
+use super::pause_body::{BodyFilter, LARGE_FRAME};
 use super::process::startup_exit;
 use super::MAX_CDP_MESSAGE_BYTES;
 
@@ -179,7 +181,10 @@ impl PipeShutdown {
 }
 
 /// Register both pipe ends with the runtime and frame them as messages.
-pub(super) fn open(pipe: ChromePipe) -> Result<(PipeSink, PipeSource, PipeShutdown)> {
+pub(super) fn open(
+    pipe: ChromePipe,
+    interception: Arc<FetchInterceptor>,
+) -> Result<(PipeSink, PipeSource, PipeShutdown)> {
     let opened = |error: std::io::Error| {
         Error::transport(format!("Failed to open Chrome's DevTools pipe: {error}"))
     };
@@ -198,6 +203,8 @@ pub(super) fn open(pipe: ChromePipe) -> Result<(PipeSink, PipeSource, PipeShutdo
             receiver,
             buffer: Vec::new(),
             scanned: 0,
+            filter: None,
+            interception,
             chunk: vec![0; 64 * 1024],
             stop: Arc::clone(&stop),
             done: false,
@@ -294,9 +301,19 @@ pub(super) struct PipeSource {
     buffer: Vec<u8>,
     /// How much of `buffer` holds no NUL.
     scanned: usize,
+    /// Takes the rest of a frame whose body nobody reads; `buffer` is then
+    /// empty until the frame ends.
+    filter: Option<BodyFilter>,
+    interception: Arc<FetchInterceptor>,
     chunk: Vec<u8>,
     stop: Arc<Stop>,
     done: bool,
+}
+
+fn text_message(frame: Vec<u8>) -> std::result::Result<Message, WsError> {
+    String::from_utf8(frame)
+        .map(|text| Message::Text(text.into()))
+        .map_err(WsError::from)
 }
 
 impl Stream for PipeSource {
@@ -319,18 +336,21 @@ impl Stream for PipeSource {
                 let mut frame: Vec<u8> = this.buffer.drain(..=end).collect();
                 frame.pop();
                 this.scanned = 0;
-                return Poll::Ready(Some(
-                    String::from_utf8(frame)
-                        .map(|text| Message::Text(text.into()))
-                        .map_err(WsError::from),
-                ));
+                return Poll::Ready(Some(text_message(frame)));
             }
             this.scanned = this.buffer.len();
-            if this.buffer.len() > MAX_CDP_MESSAGE_BYTES {
+            if this.buffer.len() > LARGE_FRAME && this.interception.ignores_body(&this.buffer) {
+                let mut filter = BodyFilter::default();
+                filter.feed(&std::mem::take(&mut this.buffer));
+                this.scanned = 0;
+                this.filter = Some(filter);
+            }
+            let size = this.buffer.len() + this.filter.as_ref().map_or(0, BodyFilter::len);
+            if size > MAX_CDP_MESSAGE_BYTES {
                 this.done = true;
                 return Poll::Ready(Some(Err(WsError::Capacity(
                     CapacityError::MessageTooLong {
-                        size: this.buffer.len(),
+                        size,
                         max_size: MAX_CDP_MESSAGE_BYTES,
                     },
                 ))));
@@ -346,7 +366,20 @@ impl Stream for PipeSource {
                     this.done = true;
                     return Poll::Ready(None);
                 }
-                Poll::Ready(Ok(())) => this.buffer.extend_from_slice(read.filled()),
+                Poll::Ready(Ok(())) => {
+                    let read = read.filled();
+                    let Some(mut filter) = this.filter.take() else {
+                        this.buffer.extend_from_slice(read);
+                        continue;
+                    };
+                    let mut parts = read.splitn(2, |byte| *byte == 0);
+                    filter.feed(parts.next().unwrap_or_default());
+                    if let Some(next) = parts.next() {
+                        this.buffer.extend_from_slice(next);
+                        return Poll::Ready(Some(text_message(filter.finish())));
+                    }
+                    this.filter = Some(filter);
+                }
             }
         }
     }
@@ -375,13 +408,25 @@ mod tests {
         std::fs::File,
         std::fs::File,
     ) {
+        connected_with(Arc::default())
+    }
+
+    fn connected_with(
+        interception: Arc<FetchInterceptor>,
+    ) -> (
+        PipeSink,
+        PipeSource,
+        PipeShutdown,
+        std::fs::File,
+        std::fs::File,
+    ) {
         let (chrome_reads, to_chrome) = os_pipe();
         let (from_chrome, chrome_writes) = os_pipe();
-        let (sink, source, shutdown) = open(ChromePipe {
+        let pipe = ChromePipe {
             to_chrome,
             from_chrome,
-        })
-        .unwrap();
+        };
+        let (sink, source, shutdown) = open(pipe, interception).unwrap();
         (
             sink,
             source,
@@ -411,6 +456,83 @@ mod tests {
             source.next().await.is_none(),
             "Chrome's exit ends the stream"
         );
+    }
+
+    /// An event about an upload of `size` bytes, as Chrome orders it.
+    fn upload(method: &str, size: usize) -> String {
+        let body = "x".repeat(size);
+        format!(
+            r#"{{"method":"{method}","params":{{"requestId":"r","request":{{"postData":"{body}","hasPostData":true}}}},"sessionId":"s"}}"#
+        )
+    }
+
+    /// Send `frames` as Chrome would, and return their texts as received.
+    async fn received(interception: Arc<FetchInterceptor>, frames: Vec<String>) -> Vec<String> {
+        let (_sink, mut source, _shutdown, _reads, mut chrome) = connected_with(interception);
+        let count = frames.len();
+        let sent = std::thread::spawn(move || {
+            for frame in frames {
+                chrome.write_all(frame.as_bytes()).unwrap();
+                chrome.write_all(&[0]).unwrap();
+            }
+        });
+        let mut texts = Vec::new();
+        for _ in 0..count {
+            texts.push(text(&mut source).await);
+        }
+        sent.join().unwrap();
+        assert!(
+            source.buffer.capacity() <= 4 * LARGE_FRAME,
+            "a large frame is not kept"
+        );
+        texts
+    }
+
+    #[tokio::test]
+    async fn an_upload_nobody_reads_is_dropped_on_arrival() {
+        let paused = "Fetch.requestPaused";
+        let small = upload(paused, 1024);
+        let texts = received(
+            Arc::default(),
+            vec![upload(paused, 9 * LARGE_FRAME), small.clone()],
+        )
+        .await;
+        let dropped = r#"{"method":"Fetch.requestPaused","params":{"requestId":"r","request":{"postData":null,"hasPostData":true}},"sessionId":"s"}"#;
+        assert_eq!(
+            texts,
+            [dropped.to_owned(), small],
+            "the next frame is whole"
+        );
+    }
+
+    #[tokio::test]
+    async fn bodies_somebody_reads_stay_whole() {
+        let size = 2 * LARGE_FRAME;
+        let paused = upload("Fetch.requestPaused", size);
+        let other = upload("Network.requestWillBeSent", size);
+        let challenge = upload("Fetch.authRequired", size);
+
+        // Challenges nobody answers go to subscribers.
+        let open = Arc::<FetchInterceptor>::default();
+        let sent = vec![other.clone(), challenge.clone()];
+        assert_eq!(received(open, sent.clone()).await, sent);
+
+        // A route anywhere may want the next pause.
+        let routed = FetchInterceptor {
+            proxy_auth: Some(("user".into(), "pass".into())),
+            ..FetchInterceptor::default()
+        };
+        let (events, _pauses) = tokio::sync::mpsc::channel(1);
+        routed.responses.lock().unwrap().insert(
+            "another".into(),
+            super::super::ResponseRoute {
+                events,
+                dropped: Arc::default(),
+            },
+        );
+        let texts = received(Arc::new(routed), vec![paused.clone(), challenge]).await;
+        assert_eq!(texts[0], paused);
+        assert!(texts[1].len() < 1024, "eoka answers this one itself");
     }
 
     #[tokio::test]

@@ -110,7 +110,7 @@ src/
 ├── error.rs, error/    # Error + Detail; code.rs (ErrorCode), classify.rs (Chrome error text)
 ├── ids.rs              # Typed ids (TargetId, FrameId, SessionId, ...)
 ├── util.rs             # lock_unpoisoned, spawn_detached, deadline_after, Redacted, write_private
-├── cdp/                # transport (+ reader, writer, pending, interception, process), connection,
+├── cdp/                # transport (+ reader, writer, pending, interception, pause_body, process), connection,
 │                       # command (public escape hatch), proxy (feature `cdp-proxy`), headers,
 │                       # network_idle, discover, profile, types/ (hand-written CDP schemas)
 └── stealth/            # evasions (+ scripts/*.js), patcher (feature `patcher`), human (+ profile.rs),
@@ -184,7 +184,11 @@ it. Launches pass `--disable-field-trial-config`. Fetch is enabled only for
 proxy credentials.
 
 **Proxies.** Credentials answer only explicit `Proxy` challenges; `Server`,
-missing and unknown sources get `CancelAuth`. With a proxy, Chrome runs with
+missing and unknown sources get `CancelAuth`. Credentials keep Fetch on for a
+page's whole life: with it off, one repeated challenge suspends the request
+forever and Chrome forgets the login. So every upload's body reaches eoka;
+`transport/pause_body.rs` drops it on arrival unless a Fetch route is
+installed. With a proxy, Chrome runs with
 `--webrtc-ip-handling-policy=disable_non_proxied_udp`. A context's own proxy
 credentials are registered per session, so its challenges never get the
 browser's. A context with its own identity has its own `SessionSetup`;
