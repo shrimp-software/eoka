@@ -124,6 +124,11 @@ All notable changes to this project will be documented in this file.
 - `Action::insert_text` accepts a focused element with an `EditContext`, which
   Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
   element has focus".
+- In `Mode::Plain`, fields in an iframe with a `sandbox` attribute can be
+  filled, typed into and focused; it ran into the deadline before. Chrome
+  ignores a script's `focus()` there without a user gesture, so eoka
+  repeats an ignored one with a gesture, which the page can see in
+  `navigator.userActivation`. Frames that take the focus get none.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own

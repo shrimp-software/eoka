@@ -15,11 +15,15 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
 
-const FOCUS: &str = "function(){this.focus()}";
-/// Focus the element and report whether focus landed on it or, for a host
-/// that delegates focus, inside it. `focus()` is synchronous, so false means
-/// the element cannot take focus at all.
-const FOCUS_CHECKED: &str = "function(){this.focus();let focused=this.isConnected;for(let node=this,root=this.getRootNode();focused;node=root.host,root=node.getRootNode()){focused=root.activeElement===node;if(!(root instanceof ShadowRoot))break}return focused||!!(this.shadowRoot&&this.shadowRoot.activeElement)}";
+/// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
+/// means that the element did not take the focus.
+const TAKE_FOCUS: &str = concat!(
+    "function(select){",
+    include_str!("focus.js"),
+    "return (",
+    include_str!("take_focus.js"),
+    ").call(this,select)}"
+);
 /// How often a drop-down scrolled into view is looked at before it counts as
 /// moving for good.
 const SETTLE_CHECKS: u8 = 20;
@@ -53,8 +57,6 @@ const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
 /// events. False, changing nothing, if the select lost one of them meanwhile.
 const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
-/// Focus the target and select all of its content, so typing replaces it.
-const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files. If so, notes
@@ -110,11 +112,42 @@ pub(super) async fn mutation(
     args: Vec<Value>,
     preparation: bool,
 ) -> Result<Value> {
-    let params = node.call_params(function, args);
+    call(
+        node,
+        dispatch,
+        node.call_params(function, args),
+        preparation,
+    )
+    .await
+}
+
+async fn call(node: &Node, dispatch: &Dispatch, params: Value, preparation: bool) -> Result<Value> {
     let result = dispatch
         .send(&node.session, "Runtime.callFunctionOn", params, preparation)
         .await?;
     super::locator::call_value(&result)
+}
+
+/// Focuses the node by script, with `select` selecting its content too, and
+/// returns what [`TAKE_FOCUS`] answers.
+///
+/// Chrome ignores a script's `focus()` in a sandboxed iframe, or one whose
+/// permissions policy says so, until the frame has the focus or a user gesture.
+/// Only a frame that ignored it gets the gesture, because the frame and the
+/// pages around it can see one in `navigator.userActivation`.
+async fn take_focus(
+    node: &Node,
+    dispatch: &Dispatch,
+    select: bool,
+    preparation: bool,
+) -> Result<Value> {
+    let mut params = node.call_params(TAKE_FOCUS, vec![json!(select)]);
+    let took = call(node, dispatch, params.clone(), preparation).await?;
+    if took == true || node.frame_id.is_none() {
+        return Ok(took);
+    }
+    params["userGesture"] = json!(true);
+    call(node, dispatch, params, preparation).await
 }
 
 /// With `document` (an element handle's), a target resolved after the page
@@ -442,7 +475,7 @@ async fn click_to_focus(
     }
     let focused = &node.properties().await?["focused"];
     if !node.has_focus(page, focused).await? {
-        mutation(node, dispatch, FOCUS, vec![], true).await?;
+        take_focus(node, dispatch, false, true).await?;
     }
     Ok(())
 }
@@ -1015,7 +1048,7 @@ pub(super) async fn perform(
             if mode(*input_mode) == crate::InputMode::Human {
                 click_to_focus(page, node, input, dispatch).await?;
             } else {
-                mutation(node, dispatch, FOCUS, vec![], true).await?;
+                take_focus(node, dispatch, false, true).await?;
             }
             type_into(page, node, input, dispatch, text, mode(*input_mode)).await?;
             Ok(Verification::Explicit)
@@ -1051,7 +1084,7 @@ pub(super) async fn perform(
         }
         Action::Submit { .. } => {
             let node = required()?;
-            mutation(node, dispatch, FOCUS, vec![], true).await?;
+            take_focus(node, dispatch, false, true).await?;
             let properties = node.properties().await?;
             let focused = properties["focused"].clone();
             if properties["connected"] != true
@@ -1064,7 +1097,7 @@ pub(super) async fn perform(
             Ok(Verification::Explicit)
         }
         Action::Focus { .. } => {
-            if mutation(required()?, dispatch, FOCUS_CHECKED, vec![], false).await? != true {
+            if take_focus(required()?, dispatch, false, false).await? == false {
                 return Err(Error::coded(
                     ErrorCode::UnsupportedInput,
                     "the target cannot take focus; focus a form control, link or element with a tabindex",
@@ -1401,7 +1434,7 @@ async fn fill(
                 input.select_all(dispatch).await?;
             }
         } else {
-            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+            take_focus(node, dispatch, true, true).await?;
         }
         let cleared = value.is_empty()
             && props["input"] == true
@@ -1488,7 +1521,7 @@ async fn clear_editor(
         if mode == crate::InputMode::Human {
             input.select_all(dispatch).await?;
         } else {
-            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+            take_focus(node, dispatch, true, true).await?;
         }
         pause().await;
         require_focused_editable(page, node).await?;

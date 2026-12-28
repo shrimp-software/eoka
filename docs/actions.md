@@ -396,6 +396,16 @@ normalizes it and emits input and change events. An invalid native value fails
 with `invalid_input_value` before anything changes, and typing into a native
 date/time or color input fails with `unsupported_input`: use `fill` for those.
 
+### Fields in sandboxed iframes
+
+Chrome ignores a script's `focus()` in a sandboxed `<iframe>` until the frame
+has the focus or a user gesture. When that happens to a native-pace fill,
+typing, submit or focus, eoka focuses the field again with a user gesture. The
+frame and the pages around it can see it: `navigator.userActivation` becomes
+active, as after a click, though no pointer or key event came before it. The
+first key typed has the same effect. Other frames and the page itself get no
+such gesture. In `Mode::Stealth` a fill clicks its field, so it needs none.
+
 ### Fields that format their text
 
 Some fields rewrite what is typed: a card number in groups of four, a phone
