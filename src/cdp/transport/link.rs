@@ -47,6 +47,9 @@ pub(super) struct Link {
     traffic: std::sync::Mutex<Traffic>,
     /// Signalled when `owed` turns true.
     command_sent: tokio::sync::Notify,
+    /// How long Chrome took to answer the upgrade, if a network lies between
+    /// here and there.
+    distance: std::sync::OnceLock<Duration>,
 }
 
 #[derive(Default)]
@@ -65,6 +68,14 @@ struct Traffic {
 }
 
 impl Link {
+    pub(super) fn set_distant(&self, answered_in: Duration) {
+        let _ = self.distance.set(answered_in);
+    }
+
+    pub(super) fn distance(&self) -> Option<Duration> {
+        self.distance.get().copied()
+    }
+
     fn heard(&self, bytes: usize) {
         let mut traffic = self.traffic.lock_unpoisoned();
         traffic.quiet = 0;

@@ -445,7 +445,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:266
+docs/browser.md:274
 
 ```rust,no_run
 #![allow(unused)]
@@ -463,7 +463,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:297
+docs/browser.md:305
 
 ```rust,no_run
 #![allow(unused)]

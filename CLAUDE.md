@@ -179,6 +179,17 @@ main-frame navigations per session (`document_epoch`); an `Element` is
 ids use 1..=999,999,999 and automatic replies 1e9..=i32::MAX (DevTools drops
 ids above int32). `tests/integration/failure_injection.rs` covers these paths.
 
+**Socket messages.** The idle monitor's `Network.enable` makes Chrome send every
+WebSocket and server-sent message in full, and no option leaves them out. On a
+distant link (`Transport::distance`), once they hold up Chrome's answers, that
+tab's monitoring moves to a hidden page in Chrome
+(`src/cdp/network_idle/filter.rs`), which relays all other events. It shows up
+nowhere in the browser (no tab, window, history entry or extension event), and
+closes itself after 5 minutes without a keep-alive, since Chrome keeps the
+targets of a dead connection that nobody closed. Never pause `Network` instead:
+nothing in CDP lists the requests already running, so an idle wait would end
+early. If the hidden page dies, idle waits fail until the next navigation.
+
 **X-Client-Data.** Left alone: a real install sends it, and Fetch cannot strip
 it. Launches pass `--disable-field-trial-config`. Fetch is enabled only for
 proxy credentials.

@@ -60,6 +60,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- WebSocket and server-sent messages that a page receives no longer hold calls
+  up on the connection to a distant Chrome (one that takes 20ms or more to
+  answer). eoka never read them, but a page with a live video, dashboard or price
+  feed could fill a slow link with them, so that calls took seconds or failed.
+  Once they make Chrome's answers half as long again as on an empty link, eoka
+  follows that page's requests through a hidden page (about 10 MB) in that
+  Chrome, version 156 or later, which leaves them out. It is no tab, and it
+  closes with the tab it watches, with the connection, or after 5 minutes without
+  word from eoka. A request capture on the page still receives them.
 - A page whose response breaks off (a wrong `Content-Length`, a missing last
   chunk, broken compression, a connection reset mid-body) no longer keeps a
   navigation waiting for its whole deadline. It fails after about 0.5s with

@@ -13,7 +13,9 @@ use std::{
 };
 use tokio::{sync::watch, time::Instant};
 
+mod filter;
 mod stuck_load;
+use filter::Filter;
 use stuck_load::StuckLoad;
 
 const MAX_ACTIVE: usize = 10_000;
@@ -140,6 +142,14 @@ impl State {
         Some((self.load.ignorable(timeout)?, quiet_since))
     }
 
+    fn lose_track(&mut self) {
+        self.active.clear();
+        self.trusted = false;
+        self.loaded = false;
+        self.load = StuckLoad::new();
+        self.cut_off = None;
+    }
+
     /// See [`NetworkMonitor::cut_off`].
     fn stopped_short(&self) -> Option<String> {
         self.cut_off
@@ -154,6 +164,8 @@ impl State {
 
 pub(super) struct IdleState {
     state: Mutex<State>,
+    /// Only for a distant Chrome.
+    filter: Option<Filter>,
     changed: watch::Sender<u64>,
 }
 
@@ -172,6 +184,7 @@ impl IdleState {
                 load: StuckLoad::new(),
                 cut_off: None,
             }),
+            filter: None,
             changed: watch::channel(0).0,
         }
     }
@@ -189,6 +202,44 @@ impl IdleState {
         state.failure = Some(reason.into());
         drop(state);
         self.wake();
+    }
+
+    /// Handles an event of one of this monitor's sessions.
+    fn route(self: &Arc<Self>, session: &str, method: &str, params: &Value) {
+        match &self.filter {
+            Some(filter) => filter.event(self, session, method, params),
+            None => self.event(method, params),
+        }
+    }
+
+    /// One of this monitor's sessions ended.
+    fn detached(self: &Arc<Self>, session: &str) {
+        let filter = self.filter.as_ref();
+        if !filter.is_some_and(|filter| filter.detached(self, session)) {
+            self.fail("Network idle monitoring session detached");
+        }
+    }
+
+    /// Requests may have begun or ended unseen. Nothing counts as idle until a
+    /// navigation after [`Self::regain_track`].
+    fn lose_track(&self) {
+        let mut state = self.state.lock_unpoisoned();
+        state.lose_track();
+        state.armed = false;
+        drop(state);
+        self.wake();
+    }
+
+    fn regain_track(&self) {
+        self.state.lock_unpoisoned().armed = true;
+    }
+
+    /// Stops counting the bodies received so far: a request still running ends
+    /// only when Chrome says so.
+    fn forget_bodies(&self) {
+        for request in self.state.lock_unpoisoned().active.values_mut() {
+            request.body = None;
+        }
     }
 
     fn event(&self, method: &str, params: &Value) {
@@ -302,13 +353,7 @@ impl IdleState {
             // The target and this session survive a renderer crash. The dead
             // document's requests never finish; the navigation that loads a
             // new renderer is tracked from its commit, as after attaching.
-            "Inspector.targetCrashed" => {
-                state.active.clear();
-                state.trusted = false;
-                state.loaded = false;
-                state.load = StuckLoad::new();
-                state.cut_off = None;
-            }
+            "Inspector.targetCrashed" => state.lose_track(),
             _ => return,
         }
         state.last_activity = Instant::now();
@@ -417,26 +462,45 @@ pub(super) fn route_event(
     if method == "Target.detachedFromTarget" {
         if let Some(id) = params["sessionId"].as_str() {
             if let Some(state) = routes.get(id) {
-                if let Some(state) = state.upgrade() {
-                    state.fail("Network idle monitoring session detached");
+                let state = state.upgrade();
+                drop(routes);
+                if let Some(state) = state {
+                    state.detached(id);
                 }
                 return true;
             }
         }
     }
-    if let Some(state) = session.and_then(|id| routes.get(id)) {
-        if let Some(state) = state.upgrade() {
-            state.event(method, params);
-        }
-        return true;
+    let Some((session, state)) = session.and_then(|id| Some((id, routes.get(id)?.upgrade())))
+    else {
+        return false;
+    };
+    drop(routes);
+    if let Some(state) = state {
+        state.route(session, method, params);
     }
-    false
+    true
 }
 
 pub(super) fn disconnect(routes: &IdleRoutes) {
     for state in routes.lock_unpoisoned().values().filter_map(Weak::upgrade) {
         state.fail("Network idle transport disconnected");
     }
+}
+
+/// What a session needs to watch a page's documents and requests.
+fn setup_commands() -> [(&'static str, Value); 3] {
+    [
+        ("Page.enable", json!({})),
+        ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
+        // Chrome buffers response bodies per session, up to ~200 MB by
+        // default. This one reads events only; captures use the page's.
+        // For POST bodies 0 means no limit, so 1 byte is the least.
+        (
+            "Network.enable",
+            json!({"maxPostDataSize":1,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
+        ),
+    ]
 }
 
 pub(crate) struct NetworkMonitor {
@@ -467,10 +531,14 @@ impl NetworkMonitor {
 
     async fn start_owned(transport: &Arc<Transport>, target: &str, fresh: bool) -> Result<Self> {
         let session = transport.attach_to_target(target).await?;
+        let mut state = IdleState::new(target.into(), String::new(), fresh);
+        state.filter = transport
+            .distance()
+            .map(|distance| Filter::new(transport, &session, target, distance));
         let monitor = Self {
             transport: Arc::downgrade(transport),
             session,
-            state: Arc::new(IdleState::new(target.into(), String::new(), fresh)),
+            state: Arc::new(state),
         };
         transport.install_idle_route(&monitor.session, &monitor.state);
         // Sent together, so a remote Chrome costs one round trip.
@@ -482,17 +550,7 @@ impl NetworkMonitor {
         };
         let (tree, enabled) = join(
             command("Page.getFrameTree", json!({})),
-            try_join_all([
-                command("Page.enable", json!({})),
-                command("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
-                // Chrome buffers response bodies per session, up to ~200 MB by
-                // default. This one reads events only; captures use the page's.
-                // For POST bodies 0 means no limit, so 1 byte is the least.
-                command(
-                    "Network.enable",
-                    json!({"maxPostDataSize":1,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
-                ),
-            ]),
+            try_join_all(setup_commands().map(|(method, params)| command(method, params))),
         )
         .await;
         let tree = tree?;
@@ -524,7 +582,22 @@ impl NetworkMonitor {
     }
 
     pub(crate) async fn wait(&self, idle: Duration, timeout: Duration) -> Result<()> {
-        self.state.wait(idle, timeout).await
+        let start = Instant::now();
+        loop {
+            let rest = timeout.saturating_sub(start.elapsed());
+            self.state.wait(idle, rest).await?;
+            if !self.caught_up().await? || self.state.is_quiet(idle, start)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// See [`Filter::caught_up`].
+    pub(crate) async fn caught_up(&self) -> Result<bool> {
+        match &self.state.filter {
+            Some(filter) => filter.caught_up().await,
+            None => Ok(false),
+        }
     }
 
     /// See [`IdleState::wait_but_for_stuck_load`].
@@ -555,8 +628,9 @@ impl NetworkMonitor {
     }
 
     /// See [`IdleState::is_quiet`].
-    pub(crate) fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
-        self.state.is_quiet(idle, since)
+    pub(crate) async fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
+        Ok(self.state.is_quiet(idle, since)?
+            && (!self.caught_up().await? || self.state.is_quiet(idle, since)?))
     }
 
     /// Chrome's network error if the document's response broke off and the
@@ -573,6 +647,9 @@ impl NetworkMonitor {
 
     pub(crate) fn closed(&self) {
         self.state.fail("Network idle target closed");
+        if let Some(filter) = &self.state.filter {
+            filter.close();
+        }
     }
 
     /// Whether monitoring has failed permanently and must be recreated.
