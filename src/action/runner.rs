@@ -693,6 +693,19 @@ impl Page {
         }
     }
 
+    async fn document_ready(&self) -> Result<bool> {
+        // In the isolated world: a page that wraps the `readyState`
+        // getter would otherwise see eoka poll it after every action.
+        let ready = crate::action::call_in_top_world(
+            self.session(),
+            "() => document.readyState === 'interactive' || document.readyState === 'complete'",
+            &[],
+        )
+        .await?;
+        // It never is once a script reopens the document and does not close it.
+        Ok(ready == Value::Bool(true) || self.session().document_left_open().await)
+    }
+
     /// Checks an expectation and describes what the page showed, so a
     /// verification timeout can say what was there instead. A form value is
     /// described only by its length.
@@ -704,15 +717,7 @@ impl Page {
     ) -> Result<Observed> {
         let (target, field, expected, contains) = match expect {
             Expectation::DocumentReady => {
-                // In the isolated world: a page that wraps the `readyState`
-                // getter would otherwise see eoka poll it after every action.
-                let holds = crate::action::call_in_top_world(
-                    self.session(),
-                    "() => document.readyState === 'interactive' || document.readyState === 'complete'",
-                    &[],
-                )
-                .await?
-                    == Value::Bool(true);
+                let holds = self.document_ready().await?;
                 return Ok(Observed::new(holds, "the document was still loading"));
             }
             // Callers validate first, so `conditions` is never empty.

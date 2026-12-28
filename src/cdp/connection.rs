@@ -540,6 +540,13 @@ impl Session {
         self.monitor().await?.cut_off()
     }
 
+    /// See [`NetworkMonitor::left_open`](super::network_idle::NetworkMonitor::left_open).
+    pub(crate) async fn document_left_open(&self) -> bool {
+        self.monitor()
+            .await
+            .is_some_and(|monitor| monitor.left_open())
+    }
+
     async fn monitor(&self) -> Option<Arc<super::network_idle::NetworkMonitor>> {
         self.target.monitor.lock().await.clone()
     }

@@ -1716,3 +1716,71 @@ async fn human_input_follows_a_target_that_moves_and_fills_one_that_never_stops(
     assert_eq!(after, ("ab".to_owned(), 0));
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; document.open fixture"]
+async fn a_document_left_open_counts_as_ready_once_it_waits_for_nothing() {
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let held = gate.clone();
+    let server = support::HttpFixture::start(move |request| {
+        let held = held.clone();
+        async move {
+            match request.target.as_str() {
+                "/slow.js" => {
+                    let mut response =
+                        support::Response::html("document.write('<h1 id=t>written</h1>')");
+                    response.headers = vec![("Content-Type".into(), "text/javascript".into())];
+                    response.body_gate = Some(held);
+                    response
+                }
+                "/script" => support::Response::html(
+                    "<script>onload = () => {
+                       document.open();
+                       document.write('<script src=/slow.js></scr' + 'ipt><p id=after>after</p>');
+                     }</script>",
+                ),
+                _ => support::Response::html(
+                    "<script>onload = () => {
+                       document.open();
+                       document.write('<h1 id=t>written</h1>');
+                     }</script>",
+                ),
+            }
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.goto(&server.url)
+        .timeout(Duration::from_secs(20))
+        .await
+        .unwrap();
+    page.wait_until(Expectation::text("#t", "written"))
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(
+        page.eval::<String>("document.readyState").await.unwrap(),
+        "loading"
+    );
+    page.wait_until(Expectation::DocumentReady)
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    // The parser stands still until the script arrives.
+    let goto = tokio::spawn({
+        let (page, url) = (page.clone(), format!("{}script", server.url));
+        async move { page.goto(url).timeout(Duration::from_secs(20)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let early = goto.is_finished();
+    gate.add_permits(1);
+    goto.await.unwrap().unwrap();
+    assert!(!early, "the document was still waiting for its script");
+    page.wait_until(Expectation::text("#after", "after"))
+        .timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}

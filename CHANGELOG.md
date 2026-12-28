@@ -193,6 +193,9 @@ All notable changes to this project will be documented in this file.
 - A click with `Expectation::DownloadStarted` accepts a download that starts in
   an iframe or new tab the page opens for it. The file arrived, but the click
   failed at its deadline.
+- `goto` and `Expectation::DocumentReady` no longer fail at the deadline on a
+  page that calls `document.open()` and never closes the document. It counts as
+  ready half a second after nothing it could still be waiting for is left.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.

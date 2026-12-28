@@ -14,8 +14,10 @@ use std::{
 use tokio::{sync::watch, time::Instant};
 
 mod filter;
+mod reopened;
 mod stuck_load;
 use filter::Filter;
+use reopened::Reopened;
 use stuck_load::StuckLoad;
 
 const MAX_ACTIVE: usize = 10_000;
@@ -125,6 +127,8 @@ struct State {
     /// Chrome's network error if the document's own response broke off after
     /// the document committed.
     cut_off: Option<String>,
+    /// Since a script last reopened the document with `document.open()`.
+    reopened: Option<Reopened>,
 }
 
 impl State {
@@ -160,6 +164,16 @@ impl State {
         self.moved_within = None;
         self.load = StuckLoad::new();
         self.cut_off = None;
+        self.reopened = None;
+    }
+
+    /// See [`NetworkMonitor::left_open`].
+    fn left_open(&self) -> bool {
+        self.fetched()
+            && self
+                .reopened
+                .as_ref()
+                .is_some_and(|reopened| reopened.settled(self.last_activity))
     }
 
     /// See [`NetworkMonitor::cut_off`].
@@ -196,6 +210,7 @@ impl State {
         self.loaded = restored;
         self.moved_within = None;
         self.cut_off = None;
+        self.reopened = None;
     }
 
     /// The top document starts or stops loading, or moves within itself. False
@@ -253,6 +268,7 @@ impl IdleState {
                 failure: None,
                 load: StuckLoad::new(),
                 cut_off: None,
+                reopened: None,
             }),
             filter: None,
             changed: watch::channel(0).0,
@@ -324,8 +340,14 @@ impl IdleState {
             load,
             frame,
             loader,
+            reopened,
             ..
         } = &mut *state;
+        if method == "Page.documentOpened" && params["frame"]["id"] == **frame {
+            *reopened = Some(Reopened::new());
+        } else if let Some(reopened) = reopened {
+            reopened.event(method, params, frame);
+        }
         if load.event(method, params, frame, loader) {
             self.wake();
         }
@@ -715,6 +737,13 @@ impl NetworkMonitor {
     /// while another navigation is under way.
     pub(crate) fn cut_off(&self) -> Option<String> {
         self.state.state.lock_unpoisoned().stopped_short()
+    }
+
+    /// Whether a script reopened the document with `document.open()`, has not
+    /// done so again for a moment, and nothing it wrote or fetches is still on
+    /// its way.
+    pub(crate) fn left_open(&self) -> bool {
+        self.state.state.lock_unpoisoned().left_open()
     }
 
     #[cfg(test)]
@@ -1392,5 +1421,39 @@ mod tests {
         state.event("Page.frameStoppedLoading", &main);
         state.event("Network.loadingFinished", &json!({"requestId":"fetch"}));
         assert!(!state.is_quiet(SECOND, start).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reopened_document_is_there_once_nothing_it_waits_for_is_left() {
+        const GRACE: Duration = Duration::from_millis(500);
+        let state = state(true);
+        let left_open = || state.state.lock().unwrap().left_open();
+        let opened = |frame: &str| {
+            state.event("Page.documentOpened", &json!({"frame":{"id":frame}}));
+        };
+        opened("child");
+        tokio::time::advance(GRACE).await;
+        assert!(!left_open());
+        opened("main");
+        assert!(!left_open());
+        for kind in ["Script", "Stylesheet", "Fetch"] {
+            state.event("Network.requestWillBeSent", &request("1.2", kind, "main"));
+            tokio::time::advance(GRACE).await;
+            assert!(!left_open(), "{kind}");
+            state.event("Network.loadingFinished", &json!({"requestId":"1.2"}));
+            assert!(!left_open(), "{kind}: the reply may be written next");
+            tokio::time::advance(GRACE).await;
+            assert!(left_open(), "{kind}");
+        }
+        for kind in ["Image", "Media"] {
+            state.event("Network.requestWillBeSent", &request("1.3", kind, "main"));
+            assert!(left_open(), "{kind}");
+        }
+        opened("main");
+        assert!(!left_open(), "it may still be written to");
+        tokio::time::advance(GRACE).await;
+        assert!(left_open());
+        commit(&state, "new", "Navigation");
+        assert!(!left_open());
     }
 }
