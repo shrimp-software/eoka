@@ -46,5 +46,6 @@ function() {
         selected:this.selectedOptions ? Array.from(this.selectedOptions,o=>o.value) : [],
         files:this.files ? Array.from(this.files,f=>({name:f.name,size:f.size})) : [],
         focused,hovered:this.matches(':hover'),type:this.type || '',
+        secret:this.type === 'password' || /password/i.test(this.getAttribute('autocomplete') || ''),
         inViewport:rect.bottom>0 && rect.right>0 && rect.top<innerHeight && rect.left<innerWidth};
 }

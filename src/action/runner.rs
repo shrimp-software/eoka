@@ -14,6 +14,7 @@ use super::{
     effects::{self, Effect},
     locator::{resolve, Node},
     perform::{self, Verification},
+    reformat::reformatted,
     *,
 };
 use crate::{
@@ -166,7 +167,7 @@ impl Page {
 
             receipt.already_satisfied = matches!(verification, Verification::Noop);
             dispatch.note("verification");
-            receipt.verification = self
+            (receipt.verification, receipt.effect) = self
                 .verify_intrinsic(
                     &action,
                     node.as_ref(),
@@ -446,7 +447,8 @@ impl Page {
     }
 
     /// Waits for the action's intrinsic result and returns the receipt's
-    /// evidence for it, if any. With `download_expected` (a
+    /// evidence for it, if any, and `ValueChange` for a filled value that the
+    /// page reformatted. With `download_expected` (a
     /// `DownloadStarted` expectation) a navigation is not awaited: the download is the evidence.
     async fn verify_intrinsic(
         &self,
@@ -456,11 +458,14 @@ impl Page {
         download_expected: bool,
         events: &mut Events,
         main_frame: &MainFrame,
-    ) -> Result<Option<Evidence>> {
-        Ok(match verification {
+    ) -> Result<(Option<Evidence>, Option<ClickEffect>)> {
+        let mut effect = None;
+        let evidence = match verification {
             Verification::Properties { field, expected } => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                verify_properties(action, node, field.as_str(), expected).await?;
+                if verify_properties(action, node, field.as_str(), expected).await? {
+                    effect = Some(ClickEffect::ValueChange);
+                }
                 Some(field)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
@@ -490,7 +495,8 @@ impl Page {
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Explicit => None,
-        })
+        };
+        Ok((evidence, effect))
     }
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never
@@ -912,13 +918,14 @@ struct MainFrame {
 /// Waits until the target's `field` reads `expected`. A control that settles
 /// on another value (input masks, maxlength, trimming) will never match;
 /// report that once the value has been stable for a while instead of waiting
-/// out the deadline.
+/// out the deadline. Returns whether it settled on the same value in the
+/// page's own format, which only an `<input>` that holds no password may do.
 async fn verify_properties(
     action: &Action,
     node: &Node,
     field: &str,
     expected: Value,
-) -> Result<()> {
+) -> Result<bool> {
     let mut settled: Option<(Value, tokio::time::Instant)> = None;
     loop {
         let properties = node
@@ -933,16 +940,26 @@ async fn verify_properties(
         }
         let actual = Node::property(&properties, field);
         if actual == expected {
-            return Ok(());
+            return Ok(false);
         }
         if field == "value" {
             let shown = node.editor_shows(&properties, &expected).await;
             if shown.map_err(|error| perform::document_replaced(error, "after dispatch"))? {
-                return Ok(());
+                return Ok(false);
             }
             match &settled {
                 Some((value, since)) if *value == actual => {
                     if since.elapsed() >= VALUE_SETTLE {
+                        let formats = properties["input"] == true
+                            && properties["fillMode"] == "text"
+                            && properties["secret"] == false;
+                        if let (true, Some(wanted), Some(shown)) =
+                            (formats, expected.as_str(), actual.as_str())
+                        {
+                            if reformatted(wanted, shown) {
+                                return Ok(true);
+                            }
+                        }
                         return Err(value_mismatch(action, &expected, &actual));
                     }
                 }

@@ -6,6 +6,7 @@ mod effects;
 mod locator;
 mod perform;
 mod popup;
+mod reformat;
 mod runner;
 mod types;
 

@@ -49,7 +49,8 @@ to it too.
 
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
-`effect` a plain click's `ClickEffect`, `started_at`/`finished_at` are
+`effect` a plain click's `ClickEffect` (or `ValueChange` for a filled value
+the page [reformatted](#fields-that-format-their-text)), `started_at`/`finished_at` are
 `SystemTime`s and `elapsed` a `Duration`. Serialized, each enum is its
 `snake_case` name and the times are `started_at_ms`, `finished_at_ms` and
 `elapsed_ms`.
@@ -342,6 +343,38 @@ inputs, including clearing required fields. It verifies the value as Chrome
 normalizes it and emits input and change events. An invalid native value fails
 with `invalid_input_value` before anything changes, and typing into a native
 date/time input fails with `unsupported_input`: use `fill` for those.
+
+### Fields that format their text
+
+Some fields rewrite what is typed: a card number in groups of four, a phone
+number as `(555) 123-4567`, `1500` as `1,500`, a postcode in capitals. A fill
+of such an `<input>` is verified, and `receipt.effect` is
+`ClickEffect::ValueChange` (`value_change`) to say that the field holds the
+value in another format. Read it with `Element::value` when the format matters.
+
+```rust
+let receipt = page.locator("#card").fill("4242424242424242").await?;
+if receipt.effect == Some(ClickEffect::ValueChange) {
+    println!("{:?}", page.locator("#card").element().await?.value().await?);   // "4242 4242 4242 4242"
+}
+```
+
+Only these differences count as formatting:
+
+- The case of letters.
+- Spaces, `-`, `(`, `)`, `/` and the points of a date or phone number, added
+  between four or more digits.
+- The same separators left out or replaced, if the value has eight or more
+  digits and no decimal point: `555-123-4567` may become `5551234567`, but `1-2`
+  may not become `12`.
+- Commas between groups of three digits.
+- Spaces added to a code of letters and digits (`SW1A 1AA`, an IBAN).
+
+Everything else fails with `value_mismatch` once the value has settled: a cut
+value, a missing, added or moved digit, a lost sign, a changed decimal point
+(`1.5` and `15`), a space or hyphen dropped from ordinary text. Passwords,
+`<textarea>`s and contenteditable editors must hold exactly the requested text,
+and so must a field checked with `Expectation::value`.
 
 In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; application completion requires its own expectation.
 
