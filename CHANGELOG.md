@@ -37,6 +37,13 @@ All notable changes to this project will be documented in this file.
 - `NativeRecording::read_chunk` requests up to 16 chunks at a time, so reading
   a finished recording from a remote Chrome no longer costs a round trip per
   64 KiB.
+- A locator that matches nothing in the top document searches several child
+  frames at a time instead of one after another. With 20 iframes and a Chrome
+  150 ms away, a miss takes 1.6 s instead of 16. The frame that answers is the
+  same as before.
+- `Locator::count()` no longer pins every match, and `all()` no longer slows
+  down with the square of a long list: 100,000 matches take 0.04 s and 0.8 s
+  instead of 14.
 - Bulk fills and typing of more than 200 lines into a textarea go in as one
   edit instead of line by line, which got slower with every line: 2,000 lines
   take about 50 ms instead of 4 s, and 4,000 or more no longer time out. The

@@ -36,19 +36,25 @@ pub(super) struct BatchPlan {
 }
 
 impl PathNode {
+    /// Drops text, comments and other nodes that are not elements from every
+    /// `children`, so that a path's step is an index into it.
+    pub(super) fn keep_elements(&mut self) {
+        self.children.retain(|child| child.node_type == 1);
+        for node in self.children.iter_mut().chain(&mut self.shadow_roots) {
+            node.keep_elements();
+        }
+    }
+
     /// The node `path` leads to: element-child indexes, -1 for the author
-    /// shadow root.
-    fn follow(&self, path: &[i64]) -> Option<&Self> {
+    /// shadow root. Needs [`Self::keep_elements`].
+    pub(super) fn follow(&self, path: &[i64]) -> Option<&Self> {
         path.iter().try_fold(self, |node, &step| {
             if step < 0 {
                 node.shadow_roots
                     .iter()
                     .find(|root| root.shadow_root_type.as_deref() != Some("user-agent"))
             } else {
-                node.children
-                    .iter()
-                    .filter(|child| child.node_type == 1)
-                    .nth(usize::try_from(step).ok()?)
+                node.children.get(usize::try_from(step).ok()?)
             }
         })
     }
@@ -82,7 +88,7 @@ pub(super) async fn batched_backend_ids(node: &Node) -> Result<Option<Vec<i64>>>
     let Some(root) = root["result"]["objectId"].as_str() else {
         return Ok(None);
     };
-    let described: Described<PathNode> = node
+    let mut described: Described<PathNode> = node
         .session
         .send(
             "DOM.describeNode",
@@ -93,6 +99,7 @@ pub(super) async fn batched_backend_ids(node: &Node) -> Result<Option<Vec<i64>>>
         matches = plan.paths.len(),
         "find_all: one describe of the common ancestor"
     );
+    described.node.keep_elements();
     Ok(plan
         .paths
         .iter()
