@@ -258,7 +258,10 @@ A page whose main thread is stuck (a script that never yields, an open
 `alert()`) or a frozen Chrome no longer costs the whole `cdp_timeout` per call.
 After a command has waited 5s, eoka sends the page a trivial
 `Runtime.evaluate`; if that also goes unanswered for 5s, the command fails with
-`ErrorCode::Unresponsive`. A busy page that still answers keeps waiting up to
+`ErrorCode::Unresponsive`. On a small or crowded machine a script can take that
+long only because it gets little processor time. The command then waits on until
+the script ends or has had 4s of processor time since the 5s mark, at most
+`cdp_timeout`. A busy page that still answers keeps waiting up to
 `cdp_timeout`, and a command that reaches `cdp_timeout` on a live connection is
 `unresponsive` too, not `transport`. Other tabs keep working, and
 `browser.close_tab` closes the stuck one.
