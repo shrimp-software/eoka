@@ -551,6 +551,13 @@ impl Session {
         self.target.monitor.lock().await.clone()
     }
 
+    /// See [`NetworkMonitor::asked_nothing_since`](super::network_idle::NetworkMonitor::asked_nothing_since).
+    pub(crate) async fn asked_nothing_since(&self, since: tokio::time::Instant) -> bool {
+        self.monitor()
+            .await
+            .is_some_and(|monitor| monitor.asked_nothing_since(since))
+    }
+
     /// Whether the top document has been network-idle for `idle` since
     /// `since`; a non-blocking check for the expectation poll loop.
     pub(crate) async fn network_quiet(

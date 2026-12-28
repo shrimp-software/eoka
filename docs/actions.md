@@ -292,11 +292,11 @@ A plain `.await` checks that the target is actionable and dispatches the input.
 `OutcomeUnknown`. Add `.expect(...)` to prove the result. Missing, covered or
 disabled targets are errors, and an action is never replayed after dispatch.
 
-A click without an expectation also watches the page for up to 250ms and names
-what it visibly did in `receipt.effect`, a `ClickEffect`: `navigation`, `new_tab`, `download`,
-`form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
-on a page that was quiet before the click) or `none`. It is a hint for
-choosing the next step, such as trying another target after `none`, not proof:
+A click without an expectation also watches the page for up to 250ms, less once it is idle with nothing
+scheduled or requested, and names what it visibly did in `receipt.effect`, a `ClickEffect`: `navigation`,
+`new_tab`, `download`, `form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only on a
+page that was quiet before the click) or `none` (after the whole 250ms, unless the click went into a text
+field). It is a hint for choosing the next step, such as trying another target after `none`, not proof:
 the outcome stays `OutcomeUnknown`.
 
 ```rust

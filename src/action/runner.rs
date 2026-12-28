@@ -549,8 +549,8 @@ impl Page {
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never
     /// past half the time left before `deadline`: returns the strongest
-    /// effect seen, ending early on a strong one or [`effects::SETTLE`]
-    /// after one that settles.
+    /// effect seen, ending early on a strong one, [`effects::SETTLE`] after
+    /// one that settles, or once the page is [`effects::done`].
     async fn observe_effect(
         &self,
         node: &Node,
@@ -565,26 +565,33 @@ impl Page {
         let mut first_seen = None;
         let mut probe_alive = true;
         loop {
+            let mut reading = Value::Null;
+            if probe_alive {
+                // A renderer busy with a navigation can leave the read unanswered.
+                let left = window.saturating_sub(start.elapsed());
+                match tokio::time::timeout(left, node.read_effects()).await {
+                    Ok(Ok(Some(answer))) => {
+                        best = best.max(effects::from_probe(&answer));
+                        reading = answer;
+                    }
+                    // A navigation destroys the probe's context; its events say so.
+                    Ok(Ok(None) | Err(_)) | Err(_) => probe_alive = false,
+                }
+            }
+            // After the read, so that a page counts as done only with every
+            // event it caused before its answer.
             loop {
                 match events.try_recv() {
                     Ok(message) => {
                         best = best.then(effects::from_event(&message, &session, main_frame));
                     }
-                    Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => reading = Value::Null,
                     Err(_) => break,
                 }
             }
-            if probe_alive {
-                // A renderer busy with a navigation can leave the read unanswered.
-                let left = window.saturating_sub(start.elapsed());
-                match tokio::time::timeout(left, node.read_effects()).await {
-                    Ok(Ok(Some(reading))) => best = best.max(effects::from_probe(&reading)),
-                    // A navigation destroys the probe's context; its events say so.
-                    Ok(Ok(None) | Err(_)) | Err(_) => probe_alive = false,
-                }
-            }
+            let done = effects::done(best, &reading) && self.asked_nothing(node).await;
             let now = Instant::now();
-            if best.strong() || now.duration_since(start) >= window {
+            if done || best.strong() || now.duration_since(start) >= window {
                 return best;
             }
             if best.settles()
@@ -593,6 +600,19 @@ impl Page {
                 return best;
             }
             tokio::time::sleep(effects::POLL).await;
+        }
+    }
+
+    /// Whether the page has sent nothing since the click's probe was armed.
+    /// False when that is unknown, as for a node in a frame.
+    async fn asked_nothing(&self, node: &Node) -> bool {
+        let in_frame = node
+            .frame_id
+            .as_deref()
+            .is_some_and(|frame| frame != self.target_id().as_str());
+        match node.effects_armed() {
+            Some(armed) if !in_frame => self.session().asked_nothing_since(armed).await,
+            _ => false,
         }
     }
 

@@ -16,14 +16,14 @@ use crate::cdp::transport::CdpEvent;
 /// Records mutations and input events in a node's document; see the script.
 pub(super) const ARM: &str = include_str!("effects.js");
 /// Flushes pending mutation records and reads the probe's counts.
-pub(super) const READ: &str = "function(){this.flush();return {pressed:this.pressed,before:this.before,after:this.after,input:this.input,submit:this.submit}}";
+pub(super) const READ: &str = "function(){this.flush();return {pressed:this.pressed,before:this.before,after:this.after,input:this.input,submit:this.submit,quiet:this.quiet(),field:this.field()}}";
 
 /// The longest a plain click waits for an effect.
 pub(super) const WINDOW: Duration = Duration::from_millis(250);
 /// After a weak effect, how long to keep looking for a stronger one.
 pub(super) const SETTLE: Duration = Duration::from_millis(60);
 /// How often the probe is read.
-pub(super) const POLL: Duration = Duration::from_millis(25);
+pub(super) const POLL: Duration = Duration::from_millis(10);
 
 /// Effects in increasing order of strength; a stronger one wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +96,17 @@ pub(super) fn from_probe(reading: &Value) -> Effect {
     }
 }
 
+/// Whether the page has nothing left to do that could still show an effect
+/// stronger than `seen`: it has been idle since the input and has scheduled
+/// nothing. A click that showed no effect counts only if it went into a text
+/// field, where the focus is all it was for: elsewhere `none` tells the caller to
+/// try another target, so it takes the whole [`WINDOW`]. Requests are not
+/// among what a reading shows.
+pub(super) fn done(seen: Effect, reading: &Value) -> bool {
+    reading["quiet"] == true
+        && (seen.settles() || (seen == Effect::None && reading["field"] == true))
+}
+
 /// The effect a CDP event shows for the page on `session` whose main frame
 /// is `main_frame`.
 pub(super) fn from_event(message: &CdpEvent, session: &str, main_frame: &str) -> Effect {
@@ -160,6 +171,18 @@ mod tests {
         assert_eq!(reading(true, 2, 3, 1, 0), Effect::ValueChange);
         assert_eq!(reading(true, 0, 3, 1, 1), Effect::FormSubmit);
         assert_eq!(from_probe(&Value::Null), Effect::None);
+    }
+
+    #[test]
+    fn a_quiet_page_ends_the_window_unless_the_click_seems_to_have_missed() {
+        let reading = |quiet, field| json!({"quiet":quiet,"field":field});
+        assert!(done(Effect::ValueChange, &reading(true, false)));
+        assert!(!done(Effect::ValueChange, &reading(false, false)));
+        assert!(done(Effect::None, &reading(true, true)));
+        assert!(!done(Effect::None, &reading(false, true)));
+        assert!(!done(Effect::None, &reading(true, false)));
+        assert!(!done(Effect::NavigationStarted, &reading(true, true)));
+        assert!(!done(Effect::None, &Value::Null));
     }
 
     #[test]
