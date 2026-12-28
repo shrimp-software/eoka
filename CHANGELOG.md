@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Picking an option of a long `<select>` no longer presses one arrow key per
+  option. More than five options away it types part of a label, checks which
+  option the control shows, and only then presses Enter: among 1,000 options it
+  takes 0.1s instead of 5s, and far ones among 5,000, which ran into the 30s
+  deadline, 0.4s. Over a slow link the keys no longer wait for each other.
 - Opening or attaching to a page sends its setup commands together. A new
   blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
   (stealth), which shows on a remote Chrome. A page that fails to attach no
@@ -42,6 +47,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Selecting an option past a hidden one no longer picks a neighbour first, so
+  the page no longer sees a `change` to a value nobody asked for. The same goes
+  for an option more than five away in a list that changes as it opens; if the
+  option disappears then, the action fails at once instead of emptying the
+  selection.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a

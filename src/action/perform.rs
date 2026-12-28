@@ -1,6 +1,7 @@
 use super::{
     dispatch::Dispatch,
     locator::{is_pinned, resolve, Node},
+    popup::{is_open, Route, Way},
     Action, ClickCount, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
 use crate::{
@@ -34,14 +35,9 @@ const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.o
 const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
 /// Whether a select can take every value in `v`, each an enabled option.
 const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}";
-/// Select exactly the options in `v` and dispatch bubbling `input` and `change` events.
-const SELECT_VALUES: &str = "function(v){for(const o of this.options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
-/// For a drop-down (`<select>` without `multiple` or a list `size`) whose
-/// current option is enabled: how many enabled options its popup moves from
-/// the current one to the option valued `v` (negative: up). `null` otherwise.
-const SELECT_POPUP_STEPS: &str = "function(v){if(this.multiple||this.size>1)return null;const options=Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const from=options.indexOf(this.options[this.selectedIndex]);const to=options.findIndex(o=>o.value===v);return from<0||to<0?null:to-from}";
-/// Whether the target's popup is open.
-const POPUP_OPEN: &str = "function(){return this.matches(':open')}";
+/// Select exactly the options in `v` and dispatch bubbling `input` and `change`
+/// events. False, changing nothing, if the select lost one of them meanwhile.
+const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);if(!v.every(x=>options.some(o=>o.value===x)))return false;for(const o of options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
 /// Focus the target and select all of its content, so typing replaces it.
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Whether the target is a file input that accepts `n` files.
@@ -737,10 +733,7 @@ async fn select_values(
         if let [value] = values.as_slice() {
             return Err(no_option(node, value, by, 0).await);
         }
-        return Err(Error::coded(
-            ErrorCode::TargetUnavailable,
-            "requested select options are unavailable",
-        ));
+        return Err(options_unavailable());
     }
     let expected = normalized_values(&values);
     let mut existing: Vec<String> =
@@ -753,13 +746,21 @@ async fn select_values(
         [value] => pick_from_popup(page, node, input, dispatch, value).await?,
         _ => false,
     };
-    if !picked {
-        mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
+    if !picked && mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await? != true
+    {
+        return Err(options_unavailable());
     }
     Ok(Verification::Properties {
         field: Evidence::Selected,
         expected: json!(expected),
     })
+}
+
+fn options_unavailable() -> Error {
+    Error::coded(
+        ErrorCode::TargetUnavailable,
+        "requested select options are unavailable",
+    )
 }
 
 /// Why `entry` picked no single option: the element is not a select, the
@@ -797,13 +798,14 @@ async fn no_option(node: &Node, entry: &str, by: OptionMatch, matched: usize) ->
 }
 
 /// Pick `value` in a drop-down as a person does: click it open, arrow to the
-/// option and press Enter, so the page gets one trusted `input` and `change`.
-/// A script assignment fires untrusted ones (`isTrusted` false), which no
-/// person's choice produces. Returns false, having sent nothing, where the
+/// option (or, far down, type to it: see [`Route`]) and press Enter, so the
+/// page gets one trusted `input` and `change`. A script assignment fires
+/// untrusted ones (`isTrusted` false), which no person's choice produces. Returns false, having sent nothing, where the
 /// popup cannot be driven: lists and multiple selects (no popup), a select
-/// with no enabled current option, and macOS, whose popup is a native menu
-/// that dispatched keys never reach. Returns false too if the popup did not
-/// open, or Enter committed another option; the caller then assigns it.
+/// with no enabled current option, an option that is not rendered, and macOS,
+/// whose popup is a native menu that dispatched keys never reach. Returns
+/// false too if the popup did not open or reach the option, or Enter committed
+/// another option; the caller then assigns it.
 async fn pick_from_popup(
     page: &Page,
     node: &Node,
@@ -814,22 +816,26 @@ async fn pick_from_popup(
     if cfg!(target_os = "macos") {
         return Ok(false);
     }
-    let Some(steps) = node
-        .call(SELECT_POPUP_STEPS, vec![json!(value)])
-        .await?
-        .as_i64()
-    else {
+    let Some(way) = Way::find(node, value).await? else {
         return Ok(false);
     };
+    let steps = way.steps;
+    let route = Route::new(node, value, way).await;
     let (_, (x, y)) = aimed_point(page, node, true, false).await?;
     input.move_to(dispatch, x, y).await?;
     input.click(dispatch, x, y, 1, false).await?;
-    if node.call(POPUP_OPEN, vec![]).await? != true {
+    if !is_open(node).await? {
         return Ok(false);
     }
-    let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
-    for _ in 0..steps.unsigned_abs() {
-        input.key(dispatch, key).await?;
+    if let Some(route) = route {
+        if !route.follow(input, dispatch).await? {
+            return Ok(false);
+        }
+    } else {
+        let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
+        for _ in 0..steps.unsigned_abs() {
+            input.key(dispatch, key).await?;
+        }
     }
     input.key(dispatch, "Enter").await?;
     let selected = node.properties().await?["selected"].clone();

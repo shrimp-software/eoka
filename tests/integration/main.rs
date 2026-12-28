@@ -43,6 +43,7 @@ mod input;
 mod keyboard_text;
 mod lifecycle;
 mod locators;
+mod long_lists;
 mod native_debug_port;
 mod nested_frames;
 mod network_idle;

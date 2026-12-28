@@ -5,6 +5,7 @@ pub(crate) mod dispatch;
 mod effects;
 mod locator;
 mod perform;
+mod popup;
 mod runner;
 mod types;
 
