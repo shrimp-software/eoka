@@ -295,7 +295,7 @@ impl Page {
     /// when unknown or when the focus is in a frame. Chrome numbers a
     /// document's timers in one sequence across all worlds.
     async fn timers_set(&self) -> Option<i64> {
-        super::call_in_top_world(self, TIMERS_SET, &[])
+        super::call_in_top_world(self.session(), TIMERS_SET, &[])
             .await
             .ok()?
             .as_i64()
@@ -662,7 +662,7 @@ impl Page {
                 // In the isolated world: a page that wraps the `readyState`
                 // getter would otherwise see eoka poll it after every action.
                 let holds = crate::action::call_in_top_world(
-                    self,
+                    self.session(),
                     "() => document.readyState === 'interactive' || document.readyState === 'complete'",
                     &[],
                 )

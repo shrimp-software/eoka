@@ -143,7 +143,7 @@ async fn drags_the_page_does_not_mark_draggable_send_what_they_did() {
     let fixture = serve(format!(
         "{LOG}<body style='margin:0;font-size:30px'><div id=late style='width:80px;height:80px'>late</div>
         <div id=own draggable=true style='width:80px;height:80px'>own</div>
-        <div id=text style='width:600px;height:80px'>some words to select in here</div>
+        <div id=text style='width:600px;height:80px;line-height:80px'>some words to select in here</div>
         <a id=link href='/x' style='display:block;width:80px;height:80px'>link</a>
         <script>late.onpointerdown=()=>{{late.draggable=true}};own.ondragstart=e=>e.preventDefault()</script>"
     ))
@@ -158,19 +158,21 @@ async fn drags_the_page_does_not_mark_draggable_send_what_they_did() {
     page.locator("#own").drag(200.0, 0.0).await.unwrap();
     let seen = log(&page).await;
     assert!(seen.iter().any(|e| e.starts_with("mouseup:")), "{seen:?}");
-    // No native drag and no selection where the page asks for neither.
-    for target in ["#text", "#link"] {
-        run(&page, "log=[]").await;
+    // No native drag where the page asks for none; only text is selected.
+    for (target, selects) in [("#text", true), ("#link", false)] {
+        run(&page, "log=[];getSelection().empty()").await;
         page.locator(target).drag(200.0, 0.0).await.unwrap();
         let seen = log(&page).await;
-        assert!(!seen.iter().any(|e| e.starts_with("drag")), "{seen:?}");
+        // The log's listener is older than the one that cancels `dragstart`.
+        let mut drags = seen.iter().filter(|e| e.starts_with("drag"));
+        assert!(drags.all(|e| e == "dragstart:link"), "{seen:?}");
         assert!(seen.iter().any(|e| e.starts_with("mouseup:")), "{seen:?}");
         let selected: String = page
             .eval("getSelection().toString()")
             .no_await()
             .await
             .unwrap();
-        assert_eq!(selected, "");
+        assert_eq!(!selected.is_empty(), selects, "{target}: {selected}");
     }
     browser.close().await.unwrap();
 }

@@ -170,7 +170,7 @@ impl Page {
     /// page that wraps `document` getters never sees eoka read them (a
     /// main-world read shows up there with an `<anonymous>` caller).
     async fn read_document(&self, function: &str) -> Result<String> {
-        let value = crate::action::call_in_top_world(self, function, &[]).await?;
+        let value = crate::action::call_in_top_world(self.session(), function, &[]).await?;
         Ok(serde_json::from_value(value)?)
     }
 

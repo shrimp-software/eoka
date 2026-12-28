@@ -7,7 +7,7 @@ use super::{
 use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
-    page::{classify_navigation, ActionInput, NavigationStart},
+    page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, MOUSE_DRAG},
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
@@ -630,7 +630,7 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
 async fn require_editable_focus(page: &Page) -> Result<()> {
     // In the isolated world, so a page never sees eoka read its focus.
     let focus = format!("() => {}", include_str!("editable_focus.js").trim());
-    if crate::action::call_in_top_world(page, &focus, &[]).await? != Value::Bool(true) {
+    if crate::action::call_in_top_world(page.session(), &focus, &[]).await? != Value::Bool(true) {
         return Err(Error::input_state(
             "No editable element has focus; focus one, or type into a locator",
         ));
@@ -748,7 +748,16 @@ pub(super) async fn perform(
             }
             let html = input
                 .drag(dispatch, start, (*dx, *dy), || async {
-                    node.call(ARM_DRAG, vec![]).await.is_ok_and(|v| v == true)
+                    let arm = format!(
+                        "function(){{if(({ARM_DRAG}).call(this))return 'html';\
+                         const r=this.getBoundingClientRect();\
+                         return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
+                    );
+                    match node.call(&arm, vec![]).await {
+                        Ok(moves) if moves == "html" => HeldMoves::HtmlDrag,
+                        Ok(moves) if moves == true => HeldMoves::Named,
+                        _ => HeldMoves::Unnamed,
+                    }
                 })
                 .await?;
             if html {

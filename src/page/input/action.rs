@@ -19,6 +19,17 @@ const DRAG_START: f64 = 6.0;
 /// The profile engine human actions use.
 const HUMAN_SPEED: HumanSpeed = HumanSpeed::Normal;
 
+/// What the moves of a drag may do, asked once its button is down.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldMoves {
+    /// Name the button and start the page's HTML drag and drop.
+    HtmlDrag,
+    /// Name the button: [`super::MOUSE_DRAG`] prevents drag and drop.
+    Named,
+    /// Name no button: naming it might start a drag nobody asked for.
+    Unnamed,
+}
+
 pub(crate) struct ActionInput {
     session: Session,
     state: OwnedMutexGuard<HeldInputState>,
@@ -434,25 +445,24 @@ impl ActionInput {
         Ok(())
     }
 
-    /// Drag from `(x, y)` by `(dx, dy)`. `draggable` is asked once the button
-    /// is down (libraries mark their element draggable on the press) whether
-    /// the page takes this as HTML drag and drop. Chrome starts one only on
-    /// moves that name the left button, and then turns the rest of the drag
-    /// into drag events itself. Other drags send moves without it: naming it
-    /// also selects text and drags links and images away. Returns the
-    /// answer; if true, the caller ends the drag with [`Self::html_drag_ended`]
-    /// or [`Self::cleanup`].
-    pub(crate) async fn drag<F: std::future::Future<Output = bool>>(
+    /// Drag from `(x, y)` by `(dx, dy)`. `moves` is asked once the button is
+    /// down (libraries mark their element draggable on the press) whether the
+    /// page takes this as HTML drag and drop. Chrome starts one only on moves
+    /// that name the left button, and then turns the rest of the drag into
+    /// drag events itself. Returns whether it is one; if so, the caller ends
+    /// it with [`Self::html_drag_ended`] or [`Self::cleanup`].
+    pub(crate) async fn drag<F: std::future::Future<Output = HeldMoves>>(
         &mut self,
         dispatch: &Dispatch,
         (x, y): (f64, f64),
         (dx, dy): (f64, f64),
-        draggable: impl FnOnce() -> F,
+        moves: impl FnOnce() -> F,
     ) -> Result<bool> {
         self.move_to(dispatch, x, y).await?;
         self.press_left(dispatch, (x, y), 1).await?;
-        let draggable = draggable().await;
-        let button = draggable.then_some(MouseButton::Left);
+        let moves = moves().await;
+        let draggable = moves == HeldMoves::HtmlDrag;
+        let button = (moves != HeldMoves::Unnamed).then_some(MouseButton::Left);
         if draggable {
             self.state.html_drag = Some((x, y));
             // The first step may already leave a small cross-site frame, which
@@ -640,5 +650,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    // A move without the button ends pointer capture; asking costs a round
+    // trip, so a drag asks once and a click never does.
+    #[tokio::test]
+    async fn held_moves_name_their_button_and_a_click_asks_nothing() {
+        use super::super::{coordinated_mouse_down, coordinated_mouse_move, coordinated_mouse_up};
+        let (input, mut peer) = input().await;
+        let session = input.session().clone();
+        drop(input);
+        let mut seen = Vec::new();
+        let mouse = async {
+            for button in [MouseButton::Left, MouseButton::Middle] {
+                coordinated_mouse_move(&session, 1.0, 1.0).await.unwrap();
+                for moves in [0, 3] {
+                    coordinated_mouse_down(&session, 1.0, 1.0, button)
+                        .await
+                        .unwrap();
+                    for x in 0..moves {
+                        coordinated_mouse_move(&session, f64::from(x), 9.0)
+                            .await
+                            .unwrap();
+                    }
+                    coordinated_mouse_up(&session, 9.0, 9.0, button)
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        let answer = async {
+            while let Some(Ok(message)) = peer.next().await {
+                let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                let result = match command["method"].as_str().unwrap() {
+                    "Page.createIsolatedWorld" => json!({"executionContextId":1}),
+                    "Runtime.evaluate" => json!({"result":{"value":1}}),
+                    "Runtime.callFunctionOn" => json!({"result":{"value":true}}),
+                    _ => json!({}),
+                };
+                let id = command["id"].clone();
+                if command["method"] == "Input.dispatchMouseEvent" {
+                    let event = &command["params"];
+                    let button = event["button"].as_str().unwrap_or("-");
+                    seen.push(format!("{} {button}", event["type"].as_str().unwrap()));
+                } else if command["method"] == "Runtime.callFunctionOn" {
+                    seen.push("asked".into());
+                }
+                send_json(&mut peer, json!({"id":id,"result":result})).await;
+            }
+        };
+        tokio::select! {
+            () = mouse => {}
+            () = answer => panic!("connection closed"),
+        }
+        let expected = |button: &str, asked: &[&str]| -> Vec<String> {
+            let press = format!("mousePressed {button}");
+            let release = format!("mouseReleased {button}");
+            let moved = format!("mouseMoved {button}");
+            let mut events = vec!["mouseMoved -", &press, &release, &press];
+            events.extend(asked);
+            events.extend([&*moved, &moved, &moved, &release]);
+            events.into_iter().map(str::to_owned).collect()
+        };
+        assert_eq!(
+            seen,
+            [expected("left", &["asked"]), expected("middle", &[])].concat()
+        );
     }
 }

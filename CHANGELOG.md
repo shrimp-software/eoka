@@ -129,6 +129,11 @@ All notable changes to this project will be documented in this file.
   upload takes 0.06s instead of 2.2s, and one of 50 MB no longer closes the
   connection to Chrome. `RequestCapture` still reports bodies up to 64 KiB. The
   body of a classic form submission is still sent back.
+- Drags move sliders. `drag`, `page.mouse()` and `Human::drag_by` returned `Ok`
+  but did nothing on elements that use `setPointerCapture`, on
+  `<input type=range>` and for selecting text, and ended the drags of libraries
+  that check `event.which` (jQuery UI): their moves did not name the held
+  button. Images, links and draggable elements still get plain mouse moves.
 - `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
   `drop` listeners: boards, file lists, sortable lists). The page never got a
   `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes

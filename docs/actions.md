@@ -480,7 +480,13 @@ dropping the helper only schedules best-effort release. Cleanup failures require
 or an ancestor is marked `draggable="true"`, also if a script marks it on the
 press, the page gets `dragstart`, `dragenter`, `dragover`, `drop` and `dragend`
 with its own `dataTransfer`. A link or image that is only draggable by default,
-`Human`'s drags and raw `page.mouse()` moves send mouse events alone. If the page
+`Human`'s drags and raw `page.mouse()` moves send mouse events alone. They slide
+range inputs and pointer-capture sliders and select text when pressed on it, as a
+person's do. Two cases get plain moves without the button, which keep neither
+a capture nor a selection: `Human` and `page.mouse()` in a frame of another
+site (a locator's `drag` works there), and an element without text that takes
+its capture only after the pointer has moved, if its page does not cancel the
+`mousedown`. If the page
 did not accept the drop, the error of an expectation that then fails says so. A
 drag given up midway is cancelled and drops nothing.
 Dropping into a frame of another site works, but the source's `dragend` reports

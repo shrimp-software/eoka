@@ -30,6 +30,8 @@ pub(crate) struct HeldInputState {
     /// Where an HTML drag started whose source has not been seen to end it.
     /// Until Chrome tells the source page, it ignores the mouse.
     pub(super) html_drag: Option<(f64, f64)>,
+    /// Whether moves name the held left button, once the first one has asked.
+    pub(super) left_named: Option<bool>,
     /// Pixels per wheel notch for the platform this target claims.
     wheel_notch: Option<f64>,
 }
@@ -114,6 +116,9 @@ impl HeldInputState {
         // Retain this reservation before dispatch. If the future is cancelled
         // while CDP is in flight, release_all_inputs can still send its up.
         self.mouse_buttons.insert(button, position);
+        if button == MouseButton::Left {
+            self.left_named = None;
+        }
         Ok(self.mouse_button_mask())
     }
 

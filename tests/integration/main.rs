@@ -41,6 +41,7 @@ mod frame_response_capture;
 mod frame_scroll;
 mod frame_sessions;
 mod held_input;
+mod held_moves;
 mod html_drag;
 mod input;
 mod keyboard_text;
