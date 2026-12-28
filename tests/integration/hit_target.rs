@@ -219,3 +219,28 @@ async fn a_press_is_refused_where_something_else_would_take_it() {
         browser.close().await.unwrap();
     }
 }
+
+/// A slider under its own thumb, as Material UI draws it. A script sets its
+/// value, so nothing has to reach it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_native_control_is_filled_under_what_is_drawn_over_it() {
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_blank_page().await.unwrap();
+        for (kind, value) in [
+            ("range", "70"),
+            ("date", "2026-12-28"),
+            ("color", "#ff8800"),
+        ] {
+            page.eval(&format!("document.body.innerHTML=\"<div style='position:relative;width:200px;height:30px'><input id=t type={kind} style='width:200px;height:30px;opacity:0'><span style='position:absolute;inset:0;background:#ccc'></span></div>\""))
+                .discard()
+                .await
+                .unwrap();
+            let fill = page.locator("#t").fill(value).human();
+            let receipt = fill.timeout(Duration::from_secs(10)).await.unwrap();
+            assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete, "{kind}");
+        }
+        browser.close().await.unwrap();
+    }
+}

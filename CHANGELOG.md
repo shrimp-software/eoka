@@ -171,6 +171,9 @@ All notable changes to this project will be documented in this file.
   Ionic) by the text the component shows in them, as in
   `<sl-button>Create</sl-button>`. They had no name, and clicking one that was
   found another way ran into the deadline as "covered by sl-button".
+- A human `fill` of a slider, date or color input no longer waits for the input
+  to be uncovered, as under the thumb of a Material UI slider. Its value is set
+  by script, without the pointer.
 - `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
   `drop` listeners: boards, file lists, sortable lists). The page never got a
   `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
