@@ -748,6 +748,9 @@ impl Page {
                 }
             }
             (_, Some(text), Some(wanted)) if contains => text.contains(wanted),
+            ("value", ..) if actual != expected => {
+                node.editor_shows(&properties, &expected).await?
+            }
             _ => !contains && actual == expected,
         };
         Ok(Observed::new(holds, describe(target, field, &actual)))
@@ -858,7 +861,7 @@ fn describe_target(target: &LocatorSpec) -> String {
 fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Error {
     let context = dispatch.context();
     let seen = seen.lock_unpoisoned().take();
-    Error::timeout(match (target, seen) {
+    let mut message = match (target, seen) {
         // The loop waits a frame between checks, so a deadline often lands
         // in that wait: what blocked the target is still the reason.
         (Some(target), _)
@@ -884,7 +887,13 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
             format!("Action deadline exceeded during {context}; last seen: {seen}")
         }
         _ => format!("Action deadline exceeded during {context}"),
-    })
+    };
+    if context == "verification" {
+        if let Some(why) = dispatch.blocker() {
+            message = format!("{message}; {why}");
+        }
+    }
+    Error::timeout(message)
 }
 
 /// The main frame before dispatch, which a navigation's commit replaces.
@@ -921,6 +930,10 @@ async fn verify_properties(
             return Ok(());
         }
         if field == "value" {
+            let shown = node.editor_shows(&properties, &expected).await;
+            if shown.map_err(|error| perform::document_replaced(error, "after dispatch"))? {
+                return Ok(());
+            }
             match &settled {
                 Some((value, since)) if *value == actual => {
                     if since.elapsed() >= VALUE_SETTLE {

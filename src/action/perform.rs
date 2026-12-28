@@ -40,9 +40,18 @@ const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement
 const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);if(!v.every(x=>options.some(o=>o.value===x)))return false;for(const o of options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
 /// Focus the target and select all of its content, so typing replaces it.
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
+/// Insert the next bulk text as one edit (`true`), or no longer (`false`).
+const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files.
 const UPLOAD_VALID: &str =
     "function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}";
+/// Whether pressing the target can start an HTML drag because it or an
+/// ancestor is marked draggable (links and images, draggable by default, do
+/// not count). If so, notes in eoka's own world how that drag ends.
+const ARM_DRAG: &str = "function(){for(let e=this;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).webkitUserDrag==='element'){globalThis.__eoka_drop=null;e.addEventListener('dragend',e=>{globalThis.__eoka_drop=e.dataTransfer.dropEffect},{capture:true,once:true});return true}}return false}";
+/// How the drag [`ARM_DRAG`] watched ended: `"none"` when nothing took the
+/// drop, null when it has not ended for the source's page.
+const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
 
 pub(super) enum Verification {
     Properties {
@@ -508,13 +517,55 @@ async fn require_focused_editable(node: &Node) -> Result<()> {
     Ok(())
 }
 
+/// Up to this many line breaks, `Input.insertText` alone is quick enough.
+const FEW_LINES: usize = 200;
+
+/// Has a bulk insertion of many lines into a textarea run as one edit; see
+/// `insert_lines.js`. Left to Chrome, 2,000 lines take seconds and 4,000
+/// miss the default deadline. Best effort: without it the text still goes in.
+async fn insert_lines_at_once(page: &Page, node: &Node, text: &str) {
+    // HTML, which carries the text, cannot hold a NUL.
+    if text.contains('\0') || text.matches(['\n', '\r']).nth(FEW_LINES).is_none() {
+        return;
+    }
+    let frame = node.frame_id.as_deref();
+    let status = json!({"frameId":frame.unwrap_or(page.target_id().as_str())});
+    let (status, armed) = futures_util::future::join(
+        node.session
+            .send::<_, Value>("Network.getSecurityIsolationStatus", &status),
+        node.call(INSERT_LINES, vec![json!(true)]),
+    )
+    .await;
+    // Under Trusted Types the insertion is refused, and the page is told.
+    let refused = match &status {
+        Ok(reply) => {
+            let status = &reply["status"];
+            let policies = status["csp"].to_string().to_ascii_lowercase();
+            status["coop"].is_null() || policies.contains("require-trusted-types-for")
+        }
+        Err(_) => true,
+    };
+    let disarmed = if refused {
+        node.call(INSERT_LINES, vec![json!(false)]).await
+    } else {
+        Ok(Value::Null)
+    };
+    if let Err(error) = armed.and(disarmed) {
+        tracing::debug!(%error, "many lines are left to Chrome to insert");
+    }
+}
+
 async fn type_into(
+    page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
 ) -> Result<()> {
+    if mode == crate::InputMode::Bulk {
+        insert_lines_at_once(page, node, text).await;
+    }
     input
         .text(dispatch, text, mode, || require_focused_editable(node))
         .await
@@ -543,8 +594,24 @@ pub(super) async fn perform(
             if !dx.is_finite() || !dy.is_finite() {
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
-            let (x, y) = point(page, required()?, true).await?;
-            input.drag(dispatch, x, y, *dx, *dy).await?;
+            let node = required()?;
+            let start = point(page, node, true).await?;
+            let html = input
+                .drag(dispatch, start, (*dx, *dy), || async {
+                    node.call(ARM_DRAG, vec![]).await.is_ok_and(|v| v == true)
+                })
+                .await?;
+            if html {
+                match node.call(DROP_EFFECT, vec![]).await {
+                    Ok(Value::String(effect)) => {
+                        input.html_drag_ended();
+                        if effect == "none" {
+                            dispatch.note_blocker(Some("the page did not accept the drop".into()));
+                        }
+                    }
+                    _ => input.cleanup().await?,
+                }
+            }
             Ok(Verification::Explicit)
         }
         Action::Click {
@@ -587,7 +654,7 @@ pub(super) async fn perform(
             } else {
                 mutation(node, dispatch, FOCUS, vec![], true).await?;
             }
-            type_into(node, input, dispatch, text, mode(*input_mode)).await?;
+            type_into(page, node, input, dispatch, text, mode(*input_mode)).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -884,7 +951,13 @@ async fn fill(
         // Text controls store line breaks as "\n"; typing "\r\n" would insert two.
         json!(crate::util::line_feeds(value))
     };
-    if props["value"] == expected {
+    let filled = if props["editor"] == true {
+        // Lines "a" and "b" have the `textContent` "ab", but are not "ab".
+        node.editor_shows(&props, &expected).await?
+    } else {
+        props["value"] == expected
+    };
+    if filled {
         return Ok(Verification::Noop);
     }
     if props["fillMode"] == "native" {
@@ -895,10 +968,10 @@ async fn fill(
         if !empty {
             input.select_all(dispatch).await?;
         }
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     } else {
         mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     }
     Ok(Verification::Properties {
         field: Evidence::Value,

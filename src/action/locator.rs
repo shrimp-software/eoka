@@ -309,7 +309,8 @@ impl Locator {
     ) -> ActionCall {
         crate::page::upload_call(&self.page, self.spec.clone(), files)
     }
-    /// Drag the target by a viewport offset in CSS pixels.
+    /// Drag the target by a viewport offset in CSS pixels. A target the page
+    /// marks `draggable` takes part in HTML drag and drop.
     pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
         self.call(Action::Drag {
             target: self.spec.clone(),
@@ -404,6 +405,17 @@ impl Node {
             }
         }
         actual
+    }
+
+    /// Whether a contenteditable editor shows `text`, line breaks included
+    /// (its `value` property is `textContent`, which has none). `false` for
+    /// any other element.
+    pub(super) async fn editor_shows(&self, properties: &Value, text: &Value) -> Result<bool> {
+        let (true, Some(text)) = (properties["editor"] == true, text.as_str()) else {
+            return Ok(false);
+        };
+        let shown = self.call(include_str!("editor_text.js"), vec![]).await?;
+        Ok(shown == text.replace('\u{a0}', " "))
     }
 
     pub(super) async fn properties(&self) -> Result<Value> {

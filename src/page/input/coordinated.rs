@@ -464,9 +464,10 @@ impl Sink<'_> {
     }
 }
 
-/// Release every held key, then every held button. With `keep_going`, a
-/// failed release is kept for a later retry and the rest still go out; the
-/// first error is returned at the end. Without it the first error stops.
+/// Release every held key, end an HTML drag, then release every held button.
+/// With `keep_going`, a failed release is kept for a later retry and the rest
+/// still go out; the first error is returned at the end. Without it the first
+/// error stops.
 pub(super) async fn release_held(
     session: &Session,
     state: &mut HeldInputState,
@@ -489,6 +490,21 @@ pub(super) async fn release_held(
             }
             Err(error) => return Err(error),
         }
+    }
+    // Cancel an HTML drag before the button goes up, which would drop it where
+    // it happens to be. It also frees the source of a finished drop in another
+    // process (a cross-site frame), which Chrome reports only to the page
+    // dropped on, and does nothing to one whose drag has ended.
+    if let Some((x, y)) = state.html_drag {
+        let cancel = serde_json::json!({
+            "type": "dragCancel", "x": x, "y": y,
+            "data": {"items": [], "dragOperationsMask": 1},
+        });
+        // An error means the source is gone.
+        let _ = sink
+            .send(session, "Input.dispatchDragEvent", cancel, false)
+            .await;
+        state.html_drag = None;
     }
     let held = state
         .mouse_buttons

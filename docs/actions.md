@@ -476,6 +476,17 @@ result??;
 Release has a separate three-second timeout. Cancelled cleanup waits can be resumed;
 dropping the helper only schedules best-effort release. Cleanup failures require inspection.
 
+`drag` on a locator or element also does HTML drag and drop. When the target
+or an ancestor is marked `draggable="true"`, also if a script marks it on the
+press, the page gets `dragstart`, `dragenter`, `dragover`, `drop` and `dragend`
+with its own `dataTransfer`. A link or image that is only draggable by default,
+`Human`'s drags and raw `page.mouse()` moves send mouse events alone. If the page
+did not accept the drop, the error of an expectation that then fails says so. A
+drag given up midway is cancelled and drops nothing.
+Dropping into a frame of another site works, but the source's `dragend` reports
+`dropEffect` `none`. If the connection to a shared Chrome is lost in the middle
+of such a drag, the page ignores the mouse until the tab goes to another site.
+
 ## Retry
 
 Use a locator with one deadline for actions. `eoka::with_retry(attempts,

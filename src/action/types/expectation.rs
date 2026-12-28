@@ -218,7 +218,8 @@ impl Expectation {
         }
     }
 
-    /// The form control `target` holds `value`.
+    /// The form control `target` holds `value`, or the contenteditable editor
+    /// `target` holds it with its line breaks.
     pub fn value(target: impl Into<LocatorSpec>, value: impl Into<String>) -> Self {
         Self::Value {
             target: target.into(),
