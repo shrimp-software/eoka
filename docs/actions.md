@@ -209,7 +209,18 @@ button, an `[onclick]` element other than `<body>`) shows exactly the same
 text, the match is the control: `text:Save` on `<a><span>Save</span></a>` is
 the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
-`Locator::count` and `all` see the same list. Exact text needs a `LocatorSpec` built with
+`Locator::count` and `all` see the same list.
+
+Text that stands right in any other element (`<pre>`, `<section>`, a custom
+element, `<body>`, a plain-text or JSON page) is found too, but only when no
+control and none of the usual text elements (`<p>`, `<div>`, `<span>`, `<li>`,
+headings, ...) shows it, in no frame and no shadow root. The match is then the
+innermost element that has at least part of the text as its own; a `<tr>` that
+only joins the texts of its cells is none. An action waits half a second for a
+usual element with the text before it takes such a match. Text of a `<select>`,
+`<textarea>`, `<script>`, `<style>` or `<noscript>` never matches this way.
+
+Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
 locators and `Expectation::text` read each run of whitespace (line breaks,

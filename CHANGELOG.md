@@ -30,6 +30,10 @@ All notable changes to this project will be documented in this file.
 - Building a `ProxyPool` takes time in proportion to its list, not to the
   square of it: 40,000 proxies take 30 ms instead of 2.8 s.
 - `BrowserPool::close` closes its browsers together.
+- A small crop (`ScreenshotExtent::Clip`) of a long page no longer draws the
+  whole page when it lies inside the visible part: on 20,000 rows it takes 50 ms
+  instead of 0.6 s. The pixels are the same, and the page is no longer resized
+  for the moment, which it could see.
 - Text locators and text waits no longer read the page's text once per nesting
   level. On 8,000 rows inside 30 wrappers a lookup that misses takes 40ms
   instead of 480ms, and one that matches 90ms instead of 520ms. They match the
@@ -96,6 +100,11 @@ All notable changes to this project will be documented in this file.
 - `Page::capture_frame_responses` with bodies reads up to 16 responses at a
   time. One endless response used to hold up every response after it for 5 s.
   Records are now in the order their capture finished.
+- `text:` locators, and waits and expectations with them, find text that stands
+  right in a `<pre>`, `<section>`, `<blockquote>`, custom element or `<body>`, and
+  on plain-text and JSON pages. They knew only a fixed list of elements, so a
+  wait for such a text ran into its deadline and a wait for it to go ended at
+  once. Pages where a listed element shows the text match as before.
 - `DownloadWatch` no longer fails with "Download target ancestry limit
   exceeded" after 256 popups. It remembers the last 256 that closed.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still

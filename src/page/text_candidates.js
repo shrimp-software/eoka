@@ -1,7 +1,11 @@
 function(text, mode) {
-    // The one text matcher, behind text locators. `deepAll`, `slotted` and
-    // `drawn` come from the enclosing resolve.js, which reaches open shadow
-    // roots and the closed ones CDP hands it.
+    // The one text matcher, behind text locators. `deepAll`, `allRoots`,
+    // `shadowOf`, `slotted` and `drawn` come from the enclosing resolve.js,
+    // which reaches open shadow roots and the closed ones CDP hands it.
+    //
+    // Returns the matches among controls and the usual text elements (`usual`),
+    // and a function that looks in every other element (`wider`), for a page
+    // where those hold no match.
     //
     // A match is the innermost rendered element whose text matches: never an
     // ancestor that merely contains it (`<div onclick><button>Buy now</button>`
@@ -46,7 +50,8 @@ function(text, mode) {
     const mayHold = s => /[\p{M}\u03A3\u1160-\u11FF]/u.test(s)
         ? key(s).includes(needleKey)
         : spaced.test(s.normalize('NFC').toLowerCase());
-    const candidates = deepAll(CONTROL + ',' + STATIC);
+    const USUAL = CONTROL + ',' + STATIC;
+    const candidates = deepAll(USUAL);
     // The text of a web component is its host's, shown by a <slot> in the
     // control or label of its shadow root, whose own `innerText` lacks it.
     // Not where a host is a candidate itself: that one has the text.
@@ -54,7 +59,7 @@ function(text, mode) {
     for (const el of candidates) {
         if (!(isControl(el) || el.localName === 'label') || !slotted(el)) continue;
         let host = el.getRootNode().host;
-        while (host && !host.matches(CONTROL + ',' + STATIC)) host = host.getRootNode().host;
+        while (host && !host.matches(USUAL)) host = host.getRootNode().host;
         if (host) continue;
         slots.set(el, Array.from(el.querySelectorAll('slot')).flatMap(slot => slot.assignedNodes({ flatten: true })));
         texts.set(el, squash(drawn(el)));
@@ -128,5 +133,83 @@ function(text, mode) {
         targets.add(target);
     }
     const controls = Array.from(targets).filter(isControl);
-    return controls.length ? controls : Array.from(targets);
+
+    // Text can also stand right in any other element: a <pre>, a <section>, a
+    // custom element, <body>. Of those, the innermost rendered one whose text
+    // matches counts, and only if some of the match is text of its own: a <tr>
+    // or <ul> that merely joins the texts of others is none.
+    const wider = () => {
+        // Their text is not shown as text of the page.
+        const UNSHOWN = new Set(['head', 'script', 'style', 'noscript', 'template', 'title', 'select', 'datalist',
+            'textarea', 'canvas', 'video', 'audio', 'object', 'iframe']);
+        const matches = raw => mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle);
+        const shows = el => squash(shadowOf(el) || !(el instanceof HTMLElement) ? drawn(el) : el.innerText);
+        const ownText = el => {
+            const own = [];
+            for (const node of [el, shadowOf(el)]) {
+                for (let child = node?.firstChild; child; child = child.nextSibling) {
+                    if (child.nodeType === Node.TEXT_NODE && /\S/.test(child.data)) own.push(child);
+                }
+            }
+            return own;
+        };
+        // Whether the needle takes in all of `own`, starts at its end or ends at
+        // its start.
+        const letters = needle.toLowerCase();
+        const shares = own => {
+            own = own.toLowerCase();
+            if (letters.includes(own)) return true;
+            for (let i = 1; i < letters.length; i++) {
+                if (own.endsWith(letters.slice(0, i)) || own.startsWith(letters.slice(i))) return true;
+            }
+            return false;
+        };
+        const roots = allRoots();
+        // `textContent` costs next to nothing, so while a word of the text is
+        // nowhere, waiting for it costs no walk. (It lacks what only
+        // `text-transform` spells.) By word, since what is not rendered can
+        // stand between them.
+        const source = roots.length === 1 ? (document.documentElement?.textContent ?? '').normalize('NFC').toLowerCase() : '';
+        if (source && !/[\p{M}\u03C2\u03C3\u1160-\u11FF\u00AD\u200B\u2060\uFEFF]/u.test(source)
+            && !needle.toLowerCase().split(' ').every(word => source.includes(word))) return [];
+        const holding = new Set();
+        const seen = new Set(candidates);
+        const add = el => !seen.has(el) && ownText(el).length && holding.add(el);
+        for (const root of roots) {
+            // What a shadow root shows is not in the text of what is around its
+            // host, which may thus have been passed over.
+            if (root.host) add(root.host);
+            for (let el = root.firstElementChild, next; el; el = next) {
+                next = null;
+                // Nothing inside an element that was read and lacks the text
+                // has it, so a page inside a <div> is not walked at all.
+                const read = probed.get(el);
+                if (!UNSHOWN.has(el.localName) && (!read || read.shown || read.held)) {
+                    add(el);
+                    next = el.firstElementChild;
+                }
+                for (let up = el; up && !next; up = up.parentElement) next = up.nextElementSibling;
+            }
+        }
+        // Reading the page once is cheaper than reading many elements.
+        const absent = holding.size > 20 && !mayHold(document.body?.innerText ?? '');
+        const around = new Set();
+        const standing = [];
+        for (const el of Array.from(holding).reverse()) {
+            if (around.has(el) || (absent && el instanceof HTMLElement && !shadowOf(el) && el.getRootNode() === document)) continue;
+            if (!rendered(el) || !matches(shows(el))) continue;
+            const own = ownText(el).map(node => squash(node.data)).filter(Boolean);
+            // A text spread over several elements is not `el`'s when a child
+            // shows it all. (`innerText` lacks what shadow roots inside show.)
+            if (!own.some(matches) && (!own.some(shares) || Array.from((shadowOf(el) || el).children).some(child =>
+                rendered(child) && (matches(shows(child)) || (roots.length > 1 && matches(squash(drawn(child)))))))) continue;
+            standing.push(el);
+            for (let up = parentOf(el); up && !around.has(up); up = parentOf(up)) around.add(up);
+        }
+        // Back in composed order.
+        if (standing.length < 2 || roots.length === 1) return standing.reverse();
+        const matched = new Set(standing);
+        return deepAll('*').filter(el => matched.has(el));
+    };
+    return { usual: controls.length ? controls : Array.from(targets), wider };
 }

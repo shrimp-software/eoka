@@ -3,11 +3,14 @@ function(query, pick, scope, closed) {
     // come in from CDP; open roots are read from their hosts.
     const closedOf = new Map(closed.map(root => [root.host, root]));
     const shadowOf = el => el.shadowRoot || closedOf.get(el);
+    // Whether the document has no shadow roots, looked up once.
+    let light = null;
+    const unshadowed = () => light ??= !closed.length
+        && !Array.prototype.some.call(document.querySelectorAll('*'), el => el.shadowRoot);
     // Every element matching `selector` in the document and its shadow
     // roots, in composed order: a host's shadow matches follow the host.
     const deepAll = selector => {
-        const everything = document.querySelectorAll('*');
-        if (!closed.length && !Array.prototype.some.call(everything, el => el.shadowRoot)) {
+        if (unshadowed()) {
             return Array.from(document.querySelectorAll(selector));
         }
         const out = [];
@@ -20,6 +23,18 @@ function(query, pick, scope, closed) {
         };
         walk(document);
         return out;
+    };
+    // The document and every shadow root in it, outer ones first.
+    const allRoots = () => {
+        const roots = [document];
+        if (unshadowed()) return roots;
+        for (const root of roots) {
+            for (const el of root.querySelectorAll('*')) {
+                const shadow = shadowOf(el);
+                if (shadow) roots.push(shadow);
+            }
+        }
+        return roots;
     };
     // As text_candidates.js: one space per whitespace run, NFC, no
     // soft hyphens or zero-width spaces.
@@ -225,6 +240,7 @@ function(query, pick, scope, closed) {
         const similar = Array.from(ranked).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([locator]) => locator);
         return { loaded: document.readyState === 'complete', similar };
     }
+    let wider = null;
     let all = (() => {
         switch (query.kind) {
             case 'css': return deepAll(query.selector);
@@ -240,19 +256,30 @@ function(query, pick, scope, closed) {
                     .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el))
                     .filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
                         .some(name => squash(name) && same(name, query.text, query.exact)));
-            case 'text': return (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains');
+            case 'text': {
+                const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains');
+                wider = text.wider;
+                return text.usual;
+            }
             default: throw new Error('Unsupported locator');
         }
     })();
     // A scoped query keeps the scope's descendants, across shadow roots.
-    if (scope) {
-        const inside = el => {
-            for (let node = el.parentNode || el.host; node; node = node.parentNode || node.host) {
-                if (node === scope) return true;
-            }
-            return false;
-        };
-        all = all.filter(inside);
+    const inside = el => {
+        for (let node = el.parentNode || el.host; node; node = node.parentNode || node.host) {
+            if (node === scope) return true;
+        }
+        return false;
+    };
+    const scoped = found => scope ? found.filter(inside) : found;
+    all = scoped(all);
+    // Text in any other element answers only when the usual ones have it
+    // nowhere, in no frame and no closed shadow root either. So a miss just
+    // says that there is some (`true`), and a second search (`query.wider`)
+    // returns it.
+    if (query.kind === 'text' && !all.length) {
+        all = scoped(wider());
+        if (!query.wider) return all.length ? true : null;
     }
     // No pick: every match, or null for none. Otherwise one element or
     // null; without an index, more than one match is ambiguous.

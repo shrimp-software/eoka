@@ -161,6 +161,25 @@ async fn layout_metrics(
         .await
 }
 
+const SCREENSHOT: &str = "Page.captureScreenshot";
+
+/// How many viewports large a page is before a crop avoids drawing all of it.
+/// Up to about here Chrome draws the whole page as fast as the viewport.
+const LONG_PAGE: f64 = 20.0;
+
+/// Whether `clip` shows the same when only the viewport is drawn, and that is
+/// worth it: the page is long, and the crop lies inside what is visible. Not on
+/// a page the browser zooms, where the two round scroll positions differently.
+fn drawn_in_view(clip: &crate::ScreenshotClip, layout: &PageGetLayoutMetricsResult) -> bool {
+    let (view, page) = (&layout.css_visual_viewport, &layout.css_content_size);
+    page.width * page.height > LONG_PAGE * view.client_width * view.client_height
+        && view.zoom.is_some_and(|zoom| (zoom - 1.0).abs() < 0.001)
+        && clip.x >= view.page_x
+        && clip.y >= view.page_y
+        && clip.x + clip.width <= view.page_x + view.client_width
+        && clip.y + clip.height <= view.page_y + view.client_height
+}
+
 impl Session {
     async fn viewport_guard(&self) -> Result<tokio::sync::OwnedMutexGuard<ViewportState>> {
         tokio::time::timeout(
@@ -315,7 +334,7 @@ impl Session {
                 complete_command(
                     transport,
                     &session_id,
-                    "Page.captureScreenshot",
+                    SCREENSHOT,
                     &PageCaptureScreenshot {
                         format: None,
                         quality: None,
@@ -495,7 +514,13 @@ impl Session {
             move |viewport, transport, session_id| async move {
                 use crate::ScreenshotExtent;
                 use base64::Engine;
+                // Where the page is scrolled to, when a crop needs no more than
+                // what is visible: drawing past the viewport draws the whole
+                // page, which takes seconds on a very long one.
+                let mut in_view = None;
                 let clip = if let ScreenshotExtent::Clip(clip) = options.extent {
+                    let layout = layout_metrics(&transport, &session_id).await?;
+                    in_view = drawn_in_view(&clip, &layout).then_some(layout.css_visual_viewport);
                     Some(PageViewport {
                         x: clip.x,
                         y: clip.y,
@@ -524,18 +549,28 @@ impl Session {
                 } else {
                     None
                 };
-                let value = complete_command(
-                    transport,
-                    &session_id,
-                    "Page.captureScreenshot",
-                    &PageCaptureScreenshot {
-                        format: Some(options.format),
-                        quality: options.quality,
-                        clip,
-                        capture_beyond_viewport: options.extent != ScreenshotExtent::Viewport,
-                    },
-                )
-                .await?;
+                let mut capture = PageCaptureScreenshot {
+                    format: Some(options.format),
+                    quality: options.quality,
+                    clip,
+                    capture_beyond_viewport: options.extent != ScreenshotExtent::Viewport
+                        && in_view.is_none(),
+                };
+                let weak_transport = Arc::downgrade(&transport);
+                let mut value =
+                    complete_command(transport, &session_id, SCREENSHOT, &capture).await?;
+                if let Some(before) = in_view {
+                    let transport = weak_transport
+                        .upgrade()
+                        .ok_or_else(|| Error::transport("Browser closed during a screenshot"))?;
+                    let after = layout_metrics(&transport, &session_id).await?;
+                    // Scrolled meanwhile, so the crop may have left the view.
+                    if after.css_visual_viewport != before {
+                        capture.capture_beyond_viewport = true;
+                        value =
+                            complete_command(transport, &session_id, SCREENSHOT, &capture).await?;
+                    }
+                }
                 // Chrome's actual reply or session/transport teardown, not a local
                 // timeout, releases the coordinator after native capture restoration.
                 drop(viewport);

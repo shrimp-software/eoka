@@ -20,11 +20,16 @@ function(seed, count, reference, current) {
         'text-transform:lowercase', 'text-transform:capitalize', 'text-transform:full-width', 'text-transform:full-size-kana',
         '-webkit-text-security:disc', 'white-space:pre', 'white-space:pre-line', 'float:left', 'position:absolute', 'opacity:0',
         'content-visibility:hidden', 'content-visibility:auto', 'font-size:0', 'width:0;overflow:hidden', 'direction:rtl'];
+    // The matcher's wider search reads the page's own letters first, so it is
+    // compared only where no style draws others, and where `innerText` does not
+    // depend on what was laid out before.
+    const PLAIN_STYLES = STYLES.filter(style => !/^(text-transform|-webkit-text-security|content-visibility)/.test(style));
+    let plain = true;
     const closed = [];
     let budget = 0;
     const make = (tag, ns) => ns ? document.createElementNS(ns, tag) : document.createElement(tag);
     const dress = el => {
-        if (chance(0.45)) el.setAttribute('style', pick(STYLES));
+        if (chance(0.45)) el.setAttribute('style', pick(plain ? PLAIN_STYLES : STYLES));
         if (chance(0.06)) el.setAttribute('onclick', '');
         if (chance(0.06)) el.setAttribute('role', 'button');
         if (chance(0.03)) el.hidden = true;
@@ -107,7 +112,7 @@ function(seed, count, reference, current) {
             return el;
         },
     };
-    const PLAIN = ['div', 'div', 'span', 'span', 'p', 'a', 'b', 'em', 'h2', 'li', 'label', 'section', 'pre', 'br', 'wbr', 'x-plain'];
+    const PLAIN = ['div', 'div', 'span', 'span', 'p', 'a', 'b', 'em', 'h2', 'li', 'label', 'section', 'pre', 'time', 'br', 'wbr', 'x-plain'];
     const node = depth => {
         const kind = pick([...PLAIN, ...Object.keys(SPECIAL)]);
         if (SPECIAL[kind]) return SPECIAL[kind](depth);
@@ -116,10 +121,11 @@ function(seed, count, reference, current) {
     const everything = root => Array.from(root.querySelectorAll('*'))
         .flatMap(el => el.shadowRoot ? [el, ...everything(el.shadowRoot)] : [el]);
 
-    const result = { queries: 0, matched: 0, different: [] };
+    const result = { queries: 0, matched: 0, wider: 0, different: [] };
     document.head.innerHTML = '<style>.generated::before{content:"Save "}</style>';
     for (let round = 0; round < count; round++) {
         closed.length = 0;
+        plain = chance(0.5);
         budget = 5 + below(40);
         document.body.replaceChildren();
         let at = document.body;
@@ -144,9 +150,15 @@ function(seed, count, reference, current) {
             for (const exact of [true, false]) {
                 for (const roots of closed.length ? [[], closed] : [[]]) {
                     const query = { kind: 'text', text: wanted, exact };
-                    const [want, got] = [reference, current].map(match => match(query, null, null, roots) || []);
+                    // `true`: only the wider search finds something.
+                    const [[want, wantWider], [got, gotWider]] = [reference, current].map(match => {
+                        const usual = match(query, null, null, roots);
+                        return usual === true ? [match({ ...query, wider: true }, null, null, roots), true] : [usual || [], false];
+                    });
                     result.queries++;
-                    if (want.length) result.matched++;
+                    if (want.length) result[wantWider ? 'wider' : 'matched']++;
+                    if ((wantWider || gotWider) && !plain) continue;
+                    if (wantWider !== gotWider) result.different.push({ round, query, wantWider, gotWider, want: want.map(el => el.outerHTML), got: got.map(el => el.outerHTML), body: document.body.outerHTML });
                     if (want.length !== got.length || want.some((el, i) => el !== got[i])) {
                         result.different.push({ round, query, want: want.map(el => el.outerHTML), got: got.map(el => el.outerHTML), body: document.body.outerHTML });
                     }

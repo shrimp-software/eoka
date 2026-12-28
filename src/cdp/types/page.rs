@@ -25,11 +25,15 @@ pub(crate) struct PageViewport {
     pub scale: f64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageVisualViewport {
     pub page_x: f64,
     pub page_y: f64,
+    pub client_width: f64,
+    pub client_height: f64,
+    /// The browser's own zoom (Ctrl +), 1 when not zoomed.
+    pub zoom: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

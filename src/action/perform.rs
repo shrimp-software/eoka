@@ -140,12 +140,22 @@ pub(super) async fn prepare(
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
     let scripts_until = scripts_until(dispatch);
+    // The same for a target found only among unusual elements.
+    let mut unusual: Option<(Instant, u64)> = None;
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
         let mut held = turn.take();
         let resolved = resolve(page, target).await?;
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
+        }
+        // The text is there, but in no element people press. A page that is
+        // still being built may be about to add the button of that name.
+        let unusual_only = wait.is_some() && resolved.as_ref().is_some_and(|node| node.unusual);
+        if unusual_only && !overdue(&mut unusual, page, UNUSUAL_SETTLES) {
+            dispatch.note("preparation: waiting for a control with this text");
+            pause().await;
+            continue;
         }
         let Some(mut node) = resolved else {
             dispatch.note("preparation: target not found");
@@ -1535,6 +1545,10 @@ pub(super) const PAUSE: Duration = Duration::from_millis(25);
 
 /// How often a missing target's document is checked again while it loads.
 const LOADING_RECHECK: Duration = Duration::from_millis(500);
+
+/// How long an action looks for a control or usual text element before it takes
+/// another element that holds the text.
+const UNUSUAL_SETTLES: Duration = Duration::from_millis(500);
 
 /// The error for a target that has matched nothing for `grace`, naming the
 /// locator and elements that resemble it; `None` while the document is still
