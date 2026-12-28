@@ -204,15 +204,22 @@ async fn a_card_crosses_the_edge_of_an_iframe() {
         .unwrap();
     page.wait_until(Expectation::DocumentReady).await.unwrap();
     for (host, left) in [("a.test", 0.0), ("b.test", 540.0)] {
-        let id = page
-            .frames()
+        // A frame of another site can be listed before its address is known.
+        let find = async {
+            loop {
+                let frames = page.frames().await.unwrap();
+                let found = frames
+                    .into_iter()
+                    .find(|f| f.info.url.contains(host) && f.info.url.ends_with("/card"));
+                if let Some(found) = found {
+                    break found.info.id;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let id = tokio::time::timeout(Duration::from_secs(20), find)
             .await
-            .unwrap()
-            .into_iter()
-            .find(|f| f.info.url.contains(host) && f.info.url.ends_with("/card"))
-            .unwrap()
-            .info
-            .id;
+            .expect("both frames load");
         let inside = |css: &str| LocatorSpec::css(css).in_frame(id.clone());
         run(&page, "out.textContent='-'").await;
         page.locator(inside("#card"))

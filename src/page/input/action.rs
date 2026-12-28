@@ -1,6 +1,6 @@
 use super::{
-    held_key_from_combo, key_event, mouse_event, release_held, type_char, HeldInputState,
-    MouseButton, MouseEventType, Session, Sink,
+    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, type_char,
+    typed_key, HeldInputState, MouseButton, MouseEventType, Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
@@ -8,6 +8,8 @@ use crate::stealth::human::profile::{self, HumanSpeed};
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
+/// Key events a popup may have on the wire at once.
+const POPUP_KEYS_IN_FLIGHT: usize = 32;
 /// Pause between the pointer moves of a drag.
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
 
@@ -324,6 +326,55 @@ impl ActionInput {
         )
         .await?;
         self.state.forget_key(&id);
+        Ok(())
+    }
+
+    /// Press keys in an open `<select>` popup: `anchor` (Home or End), the
+    /// characters of `typed`, then `arrows` steps (negative: up). They go out
+    /// without waiting for each reply, so a slow link neither adds a round
+    /// trip per key nor separates the letters by the second after which Chrome
+    /// takes the next one for a new search.
+    pub(crate) async fn popup_keys(
+        &mut self,
+        dispatch: &Dispatch,
+        anchor: Option<&str>,
+        typed: &str,
+        arrows: i64,
+    ) -> Result<()> {
+        use crate::cdp::KeyEventType::{KeyDown, KeyUp};
+        use futures_util::stream::{self, StreamExt, TryStreamExt};
+        let named = |key: &str| {
+            let (id, held) = held_key_from_combo(key);
+            let events = [
+                key_event(&held, KeyDown, held.combo_modifiers),
+                key_event(&held, KeyUp, held.combo_modifiers),
+            ];
+            ((id, held), events)
+        };
+        let letter = |ch| {
+            let (down, up) = char_key_events(ch, 0);
+            (typed_key(&down), [down, up])
+        };
+        let arrow = if arrows < 0 { "ArrowUp" } else { "ArrowDown" };
+        let steps = (0..arrows.unsigned_abs()).map(|_| named(arrow));
+        let presses = anchor.map(named).into_iter();
+        let presses = presses.chain(typed.chars().map(letter)).chain(steps);
+        let (keys, events): (Vec<_>, Vec<_>) = presses.unzip();
+        // Held until every release is answered, so that cleanup can release
+        // the keys of a cancelled action.
+        self.state.keys.extend(keys);
+        // An observer may take its time over one key; the next must not pass it.
+        let in_flight = if dispatch.observed() {
+            1
+        } else {
+            POPUP_KEYS_IN_FLIGHT
+        };
+        stream::iter(events.into_iter().flatten())
+            .map(|event| self.send_key(dispatch, event))
+            .buffered(in_flight)
+            .try_collect::<()>()
+            .await?;
+        self.state.keys.clear();
         Ok(())
     }
 
