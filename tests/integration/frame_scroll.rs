@@ -225,3 +225,19 @@ async fn a_human_click_out_of_the_wheels_reach_turns_a_few_notches_and_jumps() {
     }
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_keeps_turning_the_wheel_on_a_page_that_draws_slowly() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML = `<div style='height:9000px'></div><button id=low style='position:absolute;top:2300px' onclick='n.textContent++'>Low</button><b id=n>0</b>`; window.wheels = 0; addEventListener('wheel', () => wheels++); (function slow() { const end = performance.now() + 150; while (performance.now() < end); requestAnimationFrame(slow) })()")
+        .discard()
+        .await
+        .unwrap();
+    let click = page.locator("#low").click().human();
+    click.expect(Expectation::text("#n", "1")).await.unwrap();
+    let wheels: u32 = page.eval("wheels").await.unwrap();
+    assert!(wheels > 6, "{wheels} notches");
+    browser.close().await.unwrap();
+}

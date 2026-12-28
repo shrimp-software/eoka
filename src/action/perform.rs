@@ -385,6 +385,10 @@ async fn scroll_to(
 /// `scrollIntoView`.
 const MAX_WHEEL_NOTCHES: u32 = 60;
 
+/// Times a target may be found where it was before the last wheel notch until
+/// the page counts as unable to scroll to it.
+const MAX_UNMOVED_READS: u32 = 5;
+
 /// Wheel notches turned towards a target that [`MAX_WHEEL_NOTCHES`] would not
 /// reach, before `scrollIntoView` jumps there: the jump comes either way.
 const FAR_WHEEL_NOTCHES: std::ops::RangeInclusive<u32> = 4..=6;
@@ -425,16 +429,27 @@ async fn wheel_into_view(
     let mut last: Option<f64> = None;
     let mut notches = MAX_WHEEL_NOTCHES;
     let mut turned = 0;
+    let mut unmoved = 0;
     while turned < notches {
         let rect = &node.properties().await?["rect"];
         let (Some(top), Some(rect_height)) = (rect[1].as_f64(), rect[3].as_f64()) else {
             return Ok(());
         };
         let offset = top + rect_height / 2.0 - height / 2.0;
-        if offset.abs() <= height / 4.0 || last.is_some_and(|previous| (previous - top).abs() < 1.0)
-        {
+        if offset.abs() <= height / 4.0 {
             return Ok(());
         }
+        if last.is_some_and(|previous| (previous - top).abs() < 1.0) {
+            // A slow page draws the last notch late; one that cannot scroll
+            // never does.
+            if unmoved == MAX_UNMOVED_READS {
+                return Ok(());
+            }
+            unmoved += 1;
+            crate::stealth::human::profile::wheel_gap().await;
+            continue;
+        }
+        unmoved = 0;
         let reach = f64::from(MAX_WHEEL_NOTCHES) * notch + f64::midpoint(height, rect_height);
         if last.is_none() && offset.abs() > reach {
             notches = fastrand::u32(FAR_WHEEL_NOTCHES);
