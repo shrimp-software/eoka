@@ -436,6 +436,7 @@ impl Page {
                     }
                     dispatch.note(OPTION_MISSING);
                     dispatch.note_blocker(Some(error.message().to_owned()));
+                    dispatch.note_missing_option(error.message().to_owned());
                     perform::pause().await;
                 }
                 Ok((node, verification)) => {
@@ -916,7 +917,11 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
         (_, Some(seen)) if context == "verification" => {
             format!("Action deadline exceeded during {context}; last seen: {seen}")
         }
-        _ => format!("Action deadline exceeded during {context}"),
+        // The deadline fell into another look at the options.
+        _ => match dispatch.missing_option() {
+            Some(why) => format!("Action deadline exceeded during {context}; last seen: {why}"),
+            None => format!("Action deadline exceeded during {context}"),
+        },
     };
     if context == "verification" {
         if let Some(why) = dispatch.blocker() {
@@ -1296,6 +1301,18 @@ fn squash_whitespace(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deadline_during_another_look_at_the_options_still_lists_them() {
+        let dispatch = Dispatch::new(None, Instant::now());
+        dispatch.note_missing_option("options: Red, Blue".to_owned());
+        // The next look clears why the target was waited for.
+        dispatch.note_blocker(None);
+        dispatch.note("input dispatch");
+        let error = deadline_error(&dispatch, &Seen::default(), Some("css:#s"));
+        assert_eq!(error.code(), ErrorCode::Timeout);
+        assert!(error.to_string().contains("options: Red, Blue"), "{error}");
+    }
 
     #[test]
     fn a_path_expectation_compares_path_and_query() {
