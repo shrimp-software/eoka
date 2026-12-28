@@ -1,7 +1,7 @@
 //! A page that receives a stream of socket messages in a distant Chrome: they
 //! stay off the link, and eoka still sees every request the page makes.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::compression::tunnel;
+use crate::compression::{tunnel, Tunnel};
 use crate::support::{self, HttpFixture, Response};
 
 const LONG: Duration = Duration::from_secs(30);
@@ -94,15 +94,17 @@ async fn site(answers: &Arc<Semaphore>) -> HttpFixture {
     .await
 }
 
-/// Waits until messages reach the page but no longer the link.
-async fn until_filtered(page: &Page, link: &AtomicUsize) {
+/// Holds answers up, as a link full of messages does, and waits until those
+/// reach the page but no longer the link.
+async fn until_filtered(page: &Page, link: &Tunnel) {
+    let usual = link.one_way.swap(100, Ordering::Relaxed);
     let count = "[sockets, events]";
     let filtered = async {
         loop {
             let before: [usize; 2] = page.eval(count).await.unwrap();
-            link.store(0, Ordering::Relaxed);
+            link.bytes.store(0, Ordering::Relaxed);
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let bytes = link.load(Ordering::Relaxed);
+            let bytes = link.bytes.load(Ordering::Relaxed);
             let after: [usize; 2] = page.eval(count).await.unwrap();
             let fewest = (after[0] - before[0]).min(after[1] - before[1]);
             if fewest > 4 && bytes < 4 * MESSAGE {
@@ -113,6 +115,7 @@ async fn until_filtered(page: &Page, link: &AtomicUsize) {
     tokio::time::timeout(LONG, filtered)
         .await
         .expect("socket messages still fill the link");
+    link.one_way.store(usual, Ordering::Relaxed);
 }
 
 /// The ids of the hidden pages in `chrome`.
@@ -157,8 +160,8 @@ async fn a_distant_page_keeps_its_socket_messages_and_reports_its_requests() {
     let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let chrome = owner.new_page("about:blank").await.unwrap();
     let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
-    let (port, link) = tunnel(address.to_owned()).await;
-    let browser = eoka::Browser::connect(port).await.unwrap();
+    let link = tunnel(address.to_owned()).await;
+    let browser = eoka::Browser::connect(link.port).await.unwrap();
     let quiet = browser.new_page(&site.url).await.unwrap();
     let page = browser.new_page(&url).await.unwrap();
     let tabs = browser.tabs().await.unwrap().len();
@@ -243,8 +246,8 @@ async fn a_hidden_page_that_dies_or_loses_its_connection_leaves_nothing_wrong_be
     let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let chrome = owner.new_page("about:blank").await.unwrap();
     let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
-    let (port, link) = tunnel(address.to_owned()).await;
-    let browser = eoka::Browser::connect(port)
+    let link = tunnel(address.to_owned()).await;
+    let browser = eoka::Browser::connect(link.port)
         .stealth(eoka::Stealth::default(), eoka::Viewport::default())
         .await
         .unwrap();

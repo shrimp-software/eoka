@@ -1,7 +1,7 @@
 //! WebSocket compression to a Chrome behind a slow link, as through an SSH
 //! tunnel: the near end accepts at once, every byte takes a while.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,26 +11,35 @@ use tokio::time::Instant;
 
 use crate::support::{self, HttpFixture};
 
-const ONE_WAY: Duration = Duration::from_millis(40);
+/// A link to a distant Chrome.
+pub(crate) struct Tunnel {
+    pub(crate) port: u16,
+    /// Bytes passed so far, in both directions.
+    pub(crate) bytes: Arc<AtomicUsize>,
+    /// Milliseconds each byte takes, one way.
+    pub(crate) one_way: Arc<AtomicU64>,
+}
 
 /// Relay a local port to `chrome`, delaying what passes and counting the bytes.
-pub(crate) async fn tunnel(chrome: String) -> (u16, Arc<AtomicUsize>) {
+pub(crate) async fn tunnel(chrome: String) -> Tunnel {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let bytes = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&bytes);
+    let one_way = Arc::new(AtomicU64::new(40));
+    let (counted, delay) = (Arc::clone(&bytes), Arc::clone(&one_way));
     tokio::spawn(async move {
         while let Ok((client, _)) = listener.accept().await {
             let chrome = TcpStream::connect(&chrome).await.unwrap();
             let (client, chrome) = (client.into_split(), chrome.into_split());
             for (mut from, mut to) in [(client.0, chrome.1), (chrome.0, client.1)] {
                 let (sender, mut queue) = tokio::sync::mpsc::unbounded_channel();
-                let bytes = Arc::clone(&counted);
+                let (bytes, delay) = (Arc::clone(&counted), Arc::clone(&delay));
                 tokio::spawn(async move {
                     let mut buffer = vec![0; 64 * 1024];
                     while let Ok(count @ 1..) = from.read(&mut buffer).await {
                         bytes.fetch_add(count, Ordering::Relaxed);
-                        let due = Instant::now() + ONE_WAY;
+                        let delay = Duration::from_millis(delay.load(Ordering::Relaxed));
+                        let due = Instant::now() + delay;
                         if sender.send((due, buffer[..count].to_vec())).is_err() {
                             break;
                         }
@@ -47,7 +56,11 @@ pub(crate) async fn tunnel(chrome: String) -> (u16, Arc<AtomicUsize>) {
             }
         }
     });
-    (port, bytes)
+    Tunnel {
+        port,
+        bytes,
+        one_way,
+    }
 }
 
 #[tokio::test]
@@ -60,7 +73,7 @@ async fn a_distant_chrome_sends_and_takes_far_fewer_bytes() {
     .await;
     let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
-    let (port, bytes) = tunnel(address.to_owned()).await;
+    let Tunnel { port, bytes, .. } = tunnel(address.to_owned()).await;
     let browser = eoka::Browser::connect(port).await.unwrap();
     let page = browser.new_page(&fixture.url).await.unwrap();
 

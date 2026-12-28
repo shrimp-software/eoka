@@ -204,12 +204,13 @@ A Chrome that takes 20ms or more to answer, for example at the far end of an SSH
 tunnel, gets a compressed connection, which carries text in a small part of the
 bytes. Nothing needs to be set for it.
 
-In such a Chrome, WebSocket and server-sent messages stay off the connection
-once a page has received 256 KiB of them within 10 seconds, so a live video or
-price feed does not hold other calls up. eoka then follows that page's requests
-through a hidden page, which other DevTools clients see as a target of type
-`other`. It closes with the tab or the connection. A request capture on the page
-still receives the messages.
+In such a Chrome (version 156 or later), WebSocket and server-sent messages stay
+off the connection once they hold other answers up, so a live video or price feed
+does not make every call slow. eoka then follows that page's requests through a
+hidden page. It is no tab, and shows in no window, history or extension; only
+other DevTools clients see it, as a target of type `other`. It closes with the
+tab, with the connection, or after 5 minutes without word from eoka. A request
+capture on the page still receives the messages.
 
 ## Browser ownership and debugging ports
 

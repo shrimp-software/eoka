@@ -112,7 +112,7 @@ impl Transport {
             let begun = Instant::now();
             let stream = upgrade(request, socket, distant).await?;
             if distant {
-                stream.get_ref().link().set_distant();
+                stream.get_ref().link().set_distant(begun.elapsed());
             }
             // How long the answer took, if compression is still to be offered.
             Ok((stream, (!started && !distant).then(|| begun.elapsed())))
@@ -407,9 +407,10 @@ async fn compressed_instead(
         .await
         .ok()?
         .ok()?;
-    if begun.elapsed() < DISTANT || !stream.get_ref().is_compressed() {
+    let answered_in = begun.elapsed();
+    if answered_in < DISTANT || !stream.get_ref().is_compressed() {
         return None;
     }
-    stream.get_ref().link().set_distant();
+    stream.get_ref().link().set_distant(answered_in);
     Some(stream)
 }

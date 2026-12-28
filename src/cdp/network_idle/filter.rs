@@ -4,9 +4,10 @@
 //! and Chrome has no option to leave them out. The monitor ignores them, but
 //! from a distant Chrome they can fill the link and hold everything else up.
 //! Pausing `Network` would lose requests: Chrome never lists the ones already
-//! running. So once a page has received many such bytes, a hidden page inside
-//! that Chrome watches it instead and passes on all events but those messages.
-//! It starts before the monitor's own session stops, so no request is missed.
+//! running. So once they measurably delay Chrome's answers, a hidden page inside
+//! that Chrome watches the page instead and passes on all events but those
+//! messages. It starts before the monitor's own session stops, so no request is
+//! missed.
 
 use super::{setup_commands, IdleState};
 use crate::cdp::{transport::parse_event, Transport};
@@ -20,9 +21,20 @@ use std::{
 };
 use tokio::time::Instant;
 
-/// This many bytes of messages within one `WINDOW` are worth a hidden page.
-const BUDGET: usize = 256 * 1024;
-const WINDOW: Duration = Duration::from_secs(10);
+/// This many bytes of messages within one `WINDOW` are worth a look at whether
+/// they delay Chrome's answers.
+const BUDGET: usize = 64 * 1024;
+const WINDOW: Duration = Duration::from_secs(2);
+/// Until the next look if they do not.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+/// Older versions are not tested, and some open an ordinary tab instead of a
+/// hidden page.
+const OLDEST_CHROME: u32 = 156;
+/// How often the hidden page hears from here, and how long it waits for that.
+/// It closes itself then: Chrome keeps the sessions of a connection that is dead
+/// but was never closed.
+const KEEP_ALIVE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
 const SCRIPT: &str = include_str!("filter.js");
 
 /// The hidden page. Chrome closes it when this connection ends.
@@ -35,10 +47,13 @@ struct Helper {
 enum Stage {
     /// Never again for this monitor: it was closed, or filtering failed.
     Off,
+    /// No message has arrived so far.
+    Unasked,
     Counting {
         since: Instant,
         bytes: usize,
     },
+    /// A task is finding out whether to filter, or opening the hidden page.
     Starting,
     Filtering {
         helper: Helper,
@@ -52,19 +67,24 @@ pub(super) struct Filter {
     /// The monitor's own session.
     session: String,
     target: String,
+    /// How long Chrome takes to answer when nothing else is on the link.
+    distance: Duration,
     stage: Mutex<Stage>,
 }
 
 impl Filter {
-    pub(super) fn new(transport: &Arc<Transport>, session: &str, target: &str) -> Self {
+    pub(super) fn new(
+        transport: &Arc<Transport>,
+        session: &str,
+        target: &str,
+        distance: Duration,
+    ) -> Self {
         Self {
             transport: Arc::downgrade(transport),
             session: session.into(),
             target: target.into(),
-            stage: Mutex::new(Stage::Counting {
-                since: Instant::now(),
-                bytes: 0,
-            }),
+            distance,
+            stage: Mutex::new(Stage::Unasked),
         }
     }
 
@@ -81,9 +101,8 @@ impl Filter {
             if !matches!(*stage, Stage::Filtering { alone: true, .. }) {
                 state.event(method, params);
             }
-            if stage.over_budget(method, params) {
-                *stage = Stage::Starting;
-                tokio::spawn(start(Arc::clone(state)));
+            if let Some(bytes) = message_bytes(method, params) {
+                stage.count(state, bytes);
             }
             return;
         }
@@ -163,34 +182,108 @@ impl Filter {
 }
 
 impl Stage {
-    /// Counts a message. True once they are too many.
-    fn over_budget(&mut self, method: &str, params: &Value) -> bool {
-        let Self::Counting { since, bytes } = self else {
-            return false;
-        };
-        let message = match method {
-            "Network.webSocketFrameReceived" | "Network.webSocketFrameSent" => {
-                &params["response"]["payloadData"]
-            }
-            "Network.eventSourceMessageReceived" => &params["data"],
-            _ => return false,
-        };
-        if since.elapsed() >= WINDOW {
-            (*since, *bytes) = (Instant::now(), 0);
+    fn counting() -> Self {
+        Self::Counting {
+            since: Instant::now(),
+            bytes: 0,
         }
-        *bytes += message.as_str().map_or(0, str::len);
-        *bytes >= BUDGET
+    }
+
+    fn count(&mut self, state: &Arc<IdleState>, message: usize) {
+        match self {
+            Self::Unasked => {
+                *self = Self::Starting;
+                tokio::spawn(check_version(Arc::clone(state)));
+            }
+            Self::Counting { since, bytes } => {
+                if since.elapsed() >= WINDOW {
+                    (*since, *bytes) = (Instant::now(), 0);
+                }
+                *bytes += message;
+                if *bytes >= BUDGET {
+                    *self = Self::Starting;
+                    tokio::spawn(start(Arc::clone(state)));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
-/// Hands the watching over to a hidden page. If that fails, all stays as it was.
+/// The size of the socket or event stream message that an event carries.
+fn message_bytes(method: &str, params: &Value) -> Option<usize> {
+    let message = match method {
+        "Network.webSocketFrameReceived" | "Network.webSocketFrameSent" => {
+            &params["response"]["payloadData"]
+        }
+        "Network.eventSourceMessageReceived" => &params["data"],
+        _ => return None,
+    };
+    Some(message.as_str().map_or(0, str::len))
+}
+
+/// Asks at the first message whether this Chrome has hidden pages: later, the
+/// answer could be held up itself.
+async fn check_version(state: Arc<IdleState>) {
+    let Some(filter) = &state.filter else { return };
+    let Some(transport) = filter.transport.upgrade() else {
+        return;
+    };
+    let version = transport
+        .send::<_, Value>("Browser.getVersion", &json!({}))
+        .await;
+    let suits = version.is_ok_and(|version| {
+        // `HeadlessChrome`, the old headless mode, would open a tab.
+        let major = version["product"]
+            .as_str()
+            .and_then(|product| product.strip_prefix("Chrome/")?.split('.').next());
+        major.is_some_and(|major| major.parse().is_ok_and(|major: u32| major >= OLDEST_CHROME))
+    });
+    let mut stage = filter.stage.lock_unpoisoned();
+    if matches!(*stage, Stage::Starting) {
+        *stage = if suits { Stage::counting() } else { Stage::Off };
+    }
+}
+
+/// Whether Chrome's answers are held up, by half as long again as they take on
+/// an empty link.
+async fn held_up(transport: &Transport, distance: Duration) -> Result<bool> {
+    let params = json!({});
+    let answer = transport.send::<_, Value>("Browser.getVersion", &params);
+    match tokio::time::timeout(distance * 3 / 2, answer).await {
+        Ok(answer) => answer.map(|_| false),
+        Err(_) => Ok(true),
+    }
+}
+
+/// Hands the watching over to a hidden page if the messages hold Chrome's
+/// answers up. If that fails, all stays as it was.
 async fn start(state: Arc<IdleState>) {
     let Some(filter) = &state.filter else { return };
     let Some(transport) = filter.transport.upgrade() else {
         return;
     };
-    let helper = match open(&transport, &state, filter).await {
-        Ok(helper) => helper,
+    let opened = async {
+        // The monitor may have been closed meanwhile.
+        if !held_up(&transport, filter.distance).await?
+            || !matches!(*filter.stage.lock_unpoisoned(), Stage::Starting)
+        {
+            return Ok(None);
+        }
+        open(&transport, &state, filter).await.map(Some)
+    }
+    .await;
+    let helper = match opened {
+        Ok(Some(helper)) => helper,
+        Ok(None) => {
+            drop(transport);
+            tokio::time::sleep(LOOK_AGAIN).await;
+            let mut stage = filter.stage.lock_unpoisoned();
+            if matches!(*stage, Stage::Starting) {
+                *stage = Stage::counting();
+            }
+            return;
+        }
         Err(error) => {
             tracing::debug!(%error, "Socket messages cannot be filtered in this browser");
             *filter.stage.lock_unpoisoned() = Stage::Off;
@@ -221,9 +314,24 @@ async fn start(state: Arc<IdleState>) {
             if let Err(error) = stopped {
                 tracing::debug!(%error, "Network monitor may still receive socket messages");
             }
+            tokio::spawn(keep_alive(Arc::downgrade(&state)));
         }
         _ => {
             tokio::spawn(watch_directly(Arc::clone(&state)));
+        }
+    }
+}
+
+/// Tells the hidden page that it is still needed, for as long as it is.
+async fn keep_alive(state: Weak<IdleState>) {
+    loop {
+        tokio::time::sleep(KEEP_ALIVE).await;
+        let Some(state) = state.upgrade() else { return };
+        let Some(filter) = &state.filter else { return };
+        match filter.caught_up().await {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => tracing::debug!(%error, "Hidden page did not answer"),
         }
     }
 }
@@ -252,15 +360,17 @@ async fn open(
             transport.send::<_, Value>("Target.exposeDevToolsProtocol", &expose),
         )
         .await?;
-        // A Chrome that does not know `hidden` opened an ordinary tab.
+        // It opened an ordinary tab all the same.
         if info["targetInfo"]["type"] != "other" {
             return Err(Error::cdp_msg("Chrome cannot open a hidden page"));
         }
         transport.install_idle_route(&session, state);
         let script = format!(
-            "({SCRIPT})({}, {})",
+            "({SCRIPT})({}, {}, {}, {})",
             json!(filter.target),
-            json!(setup_commands())
+            json!(setup_commands()),
+            json!(target),
+            PATIENCE.as_millis(),
         );
         let started = try_join(
             transport.send_to_session_str::<_, Value>(

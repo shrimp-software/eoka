@@ -1,7 +1,9 @@
 // Runs in a hidden page of the browser, never in a page of the user's. Watches
 // `target` like the monitor's own session would, and passes on every event but
-// the messages its sockets and event streams carry.
-async (target, setup) => {
+// the messages its sockets and event streams carry. Closes itself, as `own`,
+// once eoka has not asked for anything for `patience` ms: Chrome cannot tell when
+// a connection is dead that nobody closed.
+async (target, setup, own, patience) => {
   const payload =
     /^\{"method":"Network\.(?:webSocketFrameReceived|webSocketFrameSent|eventSourceMessageReceived)"/;
   const waiting = new Map();
@@ -21,8 +23,17 @@ async (target, setup) => {
     if (error) reject(new Error(error.message));
     else resolve(result);
   };
+  let abandoned;
+  const heard = () => {
+    clearTimeout(abandoned);
+    abandoned = setTimeout(call, patience, "Target.closeTarget", { targetId: own });
+  };
+  heard();
   // The browser answers after the events it has already sent.
-  self.caughtUp = () => call("Target.getTargets", { filter: [{ exclude: true }] }).then(() => true);
+  self.caughtUp = () => {
+    heard();
+    return call("Target.getTargets", { filter: [{ exclude: true }] }).then(() => true);
+  };
   const { sessionId } = await call("Target.attachToTarget", { targetId: target, flatten: true });
   await Promise.all(setup.map(([method, params]) => call(method, params, sessionId)));
   return true;

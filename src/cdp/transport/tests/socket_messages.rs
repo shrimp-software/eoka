@@ -17,10 +17,14 @@ async fn expect(peer: &mut Peer, method: &str) -> Value {
     command
 }
 
-async fn monitored(distant: bool) -> (Arc<Transport>, Peer, NetworkMonitor) {
+/// How long Chrome takes to answer on an empty link, in most tests here.
+const DISTANCE: Duration = Duration::from_millis(40);
+const CHROME: &str = "Chrome/159.0.1.2";
+
+async fn monitored(distance: Option<Duration>) -> (Arc<Transport>, Peer, NetworkMonitor) {
     let (transport, mut peer) = pending_test_peer().await;
-    if distant {
-        transport.link.as_ref().unwrap().set_distant();
+    if let Some(distance) = distance {
+        transport.link.as_ref().unwrap().set_distant(distance);
     }
     let transport = Arc::new(transport);
     let setup = async {
@@ -33,6 +37,23 @@ async fn monitored(distant: bool) -> (Arc<Transport>, Peer, NetworkMonitor) {
     };
     let (monitor, ()) = tokio::join!(NetworkMonitor::start(&transport, "main", true), setup);
     (transport, peer, monitor.unwrap())
+}
+
+/// The page's first message, at which Chrome is asked for its version.
+async fn first_message(peer: &mut Peer, product: &str) {
+    let first = json!({"response":{"payloadData":"x"}});
+    own_event(peer, "Network.webSocketFrameReceived", &first).await;
+    let version = expect(peer, "Browser.getVersion").await;
+    reply(peer, &version, json!({"product":product})).await;
+    // Counting starts once the answer has been read.
+    tokio::time::sleep(SHORT * 5).await;
+}
+
+/// 256 KiB of messages on the page's sockets, which hold up Chrome's answers.
+async fn flood_link(peer: &mut Peer) {
+    first_message(peer, CHROME).await;
+    flood(peer).await;
+    expect(peer, "Browser.getVersion").await;
 }
 
 /// 256 KiB of messages on the page's sockets.
@@ -87,7 +108,7 @@ async fn open_hidden_page(peer: &mut Peer, kind: &str) {
 
 /// Answer everything up to and including `Network.disable`.
 async fn hand_over(peer: &mut Peer) {
-    flood(peer).await;
+    flood_link(peer).await;
     open_hidden_page(peer, "other").await;
     let binding = expect(peer, "Runtime.addBinding").await;
     let script = expect(peer, "Runtime.evaluate").await;
@@ -122,7 +143,7 @@ const LONG: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn a_chrome_nearby_is_sent_nothing_however_much_arrives() {
-    let (transport, mut peer, monitor) = monitored(false).await;
+    let (transport, mut peer, monitor) = monitored(None).await;
     for _ in 0..20 {
         flood(&mut peer).await;
     }
@@ -136,9 +157,10 @@ async fn a_chrome_nearby_is_sent_nothing_however_much_arrives() {
 
 #[tokio::test]
 async fn few_messages_or_large_replies_leave_a_distant_chrome_alone() {
-    let (transport, mut peer, monitor) = monitored(true).await;
+    let (transport, mut peer, monitor) = monitored(Some(DISTANCE)).await;
+    first_message(&mut peer, CHROME).await;
     let small = json!({"response":{"payloadData":"x".repeat(1000)}});
-    for _ in 0..200 {
+    for _ in 0..50 {
         own_event(&mut peer, "Network.webSocketFrameReceived", &small).await;
     }
     let large = json!({"requestId":"x".repeat(1024 * 1024)});
@@ -148,8 +170,37 @@ async fn few_messages_or_large_replies_leave_a_distant_chrome_alone() {
 }
 
 #[tokio::test]
+async fn messages_that_hold_nothing_up_open_no_hidden_page() {
+    let (transport, mut peer, monitor) = monitored(Some(LONG)).await;
+    first_message(&mut peer, CHROME).await;
+    // Chrome is asked again while the stream goes on, but not all the time.
+    for _ in 0..2 {
+        flood(&mut peer).await;
+        let probe = expect(&mut peer, "Browser.getVersion").await;
+        reply(&mut peer, &probe, json!({})).await;
+        for _ in 0..4 {
+            flood(&mut peer).await;
+        }
+        monitor.wait(SHORT, LONG).await.unwrap();
+        nothing_sent(&transport, &mut peer).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_chrome_that_may_open_a_tab_instead_is_not_asked_for_a_hidden_page() {
+    for product in ["Chrome/155.0.1.2", "HeadlessChrome/159.0.1.2", "Other/1"] {
+        let (transport, mut peer, monitor) = monitored(Some(DISTANCE)).await;
+        first_message(&mut peer, product).await;
+        flood(&mut peer).await;
+        monitor.wait(SHORT, LONG).await.unwrap();
+        nothing_sent(&transport, &mut peer).await;
+    }
+}
+
+#[tokio::test]
 async fn requests_are_followed_without_a_gap_while_a_hidden_page_takes_over() {
-    let (_transport, mut peer, monitor) = monitored(true).await;
+    let (_transport, mut peer, monitor) = monitored(Some(DISTANCE)).await;
     // Running before the flood: its end is reported by the hidden page.
     own_event(&mut peer, "Network.requestWillBeSent", &request("1.2")).await;
     hand_over(&mut peer).await;
@@ -198,8 +249,8 @@ async fn requests_are_followed_without_a_gap_while_a_hidden_page_takes_over() {
 
 #[tokio::test]
 async fn bytes_that_both_sessions_report_do_not_end_a_request_early() {
-    let (_transport, mut peer, monitor) = monitored(true).await;
-    flood(&mut peer).await;
+    let (_transport, mut peer, monitor) = monitored(Some(DISTANCE)).await;
+    flood_link(&mut peer).await;
     open_hidden_page(&mut peer, "other").await;
     let binding = expect(&mut peer, "Runtime.addBinding").await;
     let script = expect(&mut peer, "Runtime.evaluate").await;
@@ -226,8 +277,8 @@ async fn bytes_that_both_sessions_report_do_not_end_a_request_early() {
 
 #[tokio::test]
 async fn a_chrome_without_hidden_pages_is_watched_as_before() {
-    let (_transport, mut peer, monitor) = monitored(true).await;
-    flood(&mut peer).await;
+    let (_transport, mut peer, monitor) = monitored(Some(DISTANCE)).await;
+    flood_link(&mut peer).await;
     // It ignored `hidden` and opened a tab, which must not stay.
     open_hidden_page(&mut peer, "page").await;
     let close = expect(&mut peer, "Target.closeTarget").await;
@@ -255,7 +306,7 @@ async fn a_lost_hidden_page_never_looks_like_an_idle_network() {
         json!({"method":"Inspector.targetCrashed","params":{},"sessionId":"hidden"}),
         json!({"method":"Target.detachedFromTarget","params":{"sessionId":"hidden"}}),
     ] {
-        let (_transport, mut peer, monitor) = monitored(true).await;
+        let (_transport, mut peer, monitor) = monitored(Some(DISTANCE)).await;
         hand_over(&mut peer).await;
         tokio::join!(
             async { monitor.wait(SHORT, LONG).await.unwrap() },

@@ -514,8 +514,8 @@ impl NetworkMonitor {
         let session = transport.attach_to_target(target).await?;
         let mut state = IdleState::new(target.into(), String::new(), fresh);
         state.filter = transport
-            .is_distant()
-            .then(|| Filter::new(transport, &session, target));
+            .distance()
+            .map(|distance| Filter::new(transport, &session, target, distance));
         let monitor = Self {
             transport: Arc::downgrade(transport),
             session,

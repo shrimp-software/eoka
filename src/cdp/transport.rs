@@ -371,9 +371,10 @@ impl Transport {
             || self.writer_handle.is_finished()
     }
 
-    /// Whether a network lies between here and a Chrome that eoka did not start.
-    pub(super) fn is_distant(&self) -> bool {
-        self.link.as_ref().is_some_and(|link| link.is_distant())
+    /// How long Chrome took to answer when connecting, if a network lies between
+    /// here and a Chrome that eoka did not start.
+    pub(super) fn distance(&self) -> Option<Duration> {
+        self.link.as_ref()?.distance()
     }
 
     /// Attach to a target with a flattened session and return the session id.

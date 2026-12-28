@@ -42,14 +42,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- WebSocket and server-sent messages that a page receives no longer cross the
-  connection to a distant Chrome (one that takes 20ms or more to answer). eoka
-  never read them, but a page with a live video, dashboard or price feed could
-  fill a slow link with them, so that calls took seconds or failed. After
-  256 KiB of them within 10 seconds, eoka follows that page's requests through a
-  hidden page (about 9 MB) in that Chrome, which leaves them out. It is no tab,
-  and it closes with the tab it watches or with the connection. A request
-  capture on the page still receives them.
+- WebSocket and server-sent messages that a page receives no longer hold calls
+  up on the connection to a distant Chrome (one that takes 20ms or more to
+  answer). eoka never read them, but a page with a live video, dashboard or price
+  feed could fill a slow link with them, so that calls took seconds or failed.
+  Once they make Chrome's answers half as long again as on an empty link, eoka
+  follows that page's requests through a hidden page (about 10 MB) in that
+  Chrome, version 156 or later, which leaves them out. It is no tab, and it
+  closes with the tab it watches, with the connection, or after 5 minutes without
+  word from eoka. A request capture on the page still receives them.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
