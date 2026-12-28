@@ -514,8 +514,11 @@ its own business: name an expectation for that.
 
 ## Horizontal dragging and cleanup
 
-`page.locator(selector).drag(dx, dy)`, `element.drag(dx, dy)` and
-`Human::drag_by(x, y, dx)` drag with human-like motion, overshoot and settling.
+`page.locator(selector).drag(dx, dy)` and `element.drag(dx, dy)` speed up, slow
+down into the end point and let go there at rest. They never pass it or turn
+back, so a carousel moves the way of the drag. A gesture that needs speed at the
+release (a flick) takes `page.mouse()`.
+`Human::drag_by(x, y, dx)` drags with human-like motion, overshoot and settling.
 `Human::drag_horizontal_by(x, y, dx)` keeps Y fixed and X monotonic.
 Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:

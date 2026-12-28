@@ -321,8 +321,9 @@ impl Locator {
     ) -> ActionCall {
         crate::page::upload_call(&self.page, self.spec.clone(), files)
     }
-    /// Drag the target by a viewport offset in CSS pixels. A target the page
-    /// marks `draggable` takes part in HTML drag and drop.
+    /// Drag the target by a viewport offset in CSS pixels. The pointer slows
+    /// into the end point and never passes it. A target the page marks
+    /// `draggable` takes part in HTML drag and drop.
     pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
         self.call(Action::Drag {
             target: self.spec.clone(),

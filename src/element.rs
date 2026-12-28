@@ -146,9 +146,9 @@ impl Element {
         self.action(Action::click(self.action_target()))
     }
 
-    /// Drag this element by a viewport offset in CSS pixels, with human-like
-    /// motion. See [`crate::stealth::Human::drag_by`] for ownership and
-    /// cleanup semantics.
+    /// Drag this element by a viewport offset in CSS pixels. The pointer
+    /// slows into the end point and never passes it. See
+    /// [`crate::stealth::Human::drag_by`] for ownership and cleanup semantics.
     pub fn drag(&self, dx: f64, dy: f64) -> ActionCall {
         self.action(Action::Drag {
             target: self.action_target(),

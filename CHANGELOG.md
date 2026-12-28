@@ -115,6 +115,10 @@ All notable changes to this project will be documented in this file.
   files, so a retry uploaded them twice. The check now reads what the input held
   before the page's own handlers ran. It also wins over a page that submits its
   form at once, which failed now and then.
+- `drag` on a locator or element no longer runs 10% past its end point and
+  back. Carousels such as Swiper took the way back for the direction of the
+  swipe and did not turn. The pointer now speeds up and slows into the end point.
+  `Human::drag_by` is unchanged.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - `Element::bounding_box` and `center` are right for an element in an iframe

@@ -12,6 +12,8 @@ use tokio::sync::OwnedMutexGuard;
 const POPUP_KEYS_IN_FLIGHT: usize = 32;
 /// Pause between the pointer moves of a drag.
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
+/// How many steps a drag takes.
+const DRAG_STEPS: u32 = 24;
 
 /// How far the pointer moves to start an HTML drag; Chrome wants over 3px.
 const DRAG_START: f64 = 6.0;
@@ -28,6 +30,23 @@ pub(crate) enum HeldMoves {
     Named,
     /// Name no button: naming it might start a drag nobody asked for.
     Unnamed,
+}
+
+/// Where a drag's pointer is after each step: slow, fast, then slow into the
+/// end, as a hand that places something moves. It never passes the end and
+/// never turns back: carousels take the last movement for the direction of the
+/// swipe, and maps glide on with the speed left at the release.
+fn drag_path(from: (f64, f64), to: (f64, f64)) -> impl Iterator<Item = (f64, f64)> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    (1..=DRAG_STEPS).map(move |step| {
+        if step == DRAG_STEPS {
+            return to;
+        }
+        let t = f64::from(step) / f64::from(DRAG_STEPS);
+        let part = 1.0 - (1.0 - t).powi(3) * (1.0 + 3.0 * t);
+        // By whole pixels, as a mouse; cut off, not rounded, to stay short.
+        (from.0 + (dx * part).trunc(), from.1 + (dy * part).trunc())
+    })
 }
 
 pub(crate) struct ActionInput {
@@ -463,24 +482,27 @@ impl ActionInput {
         let moves = moves().await;
         let draggable = moves == HeldMoves::HtmlDrag;
         let button = (moves != HeldMoves::Unnamed).then_some(MouseButton::Left);
+        let mut from = (x, y);
         if draggable {
             self.state.html_drag = Some((x, y));
             // The first step may already leave a small cross-site frame, which
             // would then never see the pointer move: start the drag inside.
             let part = (DRAG_START / dx.hypot(dy)).min(1.0);
-            self.pointer_to(dispatch, x + dx * part, y + dy * part, button, false)
+            from = (x + dx * part, y + dy * part);
+            self.pointer_to(dispatch, from.0, from.1, button, false)
                 .await?;
         }
-        for step in 1..=24 {
-            let t = f64::from(step) / 24.0;
-            let shifted = t - 1.0;
-            let t = 1.0 + 2.70158 * shifted.powi(3) + 1.70158 * shifted.powi(2);
-            let (px, py) = (x + dx * t, y + dy * t);
-            self.state.mouse_buttons.insert(MouseButton::Left, (px, py));
-            self.pointer_to(dispatch, px, py, button, false).await?;
+        let (end_x, end_y) = (x + dx, y + dy);
+        let mut at = from;
+        for next in drag_path(from, (end_x, end_y)) {
+            // A mouse that stands still sends no move.
+            if next != at {
+                at = next;
+                self.state.mouse_buttons.insert(MouseButton::Left, at);
+                self.pointer_to(dispatch, at.0, at.1, button, false).await?;
+            }
             tokio::time::sleep(DRAG_STEP_PAUSE).await;
         }
-        let (end_x, end_y) = (x + dx, y + dy);
         self.release_left(dispatch, (end_x, end_y), 1).await?;
         self.state.pointer = Some((end_x, end_y));
         Ok(draggable)
@@ -508,6 +530,31 @@ mod tests {
     use tokio::time::Instant;
 
     const LONG: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn a_drag_goes_straight_to_its_end_and_slows_into_it() {
+        for (from, to) in [
+            ((100.5, 40.25), (450.5, 40.25)),
+            ((450.6, 40.0), (100.0, 80.7)),
+            ((10.0, 10.0), (10.0, 13.0)),
+            ((10.0, 10.0), (10.4, 9.8)),
+            ((10.0, 10.0), (10.0, 10.0)),
+        ] {
+            let path: Vec<_> = std::iter::once(from).chain(drag_path(from, to)).collect();
+            assert_eq!(*path.last().unwrap(), to);
+            let steps: Vec<_> = path
+                .windows(2)
+                .map(|pair| (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1))
+                .collect();
+            for &(x, y) in &steps {
+                assert!(x * (to.0 - from.0) >= 0.0, "{path:?}");
+                assert!(y * (to.1 - from.1) >= 0.0, "{path:?}");
+            }
+            // Leaflet and others read the speed of the last 50ms.
+            let tail: f64 = steps[steps.len() - 3..].iter().map(|step| step.0).sum();
+            assert!(tail.abs() <= 1.0 + (to.0 - from.0).abs() * 0.01, "{tail}");
+        }
+    }
 
     async fn input() -> (ActionInput, Peer) {
         let (transport, mut peer) = test_peer::connect(None, LONG, true).await;
