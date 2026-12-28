@@ -43,6 +43,9 @@ All notable changes to this project will be documented in this file.
   connection and never answers on a port below Chrome's costs half a second
   instead of five. The lowest port with a Chrome is still the one returned,
   unless that Chrome takes over half a second longer to answer than another.
+- Building a `ProxyPool` takes time in proportion to its list, not to the
+  square of it: 40,000 proxies take 30 ms instead of 2.8 s.
+- `BrowserPool::close` closes its browsers together.
 
 ### Fixed
 

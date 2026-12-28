@@ -1,7 +1,7 @@
 //! [`ProxyPool`]: bring-your-own proxies handed out in rotation, sticky per
 //! session, with blocked proxies cooled down.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -90,9 +90,10 @@ impl ProxyPool {
     /// A round-robin pool of `proxies` with a 10-minute cooldown. Duplicate
     /// proxies (same server and username) are kept once.
     pub fn new(proxies: impl IntoIterator<Item = Proxy>) -> Self {
+        let mut seen = HashSet::new();
         let mut entries: Vec<Entry> = Vec::new();
         for proxy in proxies {
-            if !entries.iter().any(|entry| same_proxy(&entry.proxy, &proxy)) {
+            if seen.insert((proxy.server.clone(), proxy.username.clone())) {
                 entries.push(Entry {
                     proxy,
                     cooling_until: None,
@@ -317,6 +318,24 @@ mod tests {
             picked,
             ["http://a:1", "http://b:1", "http://c:1", "http://a:1"]
         );
+    }
+
+    #[test]
+    fn a_duplicate_is_the_same_server_and_user_and_the_first_is_kept() {
+        let pool = ProxyPool::parse(
+            "http://a:p1@h:1 DE\nhttp://b:p1@h:1\nhttp://h:1\nhttp://a:p2@h:1 US\nhttp://h:1\nhttp://a:p1@h:2",
+        )
+        .unwrap();
+        assert_eq!(pool.len(), 4);
+        let picked: Vec<Proxy> = (0..4).map(|_| pool.pick().unwrap()).collect();
+        let users: Vec<_> = picked
+            .iter()
+            .map(|proxy| proxy.username.as_deref())
+            .collect();
+        assert_eq!(users, [Some("a"), Some("b"), None, Some("a")]);
+        assert_eq!(picked[0].password.as_deref(), Some("p1"));
+        assert_eq!(picked[0].country.as_deref(), Some("DE"));
+        assert_eq!(picked[3].server, "http://h:2");
     }
 
     #[test]
