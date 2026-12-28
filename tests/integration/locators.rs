@@ -182,6 +182,88 @@ customElements.define('x-card', class extends HTMLElement { connectedCallback() 
     browser.close().await.unwrap();
 }
 
+/// Web components as Shoelace and Ionic build them, whose controls show the
+/// host's own text through a `<slot>`, in shadow roots of mode `MODE`.
+const COMPONENTS: &str = r#"<p id="out">pending</p>
+<div><x-button>Create</x-button></div>
+<x-button><b>Bold</b> move</x-button>
+<x-fab>Compose</x-fab>
+<x-check>I accept the terms</x-check>
+<x-own role="button">Log out</x-own>
+<x-button style="position:relative;display:inline-block">Covered<i slot="over" style="position:absolute;inset:0;background:#fff"></i></x-button>
+<script>
+const define = (name, html) => customElements.define(name, class extends HTMLElement { connectedCallback() {
+  const root = this.attachShadow({mode: 'MODE'});
+  root.innerHTML = html;
+  const control = root.querySelector('button,input');
+  if (control) control.addEventListener(control.type === 'checkbox' ? 'change' : 'click', () => {
+    let host = this;
+    while (host.getRootNode().host) host = host.getRootNode().host;
+    document.querySelector('#out').textContent = host.textContent;
+  });
+}});
+define('x-button', '<style>button{padding:0;border:0}span{display:inline-block;padding:0}</style><button><span><slot></slot></span></button><slot name="over"></slot>');
+define('x-fab', '<x-button><slot></slot></x-button>');
+define('x-check', '<label><input type="checkbox"><span><slot></slot></span></label>');
+define('x-own', '<button><slot></slot></button>');
+</script>"#;
+
+#[tokio::test]
+#[ignore = "requires Chrome; local locator fixture"]
+async fn web_component_controls_are_named_and_pressed_by_their_slotted_text() {
+    let browser = support::browser().await;
+    for mode in ["open", "closed"] {
+        let html = COMPONENTS.replace("MODE", mode);
+        let server = support::HttpFixture::start(move |_| {
+            let response = support::Response::html(&html);
+            async move { response }
+        })
+        .await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (locator, text) in [
+            ("role:button:Create", "Create"),
+            ("role:button:Bold move", "Bold move"),
+            ("role:button:Compose", "Compose"),
+            ("role:checkbox:I accept the terms", "I accept the terms"),
+            ("role:button:Log out", "Log out"),
+            ("text:Create", "Create"),
+            ("text:Compose", "Compose"),
+            ("text:Bold", "Bold move"),
+            ("text:I accept the terms", "I accept the terms"),
+            ("text:Log out", "Log out"),
+        ] {
+            // Closed roots are searched only when nothing else matches, and
+            // the <div> around this one does.
+            if mode == "closed" && locator == "text:Create" {
+                continue;
+            }
+            page.eval("document.querySelector('#out').textContent='pending'")
+                .discard()
+                .await
+                .unwrap();
+            page.locator(locator)
+                .click()
+                .options(expect_text("#out", text))
+                .strict()
+                .await
+                .unwrap_or_else(|error| panic!("{locator}, {mode}: {error}"));
+        }
+        // The host keeps the name it had: it is found, not its inner button.
+        for locator in ["role:button:Log out", "text:Log out"] {
+            let own = page.locator(locator).element().await.unwrap();
+            assert_eq!(own.tag_name().await.unwrap(), "x-own", "{locator}, {mode}");
+        }
+        let error = page
+            .locator("role:button:Covered")
+            .click()
+            .timeout(std::time::Duration::from_millis(700))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+    }
+    browser.close().await.unwrap();
+}
+
 const MISSING: &str = r#"<input placeholder="Search products">
 <button id="go" onclick="document.querySelector('#out').textContent='waiting';setTimeout(()=>{const b=document.createElement('button');b.textContent='Late result';b.onclick=()=>document.querySelector('#out').textContent='late';document.body.append(b)},1500)">Go</button>
 <p id="out">pending</p>"#;

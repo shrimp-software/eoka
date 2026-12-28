@@ -24,7 +24,33 @@ function(query, pick, scope, closed) {
     // As text_candidates.js: one space per whitespace run, NFC, no
     // soft hyphens or zero-width spaces.
     const squash = s => (s || '').normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-    const textOf = el => squash(el.innerText || el.textContent);
+    // `innerText` leaves out what a <slot> shows, the light text of the shadow
+    // host, so an element that holds slots is read as it is drawn.
+    const slotted = el => el.getRootNode() instanceof ShadowRoot && el.querySelector('slot') !== null;
+    const drawn = node => {
+        if (node.nodeType === Node.TEXT_NODE) return node.data;
+        if (node.nodeType !== Node.ELEMENT_NODE || node.localName === 'style' || node.localName === 'script') return '';
+        if (node.localName === 'slot') {
+            const assigned = node.assignedNodes({ flatten: true });
+            return Array.from(assigned.length ? assigned : node.childNodes, drawn).join('');
+        }
+        const { display } = getComputedStyle(node);
+        if (display !== 'contents' && !node.checkVisibility({ visibilityProperty: true })) return '';
+        const text = Array.from((shadowOf(node) || node).childNodes, drawn).join('');
+        return node.localName !== 'br' && /^(inline|contents)/.test(display) ? text : ` ${text} `;
+    };
+    const textOf = el => squash(slotted(el) ? drawn(el) : el.innerText || el.textContent);
+    // A host with a role or label and the control in its shadow root that it
+    // stands for are one control: the host.
+    const withoutInner = found => {
+        const all = new Set(found);
+        return found.filter(el => {
+            for (let host = el.getRootNode().host; host; host = host.getRootNode().host) {
+                if (all.has(host)) return false;
+            }
+            return true;
+        });
+    };
     const same = (value, needle, exact) => {
         value = squash(value);
         needle = squash(needle);
@@ -205,8 +231,9 @@ function(query, pick, scope, closed) {
             case 'placeholder': return deepAll('[placeholder]').filter(el => el.getAttribute('placeholder') === query.text);
             case 'role': {
                 const role = query.role.trim().toLowerCase();
-                return deepAll('*').filter(el => roleOf(el) === role && !hidden(el)
+                const found = deepAll('*').filter(el => roleOf(el) === role && !hidden(el)
                     && (query.name == null || same(nameOf(el, role), query.name, query.exact)));
+                return query.name == null ? found : withoutInner(found);
             }
             case 'label':
                 return deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')

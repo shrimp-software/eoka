@@ -1,7 +1,7 @@
 function(text, mode) {
-    // The one text matcher, behind text locators. `deepAll` and `shadowOf`
-    // come from the enclosing resolve.js, which reaches open shadow roots and
-    // the closed ones CDP hands it.
+    // The one text matcher, behind text locators. `deepAll`, `slotted` and
+    // `drawn` come from the enclosing resolve.js, which reaches open shadow
+    // roots and the closed ones CDP hands it.
     //
     // A match is the innermost rendered element whose text matches: never an
     // ancestor that merely contains it (`<div onclick><button>Buy now</button>`
@@ -47,6 +47,18 @@ function(text, mode) {
         ? key(s).includes(needleKey)
         : spaced.test(s.normalize('NFC').toLowerCase());
     const candidates = deepAll(CONTROL + ',' + STATIC);
+    // The text of a web component is its host's, shown by a <slot> in the
+    // control or label of its shadow root, whose own `innerText` lacks it.
+    // Not where a host is a candidate itself: that one has the text.
+    const slots = new Map();
+    for (const el of candidates) {
+        if (!(isControl(el) || el.localName === 'label') || !slotted(el)) continue;
+        let host = el.getRootNode().host;
+        while (host && !host.matches(CONTROL + ',' + STATIC)) host = host.getRootNode().host;
+        if (host) continue;
+        slots.set(el, Array.from(el.querySelectorAll('slot')).flatMap(slot => slot.assignedNodes({ flatten: true })));
+        texts.set(el, squash(drawn(el)));
+    }
     // For each candidate, the outermost one around it since the last change of
     // subtree or shadow root.
     let top = null;
@@ -69,6 +81,15 @@ function(text, mode) {
     const found = [];
     for (let i = candidates.length - 1; i >= 0; i--) {
         const el = candidates[i];
+        if (slots.has(el)) {
+            const raw = textOf(el);
+            if ((mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle)) && !holders.has(el)
+                && rendered(el) && !slots.get(el).some(node => holders.has(node) || found.includes(node))) {
+                found.push(el);
+                for (let up = parentOf(el); up && !holders.has(up); up = parentOf(up)) holders.add(up);
+            }
+            continue;
+        }
         // One that holds no other candidate is only read, below.
         const around = tops[i] !== el || probed.has(el) ? probe(tops[i]) : null;
         const shown = !around || around.shown;

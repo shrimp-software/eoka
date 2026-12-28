@@ -8,7 +8,15 @@ function spot(target, by, visible) {
     // for the user; 'part' the target, a piece of such a label, but not a link
     // or another control in it.
     // The composed parent, so that a press inside a shadow root is on its host.
-    const up = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host;
+    // A closed root's slots are only known to the root, so the closed ones that
+    // hold the target are asked.
+    const roots = [];
+    for (let root = target.getRootNode(); root instanceof ShadowRoot && roots.length < 64; root = root.host.getRootNode()) roots.push(root);
+    const slotOf = (node) => {
+        const root = node.assignedSlot ? null : roots.find(r => r.host === node.parentNode);
+        return node.assignedSlot || (root && Array.from(root.querySelectorAll('slot')).find(slot => slot.assignedNodes().includes(node)));
+    };
+    const up = (el) => slotOf(el) || el.parentElement || el.getRootNode().host;
     const takes = (hit) => {
         for (let el = hit; el; el = up(el)) {
             if (el === target) return 'target';
@@ -22,16 +30,27 @@ function spot(target, by, visible) {
         }
         return null;
     };
-    const roots = [];
-    for (let root = target.getRootNode(); root instanceof ShadowRoot && roots.length < 64; root = root.host.getRootNode()) roots.push(root);
+    // A point on the host's own text hits the host; the <slot> that shows the
+    // text says where in the shadow root it is.
+    const slotAt = (root, x, y) => {
+        const range = document.createRange();
+        const text = Array.from(root.host.childNodes).find(node => {
+            if (node.nodeType !== Node.TEXT_NODE) return false;
+            range.selectNode(node);
+            return Array.from(range.getClientRects()).some(r => x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+        });
+        return text && slotOf(text);
+    };
     const at = (x, y) => {
         let hit = target.ownerDocument.elementFromPoint(x, y);
         // Descend through shadow roots at the point, open ones and the closed
         // roots that hold the target, which it can reach from inside.
         for (let depth = 0; hit && depth < 64; depth++) {
-            const inner = (hit.shadowRoot || roots.find(r => r.host === hit))?.elementFromPoint(x, y);
-            if (!inner || inner === hit) break;
-            hit = inner;
+            const root = hit.shadowRoot || roots.find(r => r.host === hit);
+            const inner = root?.elementFromPoint(x, y);
+            const next = inner && inner !== hit ? inner : root && slotAt(root, x, y);
+            if (!next) break;
+            hit = next;
         }
         const inView = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
         return { hit, taker: visible && inView ? takes(hit) : null };

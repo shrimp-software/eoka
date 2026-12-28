@@ -167,6 +167,10 @@ All notable changes to this project will be documented in this file.
   wraps over several lines; and a custom element filled by a button in its
   shadow root. The last two also work for hovers and double clicks, and a human
   fill or typing works in a field under its own label.
+- Role, label and text locators find the controls of web components (Shoelace,
+  Ionic) by the text the component shows in them, as in
+  `<sl-button>Create</sl-button>`. They had no name, and clicking one that was
+  found another way ran into the deadline as "covered by sl-button".
 - `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
   `drop` listeners: boards, file lists, sortable lists). The page never got a
   `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
