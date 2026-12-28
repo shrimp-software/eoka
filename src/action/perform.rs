@@ -1304,10 +1304,46 @@ async fn fill(
         mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
         type_into(page, node, input, dispatch, value, mode).await?;
     }
+    if value.is_empty() && props["editor"] == true {
+        clear_editor(page, node, input, dispatch, mode).await?;
+    }
     Ok(Verification::Properties {
         field: Evidence::Value,
         expected,
     })
+}
+
+/// How often the content of an editor is deleted before it counts as one that
+/// refuses to be empty.
+const CLEARS: u8 = 5;
+
+/// Presses Delete in an editor that kept its text: some, Slate among them,
+/// ignore the empty insertion that replaces a selection elsewhere. The editor
+/// may learn of a selection late, so everything is selected before each press.
+async fn clear_editor(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    mode: crate::InputMode,
+) -> Result<()> {
+    let empty = json!("");
+    for _ in 0..CLEARS {
+        let props = node.properties().await?;
+        if props["editor"] != true || node.editor_shows(&props, &empty).await? {
+            return Ok(());
+        }
+        if mode == crate::InputMode::Human {
+            input.select_all(dispatch).await?;
+        } else {
+            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+        }
+        pause().await;
+        require_focused_editable(page, node).await?;
+        input.key(dispatch, "Delete").await?;
+        pause().await;
+    }
+    Ok(())
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {

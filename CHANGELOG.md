@@ -104,6 +104,8 @@ All notable changes to this project will be documented in this file.
 - `Action::insert_text` accepts a focused element with an `EditContext`, which
   Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
   element has focus".
+- `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
+  of an empty one, no longer makes a fill fail with `value_mismatch`.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a

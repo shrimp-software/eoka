@@ -203,3 +203,61 @@ async fn an_edit_context_is_an_editable_focus() {
         .unwrap();
     browser.close().await.unwrap();
 }
+
+/// An editor with a document of its own, `lines`, drawn after each edit. Like
+/// Slate it cancels every edit of Chrome's, holds an empty line open with a
+/// zero-width character, draws its placeholder inside, ignores an insertion of
+/// nothing and keeps an inserted line break inside the paragraph.
+const DOCUMENT_EDITOR: &str =
+    "<div id=e contenteditable style='white-space:pre-wrap'></div><script>
+    let lines = ['Old text'], keys = 0;
+    const draw = () => {
+        const rows = lines.map(line => {
+            const row = document.createElement('div');
+            if (line) row.textContent = line; else row.innerHTML = '<span>\\ufeff<br></span>';
+            return row;
+        });
+        if (lines.join('') === '' && lines.length === 1) {
+            rows[0].insertAdjacentHTML('afterbegin',
+                '<span data-slate-placeholder contenteditable=false>Write here</span>');
+        }
+        e.replaceChildren(...rows);
+        getSelection().selectAllChildren(rows.at(-1));
+        getSelection().collapseToEnd();
+    };
+    draw();
+    e.onkeydown = () => { keys++; };
+    e.onbeforeinput = event => {
+        event.preventDefault();
+        if (event.inputType === 'insertText' && !event.data) return;
+        if (!getSelection().isCollapsed) lines = [''];
+        if (event.inputType === 'insertText') lines[lines.length - 1] += event.data;
+        if (event.inputType === 'insertParagraph') lines.push('');
+        draw();
+    };</script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn an_editor_that_ignores_empty_insertions_is_cleared_and_may_hold_blank_lines() {
+    let server = HttpFixture::html(DOCUMENT_EDITOR).await;
+    let browser = support::browser().await;
+    for mode in [InputMode::Human, InputMode::Sequential, InputMode::Bulk] {
+        let page = browser.new_page(&server.url).await.unwrap();
+        for value in ["", "a\n\nb", ""] {
+            if mode == InputMode::Bulk && !value.is_empty() {
+                continue;
+            }
+            page.act(Action::Fill {
+                target: "#e".into(),
+                value: value.into(),
+                input_mode: Some(mode),
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{mode:?} {value:?}: {error}"));
+            let lines: Vec<String> = page.eval("lines").await.unwrap();
+            assert_eq!(lines.join("\n"), value, "{mode:?}");
+        }
+        browser.close_tab(page.target_id()).await.unwrap();
+    }
+    browser.close().await.unwrap();
+}
