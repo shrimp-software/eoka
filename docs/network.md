@@ -142,6 +142,8 @@ publication live in the sister `eoka-tools` repository. Core regression:
 one frame, surviving its removal. Use `snapshot()` for retained records and
 `stop().await` for cleanup and loss/error counters; Drop does not wait.
 Bodies and headers are opt-in. Defaults: 128 records, 64 KiB/body, 1 MiB total.
+Up to 16 responses are captured at a time and recorded as each finishes, so an
+endless body (held back for up to 5s) does not delay the others.
 Limits bound retention, not transient CDP payloads; Debug omits body/header values.
 Fetch headers do not prove which cookies were sent on the wire.
 

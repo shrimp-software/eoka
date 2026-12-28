@@ -7,7 +7,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -118,7 +118,13 @@ pub struct DownloadWatch {
     events: broadcast::Receiver<Arc<CdpEvent>>,
     permit: Option<OwnedSemaphorePermit>,
     openers: HashMap<String, String>,
+    /// The last targets that closed, oldest first; older ones are forgotten.
+    closed: VecDeque<String>,
 }
+
+/// Closed targets a watch remembers. A popup that only starts a download can
+/// be gone before Chrome reports the download.
+const CLOSED_TARGETS: usize = 256;
 
 /// Windows `canonicalize` returns `\\?\` paths, which Chrome does not
 /// accept as a download directory; give it the plain form.
@@ -170,6 +176,7 @@ impl DownloadWatch {
             members: HashSet::new(),
             permit: Some(permit),
             openers: HashMap::new(),
+            closed: VecDeque::new(),
         };
         watch.transport.ensure_target_discovery().await?;
         let mut behavior = json!({
@@ -231,12 +238,14 @@ impl DownloadWatch {
                         params["targetInfo"]["targetId"].as_str(),
                         params["targetInfo"]["openerId"].as_str(),
                     ) {
-                        if self.openers.len() >= 256 && !self.openers.contains_key(target) {
-                            return Err(Error::transport(
-                                "Download target ancestry limit exceeded",
-                            ));
-                        }
-                        self.openers.insert(target.into(), opener.into());
+                        self.openers
+                            .entry(target.into())
+                            .or_insert_with(|| opener.into());
+                    }
+                }
+                "Target.targetDestroyed" => {
+                    if let Some(target) = params["targetId"].as_str() {
+                        self.target_closed(target);
                     }
                 }
                 "Browser.downloadWillBegin" => {
@@ -253,6 +262,28 @@ impl DownloadWatch {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Note that `target` closed, and forget the oldest closed target past
+    /// [`CLOSED_TARGETS`]. What that one opened now counts as opened by its
+    /// opener, so popups still open keep their earlier ancestors.
+    fn target_closed(&mut self, target: &str) {
+        if !self.members.contains(target) && !self.openers.contains_key(target) {
+            return;
+        }
+        self.closed.push_back(target.to_owned());
+        if self.closed.len() <= CLOSED_TARGETS {
+            return;
+        }
+        let Some(oldest) = self.closed.pop_front() else {
+            return;
+        };
+        self.members.remove(&oldest);
+        if let Some(opener) = self.openers.remove(&oldest) {
+            for other in self.openers.values_mut().filter(|other| **other == oldest) {
+                other.clone_from(&opener);
             }
         }
     }
@@ -311,7 +342,8 @@ impl DownloadWatch {
     }
 
     /// Whether observed target creation linked this popup to an ancestor target.
-    /// Retains ancestry after popup closure; unrelated same-process frames are not targets.
+    /// Retains ancestry after popup closure, for the last 256 targets that
+    /// closed; unrelated same-process frames are not targets.
     pub fn has_opener_ancestor(&self, target_id: &TargetId, ancestor_id: &TargetId) -> bool {
         let mut target = target_id.as_str();
         for _ in 0..16 {
@@ -521,6 +553,52 @@ mod tests {
                 .unwrap();
         let event = watch.next_event().await.unwrap();
         assert!(matches!(event, DownloadEvent::Beginning(begin) if begin.guid == "guid"));
+        task.abort();
+    }
+
+    // The watch gave up with "ancestry limit exceeded" at the 257th popup.
+    #[tokio::test]
+    async fn a_watch_outlives_hundreds_of_popups_and_keeps_ancestry() {
+        let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(5), true).await;
+        let task = tokio::spawn(async move {
+            while let Some(Ok(Message::Text(text))) = peer.next().await {
+                let command: Value = serde_json::from_str(&text).unwrap();
+                send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
+                if command["params"]["behavior"] != "allowAndName" {
+                    continue;
+                }
+                let opened = |id: &str, opener: &str| json!({"method":"Target.targetCreated","params":{"targetInfo":{"targetId":id,"openerId":opener,"browserContextId":"own"}}});
+                let changed = |id: &str, opener: &str| json!({"method":"Target.targetInfoChanged","params":opened(id, opener)["params"]});
+                let closed =
+                    |id: &str| json!({"method":"Target.targetDestroyed","params":{"targetId":id}});
+                send_json(&mut peer, opened("between", "main")).await;
+                send_json(&mut peer, opened("open", "between")).await;
+                send_json(&mut peer, closed("between")).await;
+                for popup in 0..400 {
+                    let popup = format!("popup{popup}");
+                    send_json(&mut peer, opened(&popup, "main")).await;
+                    send_json(&mut peer, closed(&popup)).await;
+                }
+                send_json(&mut peer, changed("open", "between")).await;
+                send_json(&mut peer, json!({"method":"Browser.downloadWillBegin","params":{"frameId":"popup399","guid":"guid","url":"https://example.test/file","suggestedFilename":"file"}})).await;
+            }
+        });
+        let slot = Arc::new(Semaphore::new(1));
+        let context = Some("own".to_owned());
+        let mut watch =
+            DownloadWatch::begin(Arc::new(transport), slot, context, &std::env::temp_dir())
+                .await
+                .unwrap();
+        let event = watch.next_event().await.unwrap();
+        assert!(matches!(event, DownloadEvent::Beginning(begin) if begin.guid == "guid"));
+        let from_main = |id: &str| {
+            watch.has_opener_ancestor(&TargetId::from(id.to_owned()), &"main".to_owned().into())
+        };
+        assert!(from_main("popup399"), "a popup that just closed");
+        assert!(from_main("open"), "an open popup whose opener is forgotten");
+        assert!(!from_main("popup0"), "a popup that closed long ago");
+        assert_eq!(watch.openers.len(), CLOSED_TARGETS + 1);
+        assert_eq!(watch.members.len(), CLOSED_TARGETS + 1);
         task.abort();
     }
 

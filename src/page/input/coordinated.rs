@@ -589,6 +589,9 @@ async fn dispatch_coordinated_mouse_event(
         .await
 }
 
+/// The event `held_key` sends under `modifiers`, its own included. As from a
+/// real keyboard, a modifier's keyup no longer reports that modifier, except
+/// Meta on Linux, where Chrome still does.
 pub(super) fn key_event(
     held_key: &HeldKey,
     event_type: crate::cdp::KeyEventType,
@@ -598,6 +601,13 @@ pub(super) fn key_event(
         modifiers::{ALT, CTRL, META},
         KeyEventType,
     };
+
+    let released = match (event_type, held_key.modifier_bit) {
+        (KeyEventType::KeyDown, _) => 0,
+        (KeyEventType::KeyUp, META) if cfg!(target_os = "linux") => 0,
+        (KeyEventType::KeyUp, own) => own,
+    };
+    let modifiers = modifiers & !released;
 
     let key = key_for_modifiers(&held_key.key, modifiers);
     let text =
@@ -776,6 +786,27 @@ mod tests {
         let (down, up) = char_key_events('a', META);
         assert_eq!(down.commands, expect("selectAll"));
         assert!(up.commands.is_empty());
+    }
+
+    // What Chrome reports for keys pressed on an X11 keyboard.
+    #[test]
+    fn a_released_modifier_is_no_longer_in_its_own_keyup() {
+        use crate::cdp::{
+            modifiers::{ALT, CTRL, META, SHIFT},
+            KeyEventType::{KeyDown, KeyUp},
+        };
+        let modifiers = |name: &str, event, held| {
+            let (_, key) = held_key_from_combo(name);
+            key_event(&key, event, held).modifiers
+        };
+        for (name, own) in [("Shift", SHIFT), ("Control", CTRL), ("Alt", ALT)] {
+            assert_eq!(modifiers(name, KeyDown, own), Some(own), "{name}");
+            assert_eq!(modifiers(name, KeyUp, own), None, "{name}");
+            assert_eq!(modifiers(name, KeyUp, own | META), Some(META), "{name}");
+        }
+        let meta = cfg!(target_os = "linux").then_some(META);
+        assert_eq!(modifiers("Meta", KeyUp, META), meta);
+        assert_eq!(modifiers("a", KeyUp, SHIFT), Some(SHIFT));
     }
 
     #[test]

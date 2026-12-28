@@ -580,7 +580,7 @@ async fn machine_speed_capitals_press_shift_in_fields_editors_and_frames() {
         }
         expected.push(format!("keyup {key} {code} {shift} 0 true"));
         if shift {
-            expected.push("keyup Shift ShiftLeft true 1 true".to_owned());
+            expected.push("keyup Shift ShiftLeft false 1 true".to_owned());
         }
     }
     // The frame first: recording replaces its document's body.

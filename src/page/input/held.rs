@@ -151,8 +151,8 @@ impl HeldInputState {
     ) -> std::result::Result<(HeldKey, i32), &'static str> {
         let held_key = self.keys.get(id).cloned().ok_or("key is not held")?;
         // Read modifiers from the current held state rather than preserving
-        // the key-down snapshot. The key being released contributes to its
-        // own key-up event; subsequent releases observe its removal.
+        // the key-down snapshot. A released modifier is still in here;
+        // `key_event` takes it out of its own key-up.
         let modifiers = self.active_key_modifiers() | held_key.combo_modifiers;
         Ok((held_key, modifiers))
     }

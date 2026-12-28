@@ -81,6 +81,66 @@ async fn select_without_a_match_lists_the_options_or_names_the_wrong_element() {
     browser.close().await.unwrap();
 }
 
+// Labels were looked up one call at a time over all options: 5,000 took 18 s,
+// and this many ran out of the action's 30 s.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn selecting_every_option_of_a_long_list_by_label_is_quick() {
+    let browser = support::launch(|_| {}).await;
+    let page = browser
+        .new_page(
+            "data:text/html,<select id=s multiple></select><script>for(let i=0;i<12000;i++)s.append(new Option('Option '+i,'v'+i))</script>",
+        )
+        .await
+        .unwrap();
+    let labels = (0..12_000).map(|i| format!("Option {i}"));
+    page.locator("#s").select_by_label(labels).await.unwrap();
+    let picked: usize = page.eval("s.selectedOptions.length").await.unwrap();
+    assert_eq!(picked, 12_000);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn several_labels_match_as_one_does() {
+    let browser = support::launch(|_| {}).await;
+    let page = browser
+        .new_page(
+            "data:text/html,<select id=s multiple><option value=a>One<option value=One disabled>Off<option value=b> Two <option value=c>Twin<option value=d>Twin<option value=Two>Three<optgroup disabled><option value=e>Grouped</optgroup></select>",
+        )
+        .await
+        .unwrap();
+    let select = |entries: &[&str], by| {
+        page.act(eoka::Action::Select {
+            target: eoka::LocatorSpec::css("#s"),
+            values: entries.iter().map(|entry| (*entry).to_owned()).collect(),
+            by,
+        })
+    };
+    let picked = "Array.from(s.selectedOptions,o=>o.value).join()";
+    select(&["Two", "One"], eoka::OptionMatch::Label)
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>(picked).await.unwrap(), "a,b");
+    // An enabled option's value wins over another's label.
+    select(&["Two", "One"], eoka::OptionMatch::ValueOrLabel)
+        .await
+        .unwrap();
+    assert_eq!(page.eval::<String>(picked).await.unwrap(), "a,Two");
+    for (entry, why) in [
+        ("Twin", "2 enabled options have the label \"Twin\""),
+        ("Off", "no enabled option has the label \"Off\""),
+        ("Grouped", "no enabled option has the label \"Grouped\""),
+    ] {
+        let error = select(&["One", entry], eoka::OptionMatch::Label)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    assert_eq!(page.eval::<String>(picked).await.unwrap(), "a,Two");
+    browser.close().await.unwrap();
+}
+
 // A person's pick fires trusted `input` and `change`; a script assignment
 // fires untrusted ones. Disabled options are skipped, as the popup does.
 #[tokio::test]

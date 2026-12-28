@@ -586,7 +586,7 @@ mod tests {
                 "keyDown Shift ShiftLeft 8",
                 "keyDown A KeyA 8",
                 "keyUp A KeyA 8",
-                "keyUp Shift ShiftLeft 8",
+                "keyUp Shift ShiftLeft null",
                 "keyDown b KeyB 0",
                 "keyUp b KeyB 0",
             ]

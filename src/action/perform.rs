@@ -35,17 +35,18 @@ const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('
 /// whole action deadline on a visible tab), or `"hidden"` at once in a tab
 /// that is hidden or becomes so, which renders no frames.
 const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
-/// The values of enabled options matching `t` by value (with `byValue`),
-/// else by exact trimmed label.
-const SELECT_LOOKUP: &str = "function(t,byValue){const options=Array.from(this.options || []).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]'));const values=byValue?options.filter(o=>o.value===t):[];return (values.length?values:options.filter(o=>o.text.trim()===t)).map(o=>o.value)}";
+/// For each entry of `v`, the enabled options matching it by value (with
+/// `byValue`), else by exact trimmed label: how many, and the value of the
+/// first. Null when there is none.
+const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}return v.map(t=>values.get(t)||labels.get(t)||null)}";
 /// The labels of a select's enabled options (at most 20), or null for an
 /// element that is not a select.
 const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
 /// Whether a select can take every value in `v`, each an enabled option.
-const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && v.every(x=>Array.from(this.options).some(o=>o.value===x&&!o.disabled&&!o.closest('optgroup[disabled]')))}";
+const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
 /// events. False, changing nothing, if the select lost one of them meanwhile.
-const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);if(!v.every(x=>options.some(o=>o.value===x)))return false;for(const o of options)o.selected=v.includes(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
+const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
 /// Focus the target and select all of its content, so typing replaces it.
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
@@ -911,18 +912,20 @@ async fn select_values(
     let values = match by {
         OptionMatch::Value => entries.to_vec(),
         OptionMatch::Label | OptionMatch::ValueOrLabel => {
+            let found = node
+                .call(
+                    SELECT_LOOKUP,
+                    vec![json!(entries), json!(by == OptionMatch::ValueOrLabel)],
+                )
+                .await?;
+            let found: Vec<Option<(usize, String)>> = serde_json::from_value(found)?;
             let mut values = Vec::with_capacity(entries.len());
-            for entry in entries {
-                let found = node
-                    .call(
-                        SELECT_LOOKUP,
-                        vec![json!(entry), json!(by == OptionMatch::ValueOrLabel)],
-                    )
-                    .await?;
-                match found.as_array().map(Vec::as_slice) {
-                    Some([Value::String(value)]) => values.push(value.clone()),
+            for (entry, found) in entries.iter().zip(found) {
+                match found {
+                    Some((1, value)) => values.push(value),
                     found => {
-                        return Err(no_option(node, entry, by, found.map_or(0, <[_]>::len)).await)
+                        let matched = found.map_or(0, |(matched, _)| matched);
+                        return Err(no_option(node, entry, by, matched).await);
                     }
                 }
             }
