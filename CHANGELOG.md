@@ -42,11 +42,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
-  `drop` listeners: boards, file lists, sortable lists). The page never got a
-  `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
-  about 0.3 s. If the page did not accept the drop, the error says so. Other
-  drags send the same input as before.
+- A page whose response breaks off (a wrong `Content-Length`, a missing last
+  chunk, broken compression, a connection reset mid-body) no longer keeps a
+  navigation waiting for its whole deadline. It fails after about 0.5s with
+  `navigation_failed` and Chrome's network error instead of after 30s with
+  `action_timeout`. The tab stays on the incomplete page.
 - Large uploads through a proxy with credentials no longer pile up in eoka.
   Chrome sends eoka the body of every request then, and eoka now drops it as it
   arrives: a 100 MB upload takes 10 MB of memory instead of 1.2 GB and about a
@@ -74,6 +74,11 @@ All notable changes to this project will be documented in this file.
   upload takes 0.06s instead of 2.2s, and one of 50 MB no longer closes the
   connection to Chrome. `RequestCapture` still reports bodies up to 64 KiB. The
   body of a classic form submission is still sent back.
+- `drag` works with HTML drag and drop (`draggable="true"` with `dragstart` and
+  `drop` listeners: boards, file lists, sortable lists). The page never got a
+  `dragstart`, so an expectation ran into its 30 s timeout; such a drag now takes
+  about 0.3 s. If the page did not accept the drop, the error says so. Other
+  drags send the same input as before.
 - Waits, reads and actions in an iframe no longer fail with "Frame not in this
   page" or "No frame for given id found" while the iframe moves to another
   process, as a cross-site frame does when it loads.

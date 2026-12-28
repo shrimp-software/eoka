@@ -29,6 +29,10 @@ const VALUE_SETTLE: Duration = Duration::from_millis(750);
 /// frame with the focus may have taken the input, so its host counts none.
 const TIMERS_SET: &str = "() => { const id = setTimeout(() => {}); clearTimeout(id); globalThis.__eoka_timers = (globalThis.__eoka_timers || 0) + 1; return /^I?FRAME$/.test(document.activeElement?.tagName) ? null : id - globalThis.__eoka_timers; }";
 
+/// How long a page whose response broke off may still turn into a finished
+/// one, because a script on it navigates or writes the document anew.
+const CUT_OFF_GRACE: Duration = Duration::from_millis(500);
+
 struct Cleanup {
     gate: Option<OwnedMutexGuard<()>>,
     input: Option<ActionInput>,
@@ -534,7 +538,8 @@ impl Page {
 
     /// Waits for the main frame to commit the navigation that `loader` (or,
     /// without one, the next commit) identifies, then for the new document
-    /// to be ready.
+    /// to be ready. A document whose response broke off never is: that fails
+    /// after [`CUT_OFF_GRACE`] and leaves the page as it is.
     async fn await_navigation(
         &self,
         events: &mut Events,
@@ -587,6 +592,7 @@ impl Page {
                 break;
             }
         }
+        let mut cut_off_since = None;
         while !self
             .settled(
                 &Expectation::DocumentReady,
@@ -595,6 +601,18 @@ impl Page {
             )
             .await?
         {
+            // Counted from an answer of the page, so that a busy one gets
+            // the grace too.
+            if let Some(error) = self.session().document_cut_off().await {
+                let since = *cut_off_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= CUT_OFF_GRACE {
+                    return Err(Error::navigation(format!(
+                        "{error}: the response broke off, so the page is empty or incomplete"
+                    )));
+                }
+            } else {
+                cut_off_since = None;
+            }
             pause_for_progress(events, self.session().session_id().as_str()).await;
         }
         Ok(())

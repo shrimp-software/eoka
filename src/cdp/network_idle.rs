@@ -110,6 +110,9 @@ struct State {
     last_activity: Instant,
     failure: Option<Cow<'static, str>>,
     load: StuckLoad,
+    /// Chrome's network error if the document's own response broke off after
+    /// the document committed.
+    cut_off: Option<String>,
 }
 
 impl State {
@@ -137,6 +140,13 @@ impl State {
         Some((self.load.ignorable(timeout)?, quiet_since))
     }
 
+    /// See [`NetworkMonitor::cut_off`].
+    fn stopped_short(&self) -> Option<String> {
+        self.cut_off
+            .clone()
+            .filter(|_| self.loaded && self.failure.is_none())
+    }
+
     fn request(&mut self, params: &Value) -> Option<&mut Request> {
         self.active.get_mut(params["requestId"].as_str()?)
     }
@@ -160,6 +170,7 @@ impl IdleState {
                 last_activity: Instant::now(),
                 failure: None,
                 load: StuckLoad::new(),
+                cut_off: None,
             }),
             changed: watch::channel(0).0,
         }
@@ -218,6 +229,7 @@ impl IdleState {
                 state.loader = loader.into();
                 state.trusted = state.armed;
                 state.loaded = false;
+                state.cut_off = None;
                 state.active.retain(|_, request| request.loader == loader);
             }
             "Page.frameStartedLoading" | "Page.frameStoppedLoading" => {
@@ -274,6 +286,12 @@ impl IdleState {
                 let Some(id) = params["requestId"].as_str() else {
                     return;
                 };
+                // A navigation's request carries its loader's id. One that
+                // `window.stop()`, `document.open()` or a new navigation ends
+                // is canceled instead.
+                if id == state.loader && params["canceled"] != true {
+                    state.cut_off = params["errorText"].as_str().map(str::to_owned);
+                }
                 if state.active.remove(id).is_none() {
                     return;
                 }
@@ -289,6 +307,7 @@ impl IdleState {
                 state.trusted = false;
                 state.loaded = false;
                 state.load = StuckLoad::new();
+                state.cut_off = None;
             }
             _ => return,
         }
@@ -540,6 +559,13 @@ impl NetworkMonitor {
         self.state.is_quiet(idle, since)
     }
 
+    /// Chrome's network error if the document's response broke off and the
+    /// document has stopped loading, so the rest of it never comes. `None`
+    /// while another navigation is under way.
+    pub(crate) fn cut_off(&self) -> Option<String> {
+        self.state.state.lock_unpoisoned().stopped_short()
+    }
+
     #[cfg(test)]
     pub(crate) fn loader(&self) -> String {
         self.state.state.lock_unpoisoned().loader.clone()
@@ -766,6 +792,57 @@ mod tests {
             assert!(!send("Network.responseReceived", reply.clone()));
             assert!(send("Network.dataReceived", bytes.clone()));
         }
+    }
+
+    #[test]
+    fn only_the_documents_own_failed_response_cuts_it_off() {
+        let state = state(true);
+        let cut_off = || state.state.lock().unwrap().stopped_short();
+        let navigated = |loader: &str| {
+            state.event("Page.frameStartedLoading", &json!({"frameId":"main"}));
+            state.event(
+                "Page.frameNavigated",
+                &json!({"frame":{"id":"main","loaderId":loader}}),
+            );
+        };
+        let failed = |request: &str, canceled: bool| {
+            state.event(
+                "Network.loadingFailed",
+                &json!({"requestId":request,"type":"Document","errorText":"net::ERR_X","canceled":canceled}),
+            );
+        };
+        let stopped =
+            |frame: &str| state.event("Page.frameStoppedLoading", &json!({"frameId":frame}));
+
+        navigated("page");
+        failed("iframe", false);
+        failed("page", true);
+        stopped("main");
+        assert_eq!(cut_off(), None);
+
+        navigated("cut");
+        failed("cut", false);
+        stopped("child");
+        assert_eq!(cut_off(), None, "the document still loads");
+        stopped("main");
+        assert_eq!(cut_off().as_deref(), Some("net::ERR_X"));
+
+        // Another navigation starts, and is then replaced by a download.
+        state.event("Page.frameStartedLoading", &json!({"frameId":"main"}));
+        assert_eq!(cut_off(), None);
+        stopped("main");
+        assert!(cut_off().is_some());
+        // The old document's end says nothing about the next one.
+        navigated("next");
+        failed("cut", false);
+        stopped("main");
+        assert_eq!(cut_off(), None);
+
+        navigated("cut");
+        failed("cut", false);
+        state.event("Inspector.targetCrashed", &json!({}));
+        stopped("main");
+        assert_eq!(cut_off(), None);
     }
 
     #[tokio::test(start_paused = true)]
