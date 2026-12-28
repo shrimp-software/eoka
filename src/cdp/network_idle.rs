@@ -110,6 +110,8 @@ struct State {
     loaded: bool,
     active: HashMap<String, Request>,
     last_activity: Instant,
+    /// When the document last sent a request of any type or a socket message.
+    last_asked: Instant,
     failure: Option<Cow<'static, str>>,
     load: StuckLoad,
     /// Chrome's network error if the document's own response broke off after
@@ -180,6 +182,7 @@ impl IdleState {
                 loaded: trusted,
                 active: HashMap::new(),
                 last_activity: Instant::now(),
+                last_asked: Instant::now(),
                 failure: None,
                 load: StuckLoad::new(),
                 cut_off: None,
@@ -298,10 +301,16 @@ impl IdleState {
                 }
                 state.loaded = true;
             }
+            "Network.webSocketFrameSent" => {
+                state.last_asked = Instant::now();
+                return;
+            }
             "Network.requestWillBeSent" => {
-                if params["frameId"].as_str() != Some(&state.frame)
-                    || !matches!(params["type"].as_str(), Some("Fetch" | "XHR"))
-                {
+                if params["frameId"].as_str() != Some(&state.frame) {
+                    return;
+                }
+                state.last_asked = Instant::now();
+                if !matches!(params["type"].as_str(), Some("Fetch" | "XHR")) {
                     return;
                 }
                 let (Some(id), Some(loader)) =
@@ -627,6 +636,17 @@ impl NetworkMonitor {
         self.state.state.lock_unpoisoned().load.wait_ended();
     }
 
+    /// Whether the document has sent no request and no socket message since
+    /// `since`. False when that is unknown: from a distant Chrome, socket
+    /// messages may be left out (see [`Filter`]).
+    pub(crate) fn asked_nothing_since(&self, since: Instant) -> bool {
+        self.state.filter.is_none()
+            && self
+                .state
+                .usable()
+                .is_ok_and(|state| state.last_asked < since)
+    }
+
     /// See [`IdleState::is_quiet`].
     pub(crate) async fn is_quiet(&self, idle: Duration, since: Instant) -> Result<bool> {
         Ok(self.state.is_quiet(idle, since)?
@@ -695,6 +715,40 @@ mod tests {
     }
     fn request(id: &str, kind: &str, frame: &str) -> Value {
         json!({"requestId":id,"loaderId":"loader","frameId":frame,"type":kind})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn anything_the_document_sends_is_noted_even_what_idle_ignores() {
+        let state = state(true);
+        let asked = |since| state.state.lock().unwrap().last_asked >= since;
+        for (method, params, noted) in [
+            (
+                "Network.requestWillBeSent",
+                request("1", "Fetch", "main"),
+                true,
+            ),
+            (
+                "Network.requestWillBeSent",
+                request("2", "Script", "main"),
+                true,
+            ),
+            ("Network.webSocketFrameSent", json!({"requestId":"3"}), true),
+            (
+                "Network.requestWillBeSent",
+                request("4", "Fetch", "child"),
+                false,
+            ),
+            (
+                "Network.webSocketFrameReceived",
+                json!({"requestId":"3"}),
+                false,
+            ),
+        ] {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let since = Instant::now();
+            state.event(method, &params);
+            assert_eq!(asked(since), noted, "{method} {params}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

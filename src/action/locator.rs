@@ -411,6 +411,7 @@ pub(super) struct Node {
     press: Press,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
+    effects_armed: Option<tokio::time::Instant>,
 }
 
 impl Node {
@@ -426,6 +427,7 @@ impl Node {
             press: Press::Target,
             hover_observer: None,
             effect_probe: None,
+            effects_armed: None,
         }
     }
 
@@ -517,8 +519,14 @@ impl Node {
     /// Starts recording what the page does in this node's document once
     /// trusted input arrives; see [`super::effects`].
     pub(super) async fn arm_effects(&mut self) -> Result<()> {
+        self.effects_armed = Some(tokio::time::Instant::now());
         self.effect_probe = self.arm(super::effects::ARM).await?;
         Ok(())
+    }
+
+    /// When [`Self::arm_effects`] began.
+    pub(super) fn effects_armed(&self) -> Option<tokio::time::Instant> {
+        self.effects_armed
     }
 
     /// What the armed probe has recorded so far, or `None` without one.

@@ -168,3 +168,72 @@ async fn tabs_sharing_a_window_can_all_act_at_once() {
     }
     browser.close().await.unwrap();
 }
+
+const FIELDS: &str = r#"<p id="out"></p>
+<input id="plain"><input id="combo" role="combobox"><button id="dead">Nothing</button>
+<input id="timer"><input id="frame"><input id="message"><input id="fetch"><input id="module">
+<input id="late" type="checkbox"><input id="box" type="checkbox">
+<script>
+const show=()=>{document.querySelector('#out').append('shown')};
+const on=(id,type,run)=>document.getElementById(id).addEventListener(type,run);
+on('timer','click',()=>setTimeout(show,60));
+on('frame','click',()=>{let n=4;const step=()=>--n?requestAnimationFrame(step):show();requestAnimationFrame(step)});
+on('message','click',()=>{const {port1,port2}=new MessageChannel();let n=0;const end=performance.now()+60;
+  port1.onmessage=()=>performance.now()<end?port2.postMessage(n++):show();port2.postMessage(n)});
+on('fetch','click',()=>fetch('/data').then(r=>r.text()).then(show));
+on('module','click',()=>import('/late.js').then(show,show));
+on('late','change',()=>setTimeout(()=>history.pushState({},'','#late'),30));
+</script>"#;
+
+/// A click into a text field shows no effect. The watch ends early for one,
+/// but not while the page still works on an answer to it.
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn a_click_into_a_field_waits_only_while_the_page_works_on_it() {
+    let server = support::HttpFixture::start(|request| async move {
+        if request.target != "/" {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+        support::Response::html(FIELDS)
+    })
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for id in ["timer", "frame", "message", "fetch", "module"] {
+        let (kind, ..) = effect(&page, &format!("#{id}")).await;
+        assert_eq!(kind, "dom_change", "{id}");
+    }
+    assert_eq!(effect(&page, "#late").await.0, "same_document_navigation");
+    browser.close().await.unwrap();
+}
+
+/// Runs alone: it compares times.
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn a_click_that_left_nothing_to_wait_for_returns_early() {
+    let server = support::HttpFixture::html(FIELDS).await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    effect(&page, "#dead").await;
+    // The best of a few, as a slow host delays any one of them.
+    let mut fastest = [u64::MAX; 4];
+    for _ in 0..5 {
+        for (n, (id, expected)) in [
+            ("plain", "none"),
+            ("box", "value_change"),
+            ("dead", "none"),
+            ("combo", "none"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (kind, _, elapsed) = effect(&page, &format!("#{id}")).await;
+            assert_eq!(kind, expected, "{id}");
+            fastest[n] = fastest[n].min(elapsed);
+        }
+    }
+    let [plain, checkbox, dead, combo] = fastest;
+    assert!(plain < 200 && checkbox < 200, "{fastest:?}");
+    assert!(dead >= 250 && combo >= 250, "{fastest:?}");
+    browser.close().await.unwrap();
+}

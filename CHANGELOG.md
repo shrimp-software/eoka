@@ -15,6 +15,12 @@ All notable changes to this project will be documented in this file.
   blank page takes 3 round trips to Chrome instead of 8 (plain) or 13 or more
   (stealth), which shows on a remote Chrome. A page that fails to attach no
   longer keeps part of its setup.
+- A click without an expectation no longer always waits to see whether more
+  comes of it. Once the page is idle and has set no timer, asked for no
+  animation frame and sent nothing since the click, it returns: at machine speed
+  a click into a text field takes about 50 ms instead of 300, and one that ticks
+  a checkbox 55 ms instead of 105. A click elsewhere that shows no effect still
+  gets the whole 250 ms before the receipt says `none`.
 - The DevTools WebSocket sets `TCP_NODELAY`, so a command no longer waits for
   the network to acknowledge the one before it.
 - Messages to and from a distant Chrome are compressed

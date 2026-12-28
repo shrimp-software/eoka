@@ -263,7 +263,10 @@ disabled targets are errors, and an action is never replayed after dispatch.
 A click without an expectation also watches the page for up to 250ms and names
 what it visibly did in `receipt.effect`, a `ClickEffect`: `navigation`, `new_tab`, `download`,
 `form_submit`, `same_document_navigation`, `value_change`, `dom_change` (only
-on a page that was quiet before the click) or `none`. It is a hint for
+on a page that was quiet before the click) or `none`. The watch ends early on a
+clear effect, and once the page is idle and has scheduled or requested
+nothing since the click. After `none` it does so only for a click into a text field:
+a button that does nothing takes the whole 250ms. The effect is a hint for
 choosing the next step, such as trying another target after `none`, not proof:
 the outcome stays `OutcomeUnknown`.
 
