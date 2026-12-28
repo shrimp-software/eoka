@@ -42,6 +42,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A page whose response breaks off (a wrong `Content-Length`, a missing last
+  chunk, broken compression, a connection reset mid-body) no longer keeps a
+  navigation waiting for its whole deadline. It fails after about 0.5s with
+  `navigation_failed` and Chrome's network error instead of after 30s with
+  `action_timeout`. The tab stays on the incomplete page.
 - `Element::bounding_box` and `center` of an element whose iframe was removed
   fail instead of measuring some node of the top document.
 - Reads started together in a document that has just loaded no longer fail with
