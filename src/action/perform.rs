@@ -44,6 +44,8 @@ const SELECT_POPUP_STEPS: &str = "function(v){if(this.multiple||this.size>1)retu
 const POPUP_OPEN: &str = "function(){return this.matches(':open')}";
 /// Focus the target and select all of its content, so typing replaces it.
 const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
+/// Insert the next bulk text as one edit (`true`), or no longer (`false`).
+const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files.
 const UPLOAD_VALID: &str =
     "function(n){return this instanceof HTMLInputElement && this.type==='file' && (this.multiple || n<=1)}";
@@ -512,13 +514,55 @@ async fn require_focused_editable(node: &Node) -> Result<()> {
     Ok(())
 }
 
+/// Up to this many line breaks, `Input.insertText` alone is quick enough.
+const FEW_LINES: usize = 200;
+
+/// Has a bulk insertion of many lines into a textarea run as one edit; see
+/// `insert_lines.js`. Left to Chrome, 2,000 lines take seconds and 4,000
+/// miss the default deadline. Best effort: without it the text still goes in.
+async fn insert_lines_at_once(page: &Page, node: &Node, text: &str) {
+    // HTML, which carries the text, cannot hold a NUL.
+    if text.contains('\0') || text.matches(['\n', '\r']).nth(FEW_LINES).is_none() {
+        return;
+    }
+    let frame = node.frame_id.as_deref();
+    let status = json!({"frameId":frame.unwrap_or(page.target_id().as_str())});
+    let (status, armed) = futures_util::future::join(
+        node.session
+            .send::<_, Value>("Network.getSecurityIsolationStatus", &status),
+        node.call(INSERT_LINES, vec![json!(true)]),
+    )
+    .await;
+    // Under Trusted Types the insertion is refused, and the page is told.
+    let refused = match &status {
+        Ok(reply) => {
+            let status = &reply["status"];
+            let policies = status["csp"].to_string().to_ascii_lowercase();
+            status["coop"].is_null() || policies.contains("require-trusted-types-for")
+        }
+        Err(_) => true,
+    };
+    let disarmed = if refused {
+        node.call(INSERT_LINES, vec![json!(false)]).await
+    } else {
+        Ok(Value::Null)
+    };
+    if let Err(error) = armed.and(disarmed) {
+        tracing::debug!(%error, "many lines are left to Chrome to insert");
+    }
+}
+
 async fn type_into(
+    page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
 ) -> Result<()> {
+    if mode == crate::InputMode::Bulk {
+        insert_lines_at_once(page, node, text).await;
+    }
     input
         .text(dispatch, text, mode, || require_focused_editable(node))
         .await
@@ -591,7 +635,7 @@ pub(super) async fn perform(
             } else {
                 mutation(node, dispatch, FOCUS, vec![], true).await?;
             }
-            type_into(node, input, dispatch, text, mode(*input_mode)).await?;
+            type_into(page, node, input, dispatch, text, mode(*input_mode)).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -889,10 +933,10 @@ async fn fill(
         if !empty {
             input.select_all(dispatch).await?;
         }
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     } else {
         mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(node, input, dispatch, value, mode).await?;
+        type_into(page, node, input, dispatch, value, mode).await?;
     }
     Ok(Verification::Properties {
         field: Evidence::Value,

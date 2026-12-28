@@ -39,6 +39,12 @@ All notable changes to this project will be documented in this file.
   A request given up while its tab opens no longer leaves that tab behind.
   Opening one takes about half as many round trips: the first request to a site
   over a 50 ms link takes about 0.5 s instead of 1.1.
+- Bulk fills and typing of more than 200 lines into a textarea go in as one
+  edit instead of line by line, which got slower with every line: 2,000 lines
+  take about 50 ms instead of 4 s, and 4,000 or more no longer time out. The
+  page still gets the trusted `beforeinput` with the whole text and can refuse
+  it; then it gets one trusted `input` event (with an empty `inputType`)
+  instead of two per line. Pages that enforce Trusted Types keep the old way.
 
 ### Fixed
 
