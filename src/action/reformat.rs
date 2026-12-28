@@ -28,6 +28,18 @@ pub(super) fn reformatted(requested: &str, shown: &str, telephone: bool) -> bool
         || (telephone && with_country_code(requested, shown))
 }
 
+/// Whether a field that shows `shown` counts as empty: it is the field's own
+/// placeholder, or a template with blanks (`(___) ___-____`) or a lone sign
+/// (`$`) that the page leaves there.
+pub(super) fn emptied(shown: &str, placeholder: Option<&str>) -> bool {
+    let shown = shown.trim();
+    let blanks =
+        shown.contains('_') && !shown.starts_with('-') && !shown.contains(char::is_alphanumeric);
+    let mut chars = shown.chars();
+    let sign = chars.next().is_some_and(is_amount_sign) && chars.next().is_none();
+    !shown.is_empty() && (blanks || sign || placeholder.map(str::trim) == Some(shown))
+}
+
 /// `%` and the currency signs of whole units (no cents).
 fn is_amount_sign(c: char) -> bool {
     matches!(c, '%' | '$' | '\u{a3}'..='\u{a5}' | '\u{e3f}' | '\u{20a0}'..='\u{20cf}')
@@ -259,7 +271,7 @@ impl Digits {
 
 #[cfg(test)]
 mod tests {
-    use super::reformatted;
+    use super::{emptied, reformatted};
 
     #[test]
     fn a_formatted_value_is_the_same_value() {
@@ -480,6 +492,33 @@ mod tests {
                 !reformatted(requested, shown, true),
                 "{requested:?} {shown:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_empty_template_is_empty() {
+        for (shown, placeholder) in [
+            ("(___) ___-____", ""),
+            ("__/__/____", "date"),
+            ("$ ", ""),
+            ("%", ""),
+            ("MM/DD/YYYY", "MM/DD/YYYY"),
+        ] {
+            assert!(emptied(shown, Some(placeholder)), "{shown:?}");
+        }
+        for shown in [
+            "(7__) ___-____",
+            "+1 (___) ___-____",
+            "0",
+            "$0",
+            "-",
+            "-$",
+            "-__",
+            "MM/DD/YYYY",
+            "!",
+            " ",
+        ] {
+            assert!(!emptied(shown, Some("")), "{shown:?}");
         }
     }
 }

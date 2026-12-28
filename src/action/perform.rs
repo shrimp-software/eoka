@@ -1270,21 +1270,42 @@ async fn fill(
     }
     if props["fillMode"] == "native" {
         mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
-    } else if mode == crate::InputMode::Human {
-        click_to_focus(page, node, input, dispatch).await?;
-        let empty = props["value"].as_str().is_some_and(str::is_empty);
-        if !empty {
-            input.select_all(dispatch).await?;
-        }
-        type_into(page, node, input, dispatch, value, mode).await?;
     } else {
-        mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(page, node, input, dispatch, value, mode).await?;
+        if mode == crate::InputMode::Human {
+            click_to_focus(page, node, input, dispatch).await?;
+            let empty = props["value"].as_str().is_some_and(str::is_empty);
+            if !empty {
+                input.select_all(dispatch).await?;
+            }
+        } else {
+            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+        }
+        let cleared = value.is_empty()
+            && props["input"] == true
+            && clear(node, input, dispatch, &props["value"]).await?;
+        if !cleared {
+            type_into(page, node, input, dispatch, value, mode).await?;
+        }
     }
     Ok(Verification::Properties {
         field: Evidence::Value,
         expected,
     })
+}
+
+/// Press Delete on the selected content of an `<input>`, as a person does:
+/// an input mask handles the key, and takes text inserted over the selection,
+/// even none, as typing. False if the page kept the value `before`.
+async fn clear(
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    before: &Value,
+) -> Result<bool> {
+    require_focused_editable(node).await?;
+    input.key(dispatch, "Delete").await?;
+    let value = node.call("function(){return this.value}", vec![]).await;
+    Ok(value.map_err(|error| document_replaced(error, "during input"))? != *before)
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {

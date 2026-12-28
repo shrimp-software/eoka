@@ -14,7 +14,7 @@ use super::{
     effects::{self, Effect},
     locator::{resolve, Node},
     perform::{self, Verification},
-    reformat::reformatted,
+    reformat::{emptied, reformatted},
     *,
 };
 use crate::{
@@ -989,7 +989,11 @@ fn in_page_format(properties: &Value, expected: &Value, actual: &Value) -> bool 
     let (true, Some(wanted), Some(shown)) = (formats, expected.as_str(), actual.as_str()) else {
         return false;
     };
-    reformatted(wanted, shown, properties["telephone"] == true)
+    if wanted.is_empty() {
+        emptied(shown, properties["placeholder"].as_str())
+    } else {
+        reformatted(wanted, shown, properties["telephone"] == true)
+    }
 }
 
 /// Waits for a download to begin in one of `frames` and returns its GUID.

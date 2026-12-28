@@ -505,6 +505,67 @@ async fn fill_accepts_a_reformatted_value_and_says_so() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn fill_with_nothing_empties_a_masked_field() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    // As Inputmask does: keys are handled, and any other edit is taken as
+    // text to fit into the mask.
+    let mask = "f.onkeydown = e => { if (e.key === 'Delete') { e.preventDefault(); f.value = '(___) ___-____' } };
+                f.oninput = () => f.value = '(7__) ___-____'";
+    let kept = "f.onkeydown = e => { if (e.key === 'Delete') e.preventDefault() }";
+    for (html, setup, held) in [
+        (
+            "<input id=f value=\"(555) 123-4567\">",
+            mask,
+            Some("(___) ___-____"),
+        ),
+        (
+            "<input id=f value=06/20/2026 placeholder=MM/DD/YYYY>",
+            "f.oninput = () => f.value ||= f.placeholder",
+            Some("MM/DD/YYYY"),
+        ),
+        (
+            "<input id=f value=06/20/2026>",
+            "f.oninput = () => f.value ||= 'MM/DD/YYYY'",
+            None,
+        ),
+        // A field that only lets some keys through is emptied as before.
+        ("<input id=f value=abc>", kept, Some("")),
+        ("<textarea id=f>abc</textarea>", kept, Some("")),
+        ("<input id=f type=number value=12>", "", Some("")),
+        (
+            "<input id=f type=password value=abc>",
+            "f.oninput = () => f.value ||= '___'",
+            None,
+        ),
+    ] {
+        for mode in [eoka::InputMode::Bulk, eoka::InputMode::Sequential] {
+            page.eval(&format!(
+                "{{ document.body.innerHTML = '{html}'; const f = document.body.firstChild; {setup} }}"
+            ))
+            .discard()
+            .await
+            .unwrap();
+            let filled = page
+                .act(Action::Fill {
+                    target: LocatorSpec::css("#f"),
+                    value: String::new(),
+                    input_mode: Some(mode),
+                })
+                .await;
+            if let Some(held) = held {
+                filled.unwrap();
+                assert_eq!(page.eval::<String>("f.value").await.unwrap(), held);
+            } else {
+                assert_eq!(filled.unwrap_err().code(), "value_mismatch", "{html}");
+            }
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn goto_to_an_attachment_fails_fast_as_aborted() {
     let fixture = support::HttpFixture::start(|_| async {
         support::Response {

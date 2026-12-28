@@ -386,6 +386,9 @@ Only these differences count as formatting:
 - In a telephone field (`type=tel` or `autocomplete=tel`), a country code put
   before a number of seven or more digits: `+1 (555) 123-4567`.
 
+A field filled with `""` counts as empty if it then shows its placeholder or a
+template without a letter or digit, such as `(___) ___-____`.
+
 Everything else fails with `value_mismatch` once the value has settled: a cut
 value, a missing, added or moved digit, a lost sign, a changed decimal point
 (`1.5` and `15`), a space or hyphen dropped from ordinary text. Passwords,
