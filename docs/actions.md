@@ -242,6 +242,13 @@ late (states, once a country is chosen); the error then lists the options there
 are. `ActionOptions::fail_fast()`
 (`wait_for_target: false` on the wire) fails at once.
 
+A press goes where the target takes it: on a link that wraps, to one of its
+lines. A control's own `<label>` does not count as covering it for a click,
+fill or typing. A click on a checkbox or radio button that the page hides to
+draw its own goes to the visible part of its label, never to a link or another
+control in that label. With no such part to press, it waits like any hidden
+target.
+
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
 prototypes cannot change their results or see the calls.
