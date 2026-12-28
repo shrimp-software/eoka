@@ -1367,6 +1367,109 @@ async fn download_started_is_proven_without_a_download_watch() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// A page whose buttons and links start downloads outside its own frame.
+async fn download_page() -> support::HttpFixture {
+    support::HttpFixture::start(|request| async move {
+        if request.target.starts_with("/file") {
+            let mut response = support::Response::html("contents");
+            response
+                .headers
+                .push(("Content-Disposition".into(), "attachment".into()));
+            response
+        } else {
+            support::Response::html(
+                "<button id=frame onclick=\"load('/file-frame')\">frame</button>
+                 <a id=tab target=_blank href=/file-tab>tab</a>
+                 <button id=nothing>nothing</button>
+                 <script>
+                 function load(url) {
+                   const frame = document.createElement('iframe');
+                   frame.hidden = true;
+                   frame.src = url;
+                   document.body.append(frame);
+                 }
+                 </script>",
+            )
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; download fixture"]
+async fn a_download_from_a_frame_or_tab_the_click_opens_is_its_own() {
+    let server = download_page().await;
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let staging = support::Directory::new();
+        let mut downloads = browser.watch_downloads(&staging.0).await.unwrap();
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (button, file) in [("#frame", "/file-frame"), ("#tab", "/file-tab")] {
+            let receipt = page
+                .locator(button)
+                .click()
+                .expect(Expectation::DownloadStarted)
+                .timeout(Duration::from_secs(20))
+                .await
+                .unwrap();
+            let begun = next_download(&mut downloads).await;
+            assert!(begun.url.ends_with(file), "{}", begun.url);
+            assert_eq!(receipt.download_guid, Some(begun.guid));
+        }
+        downloads.stop().await.unwrap();
+        browser.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome; download fixture"]
+async fn a_download_from_another_tab_is_not_the_clicks() {
+    let server = download_page().await;
+    let browser = support::browser().await;
+    let staging = support::Directory::new();
+    let mut downloads = browser.watch_downloads(&staging.0).await.unwrap();
+    let page = browser.new_page(&server.url).await.unwrap();
+    let other = browser.new_page(&server.url).await.unwrap();
+    // A frame of the other tab and a tab that it opens download meanwhile.
+    page.eval("nothing.onclick = () => { window.clicked = true }")
+        .discard()
+        .await
+        .unwrap();
+    let click = tokio::spawn({
+        let page = page.clone();
+        async move {
+            page.locator("#nothing")
+                .click()
+                .expect(Expectation::DownloadStarted)
+                .timeout(Duration::from_secs(8))
+                .await
+        }
+    });
+    page.wait_until(Expectation::visible("#nothing"))
+        .await
+        .unwrap();
+    while !page.eval::<bool>("window.clicked === true").await.unwrap() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    other.eval("load('/file-frame')").discard().await.unwrap();
+    next_download(&mut downloads).await;
+    other.locator("#tab").click().await.unwrap();
+    next_download(&mut downloads).await;
+    let error = click.await.unwrap().unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+    downloads.stop().await.unwrap();
+    browser.close().await.unwrap();
+}
+
+async fn next_download(downloads: &mut eoka::DownloadWatch) -> eoka::DownloadBeginning {
+    loop {
+        let event = downloads.next_event_timeout(Duration::from_secs(20)).await;
+        if let eoka::DownloadEvent::Beginning(begun) = event.unwrap().expect("a download") {
+            return begun;
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetDownloadBehavior<'a> {

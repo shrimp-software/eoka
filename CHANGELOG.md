@@ -190,6 +190,9 @@ All notable changes to this project will be documented in this file.
   deadline. Requests the page was left with still count. `replaceState`,
   `pushState` and fragment changes no longer restart the quiet period, so pages
   that update their URL all the time become idle too.
+- A click with `Expectation::DownloadStarted` accepts a download that starts in
+  an iframe or new tab the page opens for it. The file arrived, but the click
+  failed at its deadline.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.
