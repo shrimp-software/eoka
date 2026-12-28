@@ -39,6 +39,10 @@ All notable changes to this project will be documented in this file.
   A request given up while its tab opens no longer leaves that tab behind.
   Opening one takes about half as many round trips: the first request to a site
   over a 50 ms link takes about 0.5 s instead of 1.1.
+- `cdp::auto_connect` probes its ports together. A program that accepts a
+  connection and never answers on a port below Chrome's costs half a second
+  instead of five. The lowest port with a Chrome is still the one returned,
+  unless that Chrome takes over half a second longer to answer than another.
 
 ### Fixed
 

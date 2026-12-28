@@ -7,8 +7,10 @@
 //! Chrome rejects requests whose `Host` header isn't `localhost`/`127.0.0.1` as
 //! anti-DNS-rebinding. We always send `Host: localhost` to stay compatible.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -16,6 +18,14 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long [`auto_connect`] waits for lower ports once a Chrome has answered.
+/// Chrome answers in under 1 ms, and in at most 53 ms on a machine with three
+/// times more busy processes than cores.
+const LOWER_PORT_GRACE: Duration = Duration::from_millis(500);
+
+/// Ports [`auto_connect`] probes together; each takes a thread.
+const PROBES_AT_ONCE: usize = 16;
 
 /// One entry from `GET /json` — a single browsing target (tab, iframe, worker).
 #[derive(Debug, Clone, Deserialize)]
@@ -90,13 +100,59 @@ pub(super) fn host_port(host: &str, port: u16) -> String {
     }
 }
 
-/// Probe `start..=end` on `127.0.0.1` and return the first port whose Chrome
-/// answers `/json/version`, alongside its WebSocket URL.
+/// Probe `start..=end` on `127.0.0.1` together and return the lowest port whose
+/// Chrome answers `/json/version`, alongside its WebSocket URL.
+///
+/// Once one Chrome has answered, lower ports get half a second more. A Chrome
+/// on a lower port that needs longer than that is passed over, so name the port
+/// with [`discover_browser_ws`] when it matters which Chrome is used.
 pub fn auto_connect(start: u16, end: u16) -> Option<(u16, String)> {
-    (start..=end).find_map(|port| {
-        discover_browser_ws("127.0.0.1", port)
-            .ok()
-            .map(|u| (port, u))
+    let ports: Vec<u16> = (start..=end).collect();
+    ports.chunks(PROBES_AT_ONCE).find_map(lowest_chrome)
+}
+
+/// The lowest of `ports` whose Chrome answers, probing all of them at once.
+fn lowest_chrome(ports: &[u16]) -> Option<(u16, String)> {
+    let (sender, answers) = mpsc::channel();
+    for &port in ports {
+        let probe = move |sender: &mpsc::Sender<_>| {
+            let _ = sender.send((port, discover_browser_ws("127.0.0.1", port).ok()));
+        };
+        let theirs = sender.clone();
+        let thread = std::thread::Builder::new().name(format!("eoka-probe-{port}"));
+        if thread.spawn(move || probe(&theirs)).is_err() {
+            probe(&sender);
+        }
+    }
+    drop(sender);
+
+    // Ports not ruled out yet, with the Chrome of those that answered.
+    let mut candidates: BTreeMap<u16, Option<String>> =
+        ports.iter().map(|&port| (port, None)).collect();
+    let mut deadline: Option<Instant> = None;
+    while let Some((_, None)) = candidates.first_key_value() {
+        let answer = match deadline {
+            None => answers.recv().ok(),
+            Some(deadline) => answers
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .ok(),
+        };
+        match answer {
+            Some((port, Some(url))) => {
+                candidates.insert(port, Some(url));
+                deadline.get_or_insert_with(|| Instant::now() + LOWER_PORT_GRACE);
+            }
+            Some((port, None)) => {
+                candidates.remove(&port);
+            }
+            None => break,
+        }
+    }
+    candidates.into_iter().find_map(|(port, url)| {
+        if url.is_none() {
+            tracing::info!("Port {port} has not answered; using the Chrome on a higher port");
+        }
+        Some((port, url?))
     })
 }
 
@@ -421,5 +477,101 @@ mod http_get_regression_tests {
     #[test]
     fn discovery_bounds_slow_drip_eof_body() {
         assert_slow_response_has_one_deadline(b"HTTP/1.1 200 OK\r\n\r\n");
+    }
+}
+
+#[cfg(test)]
+mod auto_connect_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Two listeners, the lower port first.
+    fn two_ports() -> [(u16, TcpListener); 2] {
+        let mut ports = [(), ()].map(|()| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            (listener.local_addr().unwrap().port(), listener)
+        });
+        ports.sort_by_key(|(port, _)| *port);
+        ports
+    }
+
+    /// Runs `answer` on the first connection, once its request has arrived.
+    fn serve(listener: TcpListener, answer: impl FnOnce(&mut TcpStream) + Send + 'static) {
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]).unwrap();
+            answer(&mut stream);
+        });
+    }
+
+    fn answer_as_chrome(stream: &mut TcpStream) {
+        let body = r#"{"webSocketDebuggerUrl":"ws://localhost/devtools/browser/guid"}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    }
+
+    fn answer_as_another_program(stream: &mut TcpStream) {
+        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
+    }
+
+    fn url(port: u16) -> String {
+        format!("ws://127.0.0.1:{port}/devtools/browser/guid")
+    }
+
+    #[test]
+    fn ports_are_probed_together_and_the_lowest_chrome_wins() {
+        let [(low, first), (high, second)] = two_ports();
+        let (reached, second_reached) = mpsc::channel();
+        let (answered, first_answered) = mpsc::channel();
+        serve(first, move |stream| {
+            second_reached.recv().unwrap();
+            answer_as_chrome(stream);
+            answered.send(()).unwrap();
+        });
+        serve(second, move |stream| {
+            reached.send(()).unwrap();
+            first_answered.recv().unwrap();
+            answer_as_chrome(stream);
+        });
+        assert_eq!(lowest_chrome(&[low, high]), Some((low, url(low))));
+    }
+
+    #[test]
+    fn a_silent_port_never_uses_up_its_whole_timeout() {
+        for silent_is_lower in [true, false] {
+            let [low, high] = two_ports();
+            let ports = [low.0, high.0];
+            let (silent, chrome) = if silent_is_lower {
+                (low, high)
+            } else {
+                (high, low)
+            };
+            let (release, released) = mpsc::channel::<()>();
+            serve(silent.1, move |_| {
+                let _ = released.recv();
+            });
+            serve(chrome.1, answer_as_chrome);
+            let started = Instant::now();
+            assert_eq!(lowest_chrome(&ports), Some((chrome.0, url(chrome.0))));
+            assert!(started.elapsed() < HTTP_TIMEOUT, "{:?}", started.elapsed());
+            drop(release);
+        }
+    }
+
+    #[test]
+    fn other_programs_are_passed_over() {
+        let [(low, other), (high, chrome)] = two_ports();
+        serve(other, answer_as_another_program);
+        serve(chrome, answer_as_chrome);
+        assert_eq!(lowest_chrome(&[low, high]), Some((high, url(high))));
+
+        let [(low, other), (high, chrome)] = two_ports();
+        serve(other, answer_as_another_program);
+        assert_eq!(auto_connect(low, low), None);
+        serve(chrome, answer_as_chrome);
+        assert_eq!(auto_connect(high, high), Some((high, url(high))));
     }
 }
