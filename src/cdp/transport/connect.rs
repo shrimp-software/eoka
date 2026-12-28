@@ -6,6 +6,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
 use tokio_tungstenite::tungstenite::Error as WsError;
 
+use super::outlived::BrowserAddress;
 use super::*;
 
 /// A Chrome that takes this long to answer is behind a network, where fewer
@@ -33,6 +34,15 @@ pub(super) enum Wire {
 }
 
 impl Wire {
+    /// Where to ask for the browser behind `ws_url`, if that is safe.
+    fn browser_address(&self, ws_url: Option<&str>) -> Option<BrowserAddress> {
+        match self {
+            Self::WebSocket(stream) => BrowserAddress::new(ws_url?, stream.get_ref().socket()),
+            #[cfg(unix)]
+            Self::Pipe(_) => None,
+        }
+    }
+
     fn split(
         self,
         #[cfg_attr(
@@ -152,6 +162,7 @@ impl Transport {
             proxy_auth,
             ..FetchInterceptor::default()
         });
+        let address = wire.browser_address(browser_endpoint.as_deref());
         let (sink, source, shutdown_socket, link) = wire.split(&interception)?;
         let shutdown_socket = Arc::new(shutdown_socket);
         let child = child.as_mut().map(ChildCleanupGuard::take).transpose()?;
@@ -202,6 +213,7 @@ impl Transport {
             writer_state,
         ));
         let probes = replies.clone();
+        let give_up = completion_state.give_up();
         let reader = Self::reader_loop(
             source,
             Arc::clone(&pending),
@@ -216,6 +228,8 @@ impl Transport {
             link.clone(),
             Arc::clone(&pending),
             probes,
+            address,
+            give_up,
         ));
 
         Ok(Self {

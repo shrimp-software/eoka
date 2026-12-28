@@ -5,9 +5,9 @@
 //! deadline. While Chrome owes a reply, this counts seconds without a single
 //! received byte and asks the browser itself to answer. Once it stays silent,
 //! commands that only want an answer fail at once. The connection and its
-//! sessions are kept, and the first byte to arrive ends the silence: only the
-//! socket itself says that a connection is over. An idle connection is never
-//! probed.
+//! sessions are kept, and the first byte to arrive ends the silence. The
+//! connection is over once its socket says so, or once the browser has long been
+//! answering elsewhere (see [`outlived`]). An idle connection is never probed.
 
 use std::convert::Infallible;
 use std::io;
@@ -17,6 +17,7 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::deflate::{Agreed, Inbound, Outbound};
+use super::outlived::{self, BrowserAddress};
 use super::*;
 
 /// Silence is counted in ticks, not read off a clock: a machine that slept or
@@ -30,10 +31,10 @@ const PROBE_EVERY: u32 = 5;
 const SILENT_AFTER: u32 = 30;
 /// Quiet ticks up to which a silent browser is asked at every tick, so a tunnel
 /// that dropped the earlier requests is noticed as soon as it works again.
-const EAGER_UNTIL: u32 = 600;
+pub(super) const EAGER_UNTIL: u32 = 600;
 /// Ticks between two requests after that. A container paused for days must not
 /// find its socket buffers filled by them.
-const LATE_PROBE_EVERY: u32 = 60;
+pub(super) const LATE_PROBE_EVERY: u32 = 60;
 /// Slowest upload waited for. A probe queues behind a large command still on
 /// its way, so silence counts only once the command had time to arrive.
 const SLOW_UPLOAD_BYTES_PER_TICK: usize = 32 * 1024;
@@ -47,6 +48,8 @@ pub(super) struct Link {
     traffic: std::sync::Mutex<Traffic>,
     /// Signalled when `owed` turns true.
     command_sent: tokio::sync::Notify,
+    /// Signalled when the browser starts to count as silent.
+    fell_silent: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -62,6 +65,8 @@ struct Traffic {
     refused: bool,
     /// Ticks that large commands may still need to arrive.
     upload_ticks: usize,
+    /// A large command may still be on its way, however slowly.
+    uploading: bool,
 }
 
 impl Link {
@@ -75,7 +80,9 @@ impl Link {
     /// A command of `bytes` is about to be written.
     pub(super) fn sending_command(&self, bytes: usize) {
         let mut traffic = self.traffic.lock_unpoisoned();
-        traffic.upload_ticks += bytes / SLOW_UPLOAD_BYTES_PER_TICK;
+        let ticks = bytes / SLOW_UPLOAD_BYTES_PER_TICK;
+        traffic.upload_ticks += ticks;
+        traffic.uploading |= ticks > 0;
         if !std::mem::replace(&mut traffic.owed, true) {
             self.command_sent.notify_one();
         }
@@ -125,6 +132,18 @@ impl Link {
         ))
     }
 
+    /// Seconds without a byte once the browser counts as silent. `None` too
+    /// while an upload may be what keeps it from answering.
+    pub(super) fn silence(&self) -> Option<u32> {
+        let traffic = self.traffic.lock_unpoisoned();
+        (traffic.quiet >= SILENT_AFTER && !traffic.uploading).then_some(traffic.quiet)
+    }
+
+    /// Wait for the next silence to begin.
+    pub(super) async fn fell_silent(&self) {
+        self.fell_silent.notified().await;
+    }
+
     /// Whether Chrome still owes a reply. Once it owes none, every command
     /// has arrived.
     fn awaits_reply(&self, pending: &PendingMap) -> bool {
@@ -134,6 +153,7 @@ impl Link {
         if !awaits {
             traffic.quiet = 0;
             traffic.upload_ticks = 0;
+            traffic.uploading = false;
         }
         awaits
     }
@@ -147,6 +167,9 @@ impl Link {
             return false;
         }
         traffic.quiet = traffic.quiet.saturating_add(1);
+        if traffic.quiet == SILENT_AFTER {
+            self.fell_silent.notify_one();
+        }
         let every = match traffic.quiet {
             ..SILENT_AFTER => PROBE_EVERY,
             SILENT_AFTER..EAGER_UNTIL => 1,
@@ -170,19 +193,31 @@ impl Link {
 }
 
 /// Run the `reader`, watching its link alongside. The watch never ends; it
-/// stops with the reader.
+/// stops with the reader. `give_up` ends the reader if the connection to
+/// `browser` turns out to be over.
 pub(super) async fn watch_while(
     reader: impl std::future::Future<Output = ()>,
     link: Option<Arc<Link>>,
     pending: Arc<PendingMap>,
     writer: WriteQueue,
+    browser: Option<BrowserAddress>,
+    give_up: impl FnOnce(&str),
 ) {
     let Some(link) = link else {
         drop(writer);
         return reader.await;
     };
-    let watch = std::pin::pin!(link.watch(&pending, &writer));
-    futures_util::future::select(std::pin::pin!(reader), watch).await;
+    let outlived = async {
+        if let Some(browser) = browser {
+            let quiet = outlived::outlived(&link, &browser).await;
+            give_up(&format!(
+                "nothing arrived for {quiet}s, while the browser answered new connections"
+            ));
+        }
+        std::future::pending::<()>().await;
+    };
+    let watch = futures_util::future::join(link.watch(&pending, &writer), outlived);
+    futures_util::future::select(std::pin::pin!(reader), std::pin::pin!(watch)).await;
 }
 
 /// Commands worth nothing once their caller has stopped waiting: questions, and
