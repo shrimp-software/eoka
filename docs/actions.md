@@ -113,6 +113,8 @@ out, pace and input mode are a person's in `Mode::Stealth` and machine speed in
 `select` takes `by` (`value`, `label` or `value_or_label`); `type` without a
 `target` types into the focused control; `navigate` takes optional `referrer`
 and `headers`; `history` takes a `delta` (-1 back, 1 forward, 0 reload).
+`submit` focuses its target and presses Enter, so name a field of the form: the
+`<form>` itself takes no focus and fails with `unsupported_input`.
 The kinds and fields of eoka 0.26 and earlier (`back`, `reload`,
 `select_option`, `insert_text`, `navigate_with_headers`, `human`, `double`,
 ...) still deserialize.

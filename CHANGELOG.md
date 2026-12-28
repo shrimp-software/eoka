@@ -132,6 +132,9 @@ All notable changes to this project will be documented in this file.
 - A `fill` or `select` with an expectation no longer fails with `target_stale`
   when its input makes the page leave, as a code box that submits its form
   by itself does. The expectation then decides. Without one it still fails.
+- `submit()` on an element that cannot take focus, such as the `<form>` itself,
+  fails at once with `unsupported_input` and says what to use instead of running
+  into the deadline.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own

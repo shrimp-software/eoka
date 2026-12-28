@@ -301,7 +301,8 @@ impl Locator {
             target: self.spec.clone(),
         })
     }
-    /// Focus the target and press Enter.
+    /// Focus the target, a field of the form, and press Enter. An element that
+    /// can never take focus, such as the `<form>` itself, fails at once.
     pub fn submit(&self) -> ActionCall {
         self.call(Action::Submit {
             target: self.spec.clone(),

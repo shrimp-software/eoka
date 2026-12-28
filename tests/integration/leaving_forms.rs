@@ -60,3 +60,31 @@ async fn an_expectation_decides_when_the_filled_field_submits_its_form() {
     }
     browser.close().await.unwrap();
 }
+
+// submit() focuses its target and presses Enter, which a form cannot take. A
+// field that cannot take the focus yet is waited for as before.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn submit_of_an_element_that_never_takes_focus_fails_at_once() {
+    let server = HttpFixture::html(
+        "<form id=f onsubmit=\"msg.textContent='Sent';return false\"><div id=d>text</div>\
+         <div id=wrap inert><input id=i></div></form><p id=msg></p>",
+    )
+    .await;
+    let browser = browser(eoka::Mode::Plain).await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.goto(&server.url).await.unwrap();
+    for target in ["form", "#d"] {
+        let error = page.locator(target).submit().await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::UnsupportedInput, "{error}");
+        let receipt = error.receipt().unwrap();
+        assert_eq!(receipt.outcome, ActionOutcome::NotDispatched, "{target}");
+    }
+    page.eval("setTimeout(()=>{document.querySelector('#wrap').inert=false},300)")
+        .discard()
+        .await
+        .unwrap();
+    let sent = Expectation::text("#msg", "Sent");
+    page.locator("#i").submit().expect(sent).await.unwrap();
+    browser.close().await.unwrap();
+}

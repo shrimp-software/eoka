@@ -1082,20 +1082,7 @@ pub(super) async fn perform(
             input.key(dispatch, key).await?;
             Ok(Verification::Explicit)
         }
-        Action::Submit { .. } => {
-            let node = required()?;
-            take_focus(node, dispatch, false, true).await?;
-            let properties = node.properties().await?;
-            let focused = properties["focused"].clone();
-            if properties["connected"] != true
-                || properties["disabled"] == true
-                || !kept_focus(page, node, focused).await?
-            {
-                return Err(actionability_changed("submit target did not retain focus"));
-            }
-            input.key(dispatch, "Enter").await?;
-            Ok(Verification::Explicit)
-        }
+        Action::Submit { .. } => submit(page, required()?, input, dispatch).await,
         Action::Focus { .. } => {
             if take_focus(required()?, dispatch, false, false).await? == false {
                 return Err(Error::coded(
@@ -1171,6 +1158,34 @@ pub(super) async fn perform(
         }
         Action::History { delta } => navigate_history(page, dispatch, i64::from(*delta)).await,
     }
+}
+
+/// Whether no state of the page lets the element take the focus, as a form or
+/// a `<div>`, rather than, say, an inert field. A custom element may still learn to.
+const NEVER_FOCUSED: &str = "function(){return this.tabIndex<0&&!this.hasAttribute('tabindex')&&!this.isContentEditable&&!this.localName.includes('-')&&!this.shadowRoot}";
+
+/// Focus the node and press Enter.
+async fn submit(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<Verification> {
+    take_focus(node, dispatch, false, true).await?;
+    let properties = node.properties().await?;
+    let usable = properties["connected"] == true && properties["disabled"] != true;
+    if !usable || !kept_focus(page, node, properties["focused"].clone()).await? {
+        if usable && node.call(NEVER_FOCUSED, vec![]).await? == true {
+            return Err(Error::coded(
+                ErrorCode::UnsupportedInput,
+                "submit focuses its target and presses Enter, and the target cannot take focus; \
+                 submit a field of the form, or click its button",
+            ));
+        }
+        return Err(actionability_changed("submit target did not retain focus"));
+    }
+    input.key(dispatch, "Enter").await?;
+    Ok(Verification::Explicit)
 }
 
 /// Select the options `entries` name, matched as `by` says, and verify the
