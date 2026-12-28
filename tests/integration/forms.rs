@@ -315,6 +315,48 @@ async fn select_fires_the_trusted_events_of_a_person_picking() {
     browser.close().await.unwrap();
 }
 
+// Chrome keeps the release of the Enter that picks an option from the page. A
+// calendar such as flatpickr's takes one for the end of typing a year, and
+// reads the month's value as the year.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_sends_the_page_no_key_of_its_popup() {
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let page = browser
+        .new_page(
+            "data:text/html,<div id=nav><select id=month><option value=6>July<option value=7>August<option value=8>September</select>\
+             <output id=year>2026</output><output id=shown></output></div>\
+             <script>window.keys=[];\
+             nav.addEventListener('keyup',e=>{if(e.key==='Enter')year.value=1900+Number(e.target.value)});\
+             month.addEventListener('change',()=>shown.value=month.value);\
+             for(const t of ['keydown','keypress','keyup'])document.addEventListener(t,e=>keys.push(t+e.key),true)</script>",
+        )
+        .await
+        .unwrap();
+    for (label, value) in [("August", "7"), ("September", "8"), ("July", "6")] {
+        page.locator("#month")
+            .select_by_label([label])
+            .await
+            .unwrap();
+        let state: serde_json::Value = page
+            .eval("[month.value, shown.value, year.value, keys]")
+            .await
+            .unwrap();
+        assert_eq!(state, serde_json::json!([value, value, "2026", []]));
+    }
+    // The next Enter is a whole key press again.
+    page.eval("{ const b = document.createElement('button'); b.id = 'b'; document.body.append(b); b.focus() }")
+        .discard()
+        .await
+        .unwrap();
+    page.act(eoka::Action::press_key("Enter")).await.unwrap();
+    assert_eq!(
+        page.eval::<Vec<String>>("keys").await.unwrap(),
+        ["keydownEnter", "keypressEnter", "keyupEnter"]
+    );
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {

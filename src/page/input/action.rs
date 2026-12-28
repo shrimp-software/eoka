@@ -340,6 +340,19 @@ impl ActionInput {
         Ok(())
     }
 
+    /// Pick the option an open `<select>` popup is on. Only the press is sent:
+    /// it closes the popup, and Chrome keeps the release of a real Enter from
+    /// the page, but would hand it a dispatched one.
+    pub(crate) async fn popup_enter(&mut self, dispatch: &Dispatch) -> Result<()> {
+        let (_, held) = held_key_from_combo("Enter");
+        let press = key_event(
+            &held,
+            crate::cdp::KeyEventType::KeyDown,
+            held.combo_modifiers,
+        );
+        self.send_key(dispatch, press).await
+    }
+
     /// Press keys in an open `<select>` popup: `anchor` (Home or End), the
     /// characters of `typed`, then `arrows` steps (negative: up). They go out
     /// without waiting for each reply, so a slow link neither adds a round

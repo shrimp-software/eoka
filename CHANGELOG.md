@@ -184,6 +184,9 @@ All notable changes to this project will be documented in this file.
   for an option more than five away in a list that changes as it opens; if the
   option disappears then, the action fails at once instead of emptying the
   selection.
+- `select` no longer lets the page see the release of the Enter that picks the
+  option. Chrome keeps a real one from the page. flatpickr took it for the end
+  of typing a year, so choosing August moved the calendar to 1907.
 - `select` waits for an option that is not in the drop-down yet, such as a state
   that loads once a country is chosen, for as long as an action waits for a
   target that matches nothing (`missing_target_ms`, 5s by default). It failed at

@@ -1211,7 +1211,7 @@ async fn pick_from_popup(
             input.key(dispatch, key).await?;
         }
     }
-    input.key(dispatch, "Enter").await?;
+    input.popup_enter(dispatch).await?;
     let selected = node.properties().await?["selected"].clone();
     Ok(selected == json!([value]))
 }
