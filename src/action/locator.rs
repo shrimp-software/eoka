@@ -371,7 +371,8 @@ pub(super) fn call_value(result: &Value) -> Result<Value> {
 enum Press {
     /// The node itself.
     Target,
-    /// Also the node's own label, where that covers it.
+    /// Also the node's own label, where that covers it, or what a drop-down
+    /// widget draws over its input.
     Label,
     /// The node, a piece of a hidden control's label, but no link or other
     /// control in it.
@@ -478,20 +479,17 @@ impl Node {
 
     /// Runs `script` on the node and returns the id of the object it returns,
     /// kept in the node's object group.
-    async fn arm(&self, script: &str) -> Result<Option<String>> {
-        let result: Value = self
-            .session
-            .send(
-                "Runtime.callFunctionOn",
-                &json!({"objectId":self.object,"objectGroup":self.group,"returnByValue":false,
-            "functionDeclaration":script}),
-            )
-            .await?;
+    async fn arm(&self, script: &str, args: Vec<Value>) -> Result<Option<String>> {
+        let mut params = self.call_params(script, args);
+        params["objectGroup"] = json!(self.group);
+        params["returnByValue"] = json!(false);
+        let result: Value = self.session.send("Runtime.callFunctionOn", &params).await?;
         call_value(&result)?;
         Ok(result["result"]["objectId"].as_str().map(Into::into))
     }
 
-    /// Lets a press on the node's own label count as one on the node.
+    /// Lets a press on the node's own label, or on the value its widget draws
+    /// over it, count as one on the node.
     pub(super) fn accept_label(&mut self) {
         self.press = Press::Label;
     }
@@ -500,7 +498,7 @@ impl Node {
     /// visible piece of its label, which a person clicks instead. False,
     /// changing nothing, if there is none or the control itself shows.
     pub(super) async fn stand_in(&mut self) -> Result<bool> {
-        let Some(part) = self.arm(with_spot!("stand_in.js")).await? else {
+        let Some(part) = self.arm(with_spot!("stand_in.js"), vec![]).await? else {
             return Ok(false);
         };
         self.object = part;
@@ -517,7 +515,7 @@ impl Node {
     /// Starts recording what the page does in this node's document once
     /// trusted input arrives; see [`super::effects`].
     pub(super) async fn arm_effects(&mut self) -> Result<()> {
-        self.effect_probe = self.arm(super::effects::ARM).await?;
+        self.effect_probe = self.arm(super::effects::ARM, vec![]).await?;
         Ok(())
     }
 
@@ -553,7 +551,7 @@ impl Node {
 
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
         self.hover_observer = Some(
-            self.arm(ARM_HOVER)
+            self.arm(with_spot!("arm_hover.js"), vec![json!(self.press.name())])
                 .await?
                 .ok_or_else(|| Error::cdp_msg("Could not arm hover observation"))?,
         );

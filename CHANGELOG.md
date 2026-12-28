@@ -171,6 +171,11 @@ All notable changes to this project will be documented in this file.
   Ionic) by the text the component shows in them, as in
   `<sl-button>Create</sl-button>`. They had no name, and clicking one that was
   found another way ran into the deadline as "covered by sl-button".
+- A click, human fill or human typing on a drop-down's input no longer runs into
+  the deadline because the widget draws the chosen value or the placeholder over
+  that input (Ant Design, Element Plus) or takes the press around it (Vuetify).
+  Anything else over the input, such as a dialog, a banner, another field, a tag
+  or a button to clear it, still counts as covering it.
 - A human `fill` of a slider, date or color input no longer waits for the input
   to be uncovered, as under the thumb of a Material UI slider. Its value is set
   by script, without the pointer.

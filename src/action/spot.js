@@ -17,6 +17,32 @@ function spot(target, by, visible) {
         return node.assignedSlot || (root && Array.from(root.querySelectorAll('slot')).find(slot => slot.assignedNodes().includes(node)));
     };
     const up = (el) => slotOf(el) || el.parentElement || el.getRootNode().host;
+    // Whether `hit` is the text (the value or placeholder) that a drop-down
+    // widget draws over its own input, or the box around an input that takes no
+    // pointer itself. The box they share must have no other control, and the
+    // text must look like part of it: about as large as the input, with its
+    // cursor and no background, border or place of its own. Anything else over
+    // the input (a dialog, a banner, a header, a tag, an icon) is a cover.
+    const drawnOver = (hit) => {
+        if (target.localName !== 'input' || target.getAttribute('role') !== 'combobox') return false;
+        let box = target.parentElement;
+        while (box && !box.contains(hit)) box = box.parentElement;
+        const others = box ? Array.from(box.querySelectorAll(otherControl + ',[tabindex],[onclick]')) : [null];
+        if (others.some(el => el !== target && el?.type !== 'hidden')) return false;
+        const own = target.getBoundingClientRect(), over = hit.getBoundingClientRect();
+        const cursor = getComputedStyle(box).cursor;
+        if (!['pointer', 'text'].includes(cursor) || over.height > 3 * own.height) return false;
+        if (hit === box) return getComputedStyle(target).pointerEvents === 'none';
+        if (over.width < own.width / 2 || over.width <= over.height || !/[\p{L}\p{N}]/u.test(hit.textContent)
+            || hit.querySelector('svg,img,i') || !hit.checkVisibility({ opacityProperty: true })) return false;
+        for (let el = hit; el !== box; el = el.parentElement) {
+            const style = getComputedStyle(el);
+            if (style.cursor !== cursor || style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.backgroundImage !== 'none'
+                || parseFloat(style.borderTopWidth) || ['fixed', 'sticky'].includes(style.position)
+                || el.matches('svg,img,i,[role],[aria-hidden="true"]')) return false;
+        }
+        return true;
+    };
     const takes = (hit) => {
         for (let el = hit; el; el = up(el)) {
             if (el === target) return 'target';
@@ -28,7 +54,7 @@ function spot(target, by, visible) {
             if (el.localName === 'label') return el.control === target ? 'label' : null;
             if (el.matches(otherControl)) return null;
         }
-        return null;
+        return hit && drawnOver(hit) ? 'field' : null;
     };
     // A point on the host's own text hits the host; the <slot> that shows the
     // text says where in the shadow root it is.
