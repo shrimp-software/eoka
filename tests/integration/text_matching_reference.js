@@ -1,5 +1,7 @@
 // The text matcher written the plain way: read every candidate, then keep the
-// innermost matches. `text_candidates.js` must return the same elements.
+// innermost matches. `text_candidates.js` must return the same elements, both
+// among controls and usual text elements and, where those hold none, among all
+// others.
 function(text, mode) {
     const squash = s => s.normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
@@ -33,5 +35,33 @@ function(text, mode) {
         targets.add(control && textOf(control) === textOf(el) ? control : el);
     }
     const controls = Array.from(targets).filter(isControl);
-    return controls.length ? controls : Array.from(targets);
+
+    // Every other element that shows the text and has it in a text of its own,
+    // or has a part of it and holds no element that shows it all. Of those, the
+    // innermost.
+    const wider = () => {
+        const UNSHOWN = 'head,script,style,noscript,template,title,select,datalist,textarea,canvas,video,audio,object,iframe';
+        const has = raw => mode === 'exact' ? squash(raw) === needle : squash(raw).toLowerCase().includes(needle);
+        const shows = el => has(shadowOf(el) || !(el instanceof HTMLElement) ? drawn(el) : el.innerText);
+        const visible = deepAll('*').filter(el => el.checkVisibility({ visibilityProperty: true }));
+        const showing = visible.filter(shows);
+        const around = found => new Set(found.flatMap(el => {
+            const out = [];
+            for (let up = parentOf(el); up; up = parentOf(up)) out.push(up);
+            return out;
+        }));
+        const part = raw => {
+            const [mine, all] = [squash(raw).toLowerCase(), needle.toLowerCase()];
+            return all.includes(mine) || Array.from(all, (_, i) => i).slice(1)
+                .some(i => mine.endsWith(all.slice(0, i)) || mine.startsWith(all.slice(i)));
+        };
+        const outer = around(visible.filter(el => shows(el) || has(drawn(el))));
+        const own = el => [...el.childNodes, ...(shadowOf(el)?.childNodes || [])]
+            .filter(node => node.nodeType === Node.TEXT_NODE && squash(node.data)).map(node => node.data);
+        const standing = showing.filter(el => !el.matches(CONTROL + ',' + STATIC) && !el.closest(UNSHOWN)
+            && (own(el).some(has) || (own(el).some(part) && !outer.has(el))));
+        const holders = around(standing);
+        return standing.filter(el => !holders.has(el));
+    };
+    return { usual: controls.length ? controls : Array.from(targets), wider };
 }

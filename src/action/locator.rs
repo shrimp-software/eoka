@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -413,6 +413,9 @@ pub(super) struct Node {
     /// Keeps an out-of-process frame's session attached while the node lives.
     frame: Option<Arc<AttachedFrame>>,
     press: Press,
+    /// Whether a text query found it only among elements that hold none of a
+    /// page's usual text; see [`Reach`].
+    pub unusual: bool,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
 }
@@ -437,6 +440,7 @@ impl Node {
             group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
             frame,
             press: Press::Target,
+            unusual: false,
             hover_observer: None,
             effect_probe: None,
         }
@@ -1216,6 +1220,18 @@ pub(super) enum Pick {
     Index(usize),
 }
 
+/// Which elements a text query looks at. Controls and the usual text elements
+/// come first, in every frame and shadow root. Any other element (`<pre>`,
+/// `<section>`, a custom element, `<body>`) answers only when those hold the
+/// text nowhere, so it never takes the place of a match among them.
+#[derive(Default)]
+struct Reach {
+    wider: bool,
+    /// Set by a search that is not `wider` when a wider one finds something. A
+    /// miss thus costs no second search.
+    more: AtomicBool,
+}
+
 /// Runs a non-pinned query. Returns the node holding the picked element,
 /// or the array of every match for [`Pick::All`]; `None` when nothing
 /// matches.
@@ -1226,17 +1242,37 @@ pub(super) enum Pick {
 /// hand to the isolated world. Without a `frame_id` the page's other frames
 /// follow in tree order, same-process and out-of-process alike, and the
 /// first frame with a match answers alone: a strict query is ambiguous only
-/// within that frame.
+/// within that frame. A text query that found nothing then looks in the
+/// elements it left out; see [`Reach`].
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     super::types::validate_query(&spec.query)?;
+    let reach = Reach::default();
+    let found = query_reach(page, spec, pick, &reach).await?;
+    if found.is_some() || !reach.more.load(Ordering::Relaxed) {
+        return Ok(found);
+    }
+    let reach = Reach {
+        wider: true,
+        ..Reach::default()
+    };
+    query_reach(page, spec, pick, &reach).await
+}
+
+/// [`query`] among the elements `reach` allows.
+async fn query_reach(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    reach: &Reach,
+) -> Result<Option<Node>> {
     if let Some(scope) = &spec.within {
-        return query_within(page, scope, spec, pick).await;
+        return query_within(page, scope, spec, pick, reach).await;
     }
     let found = on_frame(page, spec, |node, frame_id| {
-        query_frame(node, frame_id, spec, pick, None)
+        query_frame(node, frame_id, spec, pick, reach, None)
     });
     match found.await {
-        Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick).await,
+        Ok(None) if spec.frame_id.is_none() => query_child_frames(page, spec, pick, reach).await,
         result => result,
     }
 }
@@ -1249,6 +1285,7 @@ async fn query_within(
     scope: &LocatorSpec,
     spec: &LocatorSpec,
     pick: Pick,
+    reach: &Reach,
 ) -> Result<Option<Node>> {
     if spec.frame_id.is_some() || is_pinned(spec) {
         return Err(Error::invalid_argument(format!(
@@ -1268,7 +1305,7 @@ async fn query_within(
             inner.within = None;
             inner.frame_id = Some(id.as_str().into());
             let result = on_frame(page, &inner, |node, frame_id| {
-                query_frame(node, frame_id, spec, pick, None)
+                query_frame(node, frame_id, spec, pick, reach, None)
             })
             .await;
             return match result {
@@ -1292,7 +1329,7 @@ async fn query_within(
         .clone()
         .unwrap_or_else(|| page.target_id().as_str().to_owned());
     let scope_object = node.object.clone();
-    query_frame(node, frame_id, spec, pick, Some(&scope_object)).await
+    query_frame(node, frame_id, spec, pick, reach, Some(&scope_object)).await
 }
 
 /// Child frames a search looks at together: at first in a distant browser, and
@@ -1312,7 +1349,12 @@ const FRAME_ANSWERS_SOON: Duration = Duration::from_secs(2);
 /// near browser starts with one frame. Same-process frames share one thread,
 /// and large ones a slow link: when they answer slowly, fewer are searched
 /// together, or the last would wait long enough to look hung.
-async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
+async fn query_child_frames(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    reach: &Reach,
+) -> Result<Option<Node>> {
     let started = Instant::now();
     let mut frames = page.frames().await?.into_iter().skip(1);
     let mut together = if started.elapsed() < NEAR {
@@ -1327,7 +1369,7 @@ async fn query_child_frames(page: &Page, spec: &LocatorSpec, pick: Pick) -> Resu
             frames
                 .by_ref()
                 .take(free)
-                .map(|frame| query_child_frame(frame, spec, pick).boxed()),
+                .map(|frame| query_child_frame(frame, spec, pick, reach).boxed()),
         );
         let Some((frame_id, took, found)) = searches.next().await else {
             return Ok(None);
@@ -1359,6 +1401,7 @@ async fn query_child_frame(
     frame: FrameSession,
     spec: &LocatorSpec,
     pick: Pick,
+    reach: &Reach,
 ) -> (String, Duration, Result<Option<Node>>) {
     let started = Instant::now();
     let frame_id = frame.info.id.as_str().to_owned();
@@ -1367,7 +1410,7 @@ async fn query_child_frame(
         Some(frame_id.clone()),
         frame.into_attachment(),
     );
-    let found = query_frame(node, frame_id.clone(), spec, pick, None).await;
+    let found = query_frame(node, frame_id.clone(), spec, pick, reach, None).await;
     (frame_id, started.elapsed(), found)
 }
 
@@ -1379,9 +1422,11 @@ async fn query_frame(
     frame_id: String,
     spec: &LocatorSpec,
     pick: Pick,
+    reach: &Reach,
     scope: Option<&str>,
 ) -> Result<Option<Node>> {
-    let query = serde_json::to_value(&spec.query)?;
+    let mut query = serde_json::to_value(&spec.query)?;
+    query["wider"] = json!(reach.wider);
     let pick = match pick {
         Pick::All => Value::Null,
         Pick::Strict => json!({ "index": null }),
@@ -1412,9 +1457,14 @@ async fn query_frame(
             // as a CSS selector that does not parse.
             return Err(Error::invalid_argument(invalid_query(spec)));
         }
-        // A miss is `null`, which has no object id.
+        // A miss is `null`, or `true` when a wider search finds something;
+        // neither has an object id.
+        if result["result"]["value"] == true {
+            reach.more.store(true, Ordering::Relaxed);
+        }
         if let Some(object) = result["result"]["objectId"].as_str() {
             node.object = object.into();
+            node.unusual = reach.wider;
             return Ok(Some(node));
         }
     }

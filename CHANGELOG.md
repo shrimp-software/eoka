@@ -96,6 +96,11 @@ All notable changes to this project will be documented in this file.
 - `Page::capture_frame_responses` with bodies reads up to 16 responses at a
   time. One endless response used to hold up every response after it for 5 s.
   Records are now in the order their capture finished.
+- `text:` locators, and waits and expectations with them, find text that stands
+  right in a `<pre>`, `<section>`, `<blockquote>`, custom element or `<body>`, and
+  on plain-text and JSON pages. They knew only a fixed list of elements, so a
+  wait for such a text ran into its deadline and a wait for it to go ended at
+  once. Pages where a listed element shows the text match as before.
 - `DownloadWatch` no longer fails with "Download target ancestry limit
   exceeded" after 256 popups. It remembers the last 256 that closed.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
