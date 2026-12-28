@@ -126,6 +126,19 @@ All notable changes to this project will be documented in this file.
   failing with `value_mismatch`. The receipt's `effect` is `value_change` then.
   A cut value, a changed digit, sign or decimal point, and any difference in a
   password still fail.
+- A currency or percent sign that the page puts next to an amount (`$2,500.50`)
+  counts as formatting too, and so does a country code that a telephone field
+  (`type=tel` or `autocomplete=tel`) puts before the number. These fills
+  failed with `value_mismatch` although the field was right.
+- `fill("")` empties a field with an input mask: it presses Delete, where the
+  empty insertion left a digit behind in Inputmask fields. A field that then
+  shows its placeholder or an empty template, `(___) ___-____`, counts as empty.
+- A fill that the page reformats is verified after 100 ms without another
+  change instead of 750.
+- A code filled or typed into the first of four or more one-character boxes goes
+  on in the box the page moves the focus to, if that is the next one and empty.
+  It stopped after one character. A focus that moves anywhere else still stops
+  the typing with `actionability_changed`.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
@@ -184,6 +197,9 @@ All notable changes to this project will be documented in this file.
   for an option more than five away in a list that changes as it opens; if the
   option disappears then, the action fails at once instead of emptying the
   selection.
+- `select` no longer lets the page see the release of the Enter that picks the
+  option. Chrome keeps a real one from the page. flatpickr took it for the end
+  of typing a year, so choosing August moved the calendar to 1907.
 - `select` waits for an option that is not in the drop-down yet, such as a state
   that loads once a country is chosen, for as long as an action waits for a
   target that matches nothing (`missing_target_ms`, 5s by default). It failed at

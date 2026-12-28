@@ -1,4 +1,5 @@
 use super::{
+    code_boxes::Boxes,
     dispatch::Dispatch,
     locator::{is_pinned, resolve, Node},
     popup::{is_open, Route, Way},
@@ -87,6 +88,10 @@ pub(super) enum Verification {
     NoOption {
         error: Error,
         loaded: bool,
+    },
+    /// The text went one character each into boxes, the target first.
+    Boxes {
+        expected: String,
     },
 }
 
@@ -727,23 +732,6 @@ async fn require_editable_focus(page: &Page) -> Result<()> {
     Ok(())
 }
 
-/// Checked before every typed character, so it reads only what it needs:
-/// `input_target.js` is the connected/focused/editable part of
-/// `properties.js`, without the layout reads that would force a layout per
-/// character.
-async fn require_focused_editable(node: &Node) -> Result<()> {
-    let ready = node
-        .call(include_str!("input_target.js"), vec![])
-        .await
-        .map_err(|error| document_replaced(error, "during input"))?;
-    if ready != true {
-        return Err(actionability_changed(
-            "input target detached, lost focus or became readonly",
-        ));
-    }
-    Ok(())
-}
-
 /// Up to this many line breaks, `Input.insertText` alone is quick enough.
 const FEW_LINES: usize = 200;
 
@@ -782,6 +770,8 @@ async fn insert_lines_at_once(page: &Page, node: &Node, text: &str) {
     }
 }
 
+/// Type into the node. True if the text went one character each into a row of
+/// boxes that starts with it.
 async fn type_into(
     page: &Page,
     node: &Node,
@@ -789,13 +779,13 @@ async fn type_into(
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
-) -> Result<()> {
+) -> Result<bool> {
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(page, node, text).await;
     }
-    input
-        .text(dispatch, text, mode, || require_focused_editable(node))
-        .await
+    let boxes = Boxes::new(node, text);
+    input.text(dispatch, text, mode, || boxes.ready()).await?;
+    Ok(boxes.followed())
 }
 
 #[expect(clippy::too_many_lines, reason = "one match over every action kind")]
@@ -1211,7 +1201,7 @@ async fn pick_from_popup(
             input.key(dispatch, key).await?;
         }
     }
-    input.key(dispatch, "Enter").await?;
+    input.popup_enter(dispatch).await?;
     let selected = node.properties().await?["selected"].clone();
     Ok(selected == json!([value]))
 }
@@ -1268,23 +1258,50 @@ async fn fill(
     if filled {
         return Ok(Verification::Noop);
     }
+    let mut boxes = false;
     if props["fillMode"] == "native" {
         mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
-    } else if mode == crate::InputMode::Human {
-        click_to_focus(page, node, input, dispatch).await?;
-        let empty = props["value"].as_str().is_some_and(str::is_empty);
-        if !empty {
-            input.select_all(dispatch).await?;
-        }
-        type_into(page, node, input, dispatch, value, mode).await?;
     } else {
-        mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(page, node, input, dispatch, value, mode).await?;
+        if mode == crate::InputMode::Human {
+            click_to_focus(page, node, input, dispatch).await?;
+            let empty = props["value"].as_str().is_some_and(str::is_empty);
+            if !empty {
+                input.select_all(dispatch).await?;
+            }
+        } else {
+            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+        }
+        let cleared = value.is_empty()
+            && props["input"] == true
+            && clear(node, input, dispatch, &props["value"]).await?;
+        if !cleared {
+            boxes = type_into(page, node, input, dispatch, value, mode).await?;
+        }
+    }
+    if boxes {
+        return Ok(Verification::Boxes {
+            expected: value.to_owned(),
+        });
     }
     Ok(Verification::Properties {
         field: Evidence::Value,
         expected,
     })
+}
+
+/// Press Delete on the selected content of an `<input>`, as a person does:
+/// an input mask handles the key, and takes text inserted over the selection,
+/// even none, as typing. False if the page kept the value `before`.
+async fn clear(
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    before: &Value,
+) -> Result<bool> {
+    Boxes::new(node, "").ready().await?;
+    input.key(dispatch, "Delete").await?;
+    let value = node.call("function(){return this.value}", vec![]).await;
+    Ok(value.map_err(|error| document_replaced(error, "during input"))? != *before)
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {

@@ -413,6 +413,8 @@ async fn fill_accepts_a_reformatted_value_and_says_so() {
     let card = format!("{digits}.replace(/(.{{4}})(?=.)/g,'$1 ')");
     let phone = format!("{digits}.replace(/^(...)(...)(....)$/,'($1) $2-$3')");
     let amount = format!("{digits}.replace(/(.)(?=(...)+$)/g,'$1,')");
+    let dollars = format!("'$'+{amount}");
+    let country = format!("'+1 '+{digits}.replace(/^1/,'')");
     let upper = "v.toUpperCase()";
     // The field, how it rewrites its value, what is filled, and what it then
     // holds if that is the same value.
@@ -430,6 +432,24 @@ async fn fill_accepts_a_reformatted_value_and_says_so() {
             Some("(555) 123-4567"),
         ),
         ("<input>", &amount, "1500", Some("1,500")),
+        ("<input>", &dollars, "1500", Some("$1,500")),
+        ("<input>", &dollars, "-1500", None),
+        ("<input>", &dollars, "1.5", None),
+        ("<input>", "v+' %'", "45", Some("45 %")),
+        ("<input type=password>", "v+'%'", "45", None),
+        (
+            "<input type=tel>",
+            &country,
+            "5551234567",
+            Some("+1 5551234567"),
+        ),
+        (
+            "<input autocomplete=\"shipping tel\">",
+            &country,
+            "5551234567",
+            Some("+1 5551234567"),
+        ),
+        ("<input>", &country, "5551234567", None),
         ("<input>", upper, "Jane Doe", Some("JANE DOE")),
         ("<input>", digits, "555-123-4567", Some("5551234567")),
         ("<input maxlength=12>", &card, "4242424242424242", None),
@@ -480,6 +500,247 @@ async fn fill_accepts_a_reformatted_value_and_says_so() {
         .unwrap();
     let receipt = page.locator("#f").fill("Jane Doe").await.unwrap();
     assert_eq!(receipt.effect, None);
+    browser.close().await.unwrap();
+}
+
+// The page formats what it got some time after the last key, or once more.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fill_waits_for_a_page_that_formats_late() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for (now, later, held) in [
+        ("'...'", "'(555) 123-4567'", Some("(555) 123-4567")),
+        ("'555-123-4567'", "'(555) 123-4567'", Some("(555) 123-4567")),
+        ("'...'", "'(555) 123'", None),
+    ] {
+        page.eval(&format!(
+            "{{ document.body.innerHTML = '<input id=f>'; let timer;
+             f.oninput = () => {{ if (f.value.replace(/\\D/g, '').length < 10) return;
+                f.value = {now}; clearTimeout(timer); timer = setTimeout(() => f.value = {later}, 400) }} }}"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        let filled = page.locator("#f").fill("5551234567").await;
+        if let Some(held) = held {
+            assert_eq!(
+                filled.unwrap().effect,
+                Some(eoka::ClickEffect::ValueChange),
+                "{now}"
+            );
+            page.wait_until(Expectation::value("#f", held))
+                .await
+                .unwrap();
+        } else {
+            assert_eq!(filled.unwrap_err().code(), "value_mismatch");
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fill_with_nothing_empties_a_masked_field() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    // As Inputmask does: keys are handled, and any other edit is taken as
+    // text to fit into the mask.
+    let mask = "f.onkeydown = e => { if (e.key === 'Delete') { e.preventDefault(); f.value = '(___) ___-____' } };
+                f.oninput = () => f.value = '(7__) ___-____'";
+    let kept = "f.onkeydown = e => { if (e.key === 'Delete') e.preventDefault() }";
+    for (html, setup, held) in [
+        (
+            "<input id=f value=\"(555) 123-4567\">",
+            mask,
+            Some("(___) ___-____"),
+        ),
+        (
+            "<input id=f value=06/20/2026 placeholder=MM/DD/YYYY>",
+            "f.oninput = () => f.value ||= f.placeholder",
+            Some("MM/DD/YYYY"),
+        ),
+        (
+            "<input id=f value=06/20/2026>",
+            "f.oninput = () => f.value ||= 'MM/DD/YYYY'",
+            None,
+        ),
+        // A field that only lets some keys through is emptied as before.
+        ("<input id=f value=abc>", kept, Some("")),
+        ("<textarea id=f>abc</textarea>", kept, Some("")),
+        ("<input id=f type=number value=12>", "", Some("")),
+        (
+            "<input id=f type=password value=abc>",
+            "f.oninput = () => f.value ||= '___'",
+            None,
+        ),
+    ] {
+        for mode in [eoka::InputMode::Bulk, eoka::InputMode::Sequential] {
+            page.eval(&format!(
+                "{{ document.body.innerHTML = '{html}'; const f = document.body.firstChild; {setup} }}"
+            ))
+            .discard()
+            .await
+            .unwrap();
+            let filled = page
+                .act(Action::Fill {
+                    target: LocatorSpec::css("#f"),
+                    value: String::new(),
+                    input_mode: Some(mode),
+                })
+                .await;
+            if let Some(held) = held {
+                filled.unwrap();
+                assert_eq!(page.eval::<String>("f.value").await.unwrap(), held);
+            } else {
+                assert_eq!(filled.unwrap_err().code(), "value_mismatch", "{html}");
+            }
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+/// Six one-character boxes between two other fields. `advance` runs in the
+/// box `b` (number `i` of `all`) after each character.
+async fn code_boxes(page: &eoka::Page, attributes: &str, advance: &str) {
+    page.eval(&format!(
+        "{{ document.body.innerHTML = '<input id=before maxlength=1 {attributes}><div>' +
+            '<span><input class=box style=\"width:40px\" {attributes}></span>'.repeat(6) +
+            '</div><input id=other>';
+         const all = [...document.querySelectorAll('.box')];
+         all[0].id = 'first'; window.code = () => all.map(b => b.value || '-').join('') + '|' + before.value + other.value;
+         all.forEach((b, i) => b.addEventListener('input', () => {{ {advance} }})) }}"
+    ))
+    .discard()
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_code_follows_the_focus_from_box_to_box() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let next = "if (b.value) all[i + 1]?.focus()";
+    let late = "setTimeout(() => all[i + 1]?.focus(), 60)";
+    let upper = "b.value = b.value.toUpperCase(); all[i + 1]?.focus()";
+    let one = "maxlength=1";
+    let human = Some(eoka::InputMode::Human);
+    for (attributes, advance, mode, text, held) in [
+        (one, next, None, "123456", "123456|"),
+        ("maxlength=1 type=tel", next, human, "123456", "123456|"),
+        ("", next, None, "123456", "123456|"),
+        (one, late, None, "123456", "123456|"),
+        (one, upper, None, "a1b2c3", "A1B2C3|"),
+        (one, next, None, "1234", "1234--|"),
+    ] {
+        for fill in [true, false] {
+            code_boxes(&page, attributes, advance).await;
+            let target = LocatorSpec::css("#first");
+            let action = if fill {
+                Action::Fill {
+                    target,
+                    value: text.into(),
+                    input_mode: mode,
+                }
+            } else {
+                Action::Type {
+                    target: Some(target),
+                    text: text.into(),
+                    input_mode: mode,
+                }
+            };
+            let receipt = page.act(action).await.unwrap();
+            assert_eq!(
+                page.eval::<String>("code()").await.unwrap(),
+                held,
+                "{advance}"
+            );
+            if fill {
+                assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+            }
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn typing_follows_the_focus_nowhere_else() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let next = "all[i + 1]?.focus()";
+    let one = "maxlength=1";
+    let stopped = "actionability_changed";
+    for (attributes, advance, text, error, held) in [
+        // Focus on an unrelated field, a box further on or one before.
+        (one, "other.focus()", "123456", stopped, "1-----|"),
+        (one, "before.focus()", "123456", stopped, "1-----|"),
+        (one, "all[i + 2].focus()", "123456", stopped, "1-----|"),
+        (
+            one,
+            "i < 2 ? all[i + 1].focus() : other.focus()",
+            "123456",
+            stopped,
+            "123---|",
+        ),
+        // A next box that holds something, takes nothing, or is no box.
+        (
+            one,
+            "all[1].value = '9'; all[1].focus()",
+            "123456",
+            stopped,
+            "19----|",
+        ),
+        (
+            one,
+            "all[1].readOnly = true; all[1].focus()",
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        (
+            one,
+            "all[1].maxLength = 30; all[1].focus()",
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        // More characters than boxes, or a page that refuses one.
+        (one, next, "1234567", stopped, "123456|"),
+        (
+            one,
+            "if (i === 1) b.value = ''; else all[i + 1]?.focus()",
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        // Fields of two characters, and passwords.
+        ("maxlength=2", next, "123456", stopped, "1-----|"),
+        (
+            "maxlength=1 type=password",
+            next,
+            "123456",
+            stopped,
+            "1-----|",
+        ),
+        // A page that moves the focus nowhere.
+        (one, "", "12", "value_mismatch", "1-----|"),
+        // A code that the page changes once it is complete.
+        (
+            one,
+            "all[i + 1]?.focus(); if (i === 5) all[2].value = '0'",
+            "123456",
+            "value_mismatch",
+            "120456|",
+        ),
+    ] {
+        code_boxes(&page, attributes, advance).await;
+        let filled = page.locator("#first").fill(text).await;
+        let held_now: String = page.eval("code()").await.unwrap();
+        assert_eq!(held_now, held, "{attributes} {advance}");
+        assert_eq!(filled.unwrap_err().code(), error, "{attributes} {advance}");
+    }
     browser.close().await.unwrap();
 }
 

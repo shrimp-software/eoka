@@ -9,12 +9,13 @@ use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::time::Instant;
 
 use super::{
+    code_boxes,
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
     locator::{resolve, Node},
     perform::{self, Verification},
-    reformat::reformatted,
+    reformat::{emptied, reformatted},
     *,
 };
 use crate::{
@@ -25,6 +26,10 @@ use crate::{
 /// How long a filled value must stay unchanged and wrong before fill reports
 /// [`ErrorCode::ValueMismatch`].
 const VALUE_SETTLE: Duration = Duration::from_millis(750);
+
+/// How long the filled value in the page's own format must stay unchanged. The
+/// exact value is not waited for at all.
+const FORMAT_SETTLE: Duration = Duration::from_millis(100);
 
 /// Sets a timer to learn its number, and leaves out the ones eoka set. A
 /// frame with the focus may have taken the input, so its host counts none.
@@ -484,6 +489,13 @@ impl Page {
                     effect = Some(ClickEffect::ValueChange);
                 }
                 Some(field)
+            }
+            Verification::Boxes { expected } => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                if verify_boxes(action, node, &expected).await? {
+                    effect = Some(ClickEffect::ValueChange);
+                }
+                Some(Evidence::Value)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
                 if download_expected =>
@@ -972,17 +984,12 @@ async fn verify_properties(
             }
             match &settled {
                 Some((value, since)) if *value == actual => {
+                    if since.elapsed() >= FORMAT_SETTLE
+                        && in_page_format(&properties, &expected, &actual)
+                    {
+                        return Ok(true);
+                    }
                     if since.elapsed() >= VALUE_SETTLE {
-                        let formats = properties["input"] == true
-                            && properties["fillMode"] == "text"
-                            && properties["secret"] == false;
-                        if let (true, Some(wanted), Some(shown)) =
-                            (formats, expected.as_str(), actual.as_str())
-                        {
-                            if reformatted(wanted, shown) {
-                                return Ok(true);
-                            }
-                        }
                         return Err(value_mismatch(action, &expected, &actual));
                     }
                 }
@@ -990,6 +997,39 @@ async fn verify_properties(
             }
         }
         perform::pause().await;
+    }
+}
+
+/// Whether a control shows the `expected` value in the page's own format.
+fn in_page_format(properties: &Value, expected: &Value, actual: &Value) -> bool {
+    let formats = properties["input"] == true
+        && properties["fillMode"] == "text"
+        && properties["secret"] == false;
+    let (true, Some(wanted), Some(shown)) = (formats, expected.as_str(), actual.as_str()) else {
+        return false;
+    };
+    if wanted.is_empty() {
+        emptied(shown, properties["placeholder"].as_str())
+    } else {
+        reformatted(wanted, shown, properties["telephone"] == true)
+    }
+}
+
+/// Waits until the row of one-character boxes that starts with `node` holds
+/// `expected`. Returns whether the page changed the case of its letters.
+async fn verify_boxes(action: &Action, node: &Node, expected: &str) -> Result<bool> {
+    let since = Instant::now();
+    loop {
+        let held = code_boxes::held(node, expected.chars().count()).await?;
+        match held.as_str() {
+            Some(held) if held.to_lowercase() == expected.to_lowercase() => {
+                return Ok(held != expected);
+            }
+            _ if since.elapsed() >= VALUE_SETTLE => {
+                return Err(value_mismatch(action, &expected.into(), &held));
+            }
+            _ => perform::pause().await,
+        }
     }
 }
 
