@@ -33,6 +33,7 @@ mod document;
 mod drag;
 mod drag_cancellation;
 mod drag_coordination;
+mod early_input;
 mod edge_cases;
 mod editors;
 mod failure_injection;

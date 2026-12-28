@@ -156,7 +156,7 @@ impl Page {
             } else {
                 Vec::new()
             };
-            let main_frame = self.main_frame(&action).await?;
+            let main_frame = self.main_frame_before(&action, &dispatch).await?;
             let mut events = self.session().transport().subscribe();
             // A plain click reports what it visibly did; see `effects`.
             let probe =
@@ -331,6 +331,15 @@ impl Page {
         if let (Some(timers), true) = (timers, in_top_document) {
             self.session().action_sent(timers).await;
         }
+    }
+
+    /// The main frame, once input without a target need not wait for the
+    /// page's scripts. Asked together, so that it costs no round trip more.
+    async fn main_frame_before(&self, action: &Action, dispatch: &Dispatch) -> Result<MainFrame> {
+        let ran = perform::scripts_ran(self, action, dispatch);
+        futures_util::future::join(self.main_frame(action), ran)
+            .await
+            .0
     }
 
     /// The page's main frame. A crashed renderer cannot answer, but navigation

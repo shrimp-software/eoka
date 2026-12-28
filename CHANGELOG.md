@@ -188,6 +188,13 @@ All notable changes to this project will be documented in this file.
 - Popups and shared workers in a shared Chrome no longer sometimes start with
   the host's real GPU, languages and CPU count. Another client could resume one
   before its own client had set it up.
+- A click, fill or key press right after `goto` is no longer lost on a page
+  whose deferred, module or async scripts are still loading. eoka reported it
+  as done, but a server-rendered app (React, Next.js, SvelteKit) never saw it. The
+  first input to each document, in a frame too, now waits for the page's own
+  scripts, at most 5 s and never into the last 3 s before the action's deadline
+  (three quarters of a deadline under 4 s). `goto` and reads are as fast as before, and so is
+  input to a page whose scripts have run.
 - The error for a new page that does not answer names another possible cause:
   a suspended client of the same Chrome, which stops every other client's new
   pages.

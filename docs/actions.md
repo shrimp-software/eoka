@@ -219,6 +219,20 @@ soft hyphens and zero-width spaces, and read page text in Unicode NFC, so
 label and placeholder queries that are blank (`text:`) fail with
 `invalid_argument`, since they would match every element.
 
+### Input right after a navigation
+
+`goto` returns once the document is parsed, often before its deferred, module
+and async scripts have run. Reads work at once, but a click or a fill would
+reach no handler, and a framework that takes over server-rendered HTML would
+drop it. So the first input to each document, in a frame too, waits for the
+scripts named in its HTML: deferred and module ones, preloaded modules, and async
+ones from the page's own site or from where it gets its styles. Other sites' async scripts
+(ads, analytics) are not waited for. The wait ends after 5s, once per document,
+and leaves the action the last 3s before its deadline (three quarters of a
+deadline under 4s), so a script that never answers delays input but does not
+stop it. Code that starts later, such as a part of the page loaded on demand,
+needs its own condition.
+
 ### A target that matches nothing
 
 An action waits for its target to become actionable until its deadline (30s

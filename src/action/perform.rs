@@ -1,7 +1,7 @@
 use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, Node},
+    locator::{is_pinned, resolve, scripts_pending, Node},
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -139,6 +139,7 @@ pub(super) async fn prepare(
     };
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
+    let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
         let mut held = turn.take();
@@ -191,6 +192,11 @@ pub(super) async fn prepare(
             pause().await;
             continue;
         }
+        if props["scriptsPending"] == true && Instant::now() < scripts_until {
+            dispatch.note(SCRIPTS_PENDING);
+            pause().await;
+            continue;
+        }
         if pointer || matches!(action, Action::ScrollIntoView { .. }) {
             if props["inViewport"] != true || (pointer && props["receives"] != true) {
                 scroll_to(page, &node, is_human(action), input, dispatch).await?;
@@ -234,6 +240,34 @@ pub(super) async fn prepare(
     }
 }
 
+/// The phase of an action that waits for the page's scripts.
+const SCRIPTS_PENDING: &str = "preparation: waiting for the page's scripts";
+
+/// The time an action keeps for its input and verification when it waits for
+/// the page's scripts, or three quarters of what it has if that is less.
+const INPUT_RESERVE: Duration = Duration::from_secs(3);
+
+/// Until when an action that starts now may wait for the page's scripts.
+fn scripts_until(dispatch: &Dispatch) -> Instant {
+    let deadline = Instant::from_std(dispatch.deadline());
+    let left = deadline.saturating_duration_since(Instant::now());
+    deadline - INPUT_RESERVE.min(left * 3 / 4)
+}
+
+/// [`prepare`]'s wait for the page's scripts, for input that goes to the
+/// focus and so has no target: a key press, or text.
+pub(super) async fn scripts_ran(page: &Page, action: &Action, dispatch: &Dispatch) {
+    if action.target().is_some() || action.is_navigation() {
+        return;
+    }
+    let until = scripts_until(dispatch);
+    while scripts_pending(page.session()).await && Instant::now() < until {
+        dispatch.note(SCRIPTS_PENDING);
+        pause().await;
+        dispatch.note("preparation");
+    }
+}
+
 /// Whether what `missing` tracks (when to give up, and in which document it
 /// went missing) has been missing for `grace`. A navigation starts it anew.
 pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: Duration) -> bool {
@@ -251,18 +285,21 @@ pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: 
 /// typing may press the label that covers its control, and a click on a hidden
 /// checkbox or radio button turns `node` into the visible part of its label.
 async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
+    if matches!(action, Action::Focus { .. } | Action::ScrollIntoView { .. }) {
+        return node.properties().await;
+    }
     let click = matches!(action, Action::Click { .. });
     if click || matches!(action, Action::Fill { .. } | Action::Type { .. }) {
         node.accept_label();
     }
-    let props = node.properties().await?;
+    let props = node.properties_before_input().await?;
     if click
         && matches!(props["type"].as_str(), Some("checkbox" | "radio"))
         && props["disabled"] != true
         && (props["receives"] != true || props["byLabel"] == true)
         && node.stand_in().await?
     {
-        return node.properties().await;
+        return node.properties_before_input().await;
     }
     Ok(props)
 }

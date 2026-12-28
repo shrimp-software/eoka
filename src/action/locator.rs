@@ -405,6 +405,23 @@ macro_rules! with_helpers {
     };
 }
 
+/// [`Node::properties`], and whether the node's document still has scripts to
+/// run before its first input.
+const BEFORE_INPUT: &str = concat!(
+    "function(by){const properties=(",
+    with_helpers!("properties.js"),
+    ").call(this,by);",
+    include_str!("first_input.js"),
+    "properties.scriptsPending=scriptsPending();return properties}"
+);
+
+/// The same question about the top document alone.
+const SCRIPTS_PENDING: &str = concat!(
+    "()=>{",
+    include_str!("first_input.js"),
+    "return scriptsPending()}"
+);
+
 pub(super) struct Node {
     pub session: Session,
     pub object: String,
@@ -528,12 +545,17 @@ impl Node {
     }
 
     pub(super) async fn properties(&self) -> Result<Value> {
-        let mut properties = self
-            .call(
-                with_helpers!("properties.js"),
-                vec![json!(self.press.name())],
-            )
-            .await?;
+        self.read(with_helpers!("properties.js")).await
+    }
+
+    /// [`Self::properties`] for a node about to get input: `scriptsPending`
+    /// tells whether to wait for its document; see `first_input.js`.
+    pub(super) async fn properties_before_input(&self) -> Result<Value> {
+        self.read(BEFORE_INPUT).await
+    }
+
+    async fn read(&self, script: &str) -> Result<Value> {
+        let mut properties = self.call(script, vec![json!(self.press.name())]).await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
         }
@@ -924,6 +946,15 @@ pub(crate) async fn call_in_top_world(
         return Err(Error::javascript(&exception));
     }
     Ok(reply.result.value.unwrap_or(Value::Null))
+}
+
+/// Whether the top document still has scripts to run before its first input.
+/// `false` if it cannot tell: the input then goes out as it would have.
+pub(super) async fn scripts_pending(session: &Session) -> bool {
+    call_in_top_world(session, SCRIPTS_PENDING, &[])
+        .await
+        .unwrap_or_else(|error| Value::Bool(classify::document_gone(&error)))
+        == true
 }
 
 /// The `DOM.resolveNode` parameters for a pinned query, or `None`.
