@@ -421,6 +421,40 @@ async fn a_dropped_connection_fails_pending_and_later_calls_promptly() {
     owner.close().await.unwrap();
 }
 
+// Nobody can release a key once the connection is gone, so what was typed
+// must not leave Chrome treating Shift as held for the next client.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_connection_dropped_among_capitals_leaves_no_shift_for_the_next_client() {
+    let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
+    let page = owner.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=f>';window.last='';f.onkeydown=e=>last=`${e.key} ${e.shiftKey}`")
+        .discard()
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let relay = Relay::start(address.to_owned()).await;
+        let browser = Browser::connect(relay.port).await.unwrap();
+        let remote = browser.attach_page(page.target_id()).await.unwrap();
+        page.eval("f.value=''").discard().await.unwrap();
+        let typing = tokio::spawn(remote.locator("#f").fill("A".repeat(50_000)).into_future());
+        tokio::time::timeout(NEVER, async {
+            while page.eval::<u32>("f.value.length").await.unwrap() < 5 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        relay.cut();
+        prompt("fill", typing).await.unwrap().unwrap_err();
+        page.act(eoka::Action::press_key("z")).await.unwrap();
+        assert_eq!(page.eval::<String>("last").await.unwrap(), "z false");
+        prompt("close", browser.close()).await.unwrap();
+    }
+    owner.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn an_event_flood_past_the_buffer_loses_no_navigation_or_wait() {
