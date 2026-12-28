@@ -38,6 +38,7 @@ mod failure_injection;
 mod fetch;
 mod forms;
 mod frame_response_capture;
+mod frame_scroll;
 mod frame_sessions;
 mod held_input;
 mod html_drag;

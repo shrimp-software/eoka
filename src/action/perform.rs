@@ -21,6 +21,10 @@ const FOCUS: &str = "function(){this.focus()}";
 const FOCUS_CHECKED: &str = "function(){this.focus();let focused=this.isConnected;for(let node=this,root=this.getRootNode();focused;node=root.host,root=node.getRootNode()){focused=root.activeElement===node;if(!(root instanceof ShadowRoot))break}return focused||!!(this.shadowRoot&&this.shadowRoot.activeElement)}";
 const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
+/// [`SCROLL_CENTER`] for a target in a frame. Chrome does not scroll the outer
+/// documents for an element that is, or is inside, a fixed one (a modal, a
+/// sticky pay button), so for those the frame's root is brought into view too.
+const SCROLL_FRAME: &str = "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});for(let e=this;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).position==='fixed'){this.ownerDocument.documentElement.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});break}}}";
 /// Assign `value` and dispatch bubbling `input` and `change` events.
 const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
 /// Whether the target's box is unchanged one animation frame later (or a
@@ -296,7 +300,7 @@ async fn click_to_focus(
     if node.properties().await?["focused"] == true {
         return Ok(());
     }
-    let (_, (x, y)) = aimed_point(page, node, true, true).await?;
+    let (_, (x, y)) = aimed_point(page, node, true, true, dispatch).await?;
     let size = target_size(node).await?;
     input.human_move(dispatch, x, y, size, false).await?;
     reach(page, node, input, dispatch, x, y).await?;
@@ -376,15 +380,20 @@ async fn scroll_to(
 
 /// Most wheel notches one human scroll turns before it gives the rest to
 /// `scrollIntoView`.
-const MAX_WHEEL_NOTCHES: usize = 60;
+const MAX_WHEEL_NOTCHES: u32 = 60;
+
+/// Wheel notches turned towards a target that [`MAX_WHEEL_NOTCHES`] would not
+/// reach, before `scrollIntoView` jumps there: the jump comes either way.
+const FAR_WHEEL_NOTCHES: std::ops::RangeInclusive<u32> = 4..=6;
 
 /// Bring a top-frame target into view with wheel notches at the pointer, as
 /// a person scrolls, instead of a script scroll that fires `scroll` events
 /// with no wheel input. Stops when the target is in the middle of the
 /// viewport, when a notch moves nothing (the pointer is over another
 /// scroller, or the page cannot scroll further) or after
-/// [`MAX_WHEEL_NOTCHES`]; the caller finishes with `scrollIntoView` if the
-/// target is still out of view. Frame targets keep the script scroll.
+/// [`MAX_WHEEL_NOTCHES`] ([`FAR_WHEEL_NOTCHES`] if those would leave the target
+/// out of view); the caller finishes with `scrollIntoView` if the target is
+/// still out of view. Frame targets keep the script scroll.
 async fn wheel_into_view(
     page: &Page,
     node: &Node,
@@ -411,7 +420,9 @@ async fn wheel_into_view(
         }
     };
     let mut last: Option<f64> = None;
-    for _ in 0..MAX_WHEEL_NOTCHES {
+    let mut notches = MAX_WHEEL_NOTCHES;
+    let mut turned = 0;
+    while turned < notches {
         let rect = &node.properties().await?["rect"];
         let (Some(top), Some(rect_height)) = (rect[1].as_f64(), rect[3].as_f64()) else {
             return Ok(());
@@ -421,11 +432,16 @@ async fn wheel_into_view(
         {
             return Ok(());
         }
+        let reach = f64::from(MAX_WHEEL_NOTCHES) * notch + f64::midpoint(height, rect_height);
+        if last.is_none() && offset.abs() > reach {
+            notches = fastrand::u32(FAR_WHEEL_NOTCHES);
+        }
         last = Some(top);
         input
             .wheel(dispatch, origin, (0.0, notch.copysign(offset)))
             .await?;
         crate::stealth::human::profile::wheel_gap().await;
+        turned += 1;
     }
     Ok(())
 }
@@ -455,32 +471,100 @@ pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
     Ok(rect[2].as_f64().zip(rect[3].as_f64()))
 }
 
-/// The viewport point of the target's centre, where non-human input goes.
-pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
+/// The target's centre in its own frame's viewport.
+async fn frame_point(node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
     let props = node.properties().await?;
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
         return Err(actionability_changed("target no longer receives input"));
     }
-    let (x, y) = props["x"]
+    props["x"]
         .as_f64()
         .zip(props["y"].as_f64())
-        .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))?;
-    if let Some(frame) = &node.frame_id {
-        page.map_frame_point(frame, (x, y), true).await
-    } else {
-        Ok((x, y))
+        .ok_or_else(|| Error::cdp_msg("Invalid input coordinate"))
+}
+
+/// The viewport point of the target's centre, where non-human input goes.
+pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
+    let local = frame_point(node, require_enabled).await?;
+    match &node.frame_id {
+        Some(frame) => page.map_frame_point(frame, local, true).await,
+        None => Ok(local),
     }
 }
 
-/// The target's centre (see [`point`]) and the point the pointer goes to:
+/// How long the documents around a cross-site frame get to follow a scroll
+/// that started inside it.
+const OUTER_SCROLL_WAIT: Duration = Duration::from_secs(1);
+
+/// [`point`], bringing the target's frame into view first where needed.
+///
+/// `properties.js` sees only the frame's own viewport, so a target in an
+/// iframe that is below the fold, scrolled out of its container or under a
+/// fixed header passes `prepare`. Mapping its point out of the frame is what
+/// finds out, so a frame in view costs nothing more. [`SCROLL_FRAME`] scrolls
+/// every ancestor document, across processes too.
+async fn shown_point(
+    page: &Page,
+    node: &Node,
+    require_enabled: bool,
+    dispatch: &Dispatch,
+) -> Result<(f64, f64)> {
+    let hidden = |error: &Error| error.code() == ErrorCode::ActionabilityChanged;
+    let local = frame_point(node, require_enabled).await?;
+    let Some(frame) = &node.frame_id else {
+        return Ok(local);
+    };
+    match page.map_frame_point(frame, local, true).await {
+        Err(error) if hidden(&error) => {}
+        mapped => return mapped,
+    }
+    dispatch.note("preparation: target covered");
+    dispatch.note_blocker(Some(
+        "the target's iframe is covered or out of view".to_owned(),
+    ));
+    mutation(node, dispatch, SCROLL_FRAME, vec![], true).await?;
+    let shown = if node.out_of_process(page) {
+        // The outer documents scroll in processes of their own, after the
+        // reply: wait until the point is shown and stays where it is.
+        let until = Instant::now() + OUTER_SCROLL_WAIT;
+        let mut last: Option<(f64, f64)> = None;
+        loop {
+            match point(page, node, require_enabled).await {
+                // A frame that keeps moving is left to the check before the press.
+                Ok(at)
+                    if Instant::now() >= until || last.is_some_and(|last| same_point(last, at)) =>
+                {
+                    break at
+                }
+                Ok(at) => last = Some(at),
+                Err(error) if !hidden(&error) || Instant::now() >= until => return Err(error),
+                Err(_) => last = None,
+            }
+            pause().await;
+        }
+    } else {
+        point(page, node, require_enabled).await?
+    };
+    dispatch.note_blocker(None);
+    dispatch.note("input dispatch");
+    Ok(shown)
+}
+
+/// Whether two readings of a target's centre agree.
+fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() <= 0.5 && (a.1 - b.1).abs() <= 0.5
+}
+
+/// The target's centre (see [`shown_point`]) and the point the pointer goes to:
 /// the centre itself, or with `human` the centre plus an [`aim_offset`].
 async fn aimed_point(
     page: &Page,
     node: &Node,
     require_enabled: bool,
     human: bool,
+    dispatch: &Dispatch,
 ) -> Result<((f64, f64), (f64, f64))> {
-    let (cx, cy) = point(page, node, require_enabled).await?;
+    let (cx, cy) = shown_point(page, node, require_enabled, dispatch).await?;
     let (ox, oy) = if human {
         aim_offset(node).await?
     } else {
@@ -632,7 +716,7 @@ pub(super) async fn perform(
             }
             let node = required()?;
             let (mut start, missized) = Box::pin(futures_util::future::try_join(
-                point(page, node, true),
+                shown_point(page, node, true, dispatch),
                 missized(page, node),
             ))
             .await?;
@@ -669,7 +753,7 @@ pub(super) async fn perform(
         } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
-            let ((cx, cy), (x, y)) = aimed_point(page, node, true, human).await?;
+            let (centre, (x, y)) = aimed_point(page, node, true, human, dispatch).await?;
             if human {
                 let size = target_size(node).await?;
                 input.human_move(dispatch, x, y, size, false).await?;
@@ -678,8 +762,7 @@ pub(super) async fn perform(
                 input.move_to(dispatch, x, y).await?;
             }
             reach(page, node, input, dispatch, x, y).await?;
-            let (checked_x, checked_y) = point(page, node, true).await?;
-            if (cx - checked_x).abs() > 0.5 || (cy - checked_y).abs() > 0.5 {
+            if !same_point(centre, point(page, node, true).await?) {
                 return Err(actionability_changed("target moved before input"));
             }
             input.click(dispatch, x, y, 1, human).await?;
@@ -749,7 +832,7 @@ pub(super) async fn perform(
         Action::Hover { pace, .. } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
-            let (_, (x, y)) = aimed_point(page, node, false, human).await?;
+            let (_, (x, y)) = aimed_point(page, node, false, human, dispatch).await?;
             if human {
                 // The path stops one point short: the hover itself is the
                 // last move, so the pointer never "moves" without moving.
@@ -936,7 +1019,7 @@ async fn pick_from_popup(
     };
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
-    let (_, (x, y)) = aimed_point(page, node, true, false).await?;
+    let (_, (x, y)) = aimed_point(page, node, true, false, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
     input.click(dispatch, x, y, 1, false).await?;
     if !is_open(node).await? {
