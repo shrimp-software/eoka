@@ -261,3 +261,81 @@ async fn an_editor_that_ignores_empty_insertions_is_cleared_and_may_hold_blank_l
     }
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn many_lines_reach_an_editor_as_paragraphs_with_a_key_per_line() {
+    let server = HttpFixture::html(DOCUMENT_EDITOR).await;
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let text: Vec<String> = (0..60)
+        .map(|n| match n % 3 {
+            0 => format!("line {n}"),
+            1 => format!("    if a  b {n}"),
+            _ => String::new(),
+        })
+        .collect();
+    page.locator("#e").fill(text.join("\n")).await.unwrap();
+    let (lines, keys): (Vec<String>, u32) = page.eval("[lines, keys]").await.unwrap();
+    assert_eq!(lines, text);
+    // Enter for each line break and a space for each gap in a line.
+    assert_eq!(keys, 59 + 20);
+
+    // A mode that is asked for presses every key.
+    page.act(Action::Fill {
+        target: "#e".into(),
+        value: "ab\nc".into(),
+        input_mode: Some(InputMode::Sequential),
+    })
+    .await
+    .unwrap();
+    let (lines, all): (Vec<String>, u32) = page.eval("[lines, keys]").await.unwrap();
+    assert_eq!((lines, all - keys), (vec!["ab".into(), "c".into()], 4));
+    browser.close().await.unwrap();
+}
+
+/// Like `CodeMirror`: Enter indents the next line, and of more than ten lines
+/// only the first and the last three are drawn.
+const CODE_EDITOR: &str = "<div id=e class=cm-content contenteditable style='white-space:pre'><div>old</div></div><script>
+    let text = 'old';
+    const draw = () => {
+        const lines = text.split('\\n').map(line => {
+            const row = document.createElement('div');
+            if (line) row.textContent = line; else row.innerHTML = '<br>';
+            return row;
+        });
+        if (lines.length > 10) {
+            const gap = document.createElement('div');
+            gap.className = 'cm-gap';
+            gap.style.height = '200px';
+            lines.splice(3, lines.length - 6, gap);
+        }
+        e.replaceChildren(...lines);
+        getSelection().selectAllChildren(e);
+        getSelection().collapseToEnd();
+    };
+    e.onbeforeinput = event => {
+        event.preventDefault();
+        if (!getSelection().isCollapsed) text = '';
+        text += event.inputType === 'insertParagraph' ? '\\n    ' : event.data ?? '';
+        if (window.spoil) text = text.replace('last', 'lost');
+        draw();
+    };</script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn code_keeps_its_indentation_and_its_undrawn_lines_are_no_mismatch() {
+    let server = HttpFixture::html(CODE_EDITOR).await;
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let long = format!("{}last", "if a:\n    b\n\n".repeat(20));
+    for code in ["if a:\n  b\nelse:\n  c", &long] {
+        page.locator("#e").fill(code).await.unwrap();
+        assert_eq!(page.eval::<String>("text").await.unwrap(), code);
+    }
+    // What is drawn still has to agree.
+    page.eval::<bool>("window.spoil = true").await.unwrap();
+    let error = page.locator("#e").fill(&*long).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ValueMismatch);
+    browser.close().await.unwrap();
+}

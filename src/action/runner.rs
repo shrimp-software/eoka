@@ -963,7 +963,7 @@ async fn verify_properties(
             return Ok(false);
         }
         if field == "value" {
-            let shown = node.editor_shows(&properties, &expected).await;
+            let shown = node.editor_agrees(&properties, &expected).await;
             if shown.map_err(|error| perform::document_replaced(error, "after dispatch"))? {
                 return Ok(false);
             }

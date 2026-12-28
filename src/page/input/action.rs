@@ -445,6 +445,31 @@ impl ActionInput {
         Ok(())
     }
 
+    /// Types `text` like [`crate::InputMode::Sequential`], but with one
+    /// insertion for what can go in at once; see [`strokes`].
+    pub(crate) async fn lines<F: std::future::Future<Output = Result<()>>>(
+        &mut self,
+        dispatch: &Dispatch,
+        text: &str,
+        mut before_insert: impl FnMut() -> F,
+    ) -> Result<()> {
+        for stroke in strokes(&crate::util::line_feeds(text)) {
+            before_insert().await?;
+            let sink = Sink::Tracked(dispatch);
+            match stroke {
+                Stroke::Key(ch) => {
+                    type_char(&self.session, &mut self.state, sink, ch, None).await?;
+                }
+                Stroke::Text(text) => {
+                    let text = serde_json::json!({ "text": text });
+                    sink.send(&self.session, "Input.insertText", text, false)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Drag from `(x, y)` by `(dx, dy)`. `moves` is asked once the button is
     /// down (libraries mark their element draggable on the press) whether the
     /// page takes this as HTML drag and drop. Chrome starts one only on moves
@@ -497,12 +522,65 @@ impl ActionInput {
     }
 }
 
+/// A key press or a piece of text that goes in at once.
+#[derive(Debug, PartialEq)]
+enum Stroke {
+    Key(char),
+    Text(String),
+}
+
+/// `text` for an editor that builds a document from what is typed: Enter for
+/// each line break, because editors keep an inserted one inside a paragraph or
+/// drop it, and a key for each further space in a gap between words, because
+/// Chrome shows a gap that was inserted as one space.
+fn strokes(text: &str) -> Vec<Stroke> {
+    let mut strokes = Vec::new();
+    let (mut piece, mut in_words) = (String::new(), false);
+    for ch in text.chars() {
+        let gap = ch == ' ' && in_words && (piece.is_empty() || piece.ends_with(' '));
+        if ch != '\n' && !gap {
+            in_words |= ch != ' ';
+            piece.push(ch);
+            continue;
+        }
+        if !piece.is_empty() {
+            strokes.push(Stroke::Text(std::mem::take(&mut piece)));
+        }
+        strokes.push(Stroke::Key(ch));
+        in_words &= gap;
+    }
+    if !piece.is_empty() {
+        strokes.push(Stroke::Text(piece));
+    }
+    strokes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cdp::test_peer::{self, next_command, send_json, Peer};
     use crate::cdp::Connection;
     use crate::InputMode;
+
+    #[test]
+    fn an_editor_gets_enter_and_the_text_between_at_once() {
+        let spelled = |text: &str| -> String {
+            strokes(text)
+                .iter()
+                .map(|stroke| match stroke {
+                    Stroke::Key(ch) => format!("<{ch}>"),
+                    Stroke::Text(text) => format!("[{text}]"),
+                })
+                .collect()
+        };
+        assert_eq!(
+            spelled("One two.\n\n  if x\n"),
+            "[One two.]<\n><\n>[  if x]<\n>"
+        );
+        assert_eq!(spelled("a   b c\n   d  "), "[a ]< >< >[b c]<\n>[   d ]< >");
+        assert_eq!(spelled("\tx\n    "), "[\tx]<\n>[    ]");
+        assert_eq!(spelled(""), "");
+    }
     use futures_util::StreamExt;
     use serde_json::{json, Value};
     use tokio::time::Instant;

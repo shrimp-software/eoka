@@ -349,6 +349,12 @@ one deadline, 30s by default: text too long to type at a person's pace in time
 finishes. Give long text a larger deadline to keep a person's pace, for example
 `.timeout(Duration::from_secs(120))`.
 
+In `Mode::Plain`, a `fill` of a rich-text or code editor with text of several
+lines inserts each line at once and presses Enter between them, so the editor
+gets its paragraphs without a key per character. `CodeMirror`, whose Enter
+indents, gets the whole text at once. An explicit `InputMode::Sequential`
+still presses every key.
+
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields, and `color` inputs, which take
 `#rrggbb`. It verifies the value as Chrome

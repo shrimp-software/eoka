@@ -317,8 +317,8 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
     })
 }
 
-/// A text action's mode. `Page::run_action` has filled in the page's
-/// default, so `None` does not reach here.
+/// A text action's mode. `Page::run_action` has filled in the page's default,
+/// except for a machine-speed fill.
 fn mode(input_mode: Option<crate::InputMode>) -> crate::InputMode {
     input_mode.unwrap_or(crate::InputMode::Sequential)
 }
@@ -912,7 +912,7 @@ pub(super) async fn perform(
         }
         Action::Fill {
             value, input_mode, ..
-        } => fill(page, required()?, input, dispatch, value, mode(*input_mode)).await,
+        } => fill(page, required()?, input, dispatch, value, *input_mode).await,
         Action::Type {
             target: Some(_),
             text,
@@ -1260,8 +1260,9 @@ async fn fill(
     input: &mut ActionInput,
     dispatch: &Dispatch,
     value: &str,
-    mode: crate::InputMode,
+    input_mode: Option<crate::InputMode>,
 ) -> Result<Verification> {
+    let mode = mode(input_mode);
     let props = node.properties().await?;
     let expected = if props["fillMode"] == "native" {
         let normalized = node
@@ -1302,7 +1303,11 @@ async fn fill(
         type_into(page, node, input, dispatch, value, mode).await?;
     } else {
         mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
-        type_into(page, node, input, dispatch, value, mode).await?;
+        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r']) {
+            fill_lines(page, node, input, dispatch, value).await?;
+        } else {
+            type_into(page, node, input, dispatch, value, mode).await?;
+        }
     }
     if value.is_empty() && props["editor"] == true {
         clear_editor(page, node, input, dispatch, mode).await?;
@@ -1311,6 +1316,28 @@ async fn fill(
         field: Evidence::Value,
         expected,
     })
+}
+
+/// Whether Enter in this editor indents the next line, as in `CodeMirror`.
+const INDENTS: &str = "function(){return this.classList.contains('cm-content')}";
+
+/// Fills an editor whose old content is selected with text of several lines
+/// at machine speed. A key per character takes seconds for 200 lines.
+async fn fill_lines(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+) -> Result<()> {
+    // Code brings its own indentation. CodeMirror takes text as it is, but
+    // drops a line break at its start.
+    if !text.starts_with(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true {
+        return type_into(page, node, input, dispatch, text, crate::InputMode::Bulk).await;
+    }
+    input
+        .lines(dispatch, text, || require_focused_editable(page, node))
+        .await
 }
 
 /// How often the content of an editor is deleted before it counts as one that

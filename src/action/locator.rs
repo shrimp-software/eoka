@@ -461,11 +461,31 @@ impl Node {
     /// (its `value` property is `textContent`, which has none). `false` for
     /// any other element.
     pub(super) async fn editor_shows(&self, properties: &Value, text: &Value) -> Result<bool> {
+        Ok(self
+            .editor_text(properties, text)
+            .await?
+            .is_some_and(|(shown, text)| shown == text))
+    }
+
+    /// [`Self::editor_shows`], where lines that `CodeMirror` does not draw, out
+    /// of view, may read anything.
+    pub(super) async fn editor_agrees(&self, properties: &Value, text: &Value) -> Result<bool> {
+        let texts = self.editor_text(properties, text).await?;
+        Ok(texts.is_some_and(|(shown, text)| agrees(&shown, &text)))
+    }
+
+    /// What a contenteditable editor shows, and `text` spelled the same way.
+    async fn editor_text(
+        &self,
+        properties: &Value,
+        text: &Value,
+    ) -> Result<Option<(String, String)>> {
         let (true, Some(text)) = (properties["editor"] == true, text.as_str()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let shown = self.call(include_str!("editor_text.js"), vec![]).await?;
-        Ok(shown == text.replace('\u{a0}', " "))
+        let shown = shown.as_str().unwrap_or_default().to_owned();
+        Ok(Some((shown, text.replace('\u{a0}', " "))))
     }
 
     /// Whether keys go to the node, given what `focus.js` answered: the pages
@@ -1487,5 +1507,25 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
         // An unreadable state (a throwing page) must not keep the action waiting.
         loaded: value["loaded"].as_bool().unwrap_or(true),
         similar,
+    })
+}
+
+/// Whether `shown`, with a NUL line for each run of lines not drawn, can be
+/// `text`.
+fn agrees(shown: &str, text: &str) -> bool {
+    let Some((first, rest)) = shown.split_once('\0') else {
+        return shown == text;
+    };
+    let (middle, last) = rest.rsplit_once('\0').unwrap_or(("", rest));
+    let Some(mut left) = text
+        .strip_prefix(first)
+        .and_then(|text| text.strip_suffix(last))
+    else {
+        return false;
+    };
+    middle.split('\0').all(|part| {
+        let found = left.split_once(part);
+        left = found.map_or("", |(_, after)| after);
+        found.is_some()
     })
 }
