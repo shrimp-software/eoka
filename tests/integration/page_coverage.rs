@@ -503,6 +503,42 @@ async fn fill_accepts_a_reformatted_value_and_says_so() {
     browser.close().await.unwrap();
 }
 
+// The page formats what it got some time after the last key, or once more.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fill_waits_for_a_page_that_formats_late() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for (now, later, held) in [
+        ("'...'", "'(555) 123-4567'", Some("(555) 123-4567")),
+        ("'555-123-4567'", "'(555) 123-4567'", Some("(555) 123-4567")),
+        ("'...'", "'(555) 123'", None),
+    ] {
+        page.eval(&format!(
+            "{{ document.body.innerHTML = '<input id=f>'; let timer;
+             f.oninput = () => {{ if (f.value.replace(/\\D/g, '').length < 10) return;
+                f.value = {now}; clearTimeout(timer); timer = setTimeout(() => f.value = {later}, 400) }} }}"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        let filled = page.locator("#f").fill("5551234567").await;
+        if let Some(held) = held {
+            assert_eq!(
+                filled.unwrap().effect,
+                Some(eoka::ClickEffect::ValueChange),
+                "{now}"
+            );
+            page.wait_until(Expectation::value("#f", held))
+                .await
+                .unwrap();
+        } else {
+            assert_eq!(filled.unwrap_err().code(), "value_mismatch");
+        }
+    }
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn fill_with_nothing_empties_a_masked_field() {

@@ -133,6 +133,8 @@ All notable changes to this project will be documented in this file.
 - `fill("")` empties a field with an input mask: it presses Delete, where the
   empty insertion left a digit behind in Inputmask fields. A field that then
   shows its placeholder or an empty template, `(___) ___-____`, counts as empty.
+- A fill that the page reformats is verified after 100 ms without another
+  change instead of 750.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.

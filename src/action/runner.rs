@@ -26,6 +26,10 @@ use crate::{
 /// [`ErrorCode::ValueMismatch`].
 const VALUE_SETTLE: Duration = Duration::from_millis(750);
 
+/// How long the filled value in the page's own format must stay unchanged. The
+/// exact value is not waited for at all.
+const FORMAT_SETTLE: Duration = Duration::from_millis(100);
+
 /// Sets a timer to learn its number, and leaves out the ones eoka set. A
 /// frame with the focus may have taken the input, so its host counts none.
 const TIMERS_SET: &str = "() => { const id = setTimeout(() => {}); clearTimeout(id); globalThis.__eoka_timers = (globalThis.__eoka_timers || 0) + 1; return /^I?FRAME$/.test(document.activeElement?.tagName) ? null : id - globalThis.__eoka_timers; }";
@@ -967,10 +971,12 @@ async fn verify_properties(
             }
             match &settled {
                 Some((value, since)) if *value == actual => {
+                    if since.elapsed() >= FORMAT_SETTLE
+                        && in_page_format(&properties, &expected, &actual)
+                    {
+                        return Ok(true);
+                    }
                     if since.elapsed() >= VALUE_SETTLE {
-                        if in_page_format(&properties, &expected, &actual) {
-                            return Ok(true);
-                        }
                         return Err(value_mismatch(action, &expected, &actual));
                     }
                 }
