@@ -132,6 +132,21 @@ All notable changes to this project will be documented in this file.
 - A `fill` or `select` with an expectation no longer fails with `target_stale`
   when its input makes the page leave, as a code box that submits its form
   by itself does. The expectation then decides. Without one it still fails.
+- A click with an expectation that leads to another site no longer runs into its
+  deadline, or fails with `action_failed`, on a slow computer although the page
+  arrived. A check that was under way when Chrome gave the page a new process
+  counted as a closed tab.
+- Actions and waits go on until the caller's deadline while a navigation waits
+  for its server. They failed with `unresponsive` after 10s, so a sign-in with a
+  few slow redirects never worked. A deadline that passes meanwhile names the
+  URL. A page that hangs, and `eval` and other plain reads, still fail after 10s.
+- `scroll_into_view` works on an element behind a list that keeps loading, in a
+  distant Chrome. New rows pushed the element away before eoka asked whether it
+  was in view, so the action ran into its deadline.
+- A click at a person's pace (the default in `Mode::Stealth`) on an element that
+  the page replaces while the button is down, as a live list does, no longer
+  reports success. Chrome makes no click event then. The action fails with
+  `target_stale`, or its expectation decides. eoka does not click again.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.

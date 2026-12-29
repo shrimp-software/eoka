@@ -1,8 +1,11 @@
 //! Input that makes the page leave, and input to a page that is leaving.
 
 use crate::support::{self, HttpFixture, Response};
-use eoka::{Action, ActionOutcome, Browser, DialogResponse, ErrorCode, Evidence, Expectation};
+use eoka::{
+    Action, ActionOutcome, Browser, Destination, DialogResponse, ErrorCode, Evidence, Expectation,
+};
 use std::{
+    future::IntoFuture,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -218,5 +221,64 @@ async fn input_goes_on_when_the_page_stays_after_all() {
             .unwrap();
         assert_eq!((shown.as_str(), next), (value, value == "left"));
     }
+    browser.close().await.unwrap();
+}
+
+/// The old page is busy when Chrome moves the tab to the other site's process,
+/// as on a slow computer, so a check of the expectation is under way then.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_click_to_another_site_is_verified_when_the_old_page_is_busy() {
+    let server = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        Response::html(&if request.target == "/there" {
+            "<p id=msg>Arrived</p>".to_owned()
+        } else {
+            format!(
+                "<button onclick=\"setTimeout(()=>{{busy(500);\
+                 location.href='http://b.test:{port}/there';busy(4000)}},50)\">Go</button>\
+                 <script>function busy(ms){{for(const t=Date.now();Date.now()-t<ms;);}}</script>"
+            )
+        })
+    })
+    .await;
+    let browser = browser(eoka::Mode::Plain).await;
+    for destination in [Destination::Current, Destination::CurrentOrNew] {
+        let page = browser.new_blank_page().await.unwrap();
+        let url = format!("http://a.test:{}/", server.port());
+        page.goto(&url).await.unwrap();
+        let receipt = page
+            .locator("button")
+            .click()
+            .destination(destination)
+            .expect(Expectation::text("#msg", "Arrived"))
+            .await
+            .unwrap_or_else(|error| panic!("{destination:?}: {error}"));
+        assert_eq!(receipt.verification, Some(Evidence::Text));
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_tab_that_closes_ends_the_wait_for_its_expectation() {
+    let server = HttpFixture::html("<button>Go</button>").await;
+    let browser = browser(eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let button = page.locator("button");
+    let click = button
+        .click()
+        .destination(Destination::Current)
+        .expect(Expectation::text("#msg", "Never"))
+        .timeout(Duration::from_secs(120));
+    let close = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        browser.close_tab(page.target_id()).await.unwrap();
+        std::time::Instant::now()
+    };
+    let (error, closed) = futures_util::future::join(click.into_future(), close).await;
+    let error = error.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TargetClosed, "{error}");
+    assert!(closed.elapsed() < Duration::from_secs(30));
     browser.close().await.unwrap();
 }

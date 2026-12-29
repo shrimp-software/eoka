@@ -6,7 +6,7 @@ use tokio::sync::broadcast;
 use tokio::time::Instant;
 
 use super::runner::Seen;
-use crate::error::classify::{cdp_failure, CdpFailure};
+use crate::error::classify::{cdp_failure, is_navigation_race, CdpFailure};
 use crate::util::LockExt;
 use crate::{cdp::transport::CdpEvent, Destination, Error, ErrorCode, Expectation, Page, Result};
 
@@ -201,6 +201,7 @@ async fn observe(
             }
         }
     };
+    let document = page.document();
     let observation = std::pin::pin!(page.observe_expectation(expect, since));
     let destroyed = std::pin::pin!(destroyed);
     let result = select(observation, destroyed).await;
@@ -215,6 +216,13 @@ async fn observe(
                 } else {
                     Observation::Pending
                 })
+            }
+            // A new document's process replaced the page's under the check, or
+            // the tab closed: that has its own event.
+            Err(error)
+                if is_navigation_race(&error) || page.held_by_navigation(&error, document) =>
+            {
+                Ok(Observation::Pending)
             }
             Err(error) => lifecycle_error(&error).ok_or(error),
         },
@@ -287,5 +295,32 @@ mod tests {
         connection.transport().close().await.unwrap();
         peer.await.unwrap();
         assert!(matches!(result, Ok(Ok(Observation::Closed))));
+    }
+
+    #[tokio::test]
+    async fn a_check_that_a_process_swap_ended_is_not_a_closed_tab() {
+        let (transport, mut socket) = test_peer::connect(None, Duration::from_secs(30), true).await;
+        let peer = tokio::spawn(async move {
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let command: Value = serde_json::from_str(&text).unwrap();
+                let response = if command["method"] == "Target.attachToTarget" {
+                    json!({"id":command["id"],"result":{"sessionId":"origin-session"}})
+                } else {
+                    json!({"id":command["id"],"error":{
+                        "code":-32000,"message":"Inspected target navigated or closed"
+                    }})
+                };
+                send_json(&mut socket, response).await;
+            }
+        });
+        let connection = Connection::new(transport);
+        let page = Page::new(
+            connection.attach_to_target("origin").await.unwrap(),
+            Arc::default(),
+        );
+        let result = observe(&page, &Expectation::DocumentReady, None, Instant::now()).await;
+        connection.transport().close().await.unwrap();
+        peer.await.unwrap();
+        assert!(matches!(result, Ok(Observation::Pending)));
     }
 }

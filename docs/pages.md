@@ -27,8 +27,9 @@ page.act(Action::forward()).await?;
 go to; nothing is dispatched.
 
 Until a navigation commits, Chrome holds every command the page's renderer
-answers (`eval`, locators, `url`), so they wait while a server is slow to
-respond and fail `unresponsive` naming the pending URL. A `goto` that misses its
+answers. Actions and `wait_until` wait for a slow server until their own
+deadline, and a timeout then names the pending URL. Plain reads (`eval`,
+`Element` reads, `url`) fail `unresponsive` after 10s, naming it too. A `goto` that misses its
 deadline, or whose future is dropped, stops its navigation and the old page
 answers again; a new `goto` replaces a navigation still waiting (one a click
 started, say).

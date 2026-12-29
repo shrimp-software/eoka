@@ -11,6 +11,7 @@ use crate::{
     page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, Tab, MOUSE_DRAG},
     Error, ErrorCode, Page, Result,
 };
+use futures_util::FutureExt;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -37,6 +38,10 @@ const APPEND: &str = concat!(
 const SETTLE_CHECKS: u8 = 20;
 const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
+/// [`SCROLL_CENTER`], and whether that brought the target into view: a list that
+/// loads more once its end shows may move it away before another look.
+const SCROLL_AND_LOOK: &str =
+    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const rect=this.getBoundingClientRect();return rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth}";
 /// [`SCROLL_CENTER`] for a target in a frame. Chrome does not scroll the outer
 /// documents for an element that is, or is inside, a fixed one (a modal, a
 /// sticky pay button), so for those the frame's root is brought into view too.
@@ -101,6 +106,8 @@ pub(super) enum Verification {
     /// The action itself saw the result.
     Seen(Evidence),
     Noop,
+    /// The page replaced the target while the button was down.
+    ClickLost,
     /// Nothing was sent: the drop-down lacks a requested option, as `error`
     /// says, but may still get it. `loaded`: its document has finished loading.
     NoOption {
@@ -112,6 +119,9 @@ pub(super) enum Verification {
         expected: String,
     },
 }
+
+pub(super) const CLICK_LOST: &str =
+    "the page replaced the target between the press and the release, so it got no click";
 
 pub(super) async fn mutation(
     node: &Node,
@@ -631,6 +641,32 @@ async fn follow(
     Ok(None)
 }
 
+/// One click at a person's pace. The button is down for long enough that a page
+/// which keeps rebuilding its list can replace the target meanwhile.
+async fn human_click(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<Verification> {
+    // Sent now, so that it watches by the time of the press.
+    let mut lost = std::pin::pin!(node.click_lost());
+    let early = lost.as_mut().now_or_never();
+    let at = follow(page, node, input, dispatch, true)
+        .await?
+        .ok_or_else(moved)?;
+    if early.is_some() {
+        input.click(dispatch, at.0, at.1, 1, true).await?;
+        return Ok(Verification::Explicit);
+    }
+    let lost = input.click_watched(dispatch, at, lost).await?;
+    if !matches!(lost, Some(Ok(true))) {
+        return Ok(Verification::Explicit);
+    }
+    dispatch.note_blocker(Some(CLICK_LOST.to_owned()));
+    Ok(Verification::ClickLost)
+}
+
 /// How far, in pixels, a target may drift under the pointer on its way: a
 /// slowly sliding one never stands still. An [`aim_offset`] stays 20% of the
 /// target's size away from its edges, so the pointer is still on it.
@@ -1113,6 +1149,9 @@ pub(super) async fn perform(
         } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
+            if human && *clicks != ClickCount::Double {
+                return Box::pin(human_click(page, node, input, dispatch)).await;
+            }
             let (x, y) = if human {
                 follow(page, node, input, dispatch, true)
                     .await?
@@ -1204,7 +1243,9 @@ pub(super) async fn perform(
             Ok(property(Evidence::Hovered, json!(true)))
         }
         Action::ScrollIntoView { .. } => {
-            mutation(required()?, dispatch, SCROLL_CENTER, vec![], false).await?;
+            if mutation(required()?, dispatch, SCROLL_AND_LOOK, vec![], false).await? == true {
+                return Ok(Verification::Seen(Evidence::InViewport));
+            }
             Ok(property(Evidence::InViewport, json!(true)))
         }
         Action::Navigate {

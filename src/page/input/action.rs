@@ -6,6 +6,8 @@ use super::{
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
 use crate::stealth::human::profile::{self, HumanSpeed};
+use futures_util::future::{select, Either};
+use std::future::Future;
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
@@ -28,6 +30,10 @@ const SHORTCUT: &str = if cfg!(target_os = "macos") {
 } else {
     "Control"
 };
+
+/// How long after the release a [`ActionInput::click_watched`] waits for its
+/// watch, which can miss the release on a busy page.
+const WATCH_WAIT: Duration = Duration::from_millis(250);
 
 /// What becomes of a tab in typed text.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,6 +294,40 @@ impl ActionInput {
         human: bool,
     ) -> Result<()> {
         self.press_left(dispatch, (x, y), count).await?;
+        self.finish_click(dispatch, (x, y), count, human).await
+    }
+
+    /// One click at a person's pace, and what `watch` answers, unless that
+    /// takes over [`WATCH_WAIT`] from the release.
+    pub(crate) async fn click_watched<T>(
+        &mut self,
+        dispatch: &Dispatch,
+        at: (f64, f64),
+        watch: impl Future<Output = T>,
+    ) -> Result<Option<T>> {
+        self.press_left(dispatch, at, 1).await?;
+        let finish = std::pin::pin!(self.finish_click(dispatch, at, 1, true));
+        let watch = std::pin::pin!(watch);
+        match select(finish, watch).await {
+            Either::Left((finished, watch)) => {
+                finished?;
+                Ok(tokio::time::timeout(WATCH_WAIT, watch).await.ok())
+            }
+            Either::Right((seen, finish)) => {
+                finish.await?;
+                Ok(Some(seen))
+            }
+        }
+    }
+
+    /// Holds the button and releases it.
+    async fn finish_click(
+        &mut self,
+        dispatch: &Dispatch,
+        (x, y): (f64, f64),
+        count: i32,
+        human: bool,
+    ) -> Result<()> {
         self.state.pointer = Some((x, y));
         if human {
             profile::click_hold().await;
