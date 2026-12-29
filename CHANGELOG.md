@@ -75,6 +75,12 @@ All notable changes to this project will be documented in this file.
   each frame after their first use there. Over a 1 Mbit/s link with 40 ms round
   trips `exists()` takes 0.1 s instead of 0.19, and a search through a page with
   100 iframes 2.3 s instead of 11.7.
+- Ordinary steps take fewer round trips to Chrome, which shows on a remote one.
+  With 150 ms per round trip `exists()`, `state()` and a wait that is already
+  met take one instead of two (0.16 s instead of 0.32), a click 9 instead of 13
+  (1.3 s instead of 1.9), a click in an iframe about half (1.9 s instead of
+  3.8), and `goto` 4 instead of 6. What is checked right before a press, and
+  when, has not changed.
 - Selecting many options of a multiple `<select>` at once looks them all up in
   one call. All 5,000 options of a list take 0.1 s instead of 4 by value and 18
   by label.
