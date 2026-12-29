@@ -545,7 +545,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:141
+docs/configuration.md:151
 
 ```rust,no_run
 #![allow(unused)]
@@ -565,7 +565,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/configuration.md:181
+docs/configuration.md:191
 
 ```rust,no_run
 #![allow(unused)]
