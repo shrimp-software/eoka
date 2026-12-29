@@ -307,3 +307,33 @@ async fn a_request_given_up_leaves_its_tab_to_the_next_one() {
     assert!(client.fetch(0).await.unwrap().is_err());
     assert_eq!(client.shells.slots.available_permits(), OPENING);
 }
+
+#[tokio::test]
+async fn a_tab_still_opening_when_the_browser_closes_goes_at_once() {
+    let (client, mut peer) = Client::new().await;
+    let request = client.fetch(0);
+    let asked = create(&mut peer).await;
+    answer(&mut peer, &[asked], &json!({"targetId": "shell"})).await;
+    let attach = together(&mut peer, &["Target.attachToTarget"]).await;
+    answer(&mut peer, &attach, &json!({"sessionId": "s"})).await;
+    // Its setup never gets an answer, as over a link too slow for the wait.
+    together(&mut peer, &["Fetch.enable"]).await;
+
+    let closing = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.shells.close(&client.connection).await }
+    });
+    let close = together(&mut peer, &["Target.closeTarget"]).await;
+    let close = close.last().unwrap();
+    assert_eq!(close["params"]["targetId"], "shell");
+    assert!(!closing.is_finished(), "the tab is not gone yet");
+    let result = json!({"success": true});
+    send_json(&mut peer, json!({"id": close["id"], "result": result})).await;
+    closing.await.unwrap();
+    assert!(request.await.unwrap().is_err());
+
+    // No later request opens a tab nobody would close.
+    assert!(client.fetch(1).await.unwrap().is_err());
+    let late = tokio::time::timeout(Duration::from_millis(50), next_command(&mut peer)).await;
+    assert!(late.is_err(), "{late:?}");
+}

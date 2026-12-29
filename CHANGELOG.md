@@ -149,6 +149,9 @@ All notable changes to this project will be documented in this file.
 - A `fill` no longer fails with `value_mismatch` when the field composes accents
   (Unicode NFC) or shows `ß` as `SS`, or when Chrome takes the spaces off an email
   address or writes its domain in ASCII. `receipt.effect` is `value_change`.
+- `Browser::disconnect` and `close` no longer leave a hidden tab in a Chrome that
+  answers slowly when a `Browser::fetch` was still opening it. The tab was set up
+  to the end first, and after 5s eoka left without closing it.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
