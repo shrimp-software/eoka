@@ -909,12 +909,6 @@ async fn aim(node: &Node, from: Option<(f64, f64)>) -> Result<Aim> {
     node.aim(fraction(), fraction(), from).await
 }
 
-/// The target's width and height, the size Fitts's law aims at.
-pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
-    let rect = &node.properties().await?["rect"];
-    Ok(rect[2].as_f64().zip(rect[3].as_f64()))
-}
-
 /// The target's centre in its own frame's viewport.
 async fn frame_point(node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
     let props = node.properties().await?;
