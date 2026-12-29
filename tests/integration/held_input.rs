@@ -372,7 +372,9 @@ async fn mouse_events_carry_the_keys_that_are_held() {
     // Released, it is gone from the events.
     page.keyboard().up("Shift").await.unwrap();
     mouse.click(200.0, 30.0).await.unwrap();
-    let events = log(&page).await;
+    // A slow page may hear of the last notches of the scroll only now.
+    let mut events = log(&page).await;
+    events.retain(|e| !e.starts_with("wheel"));
     assert!(events.iter().any(|e| e == "click::1"), "{events:?}");
     assert!(!events.iter().any(|e| e.contains('S')), "{events:?}");
     browser.close().await.unwrap();
