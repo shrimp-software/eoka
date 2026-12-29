@@ -396,12 +396,14 @@ impl Press {
 }
 
 /// A script that calls `spot` or `focused`, which `spot.js` (with
-/// `written_on.js`) and `focus.js` define for it.
+/// `written_on.js` and `area.js`) and `focus.js` define for it.
 macro_rules! with_helpers {
     ($file:literal) => {
         concat!(
             "function(...args){",
             include_str!("written_on.js"),
+            include_str!("drawn_by.js"),
+            include_str!("area.js"),
             include_str!("spot.js"),
             include_str!("focus.js"),
             include_str!("tucked_in.js"),
@@ -1877,6 +1879,7 @@ async fn run_query(
                 include_str!("../page/text_candidates.js"),
             )
             .replace("EXPOSED_NAMES", include_str!("exposed_names.js"))
+            .replace("DRAWN_BY;", include_str!("drawn_by.js"))
             .replace("ARIA_ROLES", &json!(super::types::ARIA_ROLES).to_string())
             .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
     });

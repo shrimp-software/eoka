@@ -352,7 +352,9 @@ hides inside the thumb it draws, as React Aria does, goes to the thumb. A `fill`
 sets such a slider to the value next to the wanted one and takes the last step
 with an arrow key, because the page uses a value only after a key or a drag.
 A label in an SVG drawing that lets the pointer through is pressed on the
-shape it is written on, if that is in the label's own `<g>`.
+shape it is written on, if that is in the label's own `<g>`. An `<area>` of an
+image map is pressed inside its shape, where no other area comes before it; it
+has no `bounding_box`.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM

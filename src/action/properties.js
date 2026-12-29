@@ -1,11 +1,11 @@
 function(by) {
-    const rect = this.getBoundingClientRect();
-    const style = getComputedStyle(this);
+    const rect = boxOf(this), shown = drawnBy(this);
+    const style = getComputedStyle(shown);
     const boxed = this.isConnected && rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.visibility !== 'collapse';
     // Content in a closed <details> or under content-visibility:hidden keeps
     // its box but is not drawn. content-visibility:auto counts as drawn: it is
     // as soon as it is scrolled to.
-    const visible = boxed && this.checkVisibility();
+    const visible = boxed && shown.checkVisibility();
     const disabled = this.matches(':disabled') || !!this.closest('[aria-disabled="true"],[inert]')
         || (by === 'part' && !!this.closest('label')?.control?.matches(':disabled,[aria-disabled="true"]'));
     const input = this instanceof HTMLInputElement;

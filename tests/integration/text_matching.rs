@@ -13,6 +13,7 @@ fn resolver(matcher: &str) -> String {
             "EXPOSED_NAMES",
             include_str!("../../src/action/exposed_names.js"),
         )
+        .replace("DRAWN_BY;", include_str!("../../src/action/drawn_by.js"))
         .replace("ARIA_ROLES", "['button', 'row', 'treeitem']")
         .replace("AMBIGUOUS", "'ambiguous'")
 }
