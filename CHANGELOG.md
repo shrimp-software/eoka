@@ -481,6 +481,11 @@ All notable changes to this project will be documented in this file.
   a space (`/日本/東京`, `q=Zürich`, `münchen.de`) however it is written. Chrome
   reports these escaped, so an action that expected one always ran into its
   deadline, though the page had arrived.
+- Linux: uploading a file whose name is not ASCII no longer fails where no locale
+  is set, as in a bare container. Chrome could not open it, and the upload ran
+  into its deadline without a reason. eoka now names a character set for Chrome
+  (`C.UTF-8`) if no locale variable does; nothing else about the locale changes.
+  Downloads with such names no longer report `download` as their suggested name.
 - Text in a closed `<details>`, or under `content-visibility: hidden`, counts as
   hidden for `Expectation::hidden`, `visible` and `enabled`, `is_visible` and
   `Locator::state`. It counted as visible, so a wait for it to go never ended.

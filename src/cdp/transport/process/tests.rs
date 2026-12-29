@@ -289,3 +289,33 @@ fn only_checks_of_app_link_schemes_are_answered_for_xdg_settings() {
     assert_eq!(ask(mail), (true, format!("{mail}\n")));
     assert_eq!(ask(browser), (true, format!("{browser}\n")));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_character_set_is_named_only_where_no_locale_is() {
+    for (all, ctype, lang, set) in [
+        (None, None, None, Some("LC_CTYPE")),
+        (Some(""), Some(""), Some(""), Some("LC_CTYPE")),
+        (None, None, Some("C"), Some("LC_CTYPE")),
+        (None, Some("POSIX"), None, Some("LC_CTYPE")),
+        (Some("C"), None, None, Some("LC_ALL")),
+        (Some("POSIX"), None, Some("C"), Some("LC_ALL")),
+        (None, None, Some("en_US.UTF-8"), None),
+        (None, None, Some("de_DE@euro"), None),
+        (None, Some("C.UTF-8"), None, None),
+        (None, Some("C"), Some("de_DE.UTF-8"), None),
+        (Some("C"), None, Some("de_DE.UTF-8"), None),
+        (Some("ja_JP.eucJP"), None, None, None),
+    ] {
+        let var = |name: &str| {
+            let value = match name {
+                "LC_ALL" => all,
+                "LC_CTYPE" => ctype,
+                "LANG" => lang,
+                _ => None,
+            };
+            value.map(Into::into)
+        };
+        assert_eq!(missing_charset(var), set, "{all:?} {ctype:?} {lang:?}");
+    }
+}

@@ -1206,3 +1206,52 @@ async fn a_redrawn_drop_down_with_another_option_is_no_proof() {
         browser.close().await.unwrap();
     }
 }
+
+// Runs once more in a process without a locale, as in a bare container.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_file_name_in_any_script_survives_without_a_locale() {
+    const BARE: &str = "EOKA_TEST_WITHOUT_LOCALE";
+    if std::env::var_os(BARE).is_none() {
+        let mut bare = std::process::Command::new(std::env::current_exe().unwrap());
+        bare.args(["--ignored", "--exact", "--nocapture"])
+            .arg("forms::a_file_name_in_any_script_survives_without_a_locale")
+            .env(BARE, "1");
+        for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            bare.env_remove(name);
+        }
+        let run = tokio::task::spawn_blocking(move || bare.output());
+        let run = run.await.unwrap().unwrap();
+        // A name that matches no test also exits 0.
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("1 passed"), "{run:?}");
+        return;
+    }
+    let (server, log) = logging(
+        "<meta charset=utf-8><input type=file id=f onchange='const r=new FileReader();\
+         r.onload=()=>send(files[0].name+\": \"+r.result);r.readAsText(files[0])'>\
+         <a href='data:application/octet-stream,x' download='報告書 größe.txt'>x</a>",
+    )
+    .await;
+    let directory = support::Directory::new();
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for name in ["報告書 最終.txt", "größe.txt", "отчёт.txt", "👍🏽.txt"] {
+            let path = directory.0.join(name);
+            std::fs::write(&path, "Inhalt ü").unwrap();
+            page.locator("#f").upload([&path]).await.unwrap();
+            let sent = format!("{name}: Inhalt ü");
+            assert_eq!(received(&log, &sent).await, [sent.as_str()]);
+        }
+        let mut watch = browser.watch_downloads(&directory.0).await.unwrap();
+        page.locator("a").click().await.unwrap();
+        let begun = watch.next_event_timeout(Duration::from_secs(20)).await;
+        let Some(eoka::DownloadEvent::Beginning(download)) = begun.unwrap() else {
+            panic!("no download began");
+        };
+        assert_eq!(download.suggested_filename, "報告書 größe.txt");
+        watch.stop().await.unwrap();
+        browser.close().await.unwrap();
+    }
+}
