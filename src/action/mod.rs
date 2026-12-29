@@ -16,6 +16,7 @@ pub(crate) use locator::{
     call_in_top_world, call_on, is_visible, open_top_world, owned_frame_id, stale,
 };
 pub use locator::{ControlState, Locator};
+pub(crate) use perform::{wheel_place, WheelPlace};
 pub(crate) use types::validate_headers;
 pub use types::*;
 

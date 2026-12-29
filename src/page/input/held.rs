@@ -124,7 +124,7 @@ pub(super) fn typed_key(down: &crate::cdp::InputDispatchKeyEventFull) -> (HeldKe
 }
 
 impl HeldInputState {
-    pub(super) fn mouse_button_mask(&self) -> i32 {
+    pub(crate) fn mouse_button_mask(&self) -> i32 {
         self.mouse_buttons
             .keys()
             .fold(0, |mask, button| mask | button.bit())

@@ -57,6 +57,7 @@ mod long_lists;
 mod native_debug_port;
 mod nested_frames;
 mod network_idle;
+mod number_fields;
 mod owned_shutdown;
 mod page_coverage;
 #[cfg(feature = "patcher")]
