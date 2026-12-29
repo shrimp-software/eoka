@@ -56,7 +56,7 @@ impl TreeNode {
 /// The closed shadow roots of the world's document, nested ones included,
 /// as objects in the world (and the node's object group). Child frames'
 /// documents are left to their own worlds.
-pub(super) async fn closed_shadow_roots(node: &Node, world: World) -> Result<Vec<String>> {
+pub(super) async fn closed_shadow_roots(node: &Node, world: &World) -> Result<Vec<String>> {
     let document: Value = node
         .session
         .send(

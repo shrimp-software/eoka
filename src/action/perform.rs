@@ -12,7 +12,7 @@ use crate::{
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 
 /// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
@@ -80,6 +80,14 @@ const RECEIVED_FILES: &str =
 /// ancestor is marked draggable (links and images, draggable by default, do
 /// not count). If so, notes in eoka's own world how that drag ends.
 const ARM_DRAG: &str = "function(){for(let e=this;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).webkitUserDrag==='element'){globalThis.__eoka_drop=null;e.addEventListener('dragend',e=>{globalThis.__eoka_drop=e.dataTransfer.dropEffect},{capture:true,once:true});return true}}return false}";
+/// [`ARM_DRAG`], else [`MOUSE_DRAG`] from the middle of the target.
+static ARM_MOVES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "function(){{if(({ARM_DRAG}).call(this))return 'html';\
+         const r=this.getBoundingClientRect();\
+         return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
+    )
+});
 /// How the drag [`ARM_DRAG`] watched ended: `"none"` when nothing took the
 /// drop, null when it has not ended for the source's page.
 const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
@@ -116,23 +124,32 @@ pub(super) enum Verification {
 pub(super) async fn mutation(
     node: &Node,
     dispatch: &Dispatch,
-    function: &str,
+    function: &'static str,
     args: Vec<Value>,
     preparation: bool,
 ) -> Result<Value> {
     call(
         node,
         dispatch,
+        function,
         node.call_params(function, args),
         preparation,
     )
     .await
 }
 
-async fn call(node: &Node, dispatch: &Dispatch, params: Value, preparation: bool) -> Result<Value> {
+/// Sends `params`, which [`Node::call_params`] made for `function`.
+async fn call(
+    node: &Node,
+    dispatch: &Dispatch,
+    function: &'static str,
+    params: Value,
+    preparation: bool,
+) -> Result<Value> {
     let result = dispatch
         .send(&node.session, "Runtime.callFunctionOn", params, preparation)
         .await?;
+    node.called(function);
     super::locator::call_value(&result)
 }
 
@@ -150,12 +167,12 @@ async fn take_focus(
     preparation: bool,
 ) -> Result<Value> {
     let mut params = node.call_params(TAKE_FOCUS, vec![json!(select)]);
-    let took = call(node, dispatch, params.clone(), preparation).await?;
+    let took = call(node, dispatch, TAKE_FOCUS, params.clone(), preparation).await?;
     if took == true || node.frame_id.is_none() {
         return Ok(took);
     }
     params["userGesture"] = json!(true);
-    call(node, dispatch, params, preparation).await
+    call(node, dispatch, TAKE_FOCUS, params, preparation).await
 }
 
 /// With `document` (an element handle's), a target resolved after the page
@@ -538,11 +555,11 @@ async fn focus_to_append(
 ) -> Result<()> {
     if !human {
         let mut params = node.call_params(APPEND, vec![json!("focus")]);
-        let mut key = call(node, dispatch, params.clone(), true).await?;
+        let mut key = call(node, dispatch, APPEND, params.clone(), true).await?;
         if node.frame_id.is_some() {
             if key == "ignored" {
                 params["userGesture"] = json!(true);
-                key = call(node, dispatch, params, true).await?;
+                key = call(node, dispatch, APPEND, params, true).await?;
             } else {
                 // The frame may name the field already and still lack the focus.
                 take_focus(node, dispatch, false, true).await?;
@@ -953,8 +970,8 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
 /// would be false. A focused frame may hold the editable element, so it is allowed.
 async fn require_editable_focus(page: &Page) -> Result<()> {
     // In the isolated world, so a page never sees eoka read its focus.
-    let focus = format!("() => {}", include_str!("editable_focus.js").trim());
-    if crate::action::call_in_top_world(page.session(), &focus, &[]).await? != Value::Bool(true) {
+    const FOCUS: &str = concat!("() => ", include_str!("editable_focus.js"));
+    if crate::action::call_in_top_world(page.session(), FOCUS, &[]).await? != Value::Bool(true) {
         return Err(Error::input_state(
             "No editable element has focus; focus one, or type into a locator",
         ));
@@ -1081,12 +1098,7 @@ pub(super) async fn perform(
             }
             let html = input
                 .drag(dispatch, start, (*dx, *dy), || async {
-                    let arm = format!(
-                        "function(){{if(({ARM_DRAG}).call(this))return 'html';\
-                         const r=this.getBoundingClientRect();\
-                         return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
-                    );
-                    match node.call(&arm, vec![]).await {
+                    match node.call(&ARM_MOVES, vec![]).await {
                         Ok(moves) if moves == "html" => HeldMoves::HtmlDrag,
                         Ok(moves) if moves == true => HeldMoves::Named,
                         _ => HeldMoves::Unnamed,

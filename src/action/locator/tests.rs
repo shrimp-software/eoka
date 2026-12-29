@@ -419,8 +419,9 @@ async fn closed_roots_resolve_together_in_document_order() {
             context: 7,
             token: 1,
             fresh: true,
+            kept: Kept::default(),
         };
-        closed_shadow_roots(&node, world).await
+        closed_shadow_roots(&node, &world).await
     });
     let command = next_command(&mut peer).await;
     send_json(

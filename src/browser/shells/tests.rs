@@ -281,7 +281,7 @@ async fn a_tab_opens_in_few_round_trips() {
     let sent = together(&mut peer, &["Runtime.callFunctionOn"]).await;
     let sent = &sent[0]["params"];
     assert_eq!(sent["executionContextId"], 7);
-    assert_eq!(sent["arguments"][0]["value"]["url"], "http://s0.test/");
+    assert_eq!(sent["arguments"][1]["value"]["url"], "http://s0.test/");
     drop(peer);
     assert!(request.await.unwrap().is_err());
 }

@@ -1,4 +1,4 @@
-function(query, pick, scope, closed) {
+function(query, pick, scope, ...closed) {
     // Closed shadow roots, which this world cannot reach from their hosts,
     // come in from CDP; open roots are read from their hosts.
     const closedOf = new Map(closed.map(root => [root.host, root]));
