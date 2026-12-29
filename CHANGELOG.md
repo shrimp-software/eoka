@@ -96,6 +96,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A shortcut or key that closes its own page is not reported as failed when Chrome
+  ends the page before it answers the first key.
 - A `text:` locator inside another one (`page.locator("#results").locator("text:Seed 7")`)
   finds text that a link or button elsewhere on the page shows too. It matched
   nothing, and `Expectation::hidden` on it came true while the text was visible.
