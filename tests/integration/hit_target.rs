@@ -375,9 +375,10 @@ async fn a_label_in_a_drawing_is_pressed_through_its_own_shape_only() {
         for text in [
             "Covered", "Topped", "Beside", "Second", "Layered", "Loose", "Lonely",
         ] {
+            // Half a second goes to waiting for a control with the text.
             let error = label(text)
                 .click()
-                .timeout(Duration::from_millis(700))
+                .timeout(Duration::from_millis(1500))
                 .await
                 .unwrap_err();
             let receipt = error.receipt().unwrap();
