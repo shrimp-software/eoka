@@ -51,6 +51,11 @@ If the input makes the page leave, as a code box that submits its form after the
 last digit does, there is no value left to verify. Such a fill or select fails with
 `target_stale`, unless it has an expectation: then that alone decides.
 
+The same goes for a click at a person's pace whose target the page replaces with
+another like it while the button is down, as a list that is rebuilt twice a second
+may: the page got a press and a release, but no click event. eoka does not click
+again by itself.
+
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
 `effect` a plain click's `ClickEffect` (or `ValueChange` for a filled value

@@ -603,6 +603,9 @@ impl Page {
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Seen(evidence) => Some(evidence),
             Verification::Explicit => None,
+            Verification::ClickLost => {
+                return Err(Error::coded(ErrorCode::TargetStale, perform::CLICK_LOST));
+            }
             Verification::NoOption { error, .. } => return Err(error),
         };
         Ok((evidence, effect))
@@ -1116,7 +1119,8 @@ async fn verify_properties(
 
 /// What a failed look at the action's own result means. Input that made the
 /// page leave, as in a code box that submits its form, left no result to read:
-/// an expectation then decides alone, and without one the target is stale.
+/// an expectation then decides alone, and without one the target is stale. The
+/// same goes for a click on a target that the page replaced meanwhile.
 fn left_by_input(
     error: Error,
     action: &Action,
@@ -1125,7 +1129,9 @@ fn left_by_input(
     if action.target().is_none() {
         return Err(error);
     }
-    if options.expect.is_some() && target_left(&error) {
+    let click_lost =
+        matches!(action, Action::Click { .. }) && error.code() == ErrorCode::TargetStale;
+    if options.expect.is_some() && (click_lost || target_left(&error)) {
         return Ok((None, None));
     }
     Err(perform::document_replaced(error, "after dispatch"))

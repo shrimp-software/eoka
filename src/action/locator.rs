@@ -533,6 +533,15 @@ impl Node {
         }
     }
 
+    /// Whether the page replaces the node between the next press and its
+    /// release, which then makes no click. Answers at the release.
+    pub(super) async fn click_lost(&self) -> Result<bool> {
+        let mut params = self.call_params(include_str!("click_lost.js"), vec![]);
+        params["awaitPromise"] = json!(true);
+        let result = self.session.send("Runtime.callFunctionOn", &params).await?;
+        Ok(call_value(&result)? == true)
+    }
+
     /// `focus.js` answers for an editable node, `false` for any other.
     pub(super) async fn takes_text(&self) -> Result<Value> {
         self.call(TAKES_TEXT, vec![]).await

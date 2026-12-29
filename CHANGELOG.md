@@ -143,6 +143,10 @@ All notable changes to this project will be documented in this file.
 - `scroll_into_view` works on an element behind a list that keeps loading, in a
   distant Chrome. New rows pushed the element away before eoka asked whether it
   was in view, so the action ran into its deadline.
+- A click at a person's pace (the default in `Mode::Stealth`) on an element that
+  the page replaces while the button is down, as a live list does, no longer
+  reports success. Chrome makes no click event then. The action fails with
+  `target_stale`, or its expectation decides. eoka does not click again.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.
