@@ -51,9 +51,11 @@ fn reply(path: &str) -> Vec<u8> {
         // Cut off too, but something on the page still finishes it.
         "/redirects" => short(&page("<script>location = '/target'</script>")),
         "/redirects-slowly" => short(&page("<script>location = '/slow-target'</script>")),
-        "/writes" => short(&page(&format!(
-            "{SHOWN}<script>setTimeout(() => {{ document.open(); document.write('<h1 id=done>Done</h1>'); document.close(); }}, 100)</script>"
-        ))),
+        // Written on an answer that comes after the break, not on a timer: a
+        // busy machine runs those later than a cut-off page is waited for.
+        "/writes" => short(&page(
+            "<script>fetch('/shown').then(() => fetch('/ok')).then(() => { document.open(); document.write('<h1 id=done>Done</h1>'); document.close(); })</script>",
+        )),
         "/stops" => short(&page("<p id=done>x</p><script>window.stop()</script>")),
         // Whole, with something on it cut off.
         "/frame" => whole(&page("<iframe src=/length></iframe><p id=done>x</p>")),
