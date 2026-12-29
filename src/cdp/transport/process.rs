@@ -173,6 +173,42 @@ pub(crate) enum DevTools {
     Pipe(super::pipe::ChromePipe),
 }
 
+/// The `xdg-settings` a headless Chrome finds first on its `PATH`.
+#[cfg(target_os = "linux")]
+const XDG_SETTINGS: &str = r#"#!/bin/sh
+case "$1 $2 $3" in
+"check default-url-scheme-handler mailto") ;;
+"check default-url-scheme-handler "*) echo yes; exit ;;
+esac
+PATH=${PATH#*:}
+exec xdg-settings "$@"
+"#;
+
+/// The `PATH` with which Chrome does nothing on a link to another app (`tel:`,
+/// `zoommtg:`), written into `runtime`.
+///
+/// Chrome asks "Open the app?" in a dialog no CDP command can see or answer,
+/// and until it is answered the tab loses every click and key. Before it asks,
+/// it runs `xdg-settings` to learn whether it handles the scheme itself, and if
+/// so ignores the link. No launch switch, preference or CDP command was found
+/// that does (Chrome 159). A page sees the same events as for a link that opens
+/// its app without a question.
+/// `mailto:` never asks, so it and every other question go to the system's own
+/// `xdg-settings`.
+#[cfg(target_os = "linux")]
+fn ignore_app_links(runtime: &Path) -> Result<std::ffi::OsString> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = runtime.join("bin");
+    std::fs::create_dir(&directory)?;
+    let script = directory.join("xdg-settings");
+    std::fs::write(&script, XDG_SETTINGS)?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+    let mut path = directory.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()));
+    Ok(path)
+}
+
 pub(crate) fn launch_chrome_with_profile_dir(
     path: &Path,
     args: &[String],
@@ -194,6 +230,10 @@ pub(crate) fn launch_chrome_with_profile_dir(
     #[cfg(target_os = "linux")]
     if std::env::var_os("BREAKPAD_DUMP_LOCATION").is_none() {
         cmd.env("BREAKPAD_DUMP_LOCATION", runtime.join("crashes"));
+    }
+    #[cfg(target_os = "linux")]
+    if args.iter().any(|arg| arg.starts_with("--headless")) {
+        cmd.env("PATH", ignore_app_links(runtime)?);
     }
     let debugging_argument = match channel {
         DevToolsChannel::Port { live_session } => debugging_port_argument(args, live_session)?,

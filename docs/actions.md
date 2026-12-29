@@ -48,8 +48,21 @@ builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
 to it too.
 
 If the input makes the page leave, as a code box that submits its form after the
-last digit does, there is no value left to verify. Such a fill or select fails with
-`target_stale`, unless it has an expectation: then that alone decides.
+last digit does, there is no value left to verify. Such a fill fails with
+`target_stale`, unless it has an expectation: then that alone decides. A `select`
+in a drop-down that submits its form, or that the page draws anew, succeeds if the
+drop-down held the choice once the page had handled it, and is `target_stale` too
+if that could not be read.
+
+An "Actions..." menu acts on a choice and goes back to its first option. A `select`
+there gives the page the choice once and succeeds with the outcome
+`OutcomeUnknown` and no evidence, as a click does: name an expectation to prove
+what it did. That goes for a drop-down which then holds nothing, or a first option
+that is empty, disabled, hidden, or titled like a prompt (`Actions`, `Select ...`,
+`-- Go to --`, `More…`). A page that turns a choice down may do the same. If the
+drop-down goes back to any other option, such as a quantity of 1, that looks like
+a refusal: without an expectation, `select` waits for the choice to show and fails
+with `action_timeout`. The page got it once then too, so do not simply repeat it.
 
 The same goes for a click at a person's pace whose target the page replaces with
 another like it while the button is down, as a list that is rebuilt twice a second
@@ -212,7 +225,9 @@ Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
 element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
 a combobox, `h1`..`h6` headings, ...) and skip elements hidden from assistive
 technology (`aria-hidden`, `display:none`, `visibility:hidden`), so a hidden
-duplicate does not make the match ambiguous. The accessible name comes from
+duplicate does not make the match ambiguous. The options of a closed `<select>`
+count, but not those of one that is itself not rendered, such as the one behind a
+styled drop-down. The accessible name comes from
 `aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
 alternatives, the text of name-from-content roles (buttons, links, headings,
 cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
@@ -242,6 +257,15 @@ text, the match is the control: `text:Save` on `<a><span>Save</span></a>` is
 the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
 `Locator::count` and `all` see the same list.
+
+Custom elements are not among the usual text elements (below), so the innermost
+match can be a `<div>` around a list of them. The match is then the item that
+shows the text, one with a sibling of the same tag name: `text:Germany` on
+`<div><x-item>Canada</x-item><x-item>Germany</x-item></div>` is the second item,
+and a text that several items show is ambiguous. Parts with different names, such
+as an `<x-icon>` beside its `<x-label>`, are one thing, and the `<div>` around
+them stays the match. An only child is the match when the middle of the `<div>`
+misses it.
 
 Text that stands right in any other element (`<pre>`, `<section>`, a custom
 element, `<body>`, a plain-text or JSON page) is found too, but only when no
@@ -277,7 +301,8 @@ reach no handler, and a framework that takes over server-rendered HTML would
 drop it. So the first input to each document, in a frame too, waits for the
 scripts named in its HTML: deferred and module ones, preloaded modules, and async
 ones from the page's own site or from where it gets its styles. Other sites' async scripts
-(ads, analytics) are not waited for. The wait ends after 5s, once per document,
+(ads, analytics) are not waited for. It also waits for the page's first paint,
+because Chrome drops a press that comes sooner. The wait ends after 5s, once per document,
 and leaves the action the last 3s before its deadline (three quarters of a
 deadline under 4s), so a script that never answers delays input but does not
 stop it. Code that starts later, such as a part of the page loaded on demand,
@@ -518,6 +543,10 @@ Only these differences count as formatting:
   `2500.5` may become `$2,500.50`.
 - In a telephone field (`type=tel` or `autocomplete=tel`), a country code put
   before a number of seven or more digits: `+1 (555) 123-4567`.
+- Words that the page completed, as a combo box does, while what it added is
+  still selected: `Nor` may show as `Norway`. Not with a digit, `@` or other sign
+  in them, not in capitals only and not from one letter: `10` completed to `100`,
+  or `US` to `USD`, is another value.
 
 A field filled with `""` counts as empty if it then shows its placeholder or a
 template without a letter or digit, such as `(___) ___-____`.

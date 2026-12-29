@@ -68,7 +68,7 @@ impl BrowserProfile {
             }
             #[cfg(not(unix))]
             std::fs::create_dir(&path)?;
-            keep_downloads_in(
+            write_preferences(
                 &path,
                 &crate::download::without_verbatim_prefix(runtime.path().join("downloads")),
             )?;
@@ -77,15 +77,22 @@ impl BrowserProfile {
     }
 }
 
-/// Point an ephemeral profile's default download folder into the runtime
-/// directory, so a download no `DownloadWatch` asked for (a link that turns
-/// out to be a file) is removed with the profile instead of piling up in the
-/// user's own Downloads folder.
-fn keep_downloads_in(profile: &Path, downloads: &Path) -> Result<()> {
+/// The preferences of an ephemeral profile. A durable one is the user's and
+/// keeps its own.
+///
+/// - The default download folder is in the runtime directory, so a download no
+///   `DownloadWatch` asked for (a link that turns out to be a file) is removed
+///   with the profile instead of piling up in the user's own Downloads folder.
+/// - Printing is off: headed, `window.print()` holds the page until somebody
+///   answers the print preview, which no CDP command can. Without the preview
+///   a headless print ends as well: its `afterprint` never came, and until the
+///   next navigation `Page.printToPDF` failed with "already being printed".
+fn write_preferences(profile: &Path, downloads: &Path) -> Result<()> {
     let default = profile.join("Default");
     std::fs::create_dir(&default)?;
     let preferences = serde_json::json!({
         "download": { "default_directory": downloads },
+        "printing": { "enabled": false, "print_preview_disabled": true },
     });
     crate::util::write_private(
         &default.join("Preferences"),

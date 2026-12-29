@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve_settled, Look, Node},
+    locator::{is_pinned, resolve_settled, Look, Node},
     perform::{self, Verification},
     reformat::{emptied, reformatted},
     *,
@@ -160,17 +160,16 @@ impl Page {
             // A plain click reports what it visibly did; see `effects`.
             let probe =
                 exploratory && options.expect.is_none() && matches!(action, Action::Click { .. });
-            let (node, verification) = self
-                .prepare_and_perform(
-                    &action,
-                    (options.target == TargetWait::Wait)
-                        .then(|| Duration::from_millis(options.missing_target_ms)),
-                    probe,
-                    &dispatch,
-                    document,
-                    &mut cleanup,
-                )
-                .await?;
+            let performed = self.prepare_and_perform(
+                &action,
+                (options.target == TargetWait::Wait)
+                    .then(|| Duration::from_millis(options.missing_target_ms)),
+                probe,
+                &dispatch,
+                document,
+                &mut cleanup,
+            );
+            let (node, verification) = Box::pin(performed).await?;
 
             receipt.already_satisfied = matches!(verification, Verification::Noop);
             dispatch.note("verification");
@@ -179,7 +178,7 @@ impl Page {
                     &action,
                     node.as_ref(),
                     verification,
-                    matches!(options.expect, Some(Expectation::DownloadStarted)),
+                    options.expect.as_ref(),
                     &mut events,
                     &main_frame,
                 )
@@ -506,6 +505,7 @@ impl Page {
         let timers = self.timers_before_action().await;
         // When to give up on an option the drop-down lacks; see `overdue`.
         let mut no_option = None;
+        let mut started_over = false;
         loop {
             let started_in = self.document();
             let attempt = async {
@@ -564,8 +564,23 @@ impl Page {
                     dispatch.note_missing_option(error.message().to_owned());
                     perform::pause().await;
                 }
+                Ok((_, Verification::StartOver(error))) => {
+                    // Once, so that a page which does this at every press is
+                    // not pressed until the deadline.
+                    if started_over
+                        || wait_for_target.is_none()
+                        || action.target().is_none_or(is_pinned)
+                    {
+                        return Err(error);
+                    }
+                    started_over = true;
+                    perform::pause().await;
+                }
                 Ok((node, verification)) => {
                     self.note_action(action, node.as_ref(), timers).await;
+                    let verification = self
+                        .check_refill(node.as_ref(), verification, cleanup.input()?, dispatch)
+                        .await?;
                     return Ok((node, verification));
                 }
                 Err(error)
@@ -591,14 +606,14 @@ impl Page {
 
     /// Waits for the action's intrinsic result and returns the receipt's
     /// evidence for it, if any, and `ValueChange` for a filled value that the
-    /// page reformatted. With `download_expected` (a
-    /// `DownloadStarted` expectation) a navigation is not awaited: the download is the evidence.
+    /// page reformatted. With a `DownloadStarted` expectation a navigation is not
+    /// awaited: the download is the evidence.
     async fn verify_intrinsic(
         &self,
         action: &Action,
         node: Option<&Node>,
         verification: Verification,
-        download_expected: bool,
+        expect: Option<&Expectation>,
         events: &mut Events,
         main_frame: &MainFrame,
     ) -> Result<(Option<Evidence>, Option<ClickEffect>)> {
@@ -627,7 +642,7 @@ impl Page {
                 Some(Evidence::Value)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
-                if download_expected =>
+                if matches!(expect, Some(Expectation::DownloadStarted)) =>
             {
                 None
             }
@@ -653,13 +668,129 @@ impl Page {
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Seen(evidence) => Some(evidence),
+            Verification::Refilled { .. } => {
+                return Err(Error::cdp_msg("Filled field was not looked at"));
+            }
+            Verification::Chosen(expected) => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                self.verify_chosen(action, node, &expected, expect.is_some())
+                    .await?
+            }
+            Verification::SetBack { expected, prompt } => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                self.verify_set_back(action, node, &expected, prompt || expect.is_some())
+                    .await?
+            }
             Verification::Explicit => None,
             Verification::ClickLost => {
                 return Err(Error::coded(ErrorCode::TargetStale, perform::CLICK_LOST));
             }
-            Verification::NoOption { error, .. } => return Err(error),
+            Verification::NoOption { error, .. } | Verification::StartOver(error) => {
+                return Err(error)
+            }
         };
         Ok((evidence, effect))
+    }
+
+    /// The first look at a field whose text a fill replaced, for a page (Ext JS)
+    /// that moves the caret behind the old text some milliseconds after the
+    /// focus: 1 filled with 5 gives 15. If the field holds exactly both texts,
+    /// they are typed over, once, now that the caret has come to rest. A field
+    /// that is right needs no other look. Returns what is left to verify.
+    async fn check_refill(
+        &self,
+        node: Option<&Node>,
+        verification: Verification,
+        input: &mut ActionInput,
+        dispatch: &Dispatch,
+    ) -> Result<Verification> {
+        let Verification::Refilled {
+            expected,
+            behind,
+            mode,
+        } = verification
+        else {
+            return Ok(verification);
+        };
+        let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+        let left = Verification::Properties {
+            field: Evidence::Value,
+            expected: Value::String(expected.clone()),
+        };
+        dispatch.note("verification");
+        // A look that fails does so again in `verify_intrinsic`, where it is explained.
+        let look = self.past_navigation(|| node.properties()).await;
+        let held = look.unwrap_or_default();
+        if held["connected"] != true {
+            return Ok(left);
+        }
+        if held["value"] == expected.as_str() {
+            return Ok(Verification::Seen(Evidence::Value));
+        }
+        if held["value"] == behind.as_str() {
+            dispatch.note("input dispatch");
+            let typed = perform::retype(self, node, input, dispatch, &expected, mode);
+            if let Err(error) = Box::pin(typed).await {
+                return Err(self.target_replaced(error, "during input").await);
+            }
+        }
+        Ok(left)
+    }
+
+    /// Looks once more at a drop-down that held `expected` after the page had
+    /// handled the choice, for a page that takes it back a moment later; see
+    /// [`Self::verify_set_back`], whose `enough` is true too if an expectation
+    /// is there to decide. A page that submits the form or draws the list anew
+    /// for the choice has taken it: then that first reading stands.
+    async fn verify_chosen(
+        &self,
+        action: &Action,
+        node: &Node,
+        expected: &Value,
+        expects: bool,
+    ) -> Result<Option<Evidence>> {
+        let chosen = Ok(Some(Evidence::Selected));
+        if self.is_leaving() || self.navigation_pending() {
+            return chosen;
+        }
+        let document = self.document();
+        let gone = |error: &Error| target_left(error) || self.held_by_navigation(error, document);
+        let properties = match node.properties().await {
+            Err(error) if gone(&error) => return chosen,
+            properties => properties?,
+        };
+        let selected = Evidence::Selected.as_str();
+        if properties["connected"] != true || Node::property(&properties, selected) == *expected {
+            return chosen;
+        }
+        let prompt = match perform::choice_now(node).await {
+            Err(error) if gone(&error) => return chosen,
+            choice => choice?.prompt,
+        };
+        self.verify_set_back(action, node, expected, prompt || expects)
+            .await
+    }
+
+    /// What it means that the page got the choice of `expected` and set the
+    /// drop-down to something else. Input never says that it was refused, so
+    /// the choice is not made again. With `enough`, because the drop-down holds
+    /// no choice now, as an "Actions..." menu does after each, or because an
+    /// expectation decides, that is all there is to see: no evidence. An option
+    /// that is a choice of its own looks like a refusal: only `expected` will do.
+    async fn verify_set_back(
+        &self,
+        action: &Action,
+        node: &Node,
+        expected: &Value,
+        enough: bool,
+    ) -> Result<Option<Evidence>> {
+        if enough {
+            return Ok(None);
+        }
+        let selected = Evidence::Selected.as_str();
+        self.past_navigation(|| verify_properties(self, action, node, selected, expected))
+            .await?;
+        Ok(Some(Evidence::Selected))
     }
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never

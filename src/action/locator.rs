@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
 use crate::error::{classify, Motion};
-use crate::page::{AttachedFrame, FrameRoute, FrameSession, PathFrame};
+use crate::page::{AttachedFrame, FrameRoute, FrameSession, PathFrame, Unmapped};
 use crate::util::LockExt;
 use crate::{cdp::Session, Element, Error, ErrorCode, Page, Result};
 
@@ -780,6 +780,13 @@ impl Node {
         call_value(&result).map(Some)
     }
 
+    /// Whether the node is in a frame of the page, not in its top document.
+    pub(super) fn in_child_frame(&self, page: &Page) -> bool {
+        self.frame_id
+            .as_deref()
+            .is_some_and(|frame| frame != page.target_id().as_str())
+    }
+
     /// Whether the node lives in an out-of-process (cross-site) frame of `page`.
     pub(super) fn out_of_process(&self, page: &Page) -> bool {
         self.session.session_id() != page.session().session_id()
@@ -814,16 +821,20 @@ impl Node {
 
     /// `local`, a point of the node's frame, on the page. Fails unless every
     /// document on the way hits its iframe there.
-    pub(super) async fn on_page(&self, page: &Page, local: (f64, f64)) -> Result<(f64, f64)> {
+    pub(super) async fn on_page(
+        &self,
+        page: &Page,
+        local: (f64, f64),
+    ) -> std::result::Result<(f64, f64), Unmapped> {
         let Some(frame) = &self.frame_id else {
             return Ok(local);
         };
         let known = matches!(*self.way.lock_unpoisoned(), Way::Found(_));
-        match self.route(page, frame).await?.map(local).await {
-            Err(error) if known && error.raised_by_chrome() => {
+        match self.route(page, frame).await?.map(local, true).await {
+            Err(Unmapped::Failed(error)) if known && error.raised_by_chrome() => {
                 tracing::debug!("looking the way from frame {frame} up again: {error}");
                 *self.way.lock_unpoisoned() = Way::Unknown;
-                self.route(page, frame).await?.map(local).await
+                self.route(page, frame).await?.map(local, true).await
             }
             mapped => mapped,
         }

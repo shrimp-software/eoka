@@ -21,6 +21,7 @@ filter = """
 test(/^(failure_injection|network_idle)::/)
 | test(=keyboard_text::default_typing_speeds_up_to_fit_a_long_text_in_the_deadline)
 | test(=click_effects::a_click_that_left_nothing_to_wait_for_returns_early)
+| test(=dialogs::a_page_that_prints_goes_on_in_a_headed_browser)
 | test(=drag::native_pointer_event_semantics)
 | test(=html_drag::a_card_drops_in_a_headed_browser)
 | test(=input::human_pointer_moves_arrive_faster_than_frames)

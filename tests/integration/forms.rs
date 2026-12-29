@@ -1,6 +1,9 @@
-use crate::support;
+use crate::support::{self, HttpFixture, Response};
 use eoka::{ActionOptions, DispatchState};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::Semaphore;
 
 #[tokio::test]
@@ -735,4 +738,386 @@ async fn fields_in_sandboxed_iframes_are_filled_and_typed_into() {
         assert_eq!(field.value().await.unwrap(), value, "{frame}");
     }
     browser.close().await.unwrap();
+}
+
+/// What the page sent to `/log`, in order; `form.log` in the page's scripts
+/// sends it. Everything else gets `html`.
+async fn logging(html: &'static str) -> (HttpFixture, Log) {
+    let log = Log::default();
+    let sent = log.clone();
+    let server = HttpFixture::start(move |request| {
+        let sent = sent.clone();
+        async move {
+            if request.target == "/log" {
+                let text = String::from_utf8_lossy(&request.body).into_owned();
+                sent.lock().unwrap().push(text);
+            }
+            Response::html(&format!(
+                "<script>let queue=Promise.resolve();const send=text=>queue=queue.then(()=>\
+                 fetch('/log',{{method:'POST',body:text}}))</script>{html}"
+            ))
+        }
+    })
+    .await;
+    (server, log)
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// What the server got, once it has `last`: requests may still be under way.
+async fn received(log: &Log, last: &str) -> Vec<String> {
+    let arrived = async {
+        while !log.lock().unwrap().iter().any(|text| text == last) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let arrived = tokio::time::timeout(Duration::from_secs(20), arrived).await;
+    let sent = std::mem::take(&mut *log.lock().unwrap());
+    assert!(arrived.is_ok(), "{last} never came: {sent:?}");
+    sent
+}
+
+fn modes() -> [eoka::Mode; 2] {
+    [
+        eoka::Mode::Plain,
+        eoka::Mode::Stealth(eoka::Stealth::default()),
+    ]
+}
+
+// A "sort by" list. The page leaves at once or a little later, which it does
+// several times because it once took luck to see the choice in time.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_choice_that_submits_its_form_is_made_once_and_reported() {
+    let log = Log::default();
+    let sent = log.clone();
+    let server = HttpFixture::start(move |request| {
+        let sent = sent.clone();
+        async move {
+            let choice = String::from_utf8_lossy(&request.body).into_owned();
+            if !choice.is_empty() {
+                sent.lock().unwrap().push(choice.clone());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Response::html(&format!(
+                "<form method=post><select name=by onchange=form.submit()>\
+                 <option value=name>Name<option value=price>Price</select></form><p id=out>{choice}</p>"
+            ))
+        }
+    })
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_blank_page().await.unwrap();
+        for _ in 0..8 {
+            page.goto(&server.url).await.unwrap();
+            let receipt = page.locator("select").select(["price"]).await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Selected));
+            page.wait_until(eoka::Expectation::text("#out", "by=price"))
+                .await
+                .unwrap();
+            assert_eq!(received(&log, "by=price").await, ["by=price"]);
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// The month list of a calendar: the page draws the whole calendar anew for
+// each choice, or, in the last case, throws the choice away with it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_choice_that_replaces_its_drop_down_is_made_once() {
+    let (server, log) = logging(
+        "<div id=box></div><script>let month='1';const draw=()=>{\
+         box.innerHTML='<select><option value=1>Jan<option value=2>Feb<option value=3>Mar</select>';\
+         const list=box.firstChild;list.value=month;list.onchange=()=>{send(list.value);\
+         if(list.value==='3')list.value=month;else month=list.value;draw()}};draw()</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let list = page.locator("select");
+        list.select(["2"]).await.unwrap();
+        list.select(["1"]).await.unwrap();
+        list.select(["2"]).await.unwrap();
+        let error = list.select(["3"]).await.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
+        let shown: String = page.eval("month+box.firstChild.value").await.unwrap();
+        assert_eq!(shown, "22");
+        assert_eq!(received(&log, "3").await, ["2", "1", "2", "3"]);
+        browser.close().await.unwrap();
+    }
+}
+
+// The press takes the focus from the text field, for whose change the page
+// draws the form anew: nothing has been chosen yet. A page that does so at
+// every press is not pressed for ever.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_drop_down_replaced_as_it_is_pressed_is_chosen_from_once() {
+    let (server, log) = logging(
+        "<div id=box></div><script>const held={name:'',size:'s'};let size,always=false;const draw=()=>{\
+         box.innerHTML='<input><select><option value=s>S<option value=m>M<option value=l>L</select>';\
+         const name=box.children[0];size=box.children[1];name.value=held.name;size.value=held.size;\
+         name.onchange=()=>{held.name=name.value;send(held.name);draw()};\
+         size.onchange=()=>{held.size=size.value;send(held.size)};\
+         size.onmousedown=()=>{if(always){send('pressed');draw()}}};draw()</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        page.locator("input").fill("Ada").await.unwrap();
+        page.locator("select").select(["l"]).await.unwrap();
+        let shown: String = page.eval("size.value+held.size").await.unwrap();
+        assert_eq!(shown, "ll");
+        // macOS assigns the option without a press, so the text keeps the focus.
+        let pressed = !cfg!(target_os = "macos");
+        let sent = if pressed { &["Ada", "l"][..] } else { &["l"] };
+        assert_eq!(received(&log, "l").await, sent);
+        if pressed {
+            page.eval("always=true").discard().await.unwrap();
+            let error = page.locator("select").select(["m"]).await.unwrap_err();
+            assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
+            page.eval("send('end')").discard().await.unwrap();
+            assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// Ext JS moves the caret behind the old text about 2 ms after the focus, so
+// that 1 filled with 5 gives 15. Here that comes right after the script that
+// focuses the field, always before the first key.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_refill_whose_old_text_the_page_kept_is_typed_once_more() {
+    let (server, log) = logging(
+        "<input id=n value=1><input id=w value=Oslo><textarea id=t>old</textarea><input id=stuck value=1>\
+         <button onclick=\"send([n,w,t].map(e=>e.value).join())\">Save</button>\
+         <script>const behind=e=>e.setSelectionRange(e.value.length,e.value.length);let typed=0;\
+         for(const e of [n,w,t])e.onfocus=()=>queueMicrotask(()=>behind(e));\
+         stuck.onkeydown=()=>behind(stuck);stuck.oninput=()=>typed++</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (field, value) in [("#n", "5"), ("#w", "Bergen"), ("#t", "new")] {
+            let receipt = page.locator(field).fill(value).await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+            assert_eq!(receipt.effect, None, "{field}");
+        }
+        page.locator("button").click().await.unwrap();
+        assert_eq!(received(&log, "5,Bergen,new").await, ["5,Bergen,new"]);
+        browser.close().await.unwrap();
+    }
+
+    // A field that never lets its text be replaced is typed into twice at
+    // most, and fails.
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let error = page.locator("#stuck").fill("5").await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ValueMismatch, "{error}");
+    assert_eq!(page.eval::<u32>("typed").await.unwrap(), 2);
+    browser.close().await.unwrap();
+}
+
+// A combo box completes the text and selects what it added. Only for words
+// that is what was asked for: a longer number or code is another value.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn words_that_the_page_completes_count_and_numbers_do_not() {
+    let (server, log) = logging(
+        "<input id=i><button onclick=send(i.value)>Save</button><script>\
+         const list=['Norway','Saint Lucia','100','USD','Order 7','ann@b.test','Male','Peru'];\
+         i.oninput=e=>{const typed=i.value,at=typed.length;if(!at||e.inputType.startsWith('delete'))return;\
+         const full=list.find(o=>o.toLowerCase().startsWith(typed.toLowerCase()));\
+         if(full&&full.length>at){i.value=full;i.setSelectionRange(full==='Peru'?full.length:at,full.length)}}</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let field = page.locator("#i");
+        for (typed, completed) in [("Nor", "Norway"), ("saint l", "Saint Lucia")] {
+            let receipt = field.fill(typed).await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+            assert_eq!(receipt.effect, Some(eoka::ClickEffect::ValueChange));
+            page.locator("button").click().await.unwrap();
+            assert_eq!(received(&log, completed).await, [completed]);
+        }
+        let exact = field.fill("Norway").await.unwrap();
+        assert_eq!(exact.effect, None);
+        for typed in ["10", "US", "Order", "ann", "M", "P"] {
+            let error = field.fill(typed).await.unwrap_err();
+            let mismatch = eoka::ErrorCode::ValueMismatch;
+            assert_eq!(error.code(), mismatch, "{typed}: {error}");
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// Leaving a field draws the whole form anew, as with a partial postback, so the
+// press on the next field takes that one away before anything is typed.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fields_of_a_form_that_is_drawn_anew_after_each_are_filled_once() {
+    let (server, log) = logging(
+        "<div id=box></div><button onclick=\"send('saved '+JSON.stringify(held))\">Save</button><script>\
+         const held={a:'',b:'old',c:'old'};let always=false;const draw=()=>{box.innerHTML='';\
+         for(const id in held){const e=document.createElement('input');e.id=id;e.value=held[id];\
+         e.onchange=()=>{held[id]=e.value;send(id+'='+e.value);draw()};\
+         e.onmousedown=()=>{if(always){send('pressed');draw()}};box.append(e)}};draw()</script>",
+    )
+    .await;
+    for mode in modes() {
+        let stealth = matches!(mode, eoka::Mode::Stealth(_));
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (field, value) in [("#a", "Ada"), ("#b", "Bonn"), ("#c", "")] {
+            page.locator(field).fill(value).await.unwrap();
+        }
+        page.locator("button").click().await.unwrap();
+        let saved = r#"saved {"a":"Ada","b":"Bonn","c":""}"#;
+        assert_eq!(
+            received(&log, saved).await,
+            ["a=Ada", "b=Bonn", "c=", saved]
+        );
+
+        // A page that does so at every press gets two presses, and no text.
+        if stealth {
+            page.eval("always=true").discard().await.unwrap();
+            let error = page.locator("#b").fill("Rome").await.unwrap_err();
+            let changed = eoka::ErrorCode::ActionabilityChanged;
+            assert_eq!(error.code(), changed, "{error}");
+            page.eval("send('end')").discard().await.unwrap();
+            assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// Drop-downs that go back to `b`, their first option, for each choice. `make`
+/// adds one; what the page is given goes to the server.
+const MENUS: &str = "<style>#far{margin-top:4000px}.box{position:relative;display:inline-block}\
+     .over{position:absolute;inset:0;background:#eee}</style><p id=out></p><script>\
+     const make=(id,title,{on='change',more='',count=3,attrs='',late=null,over=''}={})=>{\
+     let options=`<option ${more}>${title}</option>`;\
+     for(let i=1;i<count;i++)options+=`<option value=v${i}>Item ${i}</option>`;\
+     document.write(`<div id=${id} class=box><select ${attrs}>${options}</select>${over}</div>`);\
+     const list=document.querySelector(`#${id} select`);\
+     list.addEventListener(on,()=>{const value=list.value;if(value===list.options[0].value)return;\
+     send(id+' '+value);out.textContent=id;list.selectedIndex=0;\
+     if(late)setTimeout(()=>{list.value=value},late)})};\
+     make('plain','Actions',{more:'value=0'});\
+     make('input','Choose',{on:'input'});\
+     make('long','Go to...',{count:60});\
+     make('disabled','X',{more:'disabled selected'});\
+     make('covered','-- none --',{over:'<div class=over></div>'});\
+     make('far','Select one');\
+     make('amount','1');\
+     make('later','1',{late:300});\
+     </script>";
+
+// The page acts on the choice as it gets it, so a second one would act twice.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_menu_that_goes_back_to_its_title_gets_a_choice_once() {
+    let (server, log) = logging(MENUS).await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (id, value) in [
+            ("plain", "v2"),
+            ("input", "v2"),
+            ("long", "v45"),
+            ("disabled", "v1"),
+            ("covered", "v2"),
+            ("far", "v1"),
+        ] {
+            let menu = page.locator(format!("#{id} select").as_str());
+            let sent = format!("{id} {value}");
+            for _ in 0..2 {
+                let receipt = menu.select([value]).await;
+                let receipt = receipt.unwrap_or_else(|error| panic!("{id}: {error}"));
+                assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown, "{id}");
+                assert_eq!(receipt.verification, None, "{id}");
+                assert_eq!(receipt.dispatch, DispatchState::Acknowledged, "{id}");
+                page.eval("send('end')").discard().await.unwrap();
+                assert_eq!(received(&log, "end").await, [sent.as_str(), "end"]);
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// A quantity that goes back to 1 looks like a refusal, so it is no success, but
+// it is not asked for again either. An expectation decides instead, and so does
+// the page that shows the choice after all.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_choice_that_the_page_turns_down_is_made_once_and_no_success() {
+    let (server, log) = logging(MENUS).await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let amount = page.locator("#amount select");
+        let refused = amount.select(["v2"]).timeout(Duration::from_secs(8)).await;
+        let error = refused.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+        assert!(error.to_string().contains("got the choice once"), "{error}");
+        page.eval("send('end')").discard().await.unwrap();
+        assert_eq!(received(&log, "end").await, ["amount v2", "end"]);
+
+        page.eval("out.textContent=''").discard().await.unwrap();
+        let shown = eoka::Expectation::text("#out", "amount");
+        let receipt = amount.select(["v1"]).expect(shown).await.unwrap();
+        assert_eq!(receipt.verification, Some(eoka::Evidence::Text));
+        assert_eq!(received(&log, "amount v1").await, ["amount v1"]);
+
+        let later = page.locator("#later select").select(["v1"]).await.unwrap();
+        assert_eq!(later.verification, Some(eoka::Evidence::Selected));
+        assert_eq!(received(&log, "later v1").await, ["later v1"]);
+        browser.close().await.unwrap();
+    }
+}
+
+// Such a menu may submit its form too: the page is gone with the list back at
+// its title, but it had the choice before.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_menu_that_submits_its_form_and_goes_back_gets_a_choice_once() {
+    let log = Log::default();
+    let sent = log.clone();
+    let server = HttpFixture::start(move |request| {
+        let sent = sent.clone();
+        async move {
+            let choice = String::from_utf8_lossy(&request.body).into_owned();
+            if !choice.is_empty() {
+                sent.lock().unwrap().push(choice.clone());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Response::html(&format!(
+                "<form method=post><select name=do onchange=\"form.submit();selectedIndex=0\">\
+                 <option value=''>Actions<option value=pay>Pay</select></form><p id=out>{choice}</p>"
+            ))
+        }
+    })
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_blank_page().await.unwrap();
+        for _ in 0..8 {
+            page.goto(&server.url).await.unwrap();
+            let receipt = page.locator("select").select(["pay"]).await.unwrap();
+            assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown);
+            page.wait_until(eoka::Expectation::text("#out", "do=pay"))
+                .await
+                .unwrap();
+            assert_eq!(received(&log, "do=pay").await, ["do=pay"]);
+        }
+        browser.close().await.unwrap();
+    }
 }

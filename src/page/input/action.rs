@@ -75,6 +75,7 @@ fn drag_path(from: (f64, f64), to: (f64, f64)) -> impl Iterator<Item = (f64, f64
 pub(crate) struct ActionInput {
     session: Session,
     state: OwnedMutexGuard<HeldInputState>,
+    redrawn: bool,
 }
 
 impl ActionInput {
@@ -105,7 +106,20 @@ impl ActionInput {
         Ok(Self {
             session: session.clone(),
             state,
+            redrawn: false,
         })
+    }
+
+    /// Make Chrome draw the page anew within `limit`; only once per action.
+    pub(crate) async fn redraw_once(&mut self, limit: std::time::Duration) {
+        if std::mem::replace(&mut self.redrawn, true) {
+            return;
+        }
+        match tokio::time::timeout(limit, self.session.redraw()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!("Chrome did not draw the page anew: {error}"),
+            Err(_) => tracing::debug!("Chrome did not draw the page anew within {limit:?}"),
+        }
     }
 
     async fn send_mouse(
@@ -997,5 +1011,43 @@ mod tests {
             seen,
             [expected("left", &["asked"]), expected("middle", &[])].concat()
         );
+    }
+
+    #[tokio::test]
+    async fn an_action_draws_the_page_anew_once_and_does_not_mind_a_refusal() {
+        let place = json!({"pageX":0,"pageY":0,"x":0,"y":0,"width":0,"height":0});
+        for refused in [true, false] {
+            let (mut input, mut peer) = input().await;
+            let mut captures = 0;
+            let redraws = async {
+                input.redraw_once(LONG).await;
+                input.redraw_once(LONG).await;
+            };
+            let answer = async {
+                while let Some(Ok(message)) = peer.next().await {
+                    let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    let id = command["id"].clone();
+                    let result = json!({"sessionId":"viewport","cssVisualViewport":place,"cssContentSize":place});
+                    let mut reply = json!({"id":id,"result":result});
+                    if command["method"] == "Page.captureScreenshot" {
+                        captures += 1;
+                        if refused {
+                            let error = json!({"code":-32000,"message":"Unable to capture"});
+                            reply = json!({"id":id,"error":error});
+                        }
+                    }
+                    send_json(&mut peer, reply).await;
+                }
+            };
+            tokio::select! {
+                () = redraws => {}
+                () = answer => panic!("connection closed"),
+            }
+            assert_eq!(captures, 1);
+        }
+        // One that is never answered ends with its limit.
+        let (mut input, _peer) = input().await;
+        let redraw = input.redraw_once(Duration::from_millis(50));
+        tokio::time::timeout(LONG, redraw).await.unwrap();
     }
 }

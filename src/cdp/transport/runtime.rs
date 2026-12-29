@@ -91,9 +91,10 @@ impl Drop for RuntimeDirectory {
     }
 }
 
-/// How long removal waits for processes that are still exiting.
+/// How long removal waits for processes that are still exiting. A loaded
+/// Windows machine has kept a file for more than 15 s.
 const REMOVAL_GRACE: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(windows) { 15 } else { 1 });
+    std::time::Duration::from_secs(if cfg!(windows) { 45 } else { 1 });
 
 fn remove_dir_if_exists(path: &Path) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + REMOVAL_GRACE;

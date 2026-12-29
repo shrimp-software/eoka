@@ -291,3 +291,26 @@ async fn looks_at_once_do_not_read_each_others_elements() {
     futures_util::future::join_all(looks).await;
     distant.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_fill_over_other_text_looks_at_the_field_no_more_often() {
+    let fixture = HttpFixture::html("<input id=empty><input id=held>").await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let fills = async |field: &str, before: &str| {
+        let set = format!("document.querySelector('{field}').value='{before}'");
+        let mut fewest = usize::MAX;
+        for _ in 0..3 {
+            page.eval(&set).discard().await.unwrap();
+            distant.browser.tabs().await.unwrap();
+            distant.trips.store(0, Ordering::Relaxed);
+            page.locator(field).fill("5").await.unwrap();
+            fewest = fewest.min(distant.trips.load(Ordering::Relaxed));
+        }
+        fewest
+    };
+    let (empty, held) = (fills("#empty", "").await, fills("#held", "1").await);
+    assert_eq!(held, empty, "over other text and into an empty field");
+    distant.close().await;
+}

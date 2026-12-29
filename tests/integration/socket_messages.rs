@@ -95,7 +95,9 @@ async fn site(answers: &Arc<Semaphore>) -> HttpFixture {
 }
 
 /// Holds answers up, as a link full of messages does, and waits until those
-/// reach the page but no longer the link.
+/// reach the page but no longer the link. Holds them up longer each time: how
+/// much counts depends on how long Chrome took to answer when connecting, which
+/// a busy machine draws out.
 async fn until_filtered(page: &Page, link: &Tunnel) {
     let usual = link.one_way.swap(100, Ordering::Relaxed);
     let count = "[sockets, events]";
@@ -110,6 +112,7 @@ async fn until_filtered(page: &Page, link: &Tunnel) {
             if fewest > 4 && bytes < 4 * MESSAGE {
                 return;
             }
+            link.one_way.fetch_add(100, Ordering::Relaxed);
         }
     };
     tokio::time::timeout(LONG, filtered)

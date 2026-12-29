@@ -187,14 +187,26 @@ async fn a_scroll_of_the_page_keeps_a_number_in_an_iframe() {
     for host in ["a.test", "b.test"] {
         let url = format!("http://a.test:{}/{host}", fixture.port());
         let page = browser.new_page(&url).await.unwrap();
-        let field = page.locator("#q").in_frame(field_frame(&page).await);
+        let frame = field_frame(&page).await;
+        let field = page.locator("#q").in_frame(frame.clone());
         field.fill("30").await.unwrap();
         let click = page.locator("#go").click();
         click.expect(Expectation::text("#n", "1")).await.unwrap();
         let field = field.element().await.unwrap();
         assert_eq!(field.value().await.unwrap(), "30", "{host}");
         let wheels: u32 = page.eval("wheels").await.unwrap();
-        assert!(wheels > 6, "{host}: {wheels} notches");
+        if wheels <= 6 {
+            let page_at: serde_json::Value = page
+                .eval("[scrollY, innerHeight, go.getBoundingClientRect().top, document.activeElement.localName]")
+                .await
+                .unwrap();
+            let frame_at: serde_json::Value = page
+                .eval("[scrollY, document.activeElement.id, q.matches(':hover')]")
+                .frame(Frame::Id(frame))
+                .await
+                .unwrap();
+            panic!("{host}: {wheels} notches, page {page_at}, frame {frame_at}");
+        }
     }
     browser.close().await.unwrap();
 }

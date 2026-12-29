@@ -1,6 +1,8 @@
-// Whether a script that may handle input to this document has yet to run.
-// Input that comes sooner reaches no handler, and a framework that takes over
-// server-rendered controls drops it.
+// Whether a script that may handle input to this document has yet to run, or
+// the page has yet to be on the screen. Input that comes before the scripts
+// reaches no handler, and a framework that takes over server-rendered controls
+// drops it. Chrome itself drops a press that comes before the first paint,
+// which is late where the graphics process is slow to start.
 function scriptsPending() {
     // Longest wait for one document, from the first look, and how long after
     // its load a preloaded module still counts as one the page is starting.
@@ -9,7 +11,23 @@ function scriptsPending() {
     // the document from finishing: nothing else tells that they are here.
     const IMPORTS = 500;
     const first = globalThis.__eoka_first_input ??= {at: performance.now(), ready: false};
+    // Chrome draws this many frames without a paint only if the page is empty.
+    const FRAMES = 10;
+    const unpainted = () => {
+        // A frame out of view paints nothing, and a hidden tab draws no frames.
+        if (window !== top || document.visibilityState !== 'visible') return false;
+        if (first.frames >= FRAMES || performance.getEntriesByType('paint').length) return false;
+        if (first.frames === undefined) {
+            first.frames = 0;
+            const count = () => {
+                if (++first.frames < FRAMES) requestAnimationFrame(count);
+            };
+            requestAnimationFrame(count);
+        }
+        return true;
+    };
     const pending = () => {
+        if (unpainted()) return true;
         const {domContentLoadedEventEnd, loadEventEnd} = performance.timing;
         const complete = document.readyState === 'complete';
         if (complete && Date.now() - loadEventEnd > LIMIT) return false;

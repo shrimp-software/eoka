@@ -84,6 +84,13 @@ kept across launches with its fingerprint identity. `Profile::durable(dir)`
 uses Chrome's default profile; `profile: Some("Profile 1".into())` picks a
 named one.
 
+Printing is off in an ephemeral profile, for the page and for a person at the
+window: headed, `window.print()` would hold the page until somebody answers the
+print preview. `Page.printToPDF` (sent through `Session::send`) still works.
+eoka does not change the preferences of a durable profile, so there
+`window.print()` still opens the preview. To turn it off, close Chrome and set
+`"printing": {"enabled": false}` in the profile's `Preferences` file.
+
 ## Fonts
 
 Pages measure which fonts render, and whether emoji draw as boxes. A
@@ -124,7 +131,10 @@ patch artifacts, Chrome temporary files and (on Linux) crash dumps; with an ephe
 profile, downloads no `DownloadWatch` asked for land there too, not in the
 user's Downloads folder. `TMPDIR`, `TMP`, `TEMP` and, on Linux, `BREAKPAD_DUMP_LOCATION`
 (unless the caller set it) are set only on child commands, never on the
-calling process. An explicit runtime root does not depend on the default
+calling process. A headless Chrome on Linux also gets a `PATH` that starts with a
+small `xdg-settings` from this directory: it makes Chrome ignore links to other
+apps (`tel:`, `zoommtg:`), which it would ask about in a dialog nobody can
+answer. An explicit runtime root does not depend on the default
 temporary directory. The caller's root and any durable profile directory are
 preserved, including existing profile permissions. Closing or dropping the
 browser removes the child; one left by a process that was killed is removed

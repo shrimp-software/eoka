@@ -144,6 +144,27 @@ All notable changes to this project will be documented in this file.
   once. Pages where a listed element shows the text match as before.
 - `DownloadWatch` no longer fails with "Download target ancestry limit
   exceeded" after 256 popups. It remembers the last 256 that closed.
+- A drop-down that submits its form or is drawn anew for the choice ("sort by"
+  lists, ASP.NET `AutoPostBack`, the month list of a jQuery UI calendar) no
+  longer fails with `target_stale` though the page took the choice, which a retry
+  made twice. One that the page replaces as it is pressed, before anything is
+  chosen, is looked up again, once; a choice that may have been made is not.
+- A `select` in a menu that resets itself in its own `change` handler
+  ("Actions...") no longer gives the page the choice twice and then fails with
+  `action_timeout`. It succeeds with the outcome `OutcomeUnknown`. No choice that
+  reached the page is made again. If the drop-down goes back to an option that is
+  a choice of its own, as after a refusal, the `select` still fails.
+- Refilling a field at machine speed on a page that moves the caret just after
+  the focus, as Ext JS does, no longer leaves the old text before the new one (1
+  filled with 5 gave 15 and `value_mismatch`). If the field holds exactly both
+  texts, the fill types over them, once.
+- A fill of a combo box that completes the text ("Nor" becomes "Norway", with
+  the rest selected) succeeds with the effect `value_change` instead of failing
+  with `value_mismatch`. Numbers, codes and single letters that the page
+  completes still fail.
+- Filling a form at a person's pace that the page draws anew after each field no
+  longer fails with `actionability_changed`. The click that leaves one field
+  replaces the next, which is looked up again, once, if nothing was typed yet.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
   held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
   Meta, except on Linux, where Chrome does report it.
@@ -296,6 +317,13 @@ All notable changes to this project will be documented in this file.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
+- `text:` in a list of custom elements (`<x-item>`) finds the item, not the
+  `<div>` around the list, whose middle a click pressed: another item was chosen
+  and the receipt said Ok. A text that several items show is now ambiguous there,
+  as in any other list.
+- `role:option` no longer matches the options of a `<select>` that is not
+  rendered, which made those of the styled drop-down in its place (jQuery UI)
+  ambiguous.
 - Text locators no longer match the choices of a drop-down that it does not
   draw. `text:Rome` was visible while Rome was only a choice of a closed
   `<select>`, and a click on it pressed the middle of the drop-down. The chosen
@@ -307,6 +335,16 @@ All notable changes to this project will be documented in this file.
   the shape it is written on, such as a node's name in Node-RED. They ran into
   the deadline as "covered by rect". Only a shape in the label's own group and
   painted below it counts.
+- A click in a cross-site iframe that is changing size, such as a payment form
+  that opens or grows, no longer fails at once with `precondition_failed`, and
+  neither do `Element::bounding_box` and `Page::frame_point_to_viewport`. They
+  measure again until the iframe's document has its new size, for up to 2 s.
+- A click in a cross-site iframe that Chrome sends no pointer input, which
+  happens rarely after a nested one has moved, no longer waits out its deadline.
+  After half a second eoka has Chrome draw the page anew, once per action.
+- `Browser::close` no longer loses what a page has just written to
+  `localStorage` in a durable profile when Chrome's storage process is behind. It
+  waits for that process, for at most 2 s, if a tab is open.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
@@ -353,6 +391,11 @@ All notable changes to this project will be documented in this file.
   scripts, at most 5 s and never into the last 3 s before the action's deadline
   (three quarters of a deadline under 4 s). `goto` and reads are as fast as before, and so is
   input to a page whose scripts have run.
+- The first click on a new page is no longer lost, and reported as done, where
+  Chrome's graphics process is slow to start, as in the first window on a busy
+  machine. Chrome drops a press that comes before the page's first paint, so the
+  first input to a document now waits for that too. With graphics held up for
+  2.5 s, 20 of 80 first clicks were lost before and none of 80 now.
 - Role locators find a control by the name Chrome's accessibility tree gives it.
   `role:button:Search` on `<button><img alt="Search"></button>` ran into the
   deadline; so did image links, icons with an `aria-label` and text that a style
@@ -410,6 +453,18 @@ All notable changes to this project will be documented in this file.
 - `select` no longer lets the page see the release of the Enter that picks the
   option. Chrome keeps a real one from the page. flatpickr took it for the end
   of typing a year, so choosing August moved the calendar to 1907.
+- Headed, `window.print()` no longer freezes the tab until somebody answers the
+  print preview. Printing is off in ephemeral profiles, also for a person at the
+  window. A durable profile keeps its own settings, so there the preview still
+  opens.
+- Headless, a page that called `window.print()` gets its `afterprint` event and
+  can still be saved with `Page.printToPDF`, which failed with "Page is already
+  being printed". Ephemeral profiles only, as above.
+- Headless on Linux, a link to another app (`tel:`, `sms:`, `zoommtg:`) no longer
+  makes the tab lose every later click and key. Chrome asked whether to open the
+  app, in a dialog nobody could answer; it now ignores such links, and the page
+  sees the same events as for a link that opens its app without a question.
+  macOS, Windows, headed windows and connected Chromes still ask.
 - `select` waits for an option that is not in the drop-down yet, such as a state
   that loads once a country is chosen, for as long as an action waits for a
   target that matches nothing (`missing_target_ms`, 5s by default). It failed at

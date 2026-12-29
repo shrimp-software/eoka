@@ -190,7 +190,8 @@ impl ActionCall {
 
     /// Fail with `expectation_required` before dispatch when a click, typing,
     /// key press, submit or drag has no expectation, instead of returning an
-    /// `OutcomeUnknown` receipt.
+    /// `OutcomeUnknown` receipt. A `select` in a menu that goes back to its
+    /// first option after each choice still returns one.
     pub fn strict(mut self) -> Self {
         self.strict = true;
         self

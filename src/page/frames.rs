@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use futures_util::future::{join, join_all, try_join, try_join3, try_join_all, BoxFuture};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
 use super::evaluate::decode_lenient;
 use super::{FrameInfo, FrameSession, Page, PointCheck};
@@ -110,7 +112,7 @@ impl Snapshot {
         for attempt in 0..3 {
             match Self::capture_once(page).await {
                 Err(error) if frame_discovery_raced(&error) && attempt < 2 => {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 result => return result,
             }
@@ -381,10 +383,15 @@ impl FrameRoute {
         self.0.len() == 2
     }
 
-    /// Maps a point of the frame to the page's viewport; fails unless every
-    /// document on the way hits its iframe there.
-    pub(crate) async fn map(&self, point: (f64, f64)) -> Result<(f64, f64)> {
-        let mapped = map_points(self, &[point], None, true).await?;
+    /// Maps a point of the frame to the page's viewport; with `hit_test`, fails
+    /// unless every document on the way hits its iframe there.
+    pub(crate) async fn map(
+        &self,
+        point: (f64, f64),
+        hit_test: bool,
+    ) -> std::result::Result<(f64, f64), Unmapped> {
+        let measured = measure(self, hit_test.then_some(point)).await;
+        let mapped = map_points(self, measured, vec![point], None, hit_test).await?;
         Ok(mapped.first().copied().unwrap_or(point))
     }
 }
@@ -645,6 +652,47 @@ static OWNER_GEOMETRY_AND_HIT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Why a [`FrameRoute`] has no answer.
+pub(crate) enum Unmapped {
+    /// A frame's viewport is not the size of its iframe element. While that
+    /// changes size, a renderer of its own hears of each size a frame late.
+    Resizing,
+    Failed(Error),
+}
+
+impl From<Error> for Unmapped {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// How long the document in an iframe gets to take on the size of its element.
+const RESIZE_WAIT: Duration = Duration::from_secs(2);
+
+/// `measure`, again while an iframe changes size on the way. It is told whether
+/// it runs again: what was read inside that iframe before is out of date.
+pub(crate) async fn once_resized<T, F>(measure: impl Fn(bool) -> F) -> Result<T>
+where
+    F: Future<Output = std::result::Result<T, Unmapped>>,
+{
+    let until = Instant::now() + RESIZE_WAIT;
+    let mut again = false;
+    loop {
+        match measure(again).await {
+            Ok(measured) => return Ok(measured),
+            Err(Unmapped::Failed(error)) => return Err(error),
+            Err(Unmapped::Resizing) if Instant::now() >= until => {
+                return Err(Error::coded(
+                    ErrorCode::PreconditionFailed,
+                    "Frame owner and viewport dimensions differ",
+                ));
+            }
+            Err(Unmapped::Resizing) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+        again = true;
+    }
+}
+
 /// How far a box may reach past its frame's viewport, which Chrome reports in
 /// whole CSS pixels.
 const EDGE_SLACK: f64 = 1.0;
@@ -666,16 +714,35 @@ fn only_process_boundary(path: &[Level], level: usize) -> bool {
     boundaries.next() == Some(level) && boundaries.next().is_none()
 }
 
-/// Map `points` of the route's first frame to top-level viewport coordinates.
-/// Every frame is measured once for all of them. A point outside a viewport on
+/// A frame's viewport size, and the element that shows it.
+type Measured<'a> = (Result<[f64; 2]>, Result<Option<Owner<'a>>>);
+
+/// Every frame of the route as it is now, measured together. `point` of the
+/// first frame, if given, is hit-tested in the next one.
+async fn measure(FrameRoute(path): &FrameRoute, point: Option<(f64, f64)>) -> Vec<Measured<'_>> {
+    join_all(path.iter().enumerate().map(|(level, entry)| {
+        let point = point.filter(|_| level == 0);
+        join(viewport_size(entry), async move {
+            match &entry.owner {
+                Some(element) => owner(element, point).await.map(Some),
+                None => Ok(None),
+            }
+        })
+    }))
+    .await
+}
+
+/// Map `points` of the route's first frame to top-level viewport coordinates,
+/// checked against `measured` from the frame up. A point outside a viewport on
 /// the way fails, and so does one on its right or bottom edge unless `slack`
 /// allows for it: a box that fills its frame has its corners there.
 async fn map_points(
     FrameRoute(path): &FrameRoute,
-    points: &[(f64, f64)],
+    measured: Vec<Measured<'_>>,
+    mut points: Vec<(f64, f64)>,
     slack: Option<f64>,
     hit_test: bool,
-) -> Result<Vec<(f64, f64)>> {
+) -> std::result::Result<Vec<(f64, f64)>, Unmapped> {
     let outside = |points: &[(f64, f64)], size: [f64; 2]| {
         let outside = |at: f64, size: f64| match slack {
             Some(slack) => at < -slack || at > size + slack,
@@ -692,23 +759,6 @@ async fn map_points(
         }
         Ok(())
     };
-    // Only the first frame's point is known before anything is measured.
-    let first = match points {
-        [point] if hit_test => Some(*point),
-        _ => None,
-    };
-    let mut points = points.to_vec();
-    // Measured together, then checked from the frame up.
-    let measured = join_all(path.iter().enumerate().map(|(level, entry)| {
-        let point = first.filter(|_| level == 0);
-        join(viewport_size(entry), async move {
-            match &entry.owner {
-                Some(element) => owner(element, point).await.map(Some),
-                None => Ok(None),
-            }
-        })
-    }))
-    .await;
     for (level, (size, owner)) in measured.into_iter().enumerate() {
         let size = size?;
         outside(&points, size)?;
@@ -724,10 +774,7 @@ async fn map_points(
                 _ => Vec::new(),
             };
             if !ratios.iter().any(|ratio| owner.fits(size, *ratio)) {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Frame owner and viewport dimensions differ",
-                ));
+                return Err(Unmapped::Resizing);
             }
             // A viewport larger than its iframe is cut off at the iframe.
             outside(&points, [owner.geometry.width, owner.geometry.height])?;
@@ -754,7 +801,7 @@ impl Page {
     async fn frame_path(&self, id: &str, attach: usize) -> Result<Vec<PathFrame>> {
         for attempt in 0..3 {
             if attempt > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
             match self.frame_path_once(id, attach).await {
                 Ok(Some(path)) => return Ok(path),
@@ -853,8 +900,7 @@ impl Page {
         }
         let map = |path: Vec<PathFrame>| async move {
             let route = FrameRoute::find(path).await?;
-            let mapped = map_points(&route, &[point], None, hit_test).await?;
-            Ok(mapped.first().copied().unwrap_or(point))
+            once_resized(|_| route.map(point, hit_test)).await
         };
         self.on_frame_path(frame_id, map).await
     }
@@ -943,29 +989,55 @@ impl Page {
             let Some(frame) = path.first() else {
                 return Err(Error::cdp_msg("Empty frame path"));
             };
-            let session = frame.session()?;
+            let session = frame.session()?.clone();
             let in_page = session.session_id() == page;
-            let mut model = match session.box_model(backend_node_id).await {
-                Err(error) if classify::is(&error, classify::CdpFailure::NotRendered) => {
-                    return Ok((Err(error), in_page));
-                }
-                model => model?,
-            };
-            if !in_page {
-                let corners: Vec<(f64, f64)> = model
-                    .content
-                    .chunks_exact(2)
-                    .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
-                    .collect();
+            let route = if in_page {
+                None
+            } else {
                 let root = path.iter().rposition(|above| {
                     let above = above.session.as_ref().map(Session::session_id);
                     above == Some(session.session_id())
                 });
-                let route = FrameRoute::find(path.split_off(root.unwrap_or(0))).await?;
-                let mapped = map_points(&route, &corners, Some(EDGE_SLACK), false).await?;
-                model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
-            }
-            Ok((Ok(model), in_page))
+                Some(FrameRoute::find(path.split_off(root.unwrap_or(0))).await?)
+            };
+            let model = once_resized(|_| async {
+                // Together, so that a frame that changes size has one size.
+                let (model, measured) = join(session.box_model(backend_node_id), async {
+                    match &route {
+                        Some(route) => Some((route, measure(route, None).await)),
+                        None => None,
+                    }
+                })
+                .await;
+                let mut model = match model {
+                    Err(error) if classify::is(&error, classify::CdpFailure::NotRendered) => {
+                        return Ok(Err(error));
+                    }
+                    model => model?,
+                };
+                if let Some((route, measured)) = measured {
+                    let corners = model
+                        .content
+                        .chunks_exact(2)
+                        .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
+                        .collect();
+                    let slack = Some(EDGE_SLACK);
+                    let mapped = match map_points(route, measured, corners, slack, false).await {
+                        // The frame may have shrunk between the box and its size.
+                        Err(Unmapped::Failed(error))
+                            if error.code() == ErrorCode::TargetUnavailable
+                                && session.box_model(backend_node_id).await?.content
+                                    != model.content =>
+                        {
+                            return Err(Unmapped::Resizing);
+                        }
+                        mapped => mapped?,
+                    };
+                    model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
+                }
+                Ok(Ok(model))
+            });
+            Ok((model.await?, in_page))
         };
         let (model, in_page) = self.on_frame_path(frame_id, measure).await?;
         if in_page {
@@ -1083,8 +1155,6 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::cdp::test_peer::{connect, next_command, send_json, Peer};
     use crate::cdp::Connection;
