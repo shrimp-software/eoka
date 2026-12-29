@@ -407,11 +407,8 @@ const LEAVE_WAIT: Duration = Duration::from_millis(500);
 /// until it commits or stops, and the next look at the page waits for that.
 /// Also false [`LEAVE_WAIT`] after `since`, the first time this was true.
 async fn leaves(page: &Page, dispatch: &Dispatch, since: &mut Option<Instant>) -> bool {
-    let session = page.session();
-    let leaving = session
-        .transport()
-        .is_leaving(session.session_id().as_str(), page.target_id().as_str())
-        && since.get_or_insert_with(Instant::now).elapsed() < LEAVE_WAIT;
+    let leaving =
+        page.is_leaving() && since.get_or_insert_with(Instant::now).elapsed() < LEAVE_WAIT;
     if leaving {
         pause_for(dispatch, "preparation: waiting for the page to navigate").await;
     }
