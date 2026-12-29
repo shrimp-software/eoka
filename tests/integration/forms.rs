@@ -885,3 +885,40 @@ async fn a_drop_down_replaced_as_it_is_pressed_is_chosen_from_once() {
         browser.close().await.unwrap();
     }
 }
+
+// Ext JS moves the caret behind the old text about 2 ms after the focus, so
+// that 1 filled with 5 gives 15. Here that comes right after the script that
+// focuses the field, always before the first key.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_refill_whose_old_text_the_page_kept_is_typed_once_more() {
+    let (server, log) = logging(
+        "<input id=n value=1><input id=w value=Oslo><textarea id=t>old</textarea><input id=stuck value=1>\
+         <button onclick=\"send([n,w,t].map(e=>e.value).join())\">Save</button>\
+         <script>const behind=e=>e.setSelectionRange(e.value.length,e.value.length);let typed=0;\
+         for(const e of [n,w,t])e.onfocus=()=>queueMicrotask(()=>behind(e));\
+         stuck.onkeydown=()=>behind(stuck);stuck.oninput=()=>typed++</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (field, value) in [("#n", "5"), ("#w", "Bergen"), ("#t", "new")] {
+            let receipt = page.locator(field).fill(value).await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+            assert_eq!(receipt.effect, None, "{field}");
+        }
+        page.locator("button").click().await.unwrap();
+        assert_eq!(received(&log, "5,Bergen,new").await, ["5,Bergen,new"]);
+        browser.close().await.unwrap();
+    }
+
+    // A field that never lets its text be replaced is typed into twice at
+    // most, and fails.
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let error = page.locator("#stuck").fill("5").await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ValueMismatch, "{error}");
+    assert_eq!(page.eval::<u32>("typed").await.unwrap(), 2);
+    browser.close().await.unwrap();
+}

@@ -147,6 +147,10 @@ All notable changes to this project will be documented in this file.
   longer fails with `target_stale` though the page took the choice, which a retry
   made twice. One that the page replaces as it is pressed, before anything is
   chosen, is looked up again, once; a choice that may have been made is not.
+- Refilling a field at machine speed on a page that moves the caret just after
+  the focus, as Ext JS does, no longer leaves the old text before the new one (1
+  filled with 5 gave 15 and `value_mismatch`). If the field holds exactly both
+  texts, the fill types over them, once.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
   held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
   Meta, except on Linux, where Chrome does report it.

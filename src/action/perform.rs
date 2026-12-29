@@ -121,6 +121,14 @@ pub(super) enum Verification {
         field: Evidence,
         expected: Value,
     },
+    /// A field that held text is to hold `expected` instead. It holds `behind`,
+    /// both texts, if the page moved the caret behind the old one just after
+    /// the field got the focus; then `mode` is how to [`retype`].
+    Refilled {
+        expected: String,
+        behind: String,
+        mode: crate::InputMode,
+    },
     Navigation {
         loader: Option<String>,
     },
@@ -1969,10 +1977,45 @@ async fn fill(
             expected: value.to_owned(),
         });
     }
-    Ok(Verification::Properties {
+    Ok(refilled(&props, expected, mode))
+}
+
+/// What a fill of the field with these properties from before leaves to verify.
+fn refilled(before: &Value, expected: Value, mode: crate::InputMode) -> Verification {
+    if let (Some("text"), Some(old), Some(new)) = (
+        before["fillMode"].as_str(),
+        before["value"].as_str(),
+        expected.as_str(),
+    ) {
+        // At a person's pace a key selects the old text, well after the focus.
+        let quick = mode != crate::InputMode::Human && before["editor"] != true;
+        if quick && !old.is_empty() && !new.is_empty() {
+            return Verification::Refilled {
+                behind: format!("{old}{new}"),
+                expected: new.to_owned(),
+                mode,
+            };
+        }
+    }
+    Verification::Properties {
         field: Evidence::Value,
         expected,
-    })
+    }
+}
+
+/// Replace all that a field holds by typing `text`, as [`fill`] does.
+pub(super) async fn retype(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+    mode: crate::InputMode,
+) -> Result<()> {
+    take_focus(node, dispatch, true, true).await?;
+    type_into(page, node, input, dispatch, text, mode, Tab::Text)
+        .await
+        .map(drop)
 }
 
 /// Set a slider to the value `step` is near and press the key from there; see

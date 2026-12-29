@@ -579,6 +579,9 @@ impl Page {
                 }
                 Ok((node, verification)) => {
                     self.note_action(action, node.as_ref(), timers).await;
+                    let verification = self
+                        .check_refill(node.as_ref(), verification, cleanup.input()?, dispatch)
+                        .await?;
                     return Ok((node, verification));
                 }
                 Err(error)
@@ -666,6 +669,9 @@ impl Page {
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Seen(evidence) => Some(evidence),
+            Verification::Refilled { .. } => {
+                return Err(Error::cdp_msg("Filled field was not looked at"));
+            }
             Verification::Chosen(expected) => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
                 self.verify_chosen(action, node, &expected).await?;
@@ -680,6 +686,51 @@ impl Page {
             }
         };
         Ok((evidence, effect))
+    }
+
+    /// The first look at a field whose text a fill replaced, for a page (Ext JS)
+    /// that moves the caret behind the old text some milliseconds after the
+    /// focus: 1 filled with 5 gives 15. If the field holds exactly both texts,
+    /// they are typed over, once, now that the caret has come to rest. A field
+    /// that is right needs no other look. Returns what is left to verify.
+    async fn check_refill(
+        &self,
+        node: Option<&Node>,
+        verification: Verification,
+        input: &mut ActionInput,
+        dispatch: &Dispatch,
+    ) -> Result<Verification> {
+        let Verification::Refilled {
+            expected,
+            behind,
+            mode,
+        } = verification
+        else {
+            return Ok(verification);
+        };
+        let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+        let left = Verification::Properties {
+            field: Evidence::Value,
+            expected: Value::String(expected.clone()),
+        };
+        dispatch.note("verification");
+        // A look that fails does so again in `verify_intrinsic`, where it is explained.
+        let look = self.past_navigation(|| node.properties()).await;
+        let held = look.unwrap_or_default();
+        if held["connected"] != true {
+            return Ok(left);
+        }
+        if held["value"] == expected.as_str() {
+            return Ok(Verification::Seen(Evidence::Value));
+        }
+        if held["value"] == behind.as_str() {
+            dispatch.note("input dispatch");
+            let typed = perform::retype(self, node, input, dispatch, &expected, mode);
+            if let Err(error) = Box::pin(typed).await {
+                return Err(self.target_replaced(error, "during input").await);
+            }
+        }
+        Ok(left)
     }
 
     /// Looks once more at a drop-down that held `expected` after the page had
