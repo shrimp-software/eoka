@@ -212,7 +212,9 @@ Role locators (`LocatorQuery::Role`) match the explicit `role` attribute or the
 element's implicit HTML role (`a[href]` is a link, `input` a textbox, `select`
 a combobox, `h1`..`h6` headings, ...) and skip elements hidden from assistive
 technology (`aria-hidden`, `display:none`, `visibility:hidden`), so a hidden
-duplicate does not make the match ambiguous. The accessible name comes from
+duplicate does not make the match ambiguous. The options of a closed `<select>`
+count, but not those of one that is itself not rendered, such as the one behind a
+styled drop-down. The accessible name comes from
 `aria-labelledby`, `aria-label`, `<label>`s, `alt`/`value`/caption
 alternatives, the text of name-from-content roles (buttons, links, headings,
 cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
@@ -242,6 +244,15 @@ text, the match is the control: `text:Save` on `<a><span>Save</span></a>` is
 the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
 `Locator::count` and `all` see the same list.
+
+Custom elements are not among the usual text elements (below), so the innermost
+match can be a `<div>` around a list of them. The match is then the item that
+shows the text, one with a sibling of the same tag name: `text:Germany` on
+`<div><x-item>Canada</x-item><x-item>Germany</x-item></div>` is the second item,
+and a text that several items show is ambiguous. Parts with different names, such
+as an `<x-icon>` beside its `<x-label>`, are one thing, and the `<div>` around
+them stays the match. An only child is the match when the middle of the `<div>`
+misses it.
 
 Text that stands right in any other element (`<pre>`, `<section>`, a custom
 element, `<body>`, a plain-text or JSON page) is found too, but only when no

@@ -52,6 +52,38 @@ function(text, mode) {
     }
     const controls = Array.from(targets).filter(isControl);
 
+    // Custom elements are no usual text elements, so the innermost usual match
+    // may be the box around a whole list of them, and pressing its middle
+    // presses another item. (This reference used to stop at that box, too.)
+    // The matches in it that are one of several alike stand for it, each at the
+    // level where it is; so does an only child that its middle misses.
+    const letters = raw => squash(raw).toLowerCase().replace(/\s/g, '');
+    const itemsIn = el => {
+        if (Array.from(el.childNodes).some(node => node.nodeType === Node.TEXT_NODE && holdsNeedle(squash(node.data)))) return [el];
+        const isCustom = part => part.localName.includes('-') && part instanceof HTMLElement;
+        const pressable = part => part.getBoundingClientRect().width > 0 && part.getBoundingClientRect().height > 0
+            && (getComputedStyle(part).pointerEvents !== 'none' || getComputedStyle(el).pointerEvents === 'none');
+        const parts = Array.from(el.querySelectorAll('*')).filter(part => isCustom(part)
+            && letters(part.textContent).includes(letters(needle))
+            && part.checkVisibility({ visibilityProperty: true }) && matches(part));
+        const items = parts.filter(part => !parts.some(other => other !== part && part.contains(other))).map(part => {
+            // From the match outwards, up to but without `el`.
+            const path = [];
+            for (let up = part; up !== el; up = up.parentElement) path.push(up);
+            const alike = up => Array.from(up.parentElement.children).filter(other => other.localName === up.localName).length > 1;
+            const level = path.findIndex((up, i) => alike(up) && path.slice(0, i + 1).some(up => isCustom(up) && pressable(up)));
+            const item = level < 0 ? el : path.slice(0, level + 1).findLast(up => isCustom(up) && pressable(up));
+            const inside = item === el ? path : path.slice(0, path.indexOf(item));
+            const whole = item.getBoundingClientRect();
+            const box = part.getBoundingClientRect();
+            const [x, y] = [(whole.left + whole.right) / 2, (whole.top + whole.bottom) / 2];
+            const missed = x < box.left || x > box.right || y < box.top || y > box.bottom;
+            return missed && pressable(part) && inside.every(up => up.parentElement.children.length === 1) ? part : item;
+        });
+        const innermost = Array.from(new Set(items)).filter(item => !items.some(other => other !== item && item.contains(other)));
+        return innermost.length ? innermost : [el];
+    };
+
     // Every other element that shows the text and has it in a text of its own,
     // or has a part of it and holds no element that shows it all. Of those, the
     // innermost.
@@ -79,5 +111,5 @@ function(text, mode) {
         const holders = around(standing);
         return standing.filter(el => !holders.has(el));
     };
-    return { usual: controls.length ? controls : Array.from(targets), wider };
+    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), wider };
 }

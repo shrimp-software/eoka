@@ -181,6 +181,66 @@ function(text, mode, inScope = () => true) {
     }
     const controls = Array.from(targets).filter(isControl);
 
+    // A custom element is no usual text element, so in a list of them the match
+    // above is what is around the list, whose middle is another item. Such a
+    // match gives way to the item that shows the text: the innermost custom
+    // element around it that has a sibling of its kind. Parts that differ, such
+    // as an icon beside its label, are one thing, and that is what is around
+    // them. So is an only child, unless the middle of what is around it misses it.
+    const custom = el => el instanceof HTMLElement && el.localName.includes('-');
+    const letters = s => squash(s).toLowerCase().replace(/\s/g, '');
+    const needleLetters = letters(needle);
+    const isPeer = el => {
+        for (const way of ['nextElementSibling', 'previousElementSibling']) {
+            for (let other = el[way]; other; other = other[way]) {
+                if (other.localName === el.localName) return true;
+            }
+        }
+        return false;
+    };
+    const itemsIn = el => {
+        // Text of its own is no item's.
+        const own = node => node.nodeType === Node.TEXT_NODE && matches(squash(node.data));
+        if (!el.firstElementChild || Array.from(el.childNodes).some(own)) return [el];
+        const around = new Set();
+        const items = new Set();
+        const lets = getComputedStyle(el).pointerEvents === 'none';
+        // One that has no box of its own, or lets the pointer through, takes no press.
+        const pressable = part => {
+            const { width, height } = part.getBoundingClientRect();
+            return width > 0 && height > 0 && (lets || getComputedStyle(part).pointerEvents !== 'none');
+        };
+        const itemOf = part => {
+            let item = null;
+            for (let up = part; up !== el; up = up.parentElement) {
+                if (custom(up) && pressable(up)) item = up;
+                if (item && isPeer(up)) return item;
+            }
+            return null;
+        };
+        const missedBy = (whole, part) => {
+            for (let up = part; up !== whole; up = up.parentElement) {
+                if (up.parentElement.childElementCount > 1) return false;
+            }
+            const { left, right, top, bottom } = whole.getBoundingClientRect();
+            const box = part.getBoundingClientRect();
+            const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+            return x < box.left || x > box.right || y < box.top || y > box.bottom;
+        };
+        for (const part of Array.from(el.querySelectorAll('*')).reverse()) {
+            if (!custom(part) || around.has(part) || !letters(part.textContent).includes(needleLetters)
+                || !rendered(part) || !matches(read(part))) continue;
+            for (let up = part.parentElement; up !== el && !around.has(up); up = up.parentElement) around.add(up);
+            const item = itemOf(part) || el;
+            items.add(item !== part && pressable(part) && missedBy(item, part) ? part : item);
+        }
+        // Innermost here too.
+        for (const item of Array.from(items)) {
+            for (let up = item; up !== el;) items.delete(up = up.parentElement);
+        }
+        return items.size ? Array.from(items).reverse() : [el];
+    };
+
     // Text can also stand right in any other element: a <pre>, a <section>, a
     // custom element, <body>. Of those, the innermost rendered one whose text
     // matches counts, and only if some of the match is text of its own: a <tr>
@@ -261,5 +321,5 @@ function(text, mode, inScope = () => true) {
         const matched = new Set(standing);
         return deepAll('*').filter(el => matched.has(el));
     };
-    return { usual: controls.length ? controls : Array.from(targets), wider };
+    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), wider };
 }
