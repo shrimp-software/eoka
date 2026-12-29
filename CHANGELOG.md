@@ -305,6 +305,10 @@ All notable changes to this project will be documented in this file.
   the shape it is written on, such as a node's name in Node-RED. They ran into
   the deadline as "covered by rect". Only a shape in the label's own group and
   painted below it counts.
+- A click in a cross-site iframe that is changing size, such as a payment form
+  that opens or grows, no longer fails at once with `precondition_failed`, and
+  neither do `Element::bounding_box` and `Page::frame_point_to_viewport`. They
+  measure again until the iframe's document has its new size, for up to 2 s.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every

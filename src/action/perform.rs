@@ -10,7 +10,10 @@ use super::{
 use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
-    page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, Tab, MOUSE_DRAG},
+    page::{
+        classify_navigation, once_resized, ActionInput, HeldMoves, NavigationStart, Tab, Unmapped,
+        MOUSE_DRAG,
+    },
     Error, ErrorCode, Page, Result,
 };
 use futures_util::FutureExt;
@@ -765,7 +768,7 @@ async fn unmoved(
     let (on_page, now) = match read_together(node, local, require_enabled).await? {
         Some(read) => read,
         None => (
-            node.on_page(page, local).await?,
+            once_resized(|_| node.on_page(page, local)).await?,
             frame_point(node, require_enabled).await?,
         ),
     };
@@ -1078,8 +1081,11 @@ fn point_in(props: &Value, require_enabled: bool) -> Result<(f64, f64)> {
 
 /// The viewport point of the target's centre, where non-human input goes.
 pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
-    let local = frame_point(node, require_enabled).await?;
-    node.on_page(page, local).await
+    once_resized(|_| async {
+        let local = frame_point(node, require_enabled).await?;
+        node.on_page(page, local).await
+    })
+    .await
 }
 
 /// `local` on the page, and the target's centre in its frame, both read in the
@@ -1094,11 +1100,14 @@ async fn read_together(
     let Some(route) = node.single_route() else {
         return Ok(None);
     };
-    let read = futures_util::future::join(route.map(local), frame_point(node, require_enabled));
-    match read.await {
-        (Err(error), _) if error.raised_by_chrome() => Ok(None),
-        (on_page, now) => Ok(Some((on_page?, now?))),
-    }
+    once_resized(|_| async {
+        let on_page = route.map(local, true);
+        match futures_util::future::join(on_page, frame_point(node, require_enabled)).await {
+            (Err(Unmapped::Failed(error)), _) if error.raised_by_chrome() => Ok(None),
+            (on_page, now) => Ok(Some((on_page?, now?))),
+        }
+    })
+    .await
 }
 
 /// Whether the target still takes a press where it did: at `local` in its own
@@ -1130,7 +1139,15 @@ async fn shown_point(
     dispatch: &Dispatch,
 ) -> Result<(f64, f64)> {
     let hidden = |error: &Error| error.code() == ErrorCode::ActionabilityChanged;
-    match node.on_page(page, local).await {
+    let mapped = once_resized(|again| async move {
+        let local = if again {
+            frame_point(node, require_enabled).await?
+        } else {
+            local
+        };
+        node.on_page(page, local).await
+    });
+    match mapped.await {
         Err(error) if hidden(&error) => {}
         mapped => return mapped,
     }

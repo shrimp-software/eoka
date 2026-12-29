@@ -840,3 +840,47 @@ async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() 
         browser.close().await.unwrap();
     }
 }
+
+/// The iframe's renderer hears of each new size a frame after its element has
+/// it, so while it changes size the two are measured apart.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_iframe_that_changes_size_can_be_clicked_and_measured() {
+    let fixture = fixture(&["b.test"]).await;
+    for browser in browsers().await {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let id = frame(&page, "b.test", "/form").await;
+        page.eval("document.documentElement.style.height = '100%'")
+            .frame(Frame::Id(id.clone()))
+            .discard()
+            .await
+            .unwrap();
+        page.eval("document.querySelector('iframe').style.transition = 'height .8s linear'")
+            .discard()
+            .await
+            .unwrap();
+        let root = element(&page, &id, "html").await;
+        for round in 0..8 {
+            let height = [120, 800][(round + 1) % 2];
+            page.eval(&format!(
+                "document.querySelector('iframe').style.height = '{height}px'"
+            ))
+            .discard()
+            .await
+            .unwrap();
+            // Measured on its own, for it comes too late after a click.
+            if round < 4 {
+                click_counts(&page, &id, "b.test").await;
+            } else {
+                let shown = root.bounding_box().await.unwrap().unwrap();
+                assert!((119.0..=801.0).contains(&shown.height), "{shown:?}");
+            }
+            page.eval("Promise.all(document.getAnimations().map(a => a.finished))")
+                .discard()
+                .await
+                .unwrap();
+        }
+        assert_eq!(text(&page, &id, "#n").await.unwrap(), "4");
+        browser.close().await.unwrap();
+    }
+}
