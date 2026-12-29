@@ -858,6 +858,20 @@ impl Node {
         Ok(result["result"]["value"] == true)
     }
 
+    /// Makes [`Self::pointer_arrived`] wait for input that comes from now on.
+    pub(super) async fn forget_pointer(&self) -> Result<()> {
+        if let Some(observer) = &self.hover_observer {
+            let _: Value = self
+                .session
+                .send(
+                    "Runtime.callFunctionOn",
+                    &json!({"objectId":observer,"functionDeclaration":"function(){this.listen()}"}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
         self.hover_observer = Some(
             self.arm(ARM_HOVER)

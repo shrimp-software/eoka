@@ -140,7 +140,38 @@ pub(super) struct Choice {
     /// The values it holds.
     pub(super) selected: Vec<String>,
     /// It holds none, or an option that is none, such as "Actions...".
-    pub(super) prompt: bool,
+    prompt: bool,
+    /// It holds its first option, which may be the title of a menu.
+    first: bool,
+}
+
+/// What a drop-down that no longer holds the choice went back to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Back {
+    /// No choice at all.
+    Prompt,
+    /// The first option, which it had before too: the title of a menu, or a
+    /// choice that the page would not give up.
+    Start,
+    /// An option that is a choice of its own.
+    Other,
+}
+
+impl Choice {
+    /// What the drop-down went back to, if it held `before` at first.
+    pub(super) fn back(&self, before: &[String]) -> Back {
+        if self.prompt {
+            Back::Prompt
+        } else if self.first && self.selected == before {
+            Back::Start
+        } else {
+            Back::Other
+        }
+    }
+
+    pub(super) fn is(&self, expected: &Value) -> bool {
+        json!(normalized_values(&self.selected)) == *expected
+    }
 }
 
 /// Reads the [`Choice`] of a drop-down that holds another option than the page
@@ -173,13 +204,21 @@ pub(super) enum Verification {
     Explicit,
     /// The action itself saw the result.
     Seen(Evidence),
-    /// The drop-down held these values after the page had handled the choice.
-    Chosen(Value),
-    /// The page got the choice of these values, and set the drop-down to
-    /// something else as it handled it. `prompt`: to no choice at all.
+    /// The drop-down held these values after the page had handled the choice,
+    /// and `before` until then. A drop-down that is drawn anew has `until` to
+    /// show the choice.
+    Chosen {
+        expected: Value,
+        before: Vec<String>,
+        until: Instant,
+    },
+    /// The page got the choice of these values, and set the drop-down back as
+    /// it handled it. One that is back at its first option has `until` to show
+    /// the choice after all.
     SetBack {
         expected: Value,
-        prompt: bool,
+        back: Back,
+        until: Instant,
     },
     Noop,
     /// The page replaced the target while the button was down.
@@ -876,8 +915,10 @@ async fn reach(
             ));
         }
         dispatch.note("preparation: pointer input has not reached the frame yet");
-        if started.elapsed() >= REDRAW_AFTER {
-            input.redraw_once(REDRAW_WAIT).await;
+        if started.elapsed() >= REDRAW_AFTER && input.redraw_once(REDRAW_WAIT).await {
+            // For a moment after it, Chrome may send input to the page around the
+            // frame again: a move that arrived before it proves nothing.
+            node.forget_pointer().await?;
         }
         pause().await;
         input.move_to(dispatch, x, y).await?;
@@ -1741,7 +1782,7 @@ async fn select_values(
     let expected = json!(expected);
     let untouched = match picked {
         // Never assigned as well: the page would act on it twice.
-        Picked::Taken(choice) => return Ok(taken(dispatch, &choice, expected)),
+        Picked::Taken(choice) => return Ok(taken(dispatch, &choice, expected, existing)),
         Picked::Gone => return Ok(Verification::StartOver(drop_down_replaced())),
         Picked::NotTried => true,
         Picked::Missed => false,
@@ -1759,13 +1800,30 @@ async fn select_values(
         return Err(options_unavailable());
     }
     let choice = serde_json::from_value(assigned)?;
-    Ok(taken(dispatch, &choice, expected))
+    Ok(taken(dispatch, &choice, expected, existing))
 }
 
-/// What is left to verify once the page has handled the choice of `expected`.
-fn taken(dispatch: &Dispatch, choice: &Choice, expected: Value) -> Verification {
-    if json!(normalized_values(&choice.selected)) == expected {
-        return Verification::Chosen(expected);
+/// How long a drop-down that does not hold the choice, at its first option or
+/// drawn anew, gets to show it after all.
+const SHOWN_LATE: Duration = Duration::from_secs(1);
+
+/// What is left to verify once the page has handled the choice of `expected`,
+/// where the drop-down held `before`.
+fn taken(
+    dispatch: &Dispatch,
+    choice: &Choice,
+    expected: Value,
+    before: Vec<String>,
+) -> Verification {
+    let deadline = Instant::from_std(dispatch.deadline());
+    let left = deadline.saturating_duration_since(Instant::now());
+    let until = Instant::now() + SHOWN_LATE.min(left / 2);
+    if choice.is(&expected) {
+        return Verification::Chosen {
+            expected,
+            before,
+            until,
+        };
     }
     // For the message, should the wait for `expected` run out.
     dispatch.note_blocker(Some(
@@ -1773,8 +1831,28 @@ fn taken(dispatch: &Dispatch, choice: &Choice, expected: Value) -> Verification 
     ));
     Verification::SetBack {
         expected,
-        prompt: choice.prompt,
+        back: choice.back(&before),
+        until,
     }
+}
+
+/// The [`Choice`] of the drop-down that the page drew in place of the target,
+/// if there is one with the options `wanted`.
+pub(super) async fn redrawn_choice(
+    page: &Page,
+    action: &Action,
+    wanted: &Value,
+) -> Result<Option<Choice>> {
+    let Some(target) = action.target().filter(|target| !is_pinned(target)) else {
+        return Ok(None);
+    };
+    let Some(node) = resolve(page, target, None).await? else {
+        return Ok(None);
+    };
+    if node.call(SELECT_VALID, vec![wanted.clone()]).await? != true {
+        return Ok(None);
+    }
+    choice_now(&node).await.map(Some)
 }
 
 fn drop_down_replaced() -> Error {

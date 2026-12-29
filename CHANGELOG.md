@@ -148,12 +148,15 @@ All notable changes to this project will be documented in this file.
   lists, ASP.NET `AutoPostBack`, the month list of a jQuery UI calendar) no
   longer fails with `target_stale` though the page took the choice, which a retry
   made twice. One that the page replaces as it is pressed, before anything is
-  chosen, is looked up again, once; a choice that may have been made is not.
+  chosen, is looked up again, once; a choice that may have been made is not. If
+  the new drop-down holds something else, the outcome is `OutcomeUnknown`.
 - A `select` in a menu that resets itself in its own `change` handler
   ("Actions...") no longer gives the page the choice twice and then fails with
-  `action_timeout`. It succeeds with the outcome `OutcomeUnknown`. No choice that
-  reached the page is made again. If the drop-down goes back to an option that is
-  a choice of its own, as after a refusal, the `select` still fails.
+  `action_timeout`. It succeeds with the outcome `OutcomeUnknown`, whatever the
+  language of the menu's title. No choice that reached the page is made again,
+  also where a handler above the drop-down takes it. If the drop-down goes back to
+  an option that is a choice of its own, as after a refusal, the `select` still
+  fails.
 - Refilling a field at machine speed on a page that moves the caret just after
   the focus, as Ext JS does, no longer leaves the old text before the new one (1
   filled with 5 gave 15 and `value_mismatch`). If the field holds exactly both
@@ -338,7 +341,8 @@ All notable changes to this project will be documented in this file.
 - A click in a cross-site iframe that is changing size, such as a payment form
   that opens or grows, no longer fails at once with `precondition_failed`, and
   neither do `Element::bounding_box` and `Page::frame_point_to_viewport`. They
-  measure again until the iframe's document has its new size, for up to 2 s.
+  measure again until the iframe's document has its new size: for up to 2 s once
+  the iframe is at rest, and up to 10 s while it goes on changing size.
 - A click in a cross-site iframe that Chrome sends no pointer input, which
   happens rarely after a nested one has moved, no longer waits out its deadline.
   After half a second eoka has Chrome draw the page anew, once per action.

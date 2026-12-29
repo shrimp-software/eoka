@@ -111,15 +111,17 @@ impl ActionInput {
     }
 
     /// Make Chrome draw the page anew within `limit`; only once per action.
-    pub(crate) async fn redraw_once(&mut self, limit: std::time::Duration) {
+    /// Whether it was asked to now.
+    pub(crate) async fn redraw_once(&mut self, limit: std::time::Duration) -> bool {
         if std::mem::replace(&mut self.redrawn, true) {
-            return;
+            return false;
         }
         match tokio::time::timeout(limit, self.session.redraw()).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::debug!("Chrome did not draw the page anew: {error}"),
             Err(_) => tracing::debug!("Chrome did not draw the page anew within {limit:?}"),
         }
+        true
     }
 
     async fn send_mouse(
@@ -1020,8 +1022,8 @@ mod tests {
             let (mut input, mut peer) = input().await;
             let mut captures = 0;
             let redraws = async {
-                input.redraw_once(LONG).await;
-                input.redraw_once(LONG).await;
+                assert!(input.redraw_once(LONG).await);
+                assert!(!input.redraw_once(LONG).await);
             };
             let answer = async {
                 while let Some(Ok(message)) = peer.next().await {
@@ -1030,6 +1032,8 @@ mod tests {
                     let result = json!({"sessionId":"viewport","cssVisualViewport":place,"cssContentSize":place});
                     let mut reply = json!({"id":id,"result":result});
                     if command["method"] == "Page.captureScreenshot" {
+                        // A part of the page would turn a recording black.
+                        assert_eq!(command["params"]["clip"], Value::Null);
                         captures += 1;
                         if refused {
                             let error = json!({"code":-32000,"message":"Unable to capture"});

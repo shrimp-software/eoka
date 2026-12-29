@@ -1121,3 +1121,88 @@ async fn a_menu_that_submits_its_form_and_goes_back_gets_a_choice_once() {
         browser.close().await.unwrap();
     }
 }
+
+// Menus whose title says nothing in English, and pages that take the choice
+// above the list, before the list's own listeners.
+const FOREIGN_MENUS: &str = "<style>.box{margin:12px;width:200px}</style><p id=out></p><script>\
+     const make=(id,options)=>document.write(`<div id=${id} class=box><select>${options}</select></div>`);\
+     const verbs='<option value=del>Löschen<option value=mail>Senden';\
+     make('german','<option value=0>Aktionen'+verbs);\
+     make('counted','<option value=0>Aktionen (3)'+verbs);\
+     make('later','<option value=0>操作'+verbs);\
+     make('above','<option value=0>Aktionen'+verbs);\
+     make('silent','<option value=0>Aktionen'+verbs);\
+     make('told','<option value=s>Klein<option value=del>Groß');\
+     const take=(event,id)=>{const list=event.target;if(list.parentNode.id!==id||list.selectedIndex===0)return;\
+     send(id+' '+list.value);list.selectedIndex=0;return list};\
+     for(const id of ['german','counted','told'])\
+     document.querySelector(`#${id} select`).addEventListener('change',event=>{\
+     if(take(event,id)&&id==='told')event.target.setAttribute('aria-invalid','true')});\
+     document.querySelector('#later select').addEventListener('change',event=>setTimeout(()=>take(event,'later')));\
+     document.addEventListener('input',event=>take(event,'above'),true);\
+     document.addEventListener('input',event=>{if(take(event,'silent'))event.stopImmediatePropagation()},true);\
+     </script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_menu_in_another_language_or_taken_from_above_gets_a_choice_once() {
+    let (server, log) = logging(FOREIGN_MENUS).await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for id in ["german", "counted", "later", "above", "silent"] {
+            let css = format!("#{id} select");
+            let menu = page.locator(css.as_str());
+            let sent = format!("{id} del");
+            for _ in 0..2 {
+                let receipt = menu.select(["del"]).await;
+                let receipt = receipt.unwrap_or_else(|error| panic!("{id}: {error}"));
+                if id != "later" {
+                    assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown, "{id}");
+                    assert_eq!(receipt.verification, None, "{id}");
+                }
+                assert_eq!(received(&log, &sent).await, [sent.as_str()]);
+                page.wait_until(eoka::Expectation::value(css.as_str(), "0"))
+                    .await
+                    .unwrap();
+            }
+        }
+        page.eval("send('end')").discard().await.unwrap();
+        assert_eq!(received(&log, "end").await, ["end"]);
+
+        // The page marks the list: that is a refusal, wherever it goes back to.
+        let told = page.locator("#told select").select(["del"]);
+        let error = told.timeout(Duration::from_secs(8)).await.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+        page.eval("send('end')").discard().await.unwrap();
+        assert_eq!(received(&log, "end").await, ["told del", "end"]);
+        browser.close().await.unwrap();
+    }
+}
+
+// The page draws the list anew for the choice. If the new one holds the old
+// option, or none, the page may have turned the choice down.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_redrawn_drop_down_with_another_option_is_no_proof() {
+    let (server, log) = logging(
+        "<div id=box></div><script>let size='m';const draw=()=>{\
+         box.innerHTML='<select><option value=s>Klein<option value=m>Mittel<option value=l>Groß</select>';\
+         const list=box.firstChild;list.value=size;list.onchange=()=>{send(list.value);\
+         if(list.value!=='l')size=list.value;draw()}};draw()</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let list = page.locator("select");
+        let taken = list.select(["s"]).await.unwrap();
+        assert_eq!(taken.verification, Some(eoka::Evidence::Selected));
+        let refused = list.select(["l"]).await.unwrap();
+        assert_eq!(refused.outcome, eoka::ActionOutcome::OutcomeUnknown);
+        assert_eq!(refused.verification, None);
+        list.select(["m"]).await.unwrap();
+        assert_eq!(received(&log, "m").await, ["s", "l", "m"]);
+        browser.close().await.unwrap();
+    }
+}

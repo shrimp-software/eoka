@@ -336,13 +336,20 @@ impl Session {
         .await
     }
 
-    /// Make Chrome draw the page anew, by a screenshot of one pixel.
+    /// Make Chrome draw the page anew, by a coarse screenshot. It shows the whole
+    /// view: one of a single pixel leaves black pictures in a recording that runs
+    /// meanwhile.
     pub(crate) async fn redraw(&self) -> Result<()> {
         self.with_viewport(
             "Redraw exceeded its deadline; native completion is pending",
             "Redraw task",
             |viewport, transport, session_id| async move {
-                capture_a_pixel(transport, &session_id).await?;
+                let view = PageCaptureScreenshot {
+                    format: Some(crate::ScreenshotFormat::Jpeg),
+                    quality: Some(1),
+                    ..Default::default()
+                };
+                complete_command(transport, &session_id, "Page.captureScreenshot", &view).await?;
                 drop(viewport);
                 Ok(())
             },

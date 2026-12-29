@@ -14,7 +14,7 @@ use super::{
     dispatch::Dispatch,
     effects::{self, Effect},
     locator::{is_pinned, resolve_settled, Look, Node},
-    perform::{self, Verification},
+    perform::{self, Back, Verification},
     reformat::{emptied, reformatted},
     *,
 };
@@ -671,14 +671,9 @@ impl Page {
             Verification::Refilled { .. } => {
                 return Err(Error::cdp_msg("Filled field was not looked at"));
             }
-            Verification::Chosen(expected) => {
+            verification @ (Verification::Chosen { .. } | Verification::SetBack { .. }) => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                self.verify_chosen(action, node, &expected, expect.is_some())
-                    .await?
-            }
-            Verification::SetBack { expected, prompt } => {
-                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                self.verify_set_back(action, node, &expected, prompt || expect.is_some())
+                self.verify_choice(action, node, verification, expect.is_some())
                     .await?
             }
             Verification::Explicit => None,
@@ -737,17 +732,48 @@ impl Page {
         Ok(left)
     }
 
+    /// What there is to see of a choice that the page got: evidence, or none, as
+    /// for a click. With `expects`, an expectation decides.
+    async fn verify_choice(
+        &self,
+        action: &Action,
+        node: &Node,
+        verification: Verification,
+        expects: bool,
+    ) -> Result<Option<Evidence>> {
+        match verification {
+            _ if expects => Ok(None),
+            Verification::Chosen {
+                expected,
+                before,
+                until,
+            } => {
+                self.verify_chosen(action, node, &expected, &before, until)
+                    .await
+            }
+            Verification::SetBack {
+                expected,
+                back,
+                until,
+            } => {
+                self.verify_set_back(action, node, &expected, back, until)
+                    .await
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Looks once more at a drop-down that held `expected` after the page had
     /// handled the choice, for a page that takes it back a moment later; see
-    /// [`Self::verify_set_back`], whose `enough` is true too if an expectation
-    /// is there to decide. A page that submits the form or draws the list anew
-    /// for the choice has taken it: then that first reading stands.
+    /// [`Self::verify_set_back`]. A page that submits the form for the choice has
+    /// taken it: then that first reading stands.
     async fn verify_chosen(
         &self,
         action: &Action,
         node: &Node,
         expected: &Value,
-        expects: bool,
+        before: &[String],
+        until: Instant,
     ) -> Result<Option<Evidence>> {
         let chosen = Ok(Some(Evidence::Selected));
         if self.is_leaving() || self.navigation_pending() {
@@ -759,37 +785,76 @@ impl Page {
             Err(error) if gone(&error) => return chosen,
             properties => properties?,
         };
-        let selected = Evidence::Selected.as_str();
-        if properties["connected"] != true || Node::property(&properties, selected) == *expected {
+        if properties["connected"] != true {
+            return Ok(self.verify_redrawn(action, expected, document, until).await);
+        }
+        if Node::property(&properties, Evidence::Selected.as_str()) == *expected {
             return chosen;
         }
-        let prompt = match perform::choice_now(node).await {
+        let choice = match perform::choice_now(node).await {
             Err(error) if gone(&error) => return chosen,
-            choice => choice?.prompt,
+            choice => choice?,
         };
-        self.verify_set_back(action, node, expected, prompt || expects)
+        self.verify_set_back(action, node, expected, choice.back(before), until)
             .await
     }
 
+    /// What it means that the page drew the drop-down anew for the choice of
+    /// `expected`, which the old one held. That proves the choice, unless the new
+    /// one holds something else, still at `until`: the page may have turned the
+    /// choice down, or draw a menu that holds none. Then there is no evidence.
+    async fn verify_redrawn(
+        &self,
+        action: &Action,
+        expected: &Value,
+        document: u64,
+        until: Instant,
+    ) -> Option<Evidence> {
+        loop {
+            let redrawn = perform::redrawn_choice(self, action, expected).await;
+            // No such list any more, or another page: nothing speaks against it.
+            let Ok(Some(choice)) = redrawn else {
+                return Some(Evidence::Selected);
+            };
+            if choice.is(expected) || self.document() != document || self.navigation_pending() {
+                return Some(Evidence::Selected);
+            }
+            if choice.back(&[]) == Back::Prompt || Instant::now() >= until {
+                return None;
+            }
+            perform::pause().await;
+        }
+    }
+
     /// What it means that the page got the choice of `expected` and set the
-    /// drop-down to something else. Input never says that it was refused, so
-    /// the choice is not made again. With `enough`, because the drop-down holds
-    /// no choice now, as an "Actions..." menu does after each, or because an
-    /// expectation decides, that is all there is to see: no evidence. An option
+    /// drop-down back. Input never says that it was refused, so the choice is not
+    /// made again. A drop-down that holds no choice now, as an "Actions..." menu
+    /// does after each, has no more to show: no evidence. One that is back at its
+    /// first option may be such a menu, or show the choice by `until`. An option
     /// that is a choice of its own looks like a refusal: only `expected` will do.
     async fn verify_set_back(
         &self,
         action: &Action,
         node: &Node,
         expected: &Value,
-        enough: bool,
+        back: Back,
+        until: Instant,
     ) -> Result<Option<Evidence>> {
-        if enough {
-            return Ok(None);
-        }
         let selected = Evidence::Selected.as_str();
-        self.past_navigation(|| verify_properties(self, action, node, selected, expected))
-            .await?;
+        let shown =
+            self.past_navigation(|| verify_properties(self, action, node, selected, expected));
+        match back {
+            Back::Prompt => return Ok(None),
+            Back::Start => match tokio::time::timeout_at(until, shown).await {
+                Err(_) => return Ok(None),
+                // The page has left, or drew the menu anew.
+                Ok(Err(error)) if target_left(&error) || error.code() == ErrorCode::TargetStale => {
+                    return Ok(None)
+                }
+                Ok(shown) => shown?,
+            },
+            Back::Other => shown.await?,
+        };
         Ok(Some(Evidence::Selected))
     }
 

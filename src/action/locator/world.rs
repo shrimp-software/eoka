@@ -8,9 +8,9 @@ pub(super) const AMBIGUOUS: &str = "eoka: ambiguous locator";
 pub(super) const WORLD_MISMATCH: &str = "eoka: stale isolated world";
 /// Returns an observer whose `seen` turns true on the first trusted
 /// `mousemove` or `mouseover` at the target, its label, or the shape a label in
-/// a drawing is written on; `dispose` (or 30s) removes it. It listens at the target's root node: outside a shadow root an event names
+/// a drawing is written on; `dispose` (or 30s) removes it and `listen` starts it anew. It listens at the target's root node: outside a shadow root an event names
 /// the shadow host instead of the target.
-pub(super) const ARM_HOVER: &str = concat!("function(){", include_str!("../written_on.js"), "const target=this;const state={seen:false};const doc=this.getRootNode();const handler=e=>{const path=e.composedPath();if(e.isTrusted && (path.some(n=>n===target || (n.localName==='label' && n.control===target)) || writtenOn(target,path[0]))){state.seen=true;state.dispose()}};globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}");
+pub(super) const ARM_HOVER: &str = concat!("function(){", include_str!("../written_on.js"), "const target=this;const state={seen:false};const doc=this.getRootNode();const handler=e=>{const path=e.composedPath();if(e.isTrusted && (path.some(n=>n===target || (n.localName==='label' && n.control===target)) || writtenOn(target,path[0]))){state.seen=true;state.dispose()}};globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};state.listen=()=>{state.seen=false;for(const type of ['mousemove','mouseover'])doc.addEventListener(type,handler,true)};state.listen();return state}");
 /// Throws [`WORLD_MISMATCH`] unless the world holds its first argument as
 /// [`mark`]; otherwise reports whether the node is connected, in this world's
 /// document, or in another frame's document. For a node of this document

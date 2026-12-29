@@ -52,17 +52,23 @@ last digit does, there is no value left to verify. Such a fill fails with
 `target_stale`, unless it has an expectation: then that alone decides. A `select`
 in a drop-down that submits its form, or that the page draws anew, succeeds if the
 drop-down held the choice once the page had handled it, and is `target_stale` too
-if that could not be read.
+if that could not be read. If the drop-down drawn in its place still holds
+something else after a second, the page may have turned the choice down: the
+outcome is then `OutcomeUnknown`, without evidence.
 
 An "Actions..." menu acts on a choice and goes back to its first option. A `select`
 there gives the page the choice once and succeeds with the outcome
 `OutcomeUnknown` and no evidence, as a click does: name an expectation to prove
-what it did. That goes for a drop-down which then holds nothing, or a first option
-that is empty, disabled, hidden, or titled like a prompt (`Actions`, `Select ...`,
-`-- Go to --`, `More…`). A page that turns a choice down may do the same. If the
-drop-down goes back to any other option, such as a quantity of 1, that looks like
-a refusal: without an expectation, `select` waits for the choice to show and fails
-with `action_timeout`. The page got it once then too, so do not simply repeat it.
+what it did. That goes for a drop-down which then holds nothing, or its first
+option: at once if that is empty, disabled, hidden, or titled like a prompt
+(`Actions`, `Select ...`, `-- Go to --`, `More…`), and after a second if it was
+chosen before too, such as `Aktionen`. A page that turns a choice down may do the
+same, so `OutcomeUnknown` is no proof that it was taken. It looks like a refusal if
+the drop-down goes back to any other option or to a number among numbers, such as a
+quantity of 1, or if the page marks it with `aria-invalid` or a custom validity
+message. Without an expectation, `select` then waits for the choice to show and
+fails with `action_timeout`. The page got it once then too, so do not simply
+repeat it.
 
 The same goes for a click at a person's pace whose target the page replaces with
 another like it while the button is down, as a list that is rebuilt twice a second

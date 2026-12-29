@@ -656,7 +656,9 @@ static OWNER_GEOMETRY_AND_HIT: LazyLock<String> = LazyLock::new(|| {
 pub(crate) enum Unmapped {
     /// A frame's viewport is not the size of its iframe element. While that
     /// changes size, a renderer of its own hears of each size a frame late.
-    Resizing,
+    /// Holds what was measured, to tell a size that still changes from one that
+    /// is wrong for good.
+    Resizing(Vec<f64>),
     Failed(Error),
 }
 
@@ -666,8 +668,12 @@ impl From<Error> for Unmapped {
     }
 }
 
-/// How long the document in an iframe gets to take on the size of its element.
+/// How long the document in an iframe gets to take on the size of its element,
+/// once that size no longer changes.
 const RESIZE_WAIT: Duration = Duration::from_secs(2);
+
+/// The most that a measurement waits for an iframe that goes on changing size.
+const LONGEST_RESIZE: Duration = Duration::from_secs(10);
 
 /// `measure`, again while an iframe changes size on the way. It is told whether
 /// it runs again: what was read inside that iframe before is out of date.
@@ -675,21 +681,27 @@ pub(crate) async fn once_resized<T, F>(measure: impl Fn(bool) -> F) -> Result<T>
 where
     F: Future<Output = std::result::Result<T, Unmapped>>,
 {
-    let until = Instant::now() + RESIZE_WAIT;
-    let mut again = false;
+    let longest = Instant::now() + LONGEST_RESIZE;
+    let mut last: Option<(Vec<f64>, Instant)> = None;
     loop {
-        match measure(again).await {
+        let sizes = match measure(last.is_some()).await {
             Ok(measured) => return Ok(measured),
             Err(Unmapped::Failed(error)) => return Err(error),
-            Err(Unmapped::Resizing) if Instant::now() >= until => {
-                return Err(Error::coded(
-                    ErrorCode::PreconditionFailed,
-                    "Frame owner and viewport dimensions differ",
-                ));
-            }
-            Err(Unmapped::Resizing) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(Unmapped::Resizing(sizes)) => sizes,
+        };
+        let now = Instant::now();
+        let until = match last {
+            Some((before, until)) if before == sizes => until,
+            _ => longest.min(now + RESIZE_WAIT),
+        };
+        if now >= until {
+            return Err(Error::coded(
+                ErrorCode::PreconditionFailed,
+                "Frame owner and viewport dimensions differ",
+            ));
         }
-        again = true;
+        last = Some((sizes, until));
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -774,7 +786,8 @@ async fn map_points(
                 _ => Vec::new(),
             };
             if !ratios.iter().any(|ratio| owner.fits(size, *ratio)) {
-                return Err(Unmapped::Resizing);
+                let shown = [owner.geometry.width, owner.geometry.height];
+                return Err(Unmapped::Resizing([size, shown].concat()));
             }
             // A viewport larger than its iframe is cut off at the iframe.
             outside(&points, [owner.geometry.width, owner.geometry.height])?;
@@ -1029,7 +1042,7 @@ impl Page {
                                 && session.box_model(backend_node_id).await?.content
                                     != model.content =>
                         {
-                            return Err(Unmapped::Resizing);
+                            return Err(Unmapped::Resizing(model.content));
                         }
                         mapped => mapped?,
                     };
@@ -1446,6 +1459,30 @@ mod tests {
         let (page, chrome) = page_with_moving_frame(2).await;
         assert_eq!(page.frame_target_id("child").await.unwrap(), "child");
         chrome.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_measurement_waits_while_an_iframe_goes_on_changing_size() {
+        // How long it took, and whether it ended well, for a mismatch that
+        // changes for `changes` and ends after `ends`.
+        let measured = |changes: f64, ends: f64| async move {
+            let started = Instant::now();
+            let result = once_resized(|_| async move {
+                let at = started.elapsed().as_secs_f64();
+                if at >= ends {
+                    return Ok(());
+                }
+                Err(Unmapped::Resizing(vec![at.min(changes)]))
+            })
+            .await;
+            (started.elapsed().as_secs(), result.map_err(|e| e.code()))
+        };
+        let refused = Err(ErrorCode::PreconditionFailed);
+        assert_eq!(measured(0.0, 1.0).await, (1, Ok(())));
+        assert_eq!(measured(0.0, 60.0).await, (2, refused));
+        assert_eq!(measured(6.0, 7.0).await, (7, Ok(())));
+        assert_eq!(measured(6.0, 60.0).await, (8, refused));
+        assert_eq!(measured(60.0, 60.0).await, (10, refused));
     }
 
     #[tokio::test]
