@@ -96,6 +96,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A `text:` locator inside another one (`page.locator("#results").locator("text:Seed 7")`)
+  finds text that a link or button elsewhere on the page shows too. It matched
+  nothing, and `Expectation::hidden` on it came true while the text was visible.
+- Filling several lines into Trix (Rails Action Text) at machine speed no longer
+  doubles line breaks and fails with `value_mismatch`.
 - WebSocket and server-sent messages that a page receives no longer hold calls
   up on the connection to a distant Chrome (one that takes 20ms or more to
   answer). eoka never read them, but a page with a live video, dashboard or price

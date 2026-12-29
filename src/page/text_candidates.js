@@ -1,4 +1,4 @@
-function(text, mode) {
+function(text, mode, inScope = () => true) {
     // The one text matcher, behind text locators. `deepAll`, `allRoots`,
     // `shadowOf`, `slotted` and `drawn` come from the enclosing resolve.js,
     // which reaches open shadow roots and the closed ones CDP hands it.
@@ -166,10 +166,11 @@ function(text, mode) {
     found.reverse();
     const targets = new Set();
     for (const el of found) {
+        if (!inScope(el)) continue;
         let target = el;
         if (!isControl(el)) {
             const own = textOf(el);
-            for (let up = parentOf(el); up; up = parentOf(up)) {
+            for (let up = parentOf(el); up && inScope(up); up = parentOf(up)) {
                 if (isControl(up)) {
                     if (textOf(up) === own) target = up;
                     break;

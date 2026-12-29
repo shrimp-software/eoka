@@ -1867,6 +1867,12 @@ async fn clear(
 /// Whether Enter in this editor indents the next line, as in `CodeMirror`.
 const INDENTS: &str = "function(){return this.classList.contains('cm-content')}";
 
+/// Whether this editor takes line breaks inserted with the text better than an
+/// Enter per line. Trix misplaces what comes within a frame of its Enter; at a
+/// person's pace nothing does.
+const TAKES_LINES: &str =
+    "function(){return this.classList.contains('cm-content')||this.localName==='trix-editor'}";
+
 /// Fills an editor whose old content is selected with text of several lines
 /// at machine speed. A key per character takes seconds for 200 lines.
 async fn fill_lines(
@@ -1878,7 +1884,7 @@ async fn fill_lines(
 ) -> Result<()> {
     // Code brings its own indentation. CodeMirror takes text as it is, but
     // drops line breaks at its start, where Enter has nothing to indent.
-    if node.call(INDENTS, vec![]).await? == true {
+    if node.call(TAKES_LINES, vec![]).await? == true {
         let text = crate::util::line_feeds(text);
         let code = text.trim_start_matches('\n');
         for _ in code.len()..text.len() {

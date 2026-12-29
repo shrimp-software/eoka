@@ -449,7 +449,8 @@ In `Mode::Plain`, a `fill` of a rich-text or code editor with text of several
 lines inserts each line at once and presses Enter between them, so the editor
 gets its paragraphs without a key per character. `CodeMirror`, whose Enter
 indents, gets the whole text at once, also at a person's pace, since a person
-pastes code. An explicit `InputMode::Sequential` still presses every key.
+pastes code. Trix gets it at once too, but not at a person's pace. An explicit
+`InputMode::Sequential` still presses every key.
 
 `type_text` adds to what the field holds: it puts the caret behind the text
 first, at a person's pace with the End key. The caret stays where it is in a

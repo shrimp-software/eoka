@@ -403,12 +403,38 @@ async fn code_keeps_its_indentation_and_its_undrawn_lines_are_no_mismatch() {
     }
 }
 
+/// Like Trix, draws a new line a frame after Enter; what comes before that
+/// lands on another one.
+const LATE_LINES: &str = "<trix-editor id=e contenteditable style='display:block;white-space:pre-wrap;min-height:40px'></trix-editor><script>
+    let text = '', late = false;
+    const draw = () => { e.textContent = text; getSelection().selectAllChildren(e); getSelection().collapseToEnd(); };
+    e.onbeforeinput = event => {
+        event.preventDefault();
+        if (!getSelection().isCollapsed) text = '';
+        if (event.inputType === 'insertParagraph') { text += '\\n'; late = true; setTimeout(() => { late = false; }, 100); }
+        else text += (late ? '\\n' : '') + (event.data ?? event.dataTransfer?.getData('text/plain') ?? '');
+        draw();
+    };</script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn lines_filled_into_trix_do_not_outrun_its_enter() {
+    let server = HttpFixture::html(LATE_LINES).await;
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for lines in ["one\ntwo\nthree", "a\n\nb"] {
+        page.locator("#e").fill(lines).await.unwrap();
+        assert_eq!(page.eval::<String>("text").await.unwrap(), lines);
+    }
+    browser.close().await.unwrap();
+}
+
 const TYPED: &str = "<div id=e contenteditable style='white-space:pre-wrap;min-height:40px'></div><textarea id=t></textarea>
     <div id=c class=cm-content contenteditable style='min-height:20px'></div><script>
     const pressed = [];
     onkeydown = event => { if (!event.ctrlKey && !event.metaKey && event.key.length < 6 && event.key !== 'Meta') pressed.push(event.key); };</script>";
 
-/// Only an editor that indents by itself gets its lines at once.
+/// Only an editor known to need it gets its lines at once.
 #[tokio::test]
 #[ignore = "requires Chrome; local editor fixture"]
 async fn a_person_still_types_lines_into_any_other_field() {
