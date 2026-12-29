@@ -83,16 +83,32 @@ impl Session {
         context_id: Option<i64>,
         await_promise: bool,
     ) -> Result<RuntimeEvaluateResult> {
-        self.send(
-            "Runtime.evaluate",
-            &RuntimeEvaluate {
-                await_promise,
-                context_id,
-                expression,
-                object_group: None,
-                return_by_value: true,
-            },
-        )
-        .await
+        // Chrome keeps what a script throws for the client until its group is
+        // released or the document goes, whether or not the client looks.
+        const THROWN: &str = "eoka-thrown";
+        let result: RuntimeEvaluateResult = self
+            .send(
+                "Runtime.evaluate",
+                &RuntimeEvaluate {
+                    await_promise,
+                    context_id,
+                    expression,
+                    object_group: Some(THROWN),
+                    return_by_value: true,
+                },
+            )
+            .await?;
+        if result.exception_details.is_some() {
+            let session = self.clone();
+            crate::util::spawn_detached(async move {
+                let group = serde_json::json!({ "objectGroup": THROWN });
+                drop(
+                    session
+                        .send_void("Runtime.releaseObjectGroup", &group)
+                        .await,
+                );
+            });
+        }
+        Ok(result)
     }
 }
