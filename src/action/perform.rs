@@ -1154,16 +1154,9 @@ pub(super) async fn perform(
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let node = required()?;
-            let (mut start, missized) = Box::pin(futures_util::future::try_join(
-                shown_point(page, node, true, dispatch),
-                missized(page, node),
-            ))
-            .await?;
-            if missized {
-                let size = target_size(node).await?;
-                input
-                    .human_move(dispatch, start.0, start.1, size, false, None)
-                    .await?;
+            let mut start = shown_point(page, node, true, dispatch).await?;
+            if node.out_of_process(page) {
+                input.move_to(dispatch, start.0, start.1).await?;
                 reach(page, node, input, dispatch, start.0, start.1).await?;
                 start = point(page, node, true).await?;
             }
