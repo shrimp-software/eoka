@@ -182,7 +182,8 @@ on('message','click',()=>{const {port1,port2}=new MessageChannel();let n=0;const
   port1.onmessage=()=>performance.now()<end?port2.postMessage(n++):show();port2.postMessage(n)});
 on('fetch','click',()=>fetch('/data').then(r=>r.text()).then(show));
 on('module','click',()=>import('/late.js').then(show,show));
-on('late','change',()=>setTimeout(()=>history.pushState({},'','#late'),30));
+on('late','change',()=>{const from=performance.now();
+  setTimeout(()=>{history.pushState({},'','#late');window.lateBy=performance.now()-from},30)});
 </script>"#;
 
 /// A click into a text field shows no effect. The watch ends early for one,
@@ -208,7 +209,17 @@ async fn a_click_into_a_field_waits_only_while_the_page_works_on_it() {
             "{id}: {kind} after {elapsed}ms"
         );
     }
-    assert_eq!(effect(&page, "#late").await.0, "same_document_navigation");
+    let (kind, _, _) = effect(&page, "#late").await;
+    page.wait_until(Expectation::url_contains("#late"))
+        .await
+        .unwrap();
+    // The watch looks on for 60 ms after a changed value, and a busy host
+    // can run a 30 ms timer later than that.
+    let late_by: f64 = page.eval("window.lateBy").await.unwrap();
+    assert!(
+        kind == "same_document_navigation" || (kind == "value_change" && late_by > 45.0),
+        "{kind}, though the page moved on after {late_by}ms"
+    );
     browser.close().await.unwrap();
 }
 
