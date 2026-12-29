@@ -524,6 +524,13 @@ impl Node {
         Ok(texts.is_some_and(|(shown, text)| agrees(&shown, &text)))
     }
 
+    /// Whether this is an editable number, such as the day of a date in parts,
+    /// that stands at `wanted`: "7" may show as "07", or as a month's name.
+    pub(super) async fn counts_as(&self, wanted: &Value) -> Result<bool> {
+        const COUNTS: &str = "function(wanted){const now=this.getAttribute('role')==='spinbutton'&&this.getAttribute('aria-valuenow');return !!now&&/^\\d+$/.test(wanted)&&Number(now)===Number(wanted)}";
+        Ok(self.call(COUNTS, vec![wanted.clone()]).await? == true)
+    }
+
     /// What a contenteditable editor shows, and `text` spelled the same way.
     async fn editor_text(
         &self,

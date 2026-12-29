@@ -1144,6 +1144,12 @@ async fn in_page_format(
     expected: &Value,
     actual: &Value,
 ) -> Result<bool> {
+    if properties["editor"] == true {
+        return node
+            .counts_as(expected)
+            .await
+            .map_err(|error| perform::document_replaced(error, "after dispatch"));
+    }
     let formats = properties["input"] == true
         && properties["fillMode"] == "text"
         && properties["secret"] == false;

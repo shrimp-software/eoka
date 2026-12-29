@@ -274,6 +274,9 @@ All notable changes to this project will be documented in this file.
   deadline. Requests the page was left with still count. `replaceState`,
   `pushState` and fragment changes no longer restart the quiet period, so pages
   that update their URL all the time become idle too.
+- Filling "7" into a part of a date or time field that then shows "07", as in
+  React Aria and Streamlit, no longer fails with `value_mismatch`. An editable
+  `spinbutton` is checked by its `aria-valuenow`.
 - A click with `Expectation::DownloadStarted` accepts a download that starts in
   an iframe or new tab the page opens for it. The file arrived, but the click
   failed at its deadline.
