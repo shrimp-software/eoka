@@ -696,10 +696,13 @@ impl Node {
     }
 
     async fn read(&self, script: &'static str) -> Result<Value> {
-        let mut properties = self.call_by_press(script).await?;
-        if self.hover_observer.is_some() {
-            properties["hovered"] = json!(self.pointer_arrived().await?);
+        if self.hover_observer.is_none() {
+            return self.call_by_press(script).await;
         }
+        let (properties, arrived) =
+            futures_util::future::join(self.call_by_press(script), self.pointer_arrived()).await;
+        let mut properties = properties?;
+        properties["hovered"] = json!(arrived?);
         Ok(properties)
     }
 

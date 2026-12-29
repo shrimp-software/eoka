@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- On a page that draws all the time, and on a distant Chrome, `fill` and
+  `type_text` at machine speed take two answers of the page for each character
+  instead of three, and `select` a third fewer. With 50 ms of work in each frame
+  16 characters take 1.75 s instead of 2.7.
 - Picking an option of a long `<select>` no longer presses one arrow key per
   option. More than five options away it types part of a label, checks which
   option the control shows, and only then presses Enter: among 1,000 options it

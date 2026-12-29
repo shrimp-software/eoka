@@ -404,7 +404,7 @@ pub(crate) async fn coordinated_type_char(
 /// Type `ch` as a keyboard does: a capital or shifted symbol presses Shift
 /// first and releases it after, unless the caller already holds Shift. `hold`
 /// is how long the key stays down at a person's pace, which also waits around
-/// Shift; `None` sends the same events at machine speed, with no waits. Each
+/// Shift; `None` sends the same events at once: see [`type_char_at_once`]. Each
 /// key is reserved in `state` before its keydown, so a future cancelled
 /// between down and up leaves the release to cleanup.
 pub(super) async fn type_char(
@@ -416,6 +416,9 @@ pub(super) async fn type_char(
 ) -> Result<()> {
     use crate::cdp::{modifiers::SHIFT, KeyEventType};
     use crate::stealth::human::profile;
+    let Some(hold) = hold else {
+        return type_char_at_once(session, state, sink, ch).await;
+    };
     let shift = crate::keyboard::char_key(ch).2 && state.active_key_modifiers() & SHIFT == 0;
     let shift_key = if shift {
         let (id, held) = held_key_from_combo("Shift");
@@ -430,9 +433,7 @@ pub(super) async fn type_char(
             state.forget_key(&id);
             return Err(error);
         }
-        if hold.is_some() {
-            profile::shift_lead().await;
-        }
+        profile::shift_lead().await;
         Some(id)
     } else {
         None
@@ -449,18 +450,14 @@ pub(super) async fn type_char(
         state.forget_key(&id);
         return Err(error);
     }
-    if let Some(hold) = hold {
-        tokio::time::sleep(hold).await;
-    }
+    tokio::time::sleep(hold).await;
     let result = sink
         .send(session, "Input.dispatchKeyEvent", up, false)
         .await;
     state.forget_key(&id);
     result?;
     if let Some(id) = shift_key {
-        if hold.is_some() {
-            profile::shift_trail().await;
-        }
+        profile::shift_trail().await;
         let (held, modifiers) = state.key_up_event(&id).map_err(crate::Error::input_state)?;
         let up = key_event(&held, KeyEventType::KeyUp, modifiers);
         let result = sink
@@ -470,6 +467,45 @@ pub(super) async fn type_char(
         result?;
     }
     Ok(())
+}
+
+/// [`type_char`] at machine speed: all events of the key go out together, as
+/// those of a combination do in [`press_combo`]. A page that draws all the time
+/// answers once a frame, so waiting for each answer would cost a frame.
+async fn type_char_at_once(
+    session: &Session,
+    state: &mut HeldInputState,
+    sink: Sink<'_>,
+    ch: char,
+) -> Result<()> {
+    use crate::cdp::{modifiers::SHIFT, KeyEventType};
+    let mut ids = Vec::new();
+    let (mut events, mut release) = (Vec::new(), None);
+    if crate::keyboard::char_key(ch).2 && state.active_key_modifiers() & SHIFT == 0 {
+        let (id, held) = held_key_from_combo("Shift");
+        let modifiers = state
+            .reserve_key_down(id.clone(), held.clone())
+            .map_err(crate::Error::input_state)?;
+        events.push(key_event(&held, KeyEventType::KeyDown, modifiers));
+        release = Some(key_event(&held, KeyEventType::KeyUp, modifiers));
+        ids.push(id);
+    }
+    let (down, up) = char_key_events(ch, state.active_key_modifiers());
+    let (id, held) = typed_key(&down);
+    state
+        .reserve_key_down(id.clone(), held)
+        .map_err(crate::Error::input_state)?;
+    ids.push(id);
+    events.extend([down, up]);
+    events.extend(release);
+    let result = sink.send_keys(session, events, false).await;
+    // An action releases on its own what a failed press may have left down.
+    if result.is_ok() || matches!(sink, Sink::Direct) {
+        for id in &ids {
+            state.forget_key(id);
+        }
+    }
+    result
 }
 
 /// `nativeVirtualKeyCode` for a Windows virtual-key code. Chrome reads it as
