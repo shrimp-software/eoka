@@ -226,7 +226,9 @@ async fn an_explicit_scroll_moves_the_page_and_not_the_number() {
         assert_eq!(value(&page).await, "30", "{}", LAYOUTS[at].0);
     }
 
-    // A drag scrolls by script.
+    // A drag scrolls by script. In a tab of its own, where no late notch of the
+    // scrolls above is counted.
+    let page = browser.new_blank_page().await.unwrap();
     show(&page, &page_of(LAYOUTS[0].1)).await;
     page.locator("#q").fill("30").await.unwrap();
     page.locator("#go").drag(20.0, 0.0).await.unwrap();
