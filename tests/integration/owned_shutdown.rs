@@ -135,3 +135,78 @@ async fn dropping_a_pipe_browser_closes_chrome_without_killing_it() {
         started.elapsed()
     );
 }
+
+/// Sends `signal` to the storage process of the Chrome that runs on `profile`.
+#[cfg(target_os = "linux")]
+fn signal_storage(profile: &std::path::Path, signal: &str) {
+    let profile = format!("--user-data-dir={}", profile.display());
+    let mut found = 0;
+    for process in std::fs::read_dir("/proc").unwrap().flatten() {
+        let command = std::fs::read(process.path().join("cmdline")).unwrap_or_default();
+        let command = String::from_utf8_lossy(&command);
+        if command.contains(&profile) && command.contains("storage.mojom.StorageService") {
+            let sent = std::process::Command::new("kill")
+                .arg(signal)
+                .arg(process.file_name())
+                .status();
+            assert!(sent.unwrap().success());
+            found += 1;
+        }
+    }
+    assert_eq!(found, 1, "one storage process");
+}
+
+#[cfg(target_os = "linux")]
+fn on_profile(profile: &std::path::Path) -> eoka::Launch {
+    support::pinned(|c| c.launch.profile = eoka::Profile::durable(profile))
+}
+
+/// A busy machine may leave Chrome's storage process without a turn until
+/// Chrome has exited.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Chrome; stops its storage process for a moment"]
+async fn a_close_keeps_local_storage_that_a_slow_storage_process_has_yet_to_write() {
+    let fixture = support::HttpFixture::html("<p>storage</p>").await;
+    let directory = support::Directory::new();
+    let profile = directory.0.join("profile");
+    for round in 0..3 {
+        let browser = on_profile(&profile).await.unwrap();
+        // A tab whose renderer is gone or hangs has no part in it.
+        let crashed = browser.new_blank_page().await.unwrap();
+        let _ = crashed.goto("chrome://kill").await;
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        // Also loads the storage: later the page could not.
+        let kept: i32 = page.eval("+(localStorage.kept ?? -1)").await.unwrap();
+        assert_eq!(kept, round - 1);
+        signal_storage(&profile, "-STOP");
+        page.eval(&format!(
+            "localStorage.kept = {round}; setTimeout(() => {{ for (;;); }})"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        let resume = async {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            signal_storage(&profile, "-CONT");
+        };
+        let (closed, ()) = tokio::join!(browser.close(), resume);
+        closed.unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Chrome; stops its storage process"]
+async fn a_storage_process_that_never_answers_does_not_keep_the_browser_open() {
+    let directory = support::Directory::new();
+    let profile = directory.0.join("profile");
+    let browser = on_profile(&profile).await.unwrap();
+    browser.new_blank_page().await.unwrap();
+    signal_storage(&profile, "-STOP");
+    let started = std::time::Instant::now();
+    browser.close().await.unwrap();
+    // The wait itself is 2s; Chrome gets 5s to exit after it.
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}

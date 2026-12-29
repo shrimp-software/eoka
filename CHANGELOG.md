@@ -312,6 +312,9 @@ All notable changes to this project will be documented in this file.
 - A click in a cross-site iframe that Chrome sends no pointer input, which
   happens rarely after a nested one has moved, no longer waits out its deadline.
   After half a second eoka has Chrome draw the page anew, once per action.
+- `Browser::close` no longer loses what a page has just written to
+  `localStorage` in a durable profile when Chrome's storage process is behind. It
+  waits for that process, for at most 2 s, if a tab is open.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
