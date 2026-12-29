@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
 use crate::error::{classify, Motion};
-use crate::page::{AttachedFrame, FrameSession};
+use crate::page::{AttachedFrame, FrameRoute, FrameSession, PathFrame};
 use crate::util::LockExt;
 use crate::{cdp::Session, Element, Error, ErrorCode, Page, Result};
 
@@ -459,6 +459,14 @@ const SCRIPTS_PENDING: &str = concat!(
     "return scriptsPending()}"
 );
 
+/// The way from a node's frame up to the page.
+enum Way {
+    Unknown,
+    /// The frames on it, from looking up the node's own.
+    Frames(Vec<PathFrame>),
+    Found(Arc<FrameRoute>),
+}
+
 pub(super) struct Node {
     pub session: Session,
     pub object: String,
@@ -466,6 +474,7 @@ pub(super) struct Node {
     group: String,
     /// Keeps an out-of-process frame's session attached while the node lives.
     frame: Option<Arc<AttachedFrame>>,
+    way: Mutex<Way>,
     press: Press,
     /// The functions kept by the world that holds `object`.
     kept: Kept,
@@ -501,6 +510,7 @@ impl Node {
             frame_id,
             group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
             frame,
+            way: Mutex::new(Way::Unknown),
             press: Press::Target,
             kept: Kept::default(),
             unusual: false,
@@ -758,6 +768,58 @@ impl Node {
         self.session.session_id() != page.session().session_id()
     }
 
+    /// The way from the node's frame, which is `frame`, up to the page. It is
+    /// looked up once: the frame keeps it for as long as the node lives.
+    async fn route(&self, page: &Page, frame: &str) -> Result<Arc<FrameRoute>> {
+        let way = std::mem::replace(&mut *self.way.lock_unpoisoned(), Way::Unknown);
+        let known = match way {
+            Way::Found(route) => {
+                *self.way.lock_unpoisoned() = Way::Found(Arc::clone(&route));
+                return Ok(route);
+            }
+            Way::Frames(path) => Some(path),
+            Way::Unknown => None,
+        };
+        let known = known.filter(|path| path.first().is_some_and(|first| first.is(frame)));
+        let route = Arc::new(Box::pin(page.frame_route(frame, known)).await?);
+        *self.way.lock_unpoisoned() = Way::Found(Arc::clone(&route));
+        Ok(route)
+    }
+
+    /// Looks up the way to the page ahead of [`Self::on_page`].
+    pub(super) async fn find_route(&self, page: &Page) {
+        if let Some(frame) = &self.frame_id {
+            if let Err(error) = self.route(page, frame).await {
+                tracing::debug!("the way from frame {frame} is not known yet: {error}");
+            }
+        }
+    }
+
+    /// `local`, a point of the node's frame, on the page. Fails unless every
+    /// document on the way hits its iframe there.
+    pub(super) async fn on_page(&self, page: &Page, local: (f64, f64)) -> Result<(f64, f64)> {
+        let Some(frame) = &self.frame_id else {
+            return Ok(local);
+        };
+        let known = matches!(*self.way.lock_unpoisoned(), Way::Found(_));
+        match self.route(page, frame).await?.map(local).await {
+            Err(error) if known && error.raised_by_chrome() => {
+                tracing::debug!("looking the way from frame {frame} up again: {error}");
+                *self.way.lock_unpoisoned() = Way::Unknown;
+                self.route(page, frame).await?.map(local).await
+            }
+            mapped => mapped,
+        }
+    }
+
+    /// The known way to the page if [`FrameRoute::is_single`].
+    pub(super) fn single_route(&self) -> Option<Arc<FrameRoute>> {
+        match &*self.way.lock_unpoisoned() {
+            Way::Found(route) if route.is_single() => Some(Arc::clone(route)),
+            _ => None,
+        }
+    }
+
     /// Whether trusted pointer input has reached the node since
     /// [`Self::arm_hover`]; `false` when nothing armed it.
     pub(super) async fn pointer_arrived(&self) -> Result<bool> {
@@ -955,7 +1017,9 @@ async fn start(page: &Page, spec: &LocatorSpec) -> Result<(Node, String)> {
     // frame id is its target id.
     let frame_id = match &spec.frame_id {
         Some(frame_id) => {
-            (node.session, node.frame) = page.frame_session(frame_id.as_str()).await?;
+            let (session, frame, path) = page.frame_session(frame_id.as_str()).await?;
+            (node.session, node.frame) = (session, frame);
+            node.way = Mutex::new(Way::Frames(path));
             frame_id.as_str().to_owned()
         }
         None => page.target_id().as_str().to_owned(),

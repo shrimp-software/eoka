@@ -3,10 +3,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use eoka::{Browser, Expectation, Page};
+use eoka::{Browser, Expectation, LocatorSpec, Page};
 
 use crate::compression::tunnel;
-use crate::support::{self, HttpFixture};
+use crate::support::{self, HttpFixture, Response};
 
 /// A page of a Chrome 80 ms away.
 struct Distant {
@@ -115,4 +115,179 @@ async fn a_look_finds_and_reads_in_one_round_trip() {
         }
         distant.close().await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_action_asks_once_for_what_it_knows() {
+    let fixture = HttpFixture::html(
+        "<button onclick='done.textContent = ++clicks'>Go</button><p id=done></p>
+         <select><option value=a>A<option value=b>B<option value=c>C</select>
+         <script>let clicks = 0</script>",
+    )
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let button = page.locator("button");
+    let trips = distant.trips(async || button.click().await).await;
+    assert!(trips <= 10, "click: {trips} round trips");
+    let trips = distant.trips(async || button.hover().await).await;
+    assert!(trips <= 8, "hover: {trips} round trips");
+    assert_eq!(page.eval::<u32>("clicks").await.unwrap(), 3);
+    let values = AtomicUsize::new(0);
+    let trips = distant
+        .trips(async || {
+            let next = ["b", "c", "b"][values.fetch_add(1, Ordering::Relaxed)];
+            page.locator("select").select([next]).await
+        })
+        .await;
+    assert!(trips <= 15, "select: {trips} round trips");
+    distant.close().await;
+}
+
+/// Counts its clicks in the DOM: a frame is read from an isolated world.
+const FRAMED_BUTTON: &str = "<body data-clicks=0>
+    <button onclick='document.body.dataset.clicks++'>Go</button>";
+
+async fn framed_clicks(page: &Page, frame: &eoka::FrameId) -> u32 {
+    page.eval("Number(document.body.dataset.clicks)")
+        .frame(eoka::Frame::Id(frame.clone()))
+        .await
+        .unwrap()
+}
+
+/// A page with a button in an iframe of its own site and in one of another.
+async fn framed() -> HttpFixture {
+    HttpFixture::start(|request| async move {
+        if request.target.starts_with("/frame") {
+            return Response::html(FRAMED_BUTTON);
+        }
+        Response::html(
+            "<iframe id=near src=/frame></iframe><iframe id=far></iframe>
+             <script>document.getElementById('far').src =
+                location.href.replace('127.0.0.1', 'localhost') + 'frame'</script>",
+        )
+    })
+    .await
+}
+
+/// The iframe of `page` on `host`, once its button shows.
+async fn frame_on(page: &Page, host: &str) -> eoka::FrameId {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let frames = page.frames().await.unwrap();
+        let on_host = |url: &str| url.contains(host) && url.ends_with("/frame");
+        if let Some(frame) = frames.iter().find(|frame| on_host(&frame.info.url)) {
+            let id = frame.info.id.clone();
+            let button = LocatorSpec::css("button").in_frame(id.clone());
+            page.wait_until(Expectation::visible(button)).await.unwrap();
+            return id;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no frame on {host}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_click_in_an_iframe_finds_the_way_there_once() {
+    let fixture = framed().await;
+    for (mode, host, most) in [
+        (eoka::Mode::Plain, "127.0.0.1", 16),
+        (eoka::Mode::Plain, "localhost", 20),
+        (
+            eoka::Mode::Stealth(eoka::Stealth::default()),
+            "localhost",
+            20,
+        ),
+    ] {
+        let distant = Distant::start(mode).await;
+        let page = open(&distant, &fixture).await;
+        let frame = frame_on(&page, host).await;
+        let button = page.locator("button").in_frame(frame.clone());
+        let trips = distant.trips(async || button.click().await).await;
+        assert!(trips <= most, "{host}: {trips} round trips");
+        let clicks = framed_clicks(&page, &frame).await;
+        assert_eq!(clicks, 3, "{host}");
+        distant.close().await;
+    }
+}
+
+/// What the pointer finds on its way moves the target and leaves a trap there.
+const DODGES: &str = "const dodge = (moving, trap) => addEventListener('mousemove', () => {
+        if (moving.dataset.moved) return;
+        moving.dataset.moved = true;
+        const place = moving.getBoundingClientRect();
+        trap.style.cssText = `position:fixed;left:${place.left}px;top:${place.top}px;
+            width:${place.width}px;height:${place.height}px`;
+        moving.style.cssText += ';position:fixed;left:400px;top:300px';
+    }, true);";
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_target_that_moves_under_the_pointer_is_not_pressed_where_it_was() {
+    let fixture = HttpFixture::start(|request| async move {
+        let html = match request.target.as_str() {
+            "/frame" => FRAMED_BUTTON.into(),
+            // The iframe itself moves away: its own page notices nothing.
+            "/moving-frame" => format!(
+                "<iframe id=moving src=/frame></iframe>
+                 <button id=trap onclick='trapped = true'>Trap</button>
+                 <script>trapped = false; {DODGES}
+                 moving.onload = () => moving.contentWindow.addEventListener('mousemove',
+                    () => dispatchEvent(new Event('mousemove')), true);
+                 dodge(moving, trap)</script>"
+            ),
+            _ => format!(
+                "<button id=moving onclick='clicks++'>Go</button>
+                 <button id=trap onclick='trapped = true'>Trap</button>
+                 <script>clicks = 0; trapped = false; {DODGES} dodge(moving, trap)</script>"
+            ),
+        };
+        Response::html(&html)
+    })
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    page.locator("#moving").click().await.unwrap();
+    let seen: (u32, bool) = page.eval("[clicks, trapped]").await.unwrap();
+    assert_eq!(seen, (1, false));
+
+    page.goto(format!("{}moving-frame", fixture.url))
+        .await
+        .unwrap();
+    let frame = frame_on(&page, "127.0.0.1").await;
+    let button = page.locator("button").in_frame(frame.clone());
+    button.click().await.unwrap();
+    assert!(!page.eval::<bool>("trapped").await.unwrap());
+    let clicks = framed_clicks(&page, &frame).await;
+    assert_eq!(clicks, 1);
+    distant.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn looks_at_once_do_not_read_each_others_elements() {
+    let fixture = HttpFixture::html(
+        "<button id=on>On</button><button id=off disabled>Off</button><p id=gone hidden>Gone</p>",
+    )
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let looks = (0..60).map(|n| {
+        let (target, expected) = [
+            ("#on", Some((true, true))),
+            ("#off", Some((true, false))),
+            ("#gone", Some((false, true))),
+            ("#none", None),
+        ][n % 4];
+        let locator = page.locator(target);
+        async move {
+            let state = locator.state().await.unwrap();
+            let state = state.map(|state| (state.visible, state.enabled));
+            assert_eq!(state, expected, "{target}");
+        }
+    });
+    futures_util::future::join_all(looks).await;
+    distant.close().await;
 }

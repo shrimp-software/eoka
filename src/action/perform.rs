@@ -253,9 +253,7 @@ pub(super) async fn prepare(
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
-            if let Some(why) = unsupported_text_input(action, &props) {
-                return Err(Error::coded(ErrorCode::UnsupportedInput, why));
-            }
+            refuse_unsupported(action, &props)?;
         }
         // A human fill or typing clicks its field, so it prepares like a click.
         // A native control (a slider, a date) is set by script, with no pointer.
@@ -292,7 +290,7 @@ pub(super) async fn prepare(
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
             // One frame apart: animations advance before rAF callbacks, so a moving
             // target reports a different box in the next frame's callback.
-            let (stable, current) = settled(&node).await?;
+            let (stable, current) = settled(page, &node, pointer).await?;
             if stable == "hidden" {
                 // A tab another tab hid (a popup opened in front of it) draws
                 // nothing until shown; switch to it, as a user would.
@@ -327,9 +325,16 @@ pub(super) async fn prepare(
     }
 }
 
-/// [`SETTLED`]'s two answers.
-async fn settled(node: &Node) -> Result<(Value, Value)> {
-    Ok(serde_json::from_value(node.call_by_press(&SETTLED).await?)?)
+/// [`SETTLED`]'s two answers. For a pointer, which needs the target's place on
+/// the page next, the way there is looked up meanwhile.
+async fn settled(page: &Page, node: &Node, pointer: bool) -> Result<(Value, Value)> {
+    let route = async {
+        if pointer {
+            node.find_route(page).await;
+        }
+    };
+    let (settled, ()) = futures_util::future::join(node.call_by_press(&SETTLED), route).await;
+    Ok(serde_json::from_value(settled?)?)
 }
 
 /// The action's target, with its properties read as it is found. An action that waits also waits for a list whose rows
@@ -493,6 +498,13 @@ fn blocker(stable: &Value, pointer: bool, current: &Value) -> Option<(&'static s
         ));
     }
     Some(("preparation: target moving", "target moving".to_owned()))
+}
+
+fn refuse_unsupported(action: &Action, props: &Value) -> Result<()> {
+    match unsupported_text_input(action, props) {
+        Some(why) => Err(Error::coded(ErrorCode::UnsupportedInput, why)),
+        None => Ok(()),
+    }
 }
 
 /// Why a fill or `type_text` can never work on this control, which no wait
@@ -728,11 +740,13 @@ async fn unmoved(
     let Some(local) = before["x"].as_f64().zip(before["y"].as_f64()) else {
         return Ok(false);
     };
-    let on_page = match &node.frame_id {
-        Some(frame) => page.map_frame_point(frame, local, true).await?,
-        None => local,
+    let (on_page, now) = match read_together(node, local, require_enabled).await? {
+        Some(read) => read,
+        None => (
+            node.on_page(page, local).await?,
+            frame_point(node, require_enabled).await?,
+        ),
     };
-    let now = frame_point(node, require_enabled).await?;
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= DRIFT;
     Ok(near(local, now) && near(centre, on_page))
 }
@@ -940,10 +954,35 @@ fn point_in(props: &Value, require_enabled: bool) -> Result<(f64, f64)> {
 /// The viewport point of the target's centre, where non-human input goes.
 pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
     let local = frame_point(node, require_enabled).await?;
-    match &node.frame_id {
-        Some(frame) => page.map_frame_point(frame, local, true).await,
-        None => Ok(local),
+    node.on_page(page, local).await
+}
+
+/// `local` on the page, and the target's centre in its frame, both read in the
+/// one round trip before a press. `None` where that is not possible: outside an
+/// iframe there is one thing to read, and each further iframe on the way
+/// takes a round trip, after which the centre would be out of date.
+async fn read_together(
+    node: &Node,
+    local: (f64, f64),
+    require_enabled: bool,
+) -> Result<Option<((f64, f64), (f64, f64))>> {
+    let Some(route) = node.single_route() else {
+        return Ok(None);
+    };
+    let read = futures_util::future::join(route.map(local), frame_point(node, require_enabled));
+    match read.await {
+        (Err(error), _) if error.raised_by_chrome() => Ok(None),
+        (on_page, now) => Ok(Some((on_page?, now?))),
     }
+}
+
+/// Whether the target still takes a press where it did: at `local` in its own
+/// frame, and at `centre` on the page.
+async fn stayed(page: &Page, node: &Node, local: (f64, f64), centre: (f64, f64)) -> Result<bool> {
+    Ok(match read_together(node, local, true).await? {
+        Some((on_page, now)) => same_point(local, now) && same_point(centre, on_page),
+        None => same_point(centre, point(page, node, true).await?),
+    })
 }
 
 /// How long the documents around a cross-site frame get to follow a scroll
@@ -966,10 +1005,7 @@ async fn shown_point(
     dispatch: &Dispatch,
 ) -> Result<(f64, f64)> {
     let hidden = |error: &Error| error.code() == ErrorCode::ActionabilityChanged;
-    let Some(frame) = &node.frame_id else {
-        return Ok(local);
-    };
-    match page.map_frame_point(frame, local, true).await {
+    match node.on_page(page, local).await {
         Err(error) if hidden(&error) => {}
         mapped => return mapped,
     }
@@ -1220,7 +1256,7 @@ pub(super) async fn perform(
                 let (x, y) = shown_point(page, node, local, true, dispatch).await?;
                 input.move_to(dispatch, x, y).await?;
                 reach(page, node, input, dispatch, x, y).await?;
-                if !same_point((x, y), point(page, node, true).await?) {
+                if !stayed(page, node, local, (x, y)).await? {
                     return Err(moved());
                 }
                 (x, y)
