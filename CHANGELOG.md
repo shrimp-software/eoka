@@ -124,6 +124,9 @@ All notable changes to this project will be documented in this file.
 - `Action::insert_text` accepts a focused element with an `EditContext`, which
   Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
   element has focus".
+- `Browser::disconnect` and `close` no longer leave a hidden tab in a Chrome that
+  answers slowly when a `Browser::fetch` was still opening it. The tab was set up
+  to the end first, and after 5s eoka left without closing it.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
