@@ -102,24 +102,46 @@ impl Dispatch {
         params: Value,
         preparation: bool,
     ) -> Result<Value> {
-        // Preparation intent is one fact per action: announce it before the
-        // first preparation command only (a human move sends one per mouse
-        // tick). Every primary command is announced.
-        if let Some(observer) = &self.observer {
-            if !preparation || !self.preparation_announced.load(Ordering::Acquire) {
-                observer
-                    .before_dispatch(if preparation {
-                        crate::DispatchPhase::Preparation
-                    } else {
-                        crate::DispatchPhase::Input
-                    })
-                    .await
-                    .map_err(Error::observer)?;
-                if preparation {
-                    self.preparation_announced.store(true, Ordering::Release);
-                }
-            }
+        self.announce(preparation).await?;
+        self.send_announced(session, method, params, preparation)
+            .await
+    }
+
+    /// Ask the observer to allow the next command.
+    ///
+    /// Preparation intent is one fact per action: it is announced before the
+    /// first preparation command only (a human move sends one per mouse tick).
+    /// Every primary command is announced.
+    pub(crate) async fn announce(&self, preparation: bool) -> Result<()> {
+        let Some(observer) = &self.observer else {
+            return Ok(());
+        };
+        if preparation && self.preparation_announced.load(Ordering::Acquire) {
+            return Ok(());
         }
+        observer
+            .before_dispatch(if preparation {
+                crate::DispatchPhase::Preparation
+            } else {
+                crate::DispatchPhase::Input
+            })
+            .await
+            .map_err(Error::observer)?;
+        if preparation {
+            self.preparation_announced.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Send a command that [`Self::announce`] has asked for. It is queued the
+    /// first time the future is polled.
+    pub(crate) async fn send_announced(
+        &self,
+        session: &Session,
+        method: &str,
+        params: Value,
+        preparation: bool,
+    ) -> Result<Value> {
         let token = Arc::new(CommandDispatch::new());
         let acknowledged = Arc::new(AtomicBool::new(false));
         if preparation {

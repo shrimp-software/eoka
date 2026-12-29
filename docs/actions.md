@@ -325,6 +325,8 @@ target. A click, hover or drag on a slider whose `<input type=range>` the page
 hides inside the thumb it draws, as React Aria does, goes to the thumb. A `fill`
 sets such a slider to the value next to the wanted one and takes the last step
 with an arrow key, because the page uses a value only after a key or a drag.
+A label in an SVG drawing that lets the pointer through is pressed on the
+shape it is written on, if that is in the label's own `<g>`.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
@@ -455,6 +457,12 @@ field that already has the focus, and where the page puts it when the field
 gets the focus. A page that selects the field's text then has it replaced, as it
 does for a person. In an input mask such as `(555) 1__-____` the text goes into
 the first blank.
+
+In a spreadsheet such as AG Grid or Handsontable, click a cell and type with
+`Action::insert_text`: the first key opens the cell's editor and replaces what the
+cell held, and a tab or line break goes on to the next cell. If the first key
+opens no editor and changes nothing, or the cell says that it is read-only, the
+action fails with `input_state`.
 
 A tab in `type_text` presses the Tab key, which moves on to the next field. In a
 `fill` it is text and goes into the field.
@@ -620,6 +628,12 @@ and input cleanup do not insert text. Browser focus, read-only fields and page
 strings or composed text, use `type_text`. An unknown key name (`"Entr"`, or
 two non-modifier keys such as `"Ctrl+A+B"`) fails with `invalid_argument`
 before anything is sent. `ControlOrMeta` is Cmd on macOS and Ctrl elsewhere.
+
+A combination presses its modifiers first and releases them last, so the page
+also gets a keydown and a keyup for each of them. A page that acts on a modifier
+alone, such as a menu that opens on Alt or a search that opens on Shift twice,
+sees them as it does from a person. `keyboard().press` leaves a modifier that
+`down` holds as it is.
 
 ```rust
 page.act(Action::press_key("Enter")).await?;

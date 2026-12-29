@@ -329,8 +329,8 @@ pub(crate) async fn after_click() {
 }
 
 /// How long a key stays down.
-pub(crate) async fn key_hold() {
-    sleep(KEY_HOLD.duration()).await;
+pub(crate) fn key_hold() -> Duration {
+    KEY_HOLD.duration()
 }
 
 /// Between Shift going down and the key it modifies.

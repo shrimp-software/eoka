@@ -43,6 +43,7 @@ function spot(target, by, visible) {
             if (el === target) return 'target';
             if (by === 'part' && el.matches(otherControl)) return null;
         }
+        if (writtenOn(target, hit)) return 'target';
         // Pressing the label of a drop-down or slider only focuses it.
         if (by !== 'label' || target.localName === 'select' || target.type === 'range') return null;
         for (let el = hit; el; el = up(el)) {

@@ -252,10 +252,20 @@ All notable changes to this project will be documented in this file.
   shows its placeholder or an empty template, `(___) ___-____`, counts as empty.
 - A fill that the page reformats is verified after 100 ms without another
   change instead of 750.
+- `press_key`, `keyboard().press` and `Human::press_key` press the modifiers of a
+  combination first and release them last. `Control+s` sent only the `s`, marked
+  with Ctrl, so pages that follow which keys are down (Directus, `VueUse`'s
+  `useMagicKeys`) ignored it while eoka reported success. A modifier the caller
+  holds is left alone. The keys go out together, so a combination takes a round
+  trip less than before.
 - A code filled or typed into the first of four or more one-character boxes goes
   on in the box the page moves the focus to, if that is the next one and empty.
   It stopped after one character. A focus that moves anywhere else still stops
   the typing with `actionability_changed`.
+- `Action::insert_text` types over the selected cell of a spreadsheet (AG Grid,
+  Handsontable), whose first key opens the editor. It was refused with "No
+  editable element has focus". It fails if that key opens no editor and changes
+  nothing, and before any key if the cell says that it is read-only.
 - An action or expectation no longer fails at once with `ambiguous_target` while
   a list item animates out beside the item that replaces it, as in Vue and
   Svelte lists. While an animation that will end runs on one of several matches
@@ -271,6 +281,10 @@ All notable changes to this project will be documented in this file.
   `click("text:tag 151")` selects that tag, not the one in the middle of the
   list. To wait for a choice to load, use `Expectation::text_contains` on the
   `<select>`.
+- Clicks and hovers reach a label in an SVG drawing that leaves the pointer to
+  the shape it is written on, such as a node's name in Node-RED. They ran into
+  the deadline as "covered by rect". Only a shape in the label's own group and
+  painted below it counts.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every

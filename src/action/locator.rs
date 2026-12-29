@@ -395,12 +395,13 @@ impl Press {
     }
 }
 
-/// A script that calls `spot` or `focused`, which `spot.js` and `focus.js`
-/// define for it.
+/// A script that calls `spot` or `focused`, which `spot.js` (with
+/// `written_on.js`) and `focus.js` define for it.
 macro_rules! with_helpers {
     ($file:literal) => {
         concat!(
             "function(...args){",
+            include_str!("written_on.js"),
             include_str!("spot.js"),
             include_str!("focus.js"),
             include_str!("tucked_in.js"),

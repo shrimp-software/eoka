@@ -19,8 +19,9 @@ use crate::action::{wheel_place, WheelPlace};
 use crate::cdp::Session;
 use crate::error::Result;
 use crate::page::{
-    coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_up,
-    coordinated_mouse_wheel, coordinated_type_char, paced_moves, MouseButton, Sink,
+    coordinated_key_down, coordinated_key_press, coordinated_key_up, coordinated_mouse_down,
+    coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, paced_moves, MouseButton,
+    Sink,
 };
 
 /// Where wheel events land: the real pointer, or the viewport centre.
@@ -241,15 +242,14 @@ impl<'a> Human<'a> {
         Ok(())
     }
 
-    /// Press a key through the session's held-key coordinator.
+    /// Press a key or combination through the session's held-key coordinator,
+    /// modifiers first, as [`Keyboard::press`](crate::Keyboard::press) does.
     ///
     /// An unknown key name, or two non-modifier keys, fails with
     /// `invalid_argument` before any input is sent.
     pub async fn press_key(&self, key: &str) -> Result<()> {
         crate::keyboard::validate_key_combo(key)?;
-        coordinated_key_down(self.session, key).await?;
-        profile::key_hold().await;
-        coordinated_key_up(self.session, key).await
+        coordinated_key_press(self.session, key, Some(profile::key_hold())).await
     }
 
     /// Scroll the page by about `delta_y` pixels (positive = down, negative =
