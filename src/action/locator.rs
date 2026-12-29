@@ -780,6 +780,13 @@ impl Node {
         call_value(&result).map(Some)
     }
 
+    /// Whether the node is in a frame of the page, not in its top document.
+    pub(super) fn in_child_frame(&self, page: &Page) -> bool {
+        self.frame_id
+            .as_deref()
+            .is_some_and(|frame| frame != page.target_id().as_str())
+    }
+
     /// Whether the node lives in an out-of-process (cross-site) frame of `page`.
     pub(super) fn out_of_process(&self, page: &Page) -> bool {
         self.session.session_id() != page.session().session_id()

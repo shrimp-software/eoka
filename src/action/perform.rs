@@ -77,8 +77,18 @@ const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof H
 /// Whether a select can take every value in `v`, each an enabled option.
 const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
-/// events. False, changing nothing, if the select lost one of them meanwhile.
-const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
+/// events. Changes nothing if the page has replaced the select (null) or taken
+/// one of the options out of it (false). Else whether `v` is still what is
+/// selected once the page has handled the events: "held", or true if not.
+const SELECT_VALUES: &str = "function(v){if(!this.isConnected)return null;const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));const held=new Set(Array.from(this.selectedOptions,o=>o.value));return held.size===wanted.size&&v.every(x=>held.has(x))?'held':true}";
+/// What the select holds once the page has handled its next `change` event; see
+/// `next_choice.js`.
+const NEXT_CHOICE: &str = include_str!("next_choice.js");
+/// What the select holds now. Ends [`NEXT_CHOICE`].
+const CHOICE: &str =
+    "function(){globalThis.__eoka_choice?.();return Array.from(this.selectedOptions,o=>o.value)}";
+/// Whether the page still has the target.
+const CONNECTED: &str = "function(){return this.isConnected}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files. If so, notes
@@ -122,6 +132,8 @@ pub(super) enum Verification {
     Explicit,
     /// The action itself saw the result.
     Seen(Evidence),
+    /// The drop-down held these values after the page had handled the choice.
+    Chosen(Value),
     Noop,
     /// The page replaced the target while the button was down.
     ClickLost,
@@ -131,6 +143,9 @@ pub(super) enum Verification {
         error: Error,
         loaded: bool,
     },
+    /// The page replaced the target as it was pressed, before anything was
+    /// chosen or typed, so the action may start over.
+    StartOver(Error),
     /// The text went one character each into boxes, the target first.
     Boxes {
         expected: String,
@@ -1647,18 +1662,44 @@ async fn select_values(
     }
     let picked = match (values.as_slice(), way?) {
         ([value], Some(way)) => {
-            pick_from_popup(page, node, input, dispatch, (value, way, &props)).await?
+            let choice = (value.as_str(), way, &props);
+            Box::pin(pick_from_popup(page, node, input, dispatch, choice)).await?
         }
-        _ => false,
+        _ => Picked::NotTried,
     };
-    if !picked && mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await? != true
-    {
+    let expected = json!(expected);
+    let untouched = match picked {
+        Picked::Chosen => return Ok(Verification::Chosen(expected)),
+        Picked::Gone => return Ok(Verification::StartOver(drop_down_replaced())),
+        Picked::NotTried => true,
+        Picked::Missed => false,
+    };
+    let assigned = mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
+    if assigned == "held" {
+        return Ok(Verification::Chosen(expected));
+    }
+    if assigned.is_null() {
+        // The page may have taken a choice made by keys as it did so.
+        return if untouched {
+            Ok(Verification::StartOver(drop_down_replaced()))
+        } else {
+            Err(drop_down_replaced())
+        };
+    }
+    if assigned != true {
         return Err(options_unavailable());
     }
     Ok(Verification::Properties {
         field: Evidence::Selected,
-        expected: json!(expected),
+        expected,
     })
+}
+
+fn drop_down_replaced() -> Error {
+    Error::coded(
+        ErrorCode::TargetStale,
+        "the page replaced the drop-down during input",
+    )
 }
 
 fn options_unavailable() -> Error {
@@ -1739,38 +1780,61 @@ async fn uncover(
     Ok(false)
 }
 
+/// How far [`pick_from_popup`] got.
+enum Picked {
+    /// The control held the option after the page had handled the choice.
+    Chosen,
+    /// No key was sent. The popup did not open, or cannot be driven.
+    NotTried,
+    /// No key was sent, and the page replaced the drop-down as it was pressed.
+    Gone,
+    /// Keys were sent, but the control does not hold the option.
+    Missed,
+}
+
 /// Pick `value` in a drop-down as a person does: click it open, arrow to the
 /// option (or, far down, type to it: see [`Route`]) and press Enter, so the
 /// page gets one trusted `input` and `change`. A script assignment fires
 /// untrusted ones (`isTrusted` false), which no person's choice produces.
-/// Returns false, having sent nothing, where the popup cannot be driven: in a
-/// hidden tab, which gets no input, or under another element, such as a styled
-/// stand-in, which would get the click. Returns false too if the popup did not open or reach the option, or Enter committed
-/// another option; the caller then assigns it. So it does where there is no
-/// `way`: lists and multiple selects (no popup), a select with no enabled
-/// current option, and an option that is not rendered.
+/// Does nothing where the popup cannot be driven: in a hidden tab, which gets
+/// no input, or under another element, such as a styled stand-in, which would
+/// get the click. Then, and if the popup did not open or reach the option, or
+/// Enter committed another option, the caller assigns it. So it does where
+/// there is no `way`: lists and multiple selects (no popup), a select with no
+/// enabled current option, and an option that is not rendered.
 async fn pick_from_popup(
     page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     (value, way, props): (&str, Way, &Value),
-) -> Result<bool> {
+) -> Result<Picked> {
     if props["receives"] != true && !uncover(page, node, input, dispatch).await? {
-        return Ok(false);
+        return Ok(Picked::NotTried);
     }
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
     let local = frame_point(node, true).await?;
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
+    let document = page.document();
     input.click(dispatch, x, y, 1, false).await?;
-    if !is_open(node).await? {
-        return Ok(false);
+    // The press may take the focus from a field whose change submits the form.
+    let pressed_here = page.document() == document && !node.in_child_frame(page);
+    // Asked now, so that it listens by the time of the Enter: a page may leave
+    // for the choice before the next question. `is_open` answers after it listens.
+    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, vec![]));
+    let refused = noted.as_mut().now_or_never();
+    match is_open(node).await {
+        Ok(true) => {}
+        Ok(false) if node.call(CONNECTED, vec![]).await? == false => return Ok(Picked::Gone),
+        Ok(false) => return Ok(Picked::NotTried),
+        Err(error) if pressed_here && document_gone(&error) => return Ok(Picked::Gone),
+        Err(error) => return Err(error),
     }
     if let Some(route) = route {
         if !route.follow(input, dispatch).await? {
-            return Ok(false);
+            return Ok(Picked::Missed);
         }
     } else {
         let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
@@ -1779,8 +1843,18 @@ async fn pick_from_popup(
         }
     }
     input.popup_enter(dispatch).await?;
-    let selected = node.properties().await?["selected"].clone();
-    Ok(selected == json!([value]))
+    let selected = match node.call(CHOICE, vec![]).await {
+        Err(error) if refused.is_none() => match noted.await {
+            Ok(choice) if !choice.is_null() => choice,
+            _ => return Err(error),
+        },
+        selected => selected?,
+    };
+    Ok(if selected == json!([value]) {
+        Picked::Chosen
+    } else {
+        Picked::Missed
+    })
 }
 
 /// The value format a native `<input type>` accepts, for the error a fill

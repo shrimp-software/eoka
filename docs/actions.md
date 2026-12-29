@@ -48,8 +48,11 @@ builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
 to it too.
 
 If the input makes the page leave, as a code box that submits its form after the
-last digit does, there is no value left to verify. Such a fill or select fails with
-`target_stale`, unless it has an expectation: then that alone decides.
+last digit does, there is no value left to verify. Such a fill fails with
+`target_stale`, unless it has an expectation: then that alone decides. A `select`
+in a drop-down that submits its form, or that the page draws anew, succeeds if the
+drop-down held the choice once the page had handled it, and is `target_stale` too
+if that could not be read.
 
 The same goes for a click at a person's pace whose target the page replaces with
 another like it while the button is down, as a list that is rebuilt twice a second

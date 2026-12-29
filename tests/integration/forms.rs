@@ -1,6 +1,9 @@
-use crate::support;
+use crate::support::{self, HttpFixture, Response};
 use eoka::{ActionOptions, DispatchState};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::Semaphore;
 
 #[tokio::test]
@@ -735,4 +738,150 @@ async fn fields_in_sandboxed_iframes_are_filled_and_typed_into() {
         assert_eq!(field.value().await.unwrap(), value, "{frame}");
     }
     browser.close().await.unwrap();
+}
+
+/// What the page sent to `/log`, in order; `form.log` in the page's scripts
+/// sends it. Everything else gets `html`.
+async fn logging(html: &'static str) -> (HttpFixture, Log) {
+    let log = Log::default();
+    let sent = log.clone();
+    let server = HttpFixture::start(move |request| {
+        let sent = sent.clone();
+        async move {
+            if request.target == "/log" {
+                let text = String::from_utf8_lossy(&request.body).into_owned();
+                sent.lock().unwrap().push(text);
+            }
+            Response::html(&format!(
+                "<script>const send=text=>fetch('/log',{{method:'POST',body:text}})</script>{html}"
+            ))
+        }
+    })
+    .await;
+    (server, log)
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// What the server got, once it has `last`: requests may still be under way.
+async fn received(log: &Log, last: &str) -> Vec<String> {
+    let arrived = async {
+        while !log.lock().unwrap().iter().any(|text| text == last) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let arrived = tokio::time::timeout(Duration::from_secs(20), arrived).await;
+    let sent = std::mem::take(&mut *log.lock().unwrap());
+    assert!(arrived.is_ok(), "{last} never came: {sent:?}");
+    sent
+}
+
+fn modes() -> [eoka::Mode; 2] {
+    [
+        eoka::Mode::Plain,
+        eoka::Mode::Stealth(eoka::Stealth::default()),
+    ]
+}
+
+// A "sort by" list. The page leaves at once or a little later, which it does
+// several times because it once took luck to see the choice in time.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_choice_that_submits_its_form_is_made_once_and_reported() {
+    let log = Log::default();
+    let sent = log.clone();
+    let server = HttpFixture::start(move |request| {
+        let sent = sent.clone();
+        async move {
+            let choice = String::from_utf8_lossy(&request.body).into_owned();
+            if !choice.is_empty() {
+                sent.lock().unwrap().push(choice.clone());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Response::html(&format!(
+                "<form method=post><select name=by onchange=form.submit()>\
+                 <option value=name>Name<option value=price>Price</select></form><p id=out>{choice}</p>"
+            ))
+        }
+    })
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_blank_page().await.unwrap();
+        for _ in 0..8 {
+            page.goto(&server.url).await.unwrap();
+            let receipt = page.locator("select").select(["price"]).await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Selected));
+            page.wait_until(eoka::Expectation::text("#out", "by=price"))
+                .await
+                .unwrap();
+            assert_eq!(received(&log, "by=price").await, ["by=price"]);
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// The month list of a calendar: the page draws the whole calendar anew for
+// each choice, or, in the last case, throws the choice away with it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_choice_that_replaces_its_drop_down_is_made_once() {
+    let (server, log) = logging(
+        "<div id=box></div><script>let month='1';const draw=()=>{\
+         box.innerHTML='<select><option value=1>Jan<option value=2>Feb<option value=3>Mar</select>';\
+         const list=box.firstChild;list.value=month;list.onchange=()=>{send(list.value);\
+         if(list.value==='3')list.value=month;else month=list.value;draw()}};draw()</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let list = page.locator("select");
+        list.select(["2"]).await.unwrap();
+        list.select(["1"]).await.unwrap();
+        list.select(["2"]).await.unwrap();
+        let error = list.select(["3"]).await.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
+        let shown: String = page.eval("month+box.firstChild.value").await.unwrap();
+        assert_eq!(shown, "22");
+        assert_eq!(received(&log, "3").await, ["2", "1", "2", "3"]);
+        browser.close().await.unwrap();
+    }
+}
+
+// The press takes the focus from the text field, for whose change the page
+// draws the form anew: nothing has been chosen yet. A page that does so at
+// every press is not pressed for ever.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_drop_down_replaced_as_it_is_pressed_is_chosen_from_once() {
+    let (server, log) = logging(
+        "<div id=box></div><script>const held={name:'',size:'s'};let size,always=false;const draw=()=>{\
+         box.innerHTML='<input><select><option value=s>S<option value=m>M<option value=l>L</select>';\
+         const name=box.children[0];size=box.children[1];name.value=held.name;size.value=held.size;\
+         name.onchange=()=>{held.name=name.value;send(held.name);draw()};\
+         size.onchange=()=>{held.size=size.value;send(held.size)};\
+         size.onmousedown=()=>{if(always){send('pressed');draw()}}};draw()</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        page.locator("input").fill("Ada").await.unwrap();
+        page.locator("select").select(["l"]).await.unwrap();
+        let shown: String = page.eval("size.value+held.size").await.unwrap();
+        assert_eq!(shown, "ll");
+        // macOS assigns the option without a press, so the text keeps the focus.
+        let pressed = !cfg!(target_os = "macos");
+        let sent = if pressed { &["Ada", "l"][..] } else { &["l"] };
+        assert_eq!(received(&log, "l").await, sent);
+        if pressed {
+            page.eval("always=true").discard().await.unwrap();
+            let error = page.locator("select").select(["m"]).await.unwrap_err();
+            assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
+            page.eval("send('end')").discard().await.unwrap();
+            assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
+        }
+        browser.close().await.unwrap();
+    }
 }

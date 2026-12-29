@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve_settled, Look, Node},
+    locator::{is_pinned, resolve_settled, Look, Node},
     perform::{self, Verification},
     reformat::{emptied, reformatted},
     *,
@@ -506,6 +506,7 @@ impl Page {
         let timers = self.timers_before_action().await;
         // When to give up on an option the drop-down lacks; see `overdue`.
         let mut no_option = None;
+        let mut started_over = false;
         loop {
             let started_in = self.document();
             let attempt = async {
@@ -562,6 +563,18 @@ impl Page {
                     dispatch.note(OPTION_MISSING);
                     dispatch.note_blocker(Some(error.message().to_owned()));
                     dispatch.note_missing_option(error.message().to_owned());
+                    perform::pause().await;
+                }
+                Ok((_, Verification::StartOver(error))) => {
+                    // Once, so that a page which does this at every press is
+                    // not pressed until the deadline.
+                    if started_over
+                        || wait_for_target.is_none()
+                        || action.target().is_none_or(is_pinned)
+                    {
+                        return Err(error);
+                    }
+                    started_over = true;
                     perform::pause().await;
                 }
                 Ok((node, verification)) => {
@@ -653,13 +666,45 @@ impl Page {
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Seen(evidence) => Some(evidence),
+            Verification::Chosen(expected) => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                self.verify_chosen(action, node, &expected).await?;
+                Some(Evidence::Selected)
+            }
             Verification::Explicit => None,
             Verification::ClickLost => {
                 return Err(Error::coded(ErrorCode::TargetStale, perform::CLICK_LOST));
             }
-            Verification::NoOption { error, .. } => return Err(error),
+            Verification::NoOption { error, .. } | Verification::StartOver(error) => {
+                return Err(error)
+            }
         };
         Ok((evidence, effect))
+    }
+
+    /// Looks once more at a drop-down that held `expected` after the page had
+    /// handled the choice, for a page that takes it back a moment later. One
+    /// that submits the form or draws it anew for the choice has taken it:
+    /// then that first reading stands.
+    async fn verify_chosen(&self, action: &Action, node: &Node, expected: &Value) -> Result<()> {
+        if self.is_leaving() || self.navigation_pending() {
+            return Ok(());
+        }
+        let document = self.document();
+        let properties = match node.properties().await {
+            Ok(properties) => properties,
+            Err(error) if target_left(&error) || self.held_by_navigation(&error, document) => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let selected = Evidence::Selected.as_str();
+        if properties["connected"] != true || Node::property(&properties, selected) == *expected {
+            return Ok(());
+        }
+        self.past_navigation(|| verify_properties(self, action, node, selected, expected))
+            .await
+            .map(drop)
     }
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never

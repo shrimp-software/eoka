@@ -142,6 +142,11 @@ All notable changes to this project will be documented in this file.
   once. Pages where a listed element shows the text match as before.
 - `DownloadWatch` no longer fails with "Download target ancestry limit
   exceeded" after 256 popups. It remembers the last 256 that closed.
+- A drop-down that submits its form or is drawn anew for the choice ("sort by"
+  lists, ASP.NET `AutoPostBack`, the month list of a jQuery UI calendar) no
+  longer fails with `target_stale` though the page took the choice, which a retry
+  made twice. One that the page replaces as it is pressed, before anything is
+  chosen, is looked up again, once; a choice that may have been made is not.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
   held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
   Meta, except on Linux, where Chrome does report it.
