@@ -1,6 +1,6 @@
 function(text, mode, inScope = () => true) {
     // The one text matcher, behind text locators. `deepAll`, `allRoots`,
-    // `shadowOf`, `slotted` and `drawn` come from the enclosing resolve.js,
+    // `shadowOf`, `slotted`, `drawn` and `spelledIn` come from the enclosing resolve.js,
     // which reaches open shadow roots and the closed ones CDP hands it.
     //
     // Returns the matches among controls and the usual text elements (`usual`),
@@ -23,7 +23,7 @@ function(text, mode, inScope = () => true) {
     // spaces and direction marks (`unseen`) are not text. Most text is printable ASCII with single
     // spaces already, which stays as it is.
     const squash = s => /^[!-~]+(?: [!-~]+)*$/.test(s) ? s
-        : s.normalize('NFC').replace(unseen, '').replace(/\s+/g, ' ').trim();
+        : s.replace(unseen, '').normalize('NFC').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const read = (el, inner = el.innerText) => shownText(el, squash(String(inner || el.textContent || el.value || '')), inner);
     const texts = new Map();
@@ -306,10 +306,11 @@ function(text, mode, inScope = () => true) {
     // custom element, <body>. Of those, the innermost rendered one whose text
     // matches counts, and only if some of the match is text of its own: a <tr>
     // or <ul> that merely joins the texts of others is none.
-    const wider = () => {
-        // Their text is not shown as text of the page.
-        const UNSHOWN = new Set(['head', 'script', 'style', 'noscript', 'template', 'title', 'select', 'datalist',
-            'textarea', 'canvas', 'video', 'audio', 'object', 'iframe']);
+    //
+    // Their text is not shown as text of the page.
+    const UNSHOWN = new Set(['head', 'script', 'style', 'noscript', 'template', 'title', 'select', 'datalist',
+        'textarea', 'canvas', 'video', 'audio', 'object', 'iframe']);
+    const standing = roots => {
         const shows = el => {
             if (shadowOf(el) || !(el instanceof HTMLElement)) return squash(drawn(el));
             const inner = el.innerText;
@@ -335,7 +336,6 @@ function(text, mode, inScope = () => true) {
             }
             return false;
         };
-        const roots = allRoots();
         // `textContent` costs next to nothing, so while a word of the text is
         // nowhere, waiting for it costs no walk. (It lacks what only
         // `text-transform` spells.) By word, since what is not rendered can
@@ -365,7 +365,7 @@ function(text, mode, inScope = () => true) {
         // Reading the page once is cheaper than reading many elements.
         const absent = holding.size > 20 && !mayHold(document.body?.innerText ?? '');
         const around = new Set();
-        const standing = [];
+        const found = [];
         for (const el of Array.from(holding).reverse()) {
             if (around.has(el) || (absent && el instanceof HTMLElement && !shadowOf(el) && el.getRootNode() === document)) continue;
             if (!rendered(el) || !matches(shows(el))) continue;
@@ -374,13 +374,43 @@ function(text, mode, inScope = () => true) {
             // shows it all. (`innerText` lacks what shadow roots inside show.)
             if (!own.some(matches) && (!own.some(shares) || Array.from((shadowOf(el) || el).children).some(child =>
                 rendered(child) && (matches(shows(child)) || (roots.length > 1 && matches(squash(drawn(child)))))))) continue;
-            standing.push(el);
+            found.push(el);
             for (let up = parentOf(el); up && !around.has(up); up = parentOf(up)) around.add(up);
         }
         // Back in composed order.
-        if (standing.length < 2 || roots.length === 1) return standing.reverse();
-        const matched = new Set(standing);
+        if (found.length < 2 || roots.length === 1) return found.reverse();
+        const matched = new Set(found);
         return deepAll('*').filter(el => matched.has(el));
+    };
+
+    // Last, text that CSS shows in other letters, as the page spells it. Here too
+    // the innermost element counts, or the control that shows just that.
+    const spelled = roots => {
+        const read = new Map();
+        for (const run of roots.flatMap(root => spelledIn(root, needleLetters, letters))) {
+            let el = run[0].parentElement;
+            while (el && !el.contains(run[run.length - 1])) el = el.parentElement;
+            if (!el || read.has(el)) continue;
+            const own = el.matches(USUAL) || run.some(node => node.parentElement === el);
+            read.set(el, own && !el.closest(Array.from(UNSHOWN).join()) && matches(squash(drawn(el))));
+        }
+        const found = Array.from(read.keys()).filter(el => read.get(el));
+        const around = new Set();
+        for (const el of found) {
+            for (let up = parentOf(el); up && !around.has(up); up = parentOf(up)) around.add(up);
+        }
+        const all = new Set(found.filter(el => inScope(el) && !around.has(el)).map(el => {
+            const control = el.closest(CONTROL);
+            return control && inScope(control) && squash(drawn(control)) === squash(drawn(el)) ? control : el;
+        }));
+        const some = Array.from(all).filter(isControl);
+        return some.length ? some : Array.from(all);
+    };
+
+    const wider = () => {
+        const roots = allRoots();
+        const found = standing(roots);
+        return found.length ? found : spelled(roots);
     };
     return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), labelsIn, wider };
 }

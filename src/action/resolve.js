@@ -39,8 +39,9 @@ function(query, pick, scope, ...closed) {
         return roots;
     };
     UNSEEN_TEXT;
+    SPELLED_IN;
     // As text_candidates.js: one space per whitespace run, NFC, nothing unseen.
-    const squash = s => (s || '').normalize('NFC').replace(unseen, '').replace(/\s+/g, ' ').trim();
+    const squash = s => (s || '').replace(unseen, '').normalize('NFC').replace(/\s+/g, ' ').trim();
     // `innerText` leaves out what a <slot> shows, the light text of the shadow
     // host, so an element that holds slots is read as it is drawn.
     const slotted = el => el.getRootNode() instanceof ShadowRoot && el.querySelector('slot') !== null;
@@ -85,14 +86,12 @@ function(query, pick, scope, ...closed) {
         const shown = el.localName === 'option' || el.localName === 'optgroup' ? el.closest('select') : drawnBy(el);
         return shown !== null && !shown.checkVisibility({ visibilityProperty: true });
     };
-    const referenced = (el, attribute) => {
+    const referencedBy = (el, attribute) => {
         const ids = (el.getAttribute(attribute) || '').split(/\s+/).filter(Boolean);
         const root = el.getRootNode();
-        return squash(ids.map(id => {
-            const target = root.getElementById?.(id) || document.getElementById(id);
-            return target ? textOf(target) : '';
-        }).join(' '));
+        return ids.map(id => root.getElementById?.(id) || document.getElementById(id)).filter(Boolean);
     };
+    const referenced = (el, attribute) => squash(referencedBy(el, attribute).map(textOf).join(' '));
     // Made inert, by itself or by the modal dialog open in front of it: no one
     // can use it, and it is not in the accessibility tree.
     let modals = null;
@@ -290,11 +289,16 @@ function(query, pick, scope, ...closed) {
                 wider = () => (EXPOSED_NAMES)(role, query.name, query.exact);
                 return query.name == null ? found : withoutInner(found);
             }
-            case 'label':
-                return deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
-                    .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el))
-                    .filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
-                        .some(name => squash(name) && same(name, query.text, query.exact)));
+            case 'label': {
+                const controls = deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
+                    .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el));
+                const letters = s => squash(s).toLowerCase().replace(/\s/g, '');
+                const spelled = label => spelledIn(label, letters(query.text), letters).length
+                    && same(drawn(label), query.text, query.exact);
+                wider = () => controls.filter(el => [...labelsFor(el), ...referencedBy(el, 'aria-labelledby')].some(spelled));
+                return controls.filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
+                    .some(name => squash(name) && same(name, query.text, query.exact)));
+            }
             case 'text': {
                 const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains', scope ? inside : undefined);
                 ({ wider, labelsIn } = text);
@@ -315,8 +319,8 @@ function(query, pick, scope, ...closed) {
         if (!usable.length) unusable = all;
         all = usable;
     }
-    // Text in any other element, and a control by all that its name is made
-    // of, answer only when the usual search finds nothing, in no frame and no
+    // Text in any other element or as CSS changes it, and a control by all that
+    // its name is made of, answer only when the usual search finds nothing, in no frame and no
     // closed shadow root either. So a miss just says that there is some
     // (`true`), and a second search (`query.wider`) returns it.
     if (wider && !all.length) {

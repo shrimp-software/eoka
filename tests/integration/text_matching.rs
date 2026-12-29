@@ -15,6 +15,10 @@ fn resolver(matcher: &str) -> String {
         )
         .replace("DRAWN_BY;", include_str!("../../src/action/drawn_by.js"))
         .replace("UNSEEN_TEXT;", include_str!("../../src/action/unseen.js"))
+        .replace(
+            "SPELLED_IN;",
+            include_str!("../../src/action/spelled_in.js"),
+        )
         .replace("ARIA_ROLES", "['button', 'row', 'treeitem']")
         .replace("AMBIGUOUS", "'ambiguous'")
 }
@@ -34,7 +38,7 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
     let compare = include_str!("text_matching.js");
     let reference = resolver(include_str!("text_matching_reference.js"));
     let current = current();
-    let (mut matched, mut wider, mut items, mut labels) = (0, 0, 0, 0);
+    let (mut matched, mut wider, mut items, mut labels, mut respelled) = (0, 0, 0, 0, 0);
     for seed in 1..=20 {
         let result: Value = page
             .eval(&format!(
@@ -47,6 +51,7 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
         wider += result["wider"].as_u64().unwrap();
         items += result["items"].as_u64().unwrap();
         labels += result["labels"].as_u64().unwrap();
+        respelled += result["respelled"].as_u64().unwrap();
     }
     assert!(matched > 2500, "only {matched} queries matched usual text");
     assert!(wider > 300, "only {wider} queries matched other elements");
@@ -57,6 +62,10 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
     assert!(
         labels > 200,
         "only {labels} queries matched a label of a drawing"
+    );
+    assert!(
+        respelled > 200,
+        "only {respelled} queries were for text that CSS changes"
     );
     browser.close().await.unwrap();
 }
@@ -732,5 +741,83 @@ async fn a_text_on_a_drawing_is_its_label() {
     page.wait_until(Expectation::hidden("text:Alpha"))
         .await
         .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// `text-transform: uppercase` shows other letters than the page has: "SS" for
+/// "ß", "İ" for the "i" of a Turkish page, no Greek accents. Such a text was not
+/// found by its spelling, and an exact one never was unless given in capitals.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn text_in_css_capitals_is_found_as_the_page_spells_it() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html;charset=utf-8,<!doctype html><style>.up{text-transform:uppercase}</style>\
+             <button id=close class=up><span>Schließen</span></button><p id=note>Not a button</p>\
+             <div lang=tr><button id=login class=up>Giriş Yap</button></div>\
+             <div lang=el><a id=link class=up href=%23>Σύνδεση</a></div>\
+             <button id=enter class=up><i>Sign</i> in</button><p id=hint class=up>Sign in to go on</p>\
+             <section id=mixed><b class=up>Straße</b> 7</section><b hidden class=up>Maße</b>\
+             <div id=box><p class=up>Grüße</p><p class=up hidden>Füße</p></div>\
+             <label class=up for=field>Größe</label><input id=field>\
+             <span id=size class=up>Fußweg</span><input id=named aria-labelledby=size>\
+             <p id=out></p><script>onclick = e => out.textContent += (e.target.closest('[id]') || {}).id + ' '</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Schließen", vec!["close"]),
+        ("SCHLIESSEN", vec!["close"]),
+        ("Giriş Yap", vec!["login"]),
+        ("Σύνδεση", vec!["link"]),
+        ("Straße 7", vec!["mixed"]),
+        ("Maße", vec![]),
+        ("Straßen", vec![]),
+    ] {
+        assert_eq!(ids(&page, text).await, found, "{text}");
+    }
+    let exact = |text: &str| {
+        LocatorSpec::new(eoka::LocatorQuery::Text {
+            text: text.into(),
+            matching: eoka::TextMatch::Exact,
+        })
+    };
+    page.locator(exact("Sign in")).click().await.unwrap();
+    page.locator("text:Schließen").click().await.unwrap();
+    page.wait_until(Expectation::text("#out", "enter close"))
+        .await
+        .unwrap();
+    page.locator("label:Größe").fill("42").await.unwrap();
+    page.wait_until(Expectation::value("#field", "42"))
+        .await
+        .unwrap();
+    page.locator("label:Fußweg").fill("7").await.unwrap();
+    page.wait_until(Expectation::value("#named", "7"))
+        .await
+        .unwrap();
+
+    let short = std::time::Duration::from_millis(300);
+    for (expectation, holds) in [
+        (Expectation::text("#enter", "Sign in"), true),
+        (Expectation::text("#enter", "SIGN IN"), true),
+        (Expectation::text("#hint", "Sign in"), false),
+        (Expectation::text_contains("#hint", "Sign in"), true),
+        (Expectation::text_contains("#hint", "sign in"), false),
+        (Expectation::text("#login", "Giriş Yap"), true),
+        (Expectation::text("#box", "Grüße"), true),
+        (Expectation::text_contains("#box", "Füße"), false),
+        (Expectation::text_contains("#mixed", "Straße 7"), true),
+        // Nothing here is shown in other letters.
+        (Expectation::text("#note", "NOT A BUTTON"), false),
+    ] {
+        let wait = page.wait_until(expectation.clone());
+        let held = if holds {
+            wait.await
+        } else {
+            wait.timeout(short).await
+        };
+        assert_eq!(held.is_ok(), holds, "{expectation:?}: {held:?}");
+    }
     browser.close().await.unwrap();
 }

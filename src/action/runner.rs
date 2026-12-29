@@ -1125,7 +1125,11 @@ impl Page {
                 false,
             ),
         };
-        let (pick, look) = (Pick::whole(target), Look::state());
+        let look = match (field, expected.as_str()) {
+            ("text", Some(wanted)) => Look::text(wanted, !contains),
+            _ => Look::state(),
+        };
+        let pick = Pick::whole(target);
         let Some(mut node) = resolve_settled(self, target, pick, &look, || {}).await? else {
             return Ok(Observed::new(
                 matches!(expect, Expectation::Hidden { .. }),
@@ -1142,11 +1146,12 @@ impl Page {
             // breaks) compare as one space, as text locators match.
             ("text", Some(text), Some(wanted)) => {
                 let (text, wanted) = (squash_whitespace(text), squash_whitespace(wanted));
-                if contains {
+                let shown = if contains {
                     text.contains(&wanted)
                 } else {
                     text == wanted
-                }
+                };
+                shown || properties["spelled"] == true
             }
             (_, Some(text), Some(wanted)) if contains => text.contains(wanted),
             ("value", ..) if actual != expected => {

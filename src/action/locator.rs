@@ -425,6 +425,19 @@ const BEFORE_INPUT: &str = concat!(
     "properties.scriptsPending=scriptsPending();return properties}"
 );
 
+/// [`Node::properties`], and whether the node shows a text in the page's own
+/// spelling, for a text expectation.
+const SPELLED: &str = concat!(
+    "function(by,wanted,exact){",
+    include_str!("unseen.js"),
+    include_str!("spelled_in.js"),
+    "const properties=(",
+    with_helpers!("properties.js"),
+    ").call(this,by);properties.spelled=(",
+    include_str!("spelled.js"),
+    ").call(this,properties.text,wanted,exact);return properties}"
+);
+
 /// What to read of a node in the round trip that finds it.
 #[derive(Clone)]
 pub(super) struct Look {
@@ -437,6 +450,14 @@ impl Look {
     /// [`Node::properties`].
     pub(super) fn state() -> Self {
         Self::by(PROPERTIES, Press::Target)
+    }
+
+    /// [`Node::properties`], where `spelled` tells whether the node shows `wanted`
+    /// as the page spells it, in letters that CSS changes.
+    pub(super) fn text(wanted: &str, exact: bool) -> Self {
+        let mut look = Self::by(SPELLED, Press::Target);
+        look.args.extend([json!(wanted), json!(exact)]);
+        look
     }
 
     /// [`Node::properties_before_input`]. With `Press::Label` a press on the
@@ -1922,6 +1943,7 @@ async fn run_query(
             .replace("EXPOSED_NAMES", include_str!("exposed_names.js"))
             .replace("DRAWN_BY;", include_str!("drawn_by.js"))
             .replace("UNSEEN_TEXT;", include_str!("unseen.js"))
+            .replace("SPELLED_IN;", include_str!("spelled_in.js"))
             .replace("ARIA_ROLES", &json!(super::types::ARIA_ROLES).to_string())
             .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
     });

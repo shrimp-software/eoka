@@ -341,6 +341,11 @@ All notable changes to this project will be documented in this file.
 - Text, label and role locators and `Expectation::text` ignore the invisible marks
   that set the direction of Hebrew or Arabic text. A page that puts one next to a
   number or a name hid the text from them.
+- `text:`, `label:` and `Expectation::text` find text under
+  `text-transform: uppercase` as the page spells it, where capitals change its
+  letters ("Schließen", "Giriş Yap", "Σύνδεση") or the text is to be exact ("Sign
+  in" shown as "SIGN IN"). They knew only what is shown, and ran into the
+  deadline. What is shown is still looked for first.
 - An `<area>` of an image map can be clicked, hovered and scrolled to, and
   `role:link` finds it by its `alt`. It never counted as visible before, so
   every action on it ran into its deadline.

@@ -184,7 +184,17 @@ function(seed, count, reference, current) {
     const everything = root => Array.from(root.querySelectorAll('*'))
         .flatMap(el => el.shadowRoot ? [el, ...everything(el.shadowRoot)] : [el]);
 
-    const result = { queries: 0, matched: 0, wider: 0, items: 0, labels: 0, different: [] };
+    // Texts drawn in letters that CSS changes, which are found by the page's own.
+    const UNREAD = 'head,script,style,noscript,template,title,select,datalist,textarea';
+    // (`innerText` is empty where a shadow root around the element shows it nowhere.)
+    const respelled = all => all.filter(el => el.checkVisibility({ visibilityProperty: true }) && el.innerText && !shadowIn(el)
+        && getComputedStyle(el).textTransform !== 'none' && !el.closest(UNREAD))
+        .flatMap(el => Array.from(el.childNodes)).filter(node => node.nodeType === Node.TEXT_NODE);
+    const shadowIn = el => el.shadowRoot || closed.some(root => root.host === el);
+    const plainly = s => s.replace(/[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').normalize('NFC')
+        .replace(/\s+/g, ' ').trim().toLowerCase();
+
+    const result = { respelled: 0, queries: 0, matched: 0, wider: 0, items: 0, labels: 0, different: [] };
     document.head.innerHTML = '<style>.generated::before{content:"Save "}</style>';
     for (let round = 0; round < count; round++) {
         closed.length = 0;
@@ -208,15 +218,28 @@ function(seed, count, reference, current) {
                 texts.add(letters.slice(0, 60).join('')).add(pick([part, part.toUpperCase(), part.toLowerCase()]));
             }
         }
+        // An accent at the start of a text joins the letter before it, in another.
+        const accented = elements.flatMap(el => Array.from(el.childNodes)).some(node =>
+            node.nodeType === Node.TEXT_NODE && /^\p{M}/u.test(plainly(node.data)));
+        const changed = accented ? [] : respelled(elements);
+        for (let i = 0; i < 2 && changed.length; i++) texts.add(pick(changed).data);
         for (const wanted of texts) {
             if (!wanted.trim()) continue;
+            if (plainly(wanted)) {
+                const missed = changed.filter(node => plainly(node.data).includes(plainly(wanted)));
+                const query = { kind: 'text', text: wanted, exact: false };
+                if (missed.length) result.respelled++;
+                if (missed.length && !current(query, null, null, ...closed)) {
+                    result.different.push({ round, query, missed: missed.map(node => node.data), body: document.body.outerHTML });
+                }
+            }
             for (const exact of [true, false]) {
                 for (const roots of closed.length ? [[], closed] : [[]]) {
                     const query = { kind: 'text', text: wanted, exact };
                     // `true`: only the wider search finds something.
                     const [[want, wantWider], [got, gotWider]] = [reference, current].map(match => {
-                        const usual = match(query, null, null, roots);
-                        return usual === true ? [match({ ...query, wider: true }, null, null, roots), true] : [usual || [], false];
+                        const usual = match(query, null, null, ...roots);
+                        return usual === true ? [match({ ...query, wider: true }, null, null, ...roots), true] : [usual || [], false];
                     });
                     result.queries++;
                     if (want.length) result[wantWider ? 'wider' : 'matched']++;

@@ -3,7 +3,7 @@
 // among controls and usual text elements and, where those hold none, among all
 // others.
 function(text, mode) {
-    const squash = s => s.normalize('NFC').replace(/[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    const squash = s => s.replace(/[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').normalize('NFC').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const holdsNeedle = text => mode === 'exact' ? text === needle : text.toLowerCase().includes(needle);
     // Choices that are not drawn show nothing, but for the chosen one of a
