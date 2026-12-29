@@ -346,6 +346,9 @@ All notable changes to this project will be documented in this file.
   letters ("Schließen", "Giriş Yap", "Σύνδεση") or the text is to be exact ("Sign
   in" shown as "SIGN IN"). They knew only what is shown, and ran into the
   deadline. What is shown is still looked for first.
+- A label of a drawing under a shape that paints nothing, as in Plotly's legends
+  and bpmn-js, is pressed through that shape, not refused as covered. The shape
+  has to be in a `<g>` whose only text is the label.
 - An `<area>` of an image map can be clicked, hovered and scrolled to, and
   `role:link` finds it by its `alt`. It never counted as visible before, so
   every action on it ran into its deadline.
