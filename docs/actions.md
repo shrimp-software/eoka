@@ -328,7 +328,8 @@ reach no handler, and a framework that takes over server-rendered HTML would
 drop it. So the first input to each document, in a frame too, waits for the
 scripts named in its HTML: deferred and module ones, preloaded modules, and async
 ones from the page's own site or from where it gets its styles. Other sites' async scripts
-(ads, analytics) are not waited for. The wait ends after 5s, once per document,
+(ads, analytics) are not waited for. It also waits for the page's first paint,
+because Chrome drops a press that comes sooner. The wait ends after 5s, once per document,
 and leaves the action the last 3s before its deadline (three quarters of a
 deadline under 4s), so a script that never answers delays input but does not
 stop it. Code that starts later, such as a part of the page loaded on demand,
