@@ -241,3 +241,21 @@ async fn a_human_click_keeps_turning_the_wheel_on_a_page_that_draws_slowly() {
     assert!(wheels > 6, "{wheels} notches");
     browser.close().await.unwrap();
 }
+
+/// The page stops for longer than a few looks take, half-way there.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_waits_for_a_page_that_stops_scrolling_for_a_while() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    // The third notch takes a second to scroll the page.
+    page.eval("document.body.innerHTML = `<div style='height:9000px'></div><button id=low style='position:absolute;top:2300px' onclick='n.textContent++'>Low</button><b id=n>0</b>`; window.wheels = 0; addEventListener('wheel', e => { if (++wheels !== 3) return; e.preventDefault(); setTimeout(() => scrollBy(0, e.deltaY), 1000) }, {passive: false})")
+        .discard()
+        .await
+        .unwrap();
+    let click = page.locator("#low").click().human();
+    click.expect(Expectation::text("#n", "1")).await.unwrap();
+    let wheels: u32 = page.eval("wheels").await.unwrap();
+    assert!(wheels > 6, "{wheels} notches");
+    browser.close().await.unwrap();
+}

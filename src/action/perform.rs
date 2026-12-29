@@ -790,6 +790,26 @@ const MAX_WHEEL_NOTCHES: u32 = 60;
 /// the page counts as unable to scroll to it.
 const MAX_UNMOVED_READS: u32 = 5;
 
+/// How long a page that did scroll, and has room to go on, may take to draw a
+/// notch: a busy machine can stand still for longer than a few reads.
+const SLOW_NOTCH_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether the top document has room to scroll down (or up).
+async fn has_scroll_room(page: &Page, down: bool) -> bool {
+    let metrics = page
+        .session()
+        .send::<_, Value>("Page.getLayoutMetrics", &json!({}))
+        .await
+        .unwrap_or_default();
+    let read = |part: &str, key: &str| metrics[part][key].as_f64().unwrap_or(0.0);
+    let top = read("cssLayoutViewport", "pageY");
+    if down {
+        top + read("cssLayoutViewport", "clientHeight") + 1.0 < read("cssContentSize", "height")
+    } else {
+        top > 1.0
+    }
+}
+
 /// Wheel notches turned towards a target that [`MAX_WHEEL_NOTCHES`] would not
 /// reach, before `scrollIntoView` jumps there: the jump comes either way.
 const FAR_WHEEL_NOTCHES: std::ops::RangeInclusive<u32> = 4..=6;
@@ -831,6 +851,7 @@ async fn wheel_into_view(
     let mut notches = MAX_WHEEL_NOTCHES;
     let mut turned = 0;
     let mut unmoved = 0;
+    let mut turned_at = Instant::now();
     while turned < notches {
         let rect = &node.properties().await?["rect"];
         let (Some(top), Some(rect_height)) = (rect[1].as_f64(), rect[3].as_f64()) else {
@@ -843,7 +864,9 @@ async fn wheel_into_view(
         if last.is_some_and(|previous| (previous - top).abs() < 1.0) {
             // A slow page draws the last notch late; one that cannot scroll
             // never does.
-            if unmoved == MAX_UNMOVED_READS {
+            let slow = turned > 1 && turned_at.elapsed() < SLOW_NOTCH_WAIT;
+            if unmoved >= MAX_UNMOVED_READS && !(slow && has_scroll_room(page, offset > 0.0).await)
+            {
                 return Ok(());
             }
             unmoved += 1;
@@ -859,6 +882,7 @@ async fn wheel_into_view(
         input
             .wheel(dispatch, origin, (0.0, notch.copysign(offset)))
             .await?;
+        turned_at = Instant::now();
         crate::stealth::human::profile::wheel_gap().await;
         turned += 1;
     }

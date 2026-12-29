@@ -99,6 +99,8 @@ All notable changes to this project will be documented in this file.
   Chrome, version 156 or later, which leaves them out. It is no tab, and it
   closes with the tab it watches, with the connection, or after 5 minutes without
   word from eoka. A request capture on the page still receives them.
+- A human-paced scroll waits for a busy page that has stopped for a moment,
+  instead of giving up the wheel for a jump.
 - Machine-speed typing (`InputMode::Sequential`, the default in `Mode::Plain`)
   no longer waits about 100 ms for each capital or shifted symbol. 424
   characters of prose take about 1 s instead of 10, and a fill of 1,300 no
