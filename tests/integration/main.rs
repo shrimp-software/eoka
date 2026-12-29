@@ -43,6 +43,7 @@ mod forms;
 mod frame_response_capture;
 mod frame_scroll;
 mod frame_sessions;
+mod grid_cells;
 mod held_input;
 mod held_moves;
 mod hit_target;

@@ -446,6 +446,12 @@ gets the focus. A page that selects the field's text then has it replaced, as it
 does for a person. In an input mask such as `(555) 1__-____` the text goes into
 the first blank.
 
+In a spreadsheet such as AG Grid or Handsontable, click a cell and type with
+`Action::insert_text`: the first key opens the cell's editor and replaces what the
+cell held, and a tab or line break goes on to the next cell. If the first key
+opens no editor and changes nothing, or the cell says that it is read-only, the
+action fails with `input_state`.
+
 A tab in `type_text` presses the Tab key, which moves on to the next field. In a
 `fill` it is text and goes into the field.
 

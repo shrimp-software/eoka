@@ -248,6 +248,10 @@ All notable changes to this project will be documented in this file.
   on in the box the page moves the focus to, if that is the next one and empty.
   It stopped after one character. A focus that moves anywhere else still stops
   the typing with `actionability_changed`.
+- `Action::insert_text` types over the selected cell of a spreadsheet (AG Grid,
+  Handsontable), whose first key opens the editor. It was refused with "No
+  editable element has focus". It fails if that key opens no editor and changes
+  nothing, and before any key if the cell says that it is read-only.
 - An action or expectation no longer fails at once with `ambiguous_target` while
   a list item animates out beside the item that replaces it, as in Vue and
   Svelte lists. While an animation that will end runs on one of several matches

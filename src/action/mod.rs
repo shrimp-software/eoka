@@ -9,6 +9,7 @@ mod perform;
 mod popup;
 mod reformat;
 mod runner;
+mod typed_focus;
 mod types;
 
 pub use call::ActionCall;
