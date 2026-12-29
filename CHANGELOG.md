@@ -477,6 +477,10 @@ All notable changes to this project will be documented in this file.
   that lists the options; `ActionOptions::fail_fast()` still fails at once.
 - `fill` sets an `<input type=color>` to a `#rrggbb` value. It failed with
   `unsupported_input`. Any other value fails with `invalid_input_value`.
+- `Expectation::url` and `url_contains` match a URL with letters beyond ASCII or
+  a space (`/日本/東京`, `q=Zürich`, `münchen.de`) however it is written. Chrome
+  reports these escaped, so an action that expected one always ran into its
+  deadline, though the page had arrived.
 - Text in a closed `<details>`, or under `content-visibility: hidden`, counts as
   hidden for `Expectation::hidden`, `visible` and `enabled`, `is_visible` and
   `Locator::state`. It counted as visible, so a wait for it to go never ended.

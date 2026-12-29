@@ -1846,3 +1846,52 @@ async fn a_click_steers_to_a_submenu_entry_without_leaving_the_menu() {
     }
     browser.close().await.unwrap();
 }
+
+// Chrome reports such a URL escaped, and the server gets it that way.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_expected_url_may_be_written_in_any_script() {
+    let targets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = targets.clone();
+    let server = support::HttpFixture::start(move |request| {
+        seen.lock().unwrap().push(request.target);
+        async {
+            support::Response::html(
+                "<meta charset=utf-8><a href='/日本/東京?q=a b&amp;r=Zürich#über'>x</a>\
+                 <button onclick='history.pushState(0, 0, \"/städte/100% sicher\")'>y</button>",
+            )
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for wanted in [
+        Expectation::url("/日本/東京?q=a b&r=Zürich"),
+        Expectation::url(format!("{}日本/東京?q=a b&r=Zürich#über", server.url)),
+        Expectation::url_contains("東京?q=a b"),
+        Expectation::url_contains("r=Z%c3%bcrich"),
+    ] {
+        page.goto(&server.url).await.unwrap();
+        page.locator("a").click().expect(wanted).await.unwrap();
+    }
+    page.locator("button")
+        .click()
+        .expect(Expectation::url("/städte/100% sicher"))
+        .await
+        .unwrap();
+    let got = "/%E6%97%A5%E6%9C%AC/%E6%9D%B1%E4%BA%AC?q=a%20b&r=Z%C3%BCrich";
+    let targets = targets.lock().unwrap().clone();
+    assert_eq!(
+        targets.iter().filter(|t| *t == got).count(),
+        4,
+        "{targets:?}"
+    );
+
+    // `*.localhost` is this machine, whatever the name.
+    let host = server.url.replace("127.0.0.1", "münchen.localhost");
+    page.goto(host.as_str())
+        .expect(Expectation::url(host.as_str()))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}

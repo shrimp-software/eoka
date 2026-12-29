@@ -16,6 +16,7 @@ use super::{
     locator::{is_pinned, resolve_settled, Look, Node},
     perform::{self, Back, Verification},
     reformat::{emptied, reformatted},
+    url_match::url_matches,
     *,
 };
 use crate::{
@@ -1093,11 +1094,7 @@ impl Page {
             Expectation::Focused { target } => (target, "focused", Value::Bool(true), false),
             Expectation::Url { value, matching } => {
                 let url = self.url().await?;
-                let holds = if *matching == TextMatch::Contains {
-                    url.contains(value)
-                } else {
-                    url_is(&url, value)
-                };
+                let holds = url_matches(&url, value, *matching);
                 return Ok(Observed::new(holds, format!("the URL was {url}")));
             }
             Expectation::Visible { target } => (target, "visible", Value::Bool(true), false),
@@ -1673,29 +1670,6 @@ fn describe(target: &LocatorSpec, field: &str, actual: &Value) -> String {
     }
 }
 
-/// Whether the page's URL is `wanted`: a full URL, or a path such as
-/// `/home?tab=1` on any host. A path without a fragment matches whatever
-/// fragment the page has.
-fn url_is(url: &str, wanted: &str) -> bool {
-    if !wanted.starts_with('/') || wanted.starts_with("//") {
-        return url == wanted;
-    }
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return false;
-    };
-    // The "://" of a data: or blob: URL belongs to its content.
-    if scheme.contains(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c)) {
-        return false;
-    }
-    let path = rest.trim_start_matches(|c| c != '/');
-    let path = if wanted.contains('#') {
-        path
-    } else {
-        path.split('#').next().unwrap_or(path)
-    };
-    path == wanted
-}
-
 /// `text` trimmed, with each run of whitespace as one space and without the
 /// invisible characters text locators ignore (soft hyphen, zero-width space,
 /// word joiner, BOM). The page side reads text in NFC.
@@ -1720,48 +1694,6 @@ mod tests {
         dispatch.note("input dispatch");
         let error = deadline_message(&dispatch, &Seen::default(), Some("css:#s"));
         assert!(error.contains("options: Red, Blue"), "{error}");
-    }
-
-    #[test]
-    fn a_path_expectation_compares_path_and_query() {
-        let page = "https://example.com:8443/home?tab=1#top";
-        for wanted in [page, "/home?tab=1", "/home?tab=1#top"] {
-            assert!(url_is(page, wanted), "{wanted}");
-        }
-        for wanted in [
-            "https://example.com:8443/home?tab=1",
-            "example.com:8443/home?tab=1#top",
-            "home?tab=1",
-            "/home",
-            "/home/?tab=1",
-            "/home?tab=1#",
-            "/home?tab=1#other",
-            "/Home?tab=1",
-            "/",
-            "",
-            "//example.com:8443/home?tab=1#top",
-        ] {
-            assert!(!url_is(page, wanted), "{wanted}");
-        }
-        for (page, wanted, same) in [
-            ("https://example.com/", "/", true),
-            ("https://example.com/a#/b", "/a", true),
-            ("https://example.com/a#/b", "/b", false),
-            ("https://example.com/go?to=https://x.y/home", "/home", false),
-            (
-                "https://example.com/go?to=https://x.y/home",
-                "/go?to=https://x.y/home",
-                true,
-            ),
-            ("file:///tmp/a.html", "/tmp/a.html", true),
-            // Two slashes name a host, even where the path has them.
-            ("https://example.com//home", "//home", false),
-            ("about:blank", "/home", false),
-            ("data:text/html,https://x.y/home", "/home", false),
-            ("blob:https://x.y/home", "/home", false),
-        ] {
-            assert_eq!(url_is(page, wanted), same, "{page} {wanted}");
-        }
     }
 
     #[test]

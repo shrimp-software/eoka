@@ -605,6 +605,9 @@ starts with `/`. A path is compared with the page's whole path and query, so
 `/home` does not match `/home?tab=1`, nor `/home/`; the page's fragment counts
 only if the path has one (`/home#top`). `//host/..` is not a path.
 `Expectation::url_contains` looks for its text anywhere in the full URL.
+Both take letters beyond ASCII and spaces as people write them or as Chrome
+reports them: `/日本` or `/%E6%97%A5%E6%9C%AC`, `münchen.de` or
+`xn--mnchen-3ya.de`. A `+` in a query is not read as a space.
 
 Network idle uses a private CDP session installed before a new page navigates.
 It waits for the top document to load and for its fetch/XHR requests, including
