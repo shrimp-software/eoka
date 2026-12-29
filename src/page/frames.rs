@@ -1022,7 +1022,17 @@ impl Page {
                         .filter_map(|corner| Some((*corner.first()?, *corner.last()?)))
                         .collect();
                     let slack = Some(EDGE_SLACK);
-                    let mapped = map_points(route, measured, corners, slack, false).await?;
+                    let mapped = match map_points(route, measured, corners, slack, false).await {
+                        // The frame may have shrunk between the box and its size.
+                        Err(Unmapped::Failed(error))
+                            if error.code() == ErrorCode::TargetUnavailable
+                                && session.box_model(backend_node_id).await?.content
+                                    != model.content =>
+                        {
+                            return Err(Unmapped::Resizing);
+                        }
+                        mapped => mapped?,
+                    };
                     model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
                 }
                 Ok(Ok(model))

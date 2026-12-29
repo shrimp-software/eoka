@@ -210,7 +210,12 @@ async fn a_page_with_unsaved_changes_asks_by_name() {
     page.wait_until(next()).await.unwrap();
 }
 
-const PRINTS: &str = r#"<button id="print" onclick="window.print(); out.textContent = 'printed'">Print</button>
+const PRINTS: &str = r#"<script>
+got = [document.visibilityState, innerWidth + 'x' + innerHeight];
+for (const type of ['mousedown', 'mouseup', 'click', 'resize', 'focus', 'blur'])
+    addEventListener(type, (e) => got.push(`${type} ${e.clientX},${e.clientY} at ${Math.round(e.timeStamp)}`), true);
+</script>
+<button id="print" onclick="window.print(); out.textContent = 'printed'">Print</button>
 <button id="next" onclick="out.textContent = 'next'">Next</button>
 <p id="out">pending</p>"#;
 
@@ -218,11 +223,12 @@ const PRINTS: &str = r#"<button id="print" onclick="window.print(); out.textCont
 async fn prints(page: &eoka::Page) {
     page.wait_until(Expectation::visible("#out")).await.unwrap();
     for (button, text) in [("#print", "printed"), ("#next", "next")] {
-        page.locator(button)
-            .click()
-            .expect(Expectation::text("#out", text))
-            .await
-            .unwrap();
+        let click = page.locator(button).click();
+        if let Err(error) = click.expect(Expectation::text("#out", text)).await {
+            // A page that prints cannot answer; one that missed the click can.
+            let got = page.eval::<Vec<String>>("got").await;
+            panic!("{button}: {error}; the page got {got:?}");
+        }
     }
     let native: String = page.eval("print.toString()").await.unwrap();
     assert_eq!(native, "function print() { [native code] }");
