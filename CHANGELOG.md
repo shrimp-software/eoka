@@ -144,6 +144,22 @@ All notable changes to this project will be documented in this file.
   once. Pages where a listed element shows the text match as before.
 - `DownloadWatch` no longer fails with "Download target ancestry limit
   exceeded" after 256 popups. It remembers the last 256 that closed.
+- A drop-down that submits its form or is drawn anew for the choice ("sort by"
+  lists, ASP.NET `AutoPostBack`, the month list of a jQuery UI calendar) no
+  longer fails with `target_stale` though the page took the choice, which a retry
+  made twice. One that the page replaces as it is pressed, before anything is
+  chosen, is looked up again, once; a choice that may have been made is not.
+- Refilling a field at machine speed on a page that moves the caret just after
+  the focus, as Ext JS does, no longer leaves the old text before the new one (1
+  filled with 5 gave 15 and `value_mismatch`). If the field holds exactly both
+  texts, the fill types over them, once.
+- A fill of a combo box that completes the text ("Nor" becomes "Norway", with
+  the rest selected) succeeds with the effect `value_change` instead of failing
+  with `value_mismatch`. Numbers, codes and single letters that the page
+  completes still fail.
+- Filling a form at a person's pace that the page draws anew after each field no
+  longer fails with `actionability_changed`. The click that leaves one field
+  replaces the next, which is looked up again, once, if nothing was typed yet.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
   held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
   Meta, except on Linux, where Chrome does report it.

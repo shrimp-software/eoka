@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve_settled, Look, Node},
+    locator::{is_pinned, resolve_settled, Look, Node},
     perform::{self, Verification},
     reformat::{emptied, reformatted},
     *,
@@ -506,6 +506,7 @@ impl Page {
         let timers = self.timers_before_action().await;
         // When to give up on an option the drop-down lacks; see `overdue`.
         let mut no_option = None;
+        let mut started_over = false;
         loop {
             let started_in = self.document();
             let attempt = async {
@@ -564,8 +565,23 @@ impl Page {
                     dispatch.note_missing_option(error.message().to_owned());
                     perform::pause().await;
                 }
+                Ok((_, Verification::StartOver(error))) => {
+                    // Once, so that a page which does this at every press is
+                    // not pressed until the deadline.
+                    if started_over
+                        || wait_for_target.is_none()
+                        || action.target().is_none_or(is_pinned)
+                    {
+                        return Err(error);
+                    }
+                    started_over = true;
+                    perform::pause().await;
+                }
                 Ok((node, verification)) => {
                     self.note_action(action, node.as_ref(), timers).await;
+                    let verification = self
+                        .check_refill(node.as_ref(), verification, cleanup.input()?, dispatch)
+                        .await?;
                     return Ok((node, verification));
                 }
                 Err(error)
@@ -653,13 +669,93 @@ impl Page {
             }
             Verification::Noop => Some(Evidence::AlreadySatisfied),
             Verification::Seen(evidence) => Some(evidence),
+            Verification::Refilled { .. } => {
+                return Err(Error::cdp_msg("Filled field was not looked at"));
+            }
+            Verification::Chosen(expected) => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                self.verify_chosen(action, node, &expected).await?;
+                Some(Evidence::Selected)
+            }
             Verification::Explicit => None,
             Verification::ClickLost => {
                 return Err(Error::coded(ErrorCode::TargetStale, perform::CLICK_LOST));
             }
-            Verification::NoOption { error, .. } => return Err(error),
+            Verification::NoOption { error, .. } | Verification::StartOver(error) => {
+                return Err(error)
+            }
         };
         Ok((evidence, effect))
+    }
+
+    /// The first look at a field whose text a fill replaced, for a page (Ext JS)
+    /// that moves the caret behind the old text some milliseconds after the
+    /// focus: 1 filled with 5 gives 15. If the field holds exactly both texts,
+    /// they are typed over, once, now that the caret has come to rest. A field
+    /// that is right needs no other look. Returns what is left to verify.
+    async fn check_refill(
+        &self,
+        node: Option<&Node>,
+        verification: Verification,
+        input: &mut ActionInput,
+        dispatch: &Dispatch,
+    ) -> Result<Verification> {
+        let Verification::Refilled {
+            expected,
+            behind,
+            mode,
+        } = verification
+        else {
+            return Ok(verification);
+        };
+        let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+        let left = Verification::Properties {
+            field: Evidence::Value,
+            expected: Value::String(expected.clone()),
+        };
+        dispatch.note("verification");
+        // A look that fails does so again in `verify_intrinsic`, where it is explained.
+        let look = self.past_navigation(|| node.properties()).await;
+        let held = look.unwrap_or_default();
+        if held["connected"] != true {
+            return Ok(left);
+        }
+        if held["value"] == expected.as_str() {
+            return Ok(Verification::Seen(Evidence::Value));
+        }
+        if held["value"] == behind.as_str() {
+            dispatch.note("input dispatch");
+            let typed = perform::retype(self, node, input, dispatch, &expected, mode);
+            if let Err(error) = Box::pin(typed).await {
+                return Err(self.target_replaced(error, "during input").await);
+            }
+        }
+        Ok(left)
+    }
+
+    /// Looks once more at a drop-down that held `expected` after the page had
+    /// handled the choice, for a page that takes it back a moment later. One
+    /// that submits the form or draws it anew for the choice has taken it:
+    /// then that first reading stands.
+    async fn verify_chosen(&self, action: &Action, node: &Node, expected: &Value) -> Result<()> {
+        if self.is_leaving() || self.navigation_pending() {
+            return Ok(());
+        }
+        let document = self.document();
+        let properties = match node.properties().await {
+            Ok(properties) => properties,
+            Err(error) if target_left(&error) || self.held_by_navigation(&error, document) => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let selected = Evidence::Selected.as_str();
+        if properties["connected"] != true || Node::property(&properties, selected) == *expected {
+            return Ok(());
+        }
+        self.past_navigation(|| verify_properties(self, action, node, selected, expected))
+            .await
+            .map(drop)
     }
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never

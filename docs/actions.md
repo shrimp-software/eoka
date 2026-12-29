@@ -48,8 +48,11 @@ builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
 to it too.
 
 If the input makes the page leave, as a code box that submits its form after the
-last digit does, there is no value left to verify. Such a fill or select fails with
-`target_stale`, unless it has an expectation: then that alone decides.
+last digit does, there is no value left to verify. Such a fill fails with
+`target_stale`, unless it has an expectation: then that alone decides. A `select`
+in a drop-down that submits its form, or that the page draws anew, succeeds if the
+drop-down held the choice once the page had handled it, and is `target_stale` too
+if that could not be read.
 
 The same goes for a click at a person's pace whose target the page replaces with
 another like it while the button is down, as a list that is rebuilt twice a second
@@ -529,6 +532,10 @@ Only these differences count as formatting:
   `2500.5` may become `$2,500.50`.
 - In a telephone field (`type=tel` or `autocomplete=tel`), a country code put
   before a number of seven or more digits: `+1 (555) 123-4567`.
+- Words that the page completed, as a combo box does, while what it added is
+  still selected: `Nor` may show as `Norway`. Not with a digit, `@` or other sign
+  in them, not in capitals only and not from one letter: `10` completed to `100`,
+  or `US` to `USD`, is another value.
 
 A field filled with `""` counts as empty if it then shows its placeholder or a
 template without a letter or digit, such as `(___) ___-____`.

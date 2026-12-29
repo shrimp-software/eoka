@@ -80,8 +80,18 @@ const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof H
 /// Whether a select can take every value in `v`, each an enabled option.
 const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
-/// events. False, changing nothing, if the select lost one of them meanwhile.
-const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
+/// events. Changes nothing if the page has replaced the select (null) or taken
+/// one of the options out of it (false). Else whether `v` is still what is
+/// selected once the page has handled the events: "held", or true if not.
+const SELECT_VALUES: &str = "function(v){if(!this.isConnected)return null;const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));const held=new Set(Array.from(this.selectedOptions,o=>o.value));return held.size===wanted.size&&v.every(x=>held.has(x))?'held':true}";
+/// What the select holds once the page has handled its next `change` event; see
+/// `next_choice.js`.
+const NEXT_CHOICE: &str = include_str!("next_choice.js");
+/// What the select holds now. Ends [`NEXT_CHOICE`].
+const CHOICE: &str =
+    "function(){globalThis.__eoka_choice?.();return Array.from(this.selectedOptions,o=>o.value)}";
+/// Whether the page still has the target.
+const CONNECTED: &str = "function(){return this.isConnected}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files. If so, notes
@@ -114,6 +124,14 @@ pub(super) enum Verification {
         field: Evidence,
         expected: Value,
     },
+    /// A field that held text is to hold `expected` instead. It holds `behind`,
+    /// both texts, if the page moved the caret behind the old one just after
+    /// the field got the focus; then `mode` is how to [`retype`].
+    Refilled {
+        expected: String,
+        behind: String,
+        mode: crate::InputMode,
+    },
     Navigation {
         loader: Option<String>,
     },
@@ -125,6 +143,8 @@ pub(super) enum Verification {
     Explicit,
     /// The action itself saw the result.
     Seen(Evidence),
+    /// The drop-down held these values after the page had handled the choice.
+    Chosen(Value),
     Noop,
     /// The page replaced the target while the button was down.
     ClickLost,
@@ -134,6 +154,9 @@ pub(super) enum Verification {
         error: Error,
         loaded: bool,
     },
+    /// The page replaced the target as it was pressed, before anything was
+    /// chosen or typed, so the action may start over.
+    StartOver(Error),
     /// The text went one character each into boxes, the target first.
     Boxes {
         expected: String,
@@ -1297,25 +1320,22 @@ async fn insert_lines_at_once(page: &Page, node: &Node, text: &str) {
     }
 }
 
-/// Type into the node. True if the text went one character each into a row of
-/// boxes that starts with it.
+/// Type `text` into the node of `boxes`, which was made for it, or one
+/// character each into the row of boxes that starts with the node.
 async fn type_into(
-    page: &Page,
-    node: &Node,
+    boxes: &Boxes<'_>,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
     tab: Tab,
-) -> Result<bool> {
+) -> Result<()> {
     if mode == crate::InputMode::Bulk {
-        insert_lines_at_once(page, node, text).await;
+        insert_lines_at_once(boxes.page, boxes.node, text).await;
     }
-    let boxes = Boxes::new(page, node, text);
     input
         .text(dispatch, text, mode, tab, || boxes.ready())
-        .await?;
-    Ok(boxes.followed())
+        .await
 }
 
 /// Moves the pointer to the target and returns the point to press.
@@ -1465,7 +1485,8 @@ pub(super) async fn perform(
             }
             let human = mode == crate::InputMode::Human;
             focus_to_append(page, node, input, dispatch, human).await?;
-            type_into(page, node, input, dispatch, text, mode, Tab::Key).await?;
+            let boxes = Boxes::new(page, node, text);
+            type_into(&boxes, input, dispatch, text, mode, Tab::Key).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -1676,18 +1697,44 @@ async fn select_values(
     }
     let picked = match (values.as_slice(), way?) {
         ([value], Some(way)) => {
-            pick_from_popup(page, node, input, dispatch, (value, way, &props)).await?
+            let choice = (value.as_str(), way, &props);
+            Box::pin(pick_from_popup(page, node, input, dispatch, choice)).await?
         }
-        _ => false,
+        _ => Picked::NotTried,
     };
-    if !picked && mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await? != true
-    {
+    let expected = json!(expected);
+    let untouched = match picked {
+        Picked::Chosen => return Ok(Verification::Chosen(expected)),
+        Picked::Gone => return Ok(Verification::StartOver(drop_down_replaced())),
+        Picked::NotTried => true,
+        Picked::Missed => false,
+    };
+    let assigned = mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
+    if assigned == "held" {
+        return Ok(Verification::Chosen(expected));
+    }
+    if assigned.is_null() {
+        // The page may have taken a choice made by keys as it did so.
+        return if untouched {
+            Ok(Verification::StartOver(drop_down_replaced()))
+        } else {
+            Err(drop_down_replaced())
+        };
+    }
+    if assigned != true {
         return Err(options_unavailable());
     }
     Ok(Verification::Properties {
         field: Evidence::Selected,
-        expected: json!(expected),
+        expected,
     })
+}
+
+fn drop_down_replaced() -> Error {
+    Error::coded(
+        ErrorCode::TargetStale,
+        "the page replaced the drop-down during input",
+    )
 }
 
 fn options_unavailable() -> Error {
@@ -1768,38 +1815,61 @@ async fn uncover(
     Ok(false)
 }
 
+/// How far [`pick_from_popup`] got.
+enum Picked {
+    /// The control held the option after the page had handled the choice.
+    Chosen,
+    /// No key was sent. The popup did not open, or cannot be driven.
+    NotTried,
+    /// No key was sent, and the page replaced the drop-down as it was pressed.
+    Gone,
+    /// Keys were sent, but the control does not hold the option.
+    Missed,
+}
+
 /// Pick `value` in a drop-down as a person does: click it open, arrow to the
 /// option (or, far down, type to it: see [`Route`]) and press Enter, so the
 /// page gets one trusted `input` and `change`. A script assignment fires
 /// untrusted ones (`isTrusted` false), which no person's choice produces.
-/// Returns false, having sent nothing, where the popup cannot be driven: in a
-/// hidden tab, which gets no input, or under another element, such as a styled
-/// stand-in, which would get the click. Returns false too if the popup did not open or reach the option, or Enter committed
-/// another option; the caller then assigns it. So it does where there is no
-/// `way`: lists and multiple selects (no popup), a select with no enabled
-/// current option, and an option that is not rendered.
+/// Does nothing where the popup cannot be driven: in a hidden tab, which gets
+/// no input, or under another element, such as a styled stand-in, which would
+/// get the click. Then, and if the popup did not open or reach the option, or
+/// Enter committed another option, the caller assigns it. So it does where
+/// there is no `way`: lists and multiple selects (no popup), a select with no
+/// enabled current option, and an option that is not rendered.
 async fn pick_from_popup(
     page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     (value, way, props): (&str, Way, &Value),
-) -> Result<bool> {
+) -> Result<Picked> {
     if props["receives"] != true && !uncover(page, node, input, dispatch).await? {
-        return Ok(false);
+        return Ok(Picked::NotTried);
     }
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
     let local = frame_point(node, true).await?;
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
+    let document = page.document();
     input.click(dispatch, x, y, 1, false).await?;
-    if !is_open(node).await? {
-        return Ok(false);
+    // The press may take the focus from a field whose change submits the form.
+    let pressed_here = page.document() == document && !node.in_child_frame(page);
+    // Asked now, so that it listens by the time of the Enter: a page may leave
+    // for the choice before the next question. `is_open` answers after it listens.
+    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, vec![]));
+    let refused = noted.as_mut().now_or_never();
+    match is_open(node).await {
+        Ok(true) => {}
+        Ok(false) if node.call(CONNECTED, vec![]).await? == false => return Ok(Picked::Gone),
+        Ok(false) => return Ok(Picked::NotTried),
+        Err(error) if pressed_here && document_gone(&error) => return Ok(Picked::Gone),
+        Err(error) => return Err(error),
     }
     if let Some(route) = route {
         if !route.follow(input, dispatch).await? {
-            return Ok(false);
+            return Ok(Picked::Missed);
         }
     } else {
         let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
@@ -1808,8 +1878,18 @@ async fn pick_from_popup(
         }
     }
     input.popup_enter(dispatch).await?;
-    let selected = node.properties().await?["selected"].clone();
-    Ok(selected == json!([value]))
+    let selected = match node.call(CHOICE, vec![]).await {
+        Err(error) if refused.is_none() => match noted.await {
+            Ok(choice) if !choice.is_null() => choice,
+            _ => return Err(error),
+        },
+        selected => selected?,
+    };
+    Ok(if selected == json!([value]) {
+        Picked::Chosen
+    } else {
+        Picked::Missed
+    })
 }
 
 /// The value format a native `<input type>` accepts, for the error a fill
@@ -1883,14 +1963,16 @@ async fn fill(
             return Ok(Verification::Noop);
         }
     }
-    let mut boxes = false;
+    let boxes = Boxes::new(page, node, value);
     if props["fillMode"] == "native" {
         if !step_to(page, node, input, dispatch, &step).await? {
             mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
         }
     } else {
         if mode == crate::InputMode::Human {
-            click_to_focus(page, node, input, dispatch, false).await?;
+            if let Err(error) = click_to_focus(page, node, input, dispatch, false).await {
+                return untyped(node, dispatch, error).await;
+            }
             let empty = props["value"].as_str().is_some_and(str::is_empty);
             if !empty {
                 input.select_all(dispatch).await?;
@@ -1898,9 +1980,14 @@ async fn fill(
         } else {
             take_focus(node, dispatch, true, true).await?;
         }
-        let cleared = value.is_empty()
-            && props["input"] == true
-            && clear(page, node, input, dispatch, &props["value"]).await?;
+        let cleared = if value.is_empty() && props["input"] == true {
+            match clear(page, node, input, dispatch, &props["value"]).await {
+                Err(error) => return untyped(node, dispatch, error).await,
+                cleared => cleared?,
+            }
+        } else {
+            false
+        };
         let lines = match input_mode {
             _ if props["editor"] != true => false,
             None => value.contains(['\n', '\r', '\t']),
@@ -1913,21 +2000,73 @@ async fn fill(
         if lines {
             fill_lines(page, node, input, dispatch, value).await?;
         } else if !cleared {
-            boxes = type_into(page, node, input, dispatch, value, mode, Tab::Text).await?;
+            let typed = type_into(&boxes, input, dispatch, value, mode, Tab::Text).await;
+            match typed {
+                Err(error) if boxes.untouched() => return untyped(node, dispatch, error).await,
+                typed => typed?,
+            }
         }
     }
     if value.is_empty() && props["editor"] == true {
         clear_editor(page, node, input, dispatch, mode).await?;
     }
-    if boxes {
+    if boxes.followed() {
         return Ok(Verification::Boxes {
             expected: value.to_owned(),
         });
     }
-    Ok(Verification::Properties {
+    Ok(refilled(&props, expected, mode))
+}
+
+/// What it means that a fill failed with `error` before it typed a character.
+/// The press may have taken the focus from a field for whose change the page
+/// draws the whole form anew.
+async fn untyped(node: &Node, dispatch: &Dispatch, error: Error) -> Result<Verification> {
+    // Without input so far, the action starts over by itself.
+    if error.code() == ErrorCode::ActionabilityChanged
+        && dispatch.state() != DispatchState::NotSent
+        && matches!(node.call(CONNECTED, vec![]).await, Ok(Value::Bool(false)))
+    {
+        return Ok(Verification::StartOver(error));
+    }
+    Err(error)
+}
+
+/// What a fill of the field with these properties from before leaves to verify.
+fn refilled(before: &Value, expected: Value, mode: crate::InputMode) -> Verification {
+    if let (Some("text"), Some(old), Some(new)) = (
+        before["fillMode"].as_str(),
+        before["value"].as_str(),
+        expected.as_str(),
+    ) {
+        // At a person's pace a key selects the old text, well after the focus.
+        let quick = mode != crate::InputMode::Human && before["editor"] != true;
+        if quick && !old.is_empty() && !new.is_empty() {
+            return Verification::Refilled {
+                behind: format!("{old}{new}"),
+                expected: new.to_owned(),
+                mode,
+            };
+        }
+    }
+    Verification::Properties {
         field: Evidence::Value,
         expected,
-    })
+    }
+}
+
+/// Replace all that a field holds by typing `text`, as [`fill`] does.
+pub(super) async fn retype(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+    mode: crate::InputMode,
+) -> Result<()> {
+    take_focus(node, dispatch, true, true).await?;
+    let boxes = Boxes::new(page, node, text);
+    type_into(&boxes, input, dispatch, text, mode, Tab::Text).await
 }
 
 /// Set a slider to the value `step` is near and press the key from there; see
@@ -2001,7 +2140,8 @@ async fn fill_lines(
         }
         if !code.is_empty() {
             let bulk = crate::InputMode::Bulk;
-            type_into(page, node, input, dispatch, code, bulk, Tab::Text).await?;
+            let boxes = Boxes::new(page, node, code);
+            type_into(&boxes, input, dispatch, code, bulk, Tab::Text).await?;
         }
         return Ok(());
     }

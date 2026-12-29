@@ -36,8 +36,8 @@ const FOCUS_MOVE: Duration = Duration::from_millis(300);
 
 /// The input that typing into `node` goes to.
 pub(super) struct Boxes<'a> {
-    page: &'a Page,
-    node: &'a Node,
+    pub(super) page: &'a Page,
+    pub(super) node: &'a Node,
     text: Vec<char>,
     at: Mutex<At>,
 }
@@ -64,6 +64,11 @@ impl<'a> Boxes<'a> {
     /// Whether the focus moved on from the node, and typing with it.
     pub(super) fn followed(&self) -> bool {
         self.at.lock_unpoisoned().followed.is_some()
+    }
+
+    /// Whether no character was typed: the first check has not passed.
+    pub(super) fn untouched(&self) -> bool {
+        self.at.lock_unpoisoned().typed == 0
     }
 
     /// Checked before every character: the input has the focus and takes text.
