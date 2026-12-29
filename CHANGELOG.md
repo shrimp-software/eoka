@@ -140,6 +140,9 @@ All notable changes to this project will be documented in this file.
   for its server. They failed with `unresponsive` after 10s, so a sign-in with a
   few slow redirects never worked. A deadline that passes meanwhile names the
   URL. A page that hangs, and `eval` and other plain reads, still fail after 10s.
+- `scroll_into_view` works on an element behind a list that keeps loading, in a
+  distant Chrome. New rows pushed the element away before eoka asked whether it
+  was in view, so the action ran into its deadline.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.

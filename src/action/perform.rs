@@ -37,6 +37,10 @@ const APPEND: &str = concat!(
 const SETTLE_CHECKS: u8 = 20;
 const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
+/// [`SCROLL_CENTER`], and whether that brought the target into view: a list that
+/// loads more once its end shows may move it away before another look.
+const SCROLL_AND_LOOK: &str =
+    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const rect=this.getBoundingClientRect();return rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth}";
 /// [`SCROLL_CENTER`] for a target in a frame. Chrome does not scroll the outer
 /// documents for an element that is, or is inside, a fixed one (a modal, a
 /// sticky pay button), so for those the frame's root is brought into view too.
@@ -1204,7 +1208,9 @@ pub(super) async fn perform(
             Ok(property(Evidence::Hovered, json!(true)))
         }
         Action::ScrollIntoView { .. } => {
-            mutation(required()?, dispatch, SCROLL_CENTER, vec![], false).await?;
+            if mutation(required()?, dispatch, SCROLL_AND_LOOK, vec![], false).await? == true {
+                return Ok(Verification::Seen(Evidence::InViewport));
+            }
             Ok(property(Evidence::InViewport, json!(true)))
         }
         Action::Navigate {
