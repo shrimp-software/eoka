@@ -160,17 +160,16 @@ impl Page {
             // A plain click reports what it visibly did; see `effects`.
             let probe =
                 exploratory && options.expect.is_none() && matches!(action, Action::Click { .. });
-            let (node, verification) = self
-                .prepare_and_perform(
-                    &action,
-                    (options.target == TargetWait::Wait)
-                        .then(|| Duration::from_millis(options.missing_target_ms)),
-                    probe,
-                    &dispatch,
-                    document,
-                    &mut cleanup,
-                )
-                .await?;
+            let performed = self.prepare_and_perform(
+                &action,
+                (options.target == TargetWait::Wait)
+                    .then(|| Duration::from_millis(options.missing_target_ms)),
+                probe,
+                &dispatch,
+                document,
+                &mut cleanup,
+            );
+            let (node, verification) = Box::pin(performed).await?;
 
             receipt.already_satisfied = matches!(verification, Verification::Noop);
             dispatch.note("verification");
