@@ -208,5 +208,7 @@ async fn a_storage_process_that_never_answers_does_not_keep_the_browser_open() {
     browser.close().await.unwrap();
     // The wait itself is 2s; Chrome gets 5s to exit after it.
     let took = started.elapsed();
+    // Chrome is gone, and the stopped process ends once it runs again.
+    signal_storage(&profile, "-CONT");
     assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }

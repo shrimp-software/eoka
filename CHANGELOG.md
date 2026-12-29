@@ -106,6 +106,11 @@ All notable changes to this project will be documented in this file.
   press that ran out of time to wait for the paint. Launches now pass
   `--allow-pre-commit-input`; a Chrome that eoka connects to needs it on its own
   command line.
+- Chrome no longer keeps the bodies of what `Browser::fetch` and
+  `BrowserContext::fetch` loaded. After 12,000 fetches of 107 KB from 8 sites its
+  renderers held 1.4 GB, now 173 MB.
+- An `eval` that throws no longer leaves what it threw in the page's memory until
+  the next navigation: 8,000 errors with 1,000 numbers each held 65 MB.
 - A shortcut or key that closes its own page is not reported as failed when Chrome
   ends the page before it answers the first key.
 - A `text:` locator inside another one (`page.locator("#results").locator("text:Seed 7")`)

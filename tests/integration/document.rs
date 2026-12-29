@@ -113,3 +113,54 @@ async fn test_text_lookup_after_page_initiated_navigation() {
 
     browser.close().await.expect("Failed to close browser");
 }
+
+#[derive(serde::Serialize)]
+struct GetDomCounters {}
+
+#[derive(serde::Deserialize)]
+struct DomCounters {
+    nodes: usize,
+}
+
+impl eoka::cdp::Command for GetDomCounters {
+    const METHOD: &'static str = "Memory.getDOMCounters";
+    type Response = DomCounters;
+}
+
+#[derive(serde::Serialize)]
+struct CollectGarbage {}
+
+impl eoka::cdp::Command for CollectGarbage {
+    const METHOD: &'static str = "HeapProfiler.collectGarbage";
+    type Response = serde_json::Value;
+}
+
+// Regression: Chrome kept every object a script threw until the page went.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_failed_eval_leaves_nothing_behind() {
+    const THROW: &str = "(() => { const list = document.createElement('ul'); \
+        for (let i = 0; i < 100; i++) list.append(document.createElement('li')); \
+        throw Object.assign(new Error('no'), {list}); })()";
+    let browser = support::pinned(|_| {}).await.unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    for _ in 0..200 {
+        page.eval(THROW).discard().await.unwrap_err();
+    }
+    let mut nodes = usize::MAX;
+    for _ in 0..50 {
+        page.session().execute(&CollectGarbage {}).await.unwrap();
+        nodes = page
+            .session()
+            .execute(&GetDomCounters {})
+            .await
+            .unwrap()
+            .nodes;
+        if nodes < 1_000 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(nodes < 1_000, "{nodes} nodes left of 20,000");
+    browser.close().await.unwrap();
+}
