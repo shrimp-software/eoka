@@ -19,6 +19,9 @@ pub(crate) struct InputDispatchMouseEvent {
     /// Mouse pointer pressure: 0.5 while any button is held, zero otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force: Option<f64>,
+    /// Bit field of held modifier keys, see [`modifiers`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modifiers: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delta_x: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,7 +87,7 @@ pub(crate) struct InputDispatchKeyEventFull {
     pub commands: Vec<&'static str>,
 }
 
-/// Modifier flags for key events
+/// Modifier flags for key and mouse events
 pub(crate) mod modifiers {
     pub(crate) const ALT: i32 = 1;
     pub(crate) const CTRL: i32 = 2;

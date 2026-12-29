@@ -34,6 +34,25 @@ pub enum HumanSpeed {
 /// Point type
 pub(crate) type Point = (f64, f64);
 
+/// A way through a menu that closes once the pointer leaves it.
+#[derive(serde::Deserialize)]
+pub(crate) struct Steering {
+    /// Corners to go around, in order.
+    pub(crate) via: Vec<Point>,
+    /// How far, in pixels, the pointer may stray to either side.
+    pub(crate) room: f64,
+}
+
+impl Steering {
+    /// The same way, `by` further on.
+    pub(crate) fn shifted(mut self, by: Point) -> Self {
+        for corner in &mut self.via {
+            *corner = (corner.0 + by.0, corner.1 + by.1);
+        }
+        self
+    }
+}
+
 /// Press and release timing of a human click, in milliseconds.
 const PRE_PRESS: (u64, u64) = (50, 150);
 const CLICK_HOLD: (u64, u64) = (50, 120);
@@ -167,7 +186,8 @@ impl HumanSpeed {
         clippy::cast_sign_loss,
         reason = "a tick count from a bounded, positive duration"
     )]
-    fn segment(self, start: Point, end: Point, target: f64, spread: f64) -> Vec<Point> {
+    fn along(self, curve: &Curve, target: f64) -> Vec<Point> {
+        let [start, _, _, end] = curve.points;
         let distance = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
         if distance < 0.5 {
             // Too short to curve, but it may still cross into the next
@@ -177,13 +197,17 @@ impl HumanSpeed {
         let ticks = (self.movement_ms(distance, target) / MOVE_TICK.mean)
             .ceil()
             .max(2.0) as usize;
-        let curve = curve_points(start, end, spread);
         (1..=ticks)
             .map(|i| {
                 let t = i as f64 / ticks as f64;
                 curve.at(t * t * t * (10.0 - 15.0 * t + 6.0 * t * t))
             })
             .collect()
+    }
+
+    /// [`Self::along`] the usual curve.
+    fn segment(self, start: Point, end: Point, target: f64, spread: f64) -> Vec<Point> {
+        self.along(&curve_points(start, end, spread), target)
     }
 
     /// The mouse positions of a human move from `start` to `end`, each with
@@ -201,16 +225,31 @@ impl HumanSpeed {
         overshoot: Option<Point>,
     ) -> Vec<(Point, u32)> {
         let (dx, dy) = (end.0 - start.0, end.1 - start.1);
-        let distance = (dx * dx + dy * dy).sqrt();
-        // Fitts's width is the target's extent along the approach.
-        let target = target.map_or(DEFAULT_TARGET, |(w, h)| {
-            if distance > 0.0 {
-                (w * dx.abs() + h * dy.abs()) / distance
-            } else {
-                w.min(h)
-            }
-        });
+        let target = extent(target, dx, dy);
         quantize(start, end, &self.raw_motion(start, end, target, overshoot))
+    }
+
+    /// Like [`Self::motion`], but along `route`: the hand slows down into each
+    /// corner, strays to the sides only as far as there is room, and does not
+    /// pass the end.
+    pub(crate) fn steer(
+        self,
+        start: Point,
+        route: &Steering,
+        end: Point,
+        target: Option<(f64, f64)>,
+    ) -> Vec<(Point, u32)> {
+        let mut raw = Vec::new();
+        let mut from = start;
+        for (i, &to) in route.via.iter().chain([&end]).enumerate() {
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let last = i == route.via.len();
+            let target = extent(target.filter(|_| last), dx, dy);
+            let room = route.room.min(dx.hypot(dy) / 4.0);
+            raw.extend(self.along(&steady_curve(from, to, room), target));
+            from = to;
+        }
+        quantize(start, end, &raw)
     }
 
     /// `overshoot` is the viewport size when the move may overshoot: the
@@ -478,6 +517,40 @@ fn curve_points(start: Point, end: Point, spread: f64) -> Curve {
     }
 }
 
+/// A curve that strays from the straight line by up to `room` pixels, at right
+/// angles only: [`curve_points`] also bends slanted lines.
+fn steady_curve(start: Point, end: Point, room: f64) -> Curve {
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let length = dx.hypot(dy).max(1.0);
+    let point = |part: f64| {
+        let off = (fastrand::f64() * 2.0 - 1.0) * room / length;
+        (
+            start.0 + dx * part - dy * off,
+            start.1 + dy * part + dx * off,
+        )
+    };
+    Curve {
+        points: [
+            start,
+            point(random_f64_range(0.2, 0.4)),
+            point(random_f64_range(0.6, 0.8)),
+            end,
+        ],
+    }
+}
+
+/// The size of a target along an approach by `(dx, dy)`: Fitts's width.
+fn extent(target: Option<(f64, f64)>, dx: f64, dy: f64) -> f64 {
+    let distance = (dx * dx + dy * dy).sqrt();
+    target.map_or(DEFAULT_TARGET, |(w, h)| {
+        if distance > 0.0 {
+            (w * dx.abs() + h * dy.abs()) / distance
+        } else {
+            w.min(h)
+        }
+    })
+}
+
 /// Generate Bezier curve for natural mouse movement (the held-button part
 /// of `drag_by`, whose shape the solvers depend on).
 pub(crate) fn bezier_curve(start: Point, end: Point, num_points: usize) -> Vec<Point> {
@@ -561,6 +634,38 @@ mod tests {
         let late = fit_typing(900, end.checked_sub(Duration::from_secs(14)).unwrap());
         assert!(late < pace / 2.0, "{late}");
         assert!(fit_typing(5, now).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_steered_move_keeps_to_its_room_and_is_never_the_same_twice() {
+        let (start, end) = ((60.0, 20.0), (190.0, 172.0));
+        let corner = (186.0, 23.0);
+        let mut paths = std::collections::HashSet::new();
+        let (mut strayed, mut fastest, mut slowest) = (0.0_f64, 0.0_f64, f64::MAX);
+        for _ in 0..200 {
+            let way = Steering {
+                via: vec![corner],
+                room: 6.0,
+            };
+            let path = HumanSpeed::Normal.steer(start, &way, end, Some((120.0, 36.0)));
+            assert_eq!(path.last().unwrap().0, end);
+            let mut from = start;
+            for &((x, y), ticks) in &path {
+                // Along the item, then down the box, by whole pixels.
+                let across = (y - 20.0 - (x - 60.0) * 3.0 / 126.0).abs();
+                let down = (x - 186.0 - (y - 23.0) * 4.0 / 149.0).abs();
+                assert!(across.min(down) <= 7.0, "{x} {y}");
+                strayed = strayed.max(across.min(down));
+                let speed = (x - from.0).hypot(y - from.1) / f64::from(ticks);
+                fastest = fastest.max(speed);
+                slowest = slowest.min(speed);
+                from = (x, y);
+            }
+            paths.insert(format!("{path:?}"));
+        }
+        assert_eq!(paths.len(), 200);
+        assert!(strayed > 2.0, "{strayed}");
+        assert!(fastest > 4.0 * slowest, "{slowest} {fastest}");
     }
 
     #[test]

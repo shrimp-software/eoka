@@ -620,11 +620,16 @@ async fn follow(
 ) -> Result<Option<(f64, f64)>> {
     for _ in 0..FOLLOWS {
         let centre = shown_point(page, node, press, dispatch).await?;
-        let ((ox, oy), before) =
-            futures_util::future::try_join(aim_offset(node), node.properties()).await?;
-        let (x, y) = (centre.0 + ox, centre.1 + oy);
+        // An offset is the same in the target's own frame.
+        let from = input.pointer().map(|(x, y)| (x - centre.0, y - centre.1));
+        let (aim, before) =
+            futures_util::future::try_join(aim(node, from), node.properties()).await?;
+        let (x, y) = (centre.0 + aim.offset.0, centre.1 + aim.offset.1);
+        let route = aim.route.map(|route| route.shifted(centre));
         let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
-        input.human_move(dispatch, x, y, size, !press).await?;
+        input
+            .human_move(dispatch, x, y, size, !press, route)
+            .await?;
         if press {
             reach(page, node, input, dispatch, x, y).await?;
             crate::stealth::human::profile::pre_press().await;
@@ -668,7 +673,7 @@ async fn human_click(
 }
 
 /// How far, in pixels, a target may drift under the pointer on its way: a
-/// slowly sliding one never stands still. An [`aim_offset`] stays 20% of the
+/// slowly sliding one never stands still. An [`aim`] stays 20% of the
 /// target's size away from its edges, so the pointer is still on it.
 const DRIFT: f64 = 2.0;
 
@@ -801,7 +806,7 @@ async fn wheel_into_view(
         _ => {
             let x = width * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
             let y = height * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
-            input.human_move(dispatch, x, y, None, false).await?;
+            input.human_move(dispatch, x, y, None, false, None).await?;
             (x, y)
         }
     };
@@ -843,18 +848,24 @@ async fn wheel_into_view(
     Ok(())
 }
 
+/// Where a human move goes, as offsets from its target's centre.
+#[derive(serde::Deserialize)]
+pub(super) struct Aim {
+    offset: (f64, f64),
+    /// The way there, if the usual one would leave the menu the target is in.
+    route: Option<crate::stealth::human::profile::Steering>,
+}
+
 /// Where a human pointer aims inside its target, as a pixel offset from the
 /// centre: biased towards the centre and inside the inner 60% of the visible
 /// box, so repeated clicks do not all land on one pixel. Chosen once per
 /// action, so the pre-press check still compares centres: a target that grows
 /// on hover keeps its centre. No offset when the aimed point would miss.
-pub(super) async fn aim_offset(node: &Node) -> Result<(f64, f64)> {
+///
+/// `from` is where the pointer is now, also as an offset from the centre.
+async fn aim(node: &Node, from: Option<(f64, f64)>) -> Result<Aim> {
     let fraction = || (fastrand::f64() + fastrand::f64() - 1.0) * 0.6;
-    let offset = node.aim(fraction(), fraction()).await?;
-    Ok(offset[0]
-        .as_f64()
-        .zip(offset[1].as_f64())
-        .unwrap_or((0.0, 0.0)))
+    node.aim(fraction(), fraction(), from).await
 }
 
 /// The target's width and height, the size Fitts's law aims at.
@@ -1110,7 +1121,7 @@ pub(super) async fn perform(
             if missized {
                 let size = target_size(node).await?;
                 input
-                    .human_move(dispatch, start.0, start.1, size, false)
+                    .human_move(dispatch, start.0, start.1, size, false, None)
                     .await?;
                 reach(page, node, input, dispatch, start.0, start.1).await?;
                 start = point(page, node, true).await?;
