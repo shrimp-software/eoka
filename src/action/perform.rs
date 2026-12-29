@@ -41,23 +41,39 @@ const APPEND: &str = concat!(
 /// How often a drop-down scrolled into view is looked at before it counts as
 /// moving for good.
 const SETTLE_CHECKS: u8 = 20;
-const SCROLL_CENTER: &str =
-    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
+/// A script that scrolls its target to the middle of the view, then goes on
+/// with `$then`.
+macro_rules! scroll_to_middle {
+    ($then:literal) => {
+        concat!(
+            "function(){",
+            include_str!("drawn_by.js"),
+            include_str!("area.js"),
+            include_str!("scroll_to_middle.js"),
+            "scrollToMiddle(this);",
+            $then,
+            "}"
+        )
+    };
+}
+const SCROLL_CENTER: &str = scroll_to_middle!("");
 /// [`SCROLL_CENTER`], and whether that brought the target into view: a list that
 /// loads more once its end shows may move it away before another look.
-const SCROLL_AND_LOOK: &str =
-    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const rect=this.getBoundingClientRect();return rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth}";
+const SCROLL_AND_LOOK: &str = scroll_to_middle!(
+    "const rect=boxOf(this);return rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth"
+);
 /// [`SCROLL_CENTER`] for a target in a frame. Chrome does not scroll the outer
 /// documents for an element that is, or is inside, a fixed one (a modal, a
 /// sticky pay button), so for those the frame's root is brought into view too.
-const SCROLL_FRAME: &str = "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});for(let e=this;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).position==='fixed'){this.ownerDocument.documentElement.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});break}}}";
+const SCROLL_FRAME: &str = scroll_to_middle!("for(let e=drawnBy(this);e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).position==='fixed'){this.ownerDocument.documentElement.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});break}}");
 /// Assign `value` and dispatch bubbling `input` and `change` events.
 const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
-/// Whether the target's box is unchanged one animation frame later (or a
+/// Whether the target's box, or that of the image an `<area>` is drawn on, is
+/// unchanged one animation frame later (or a
 /// second later when no frame comes: real sites sometimes drew none for a
 /// whole action deadline on a visible tab), or `"hidden"` at once in a tab
 /// that is hidden or becomes so, which renders no frames.
-const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
+const STABLE_BOX: &str = concat!("function(){", include_str!("drawn_by.js"), "const shown=drawnBy(this);if(document.visibilityState==='hidden')return 'hidden';const a=shown.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=shown.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}");
 /// What [`STABLE_BOX`] finds, and the target's properties right after it.
 static SETTLED: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -995,7 +1011,9 @@ const MAX_DETOURS: u8 = 3;
 const WHEEL_LOOK: &str = concat!(
     "function(x,y){",
     include_str!("wheel_place.js"),
-    "const {top,height}=this.getBoundingClientRect();",
+    include_str!("drawn_by.js"),
+    include_str!("area.js"),
+    "const {top,height}=boxOf(this);",
     "return {top,height,place:wheelPlace(this,x,y,top+height/2>innerHeight/2)}}"
 );
 

@@ -324,6 +324,12 @@ All notable changes to this project will be documented in this file.
   `<div>` around the list, whose middle a click pressed: another item was chosen
   and the receipt said Ok. A text that several items show is now ambiguous there,
   as in any other list.
+- `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
+  themselves finds the one with the text, not the `<div>`, whose middle a click
+  pressed.
+- An `<area>` of an image map can be clicked, hovered and scrolled to, and
+  `role:link` finds it by its `alt`. It never counted as visible before, so
+  every action on it ran into its deadline.
 - `role:option` no longer matches the options of a `<select>` that is not
   rendered, which made those of the styled drop-down in its place (jQuery UI)
   ambiguous.

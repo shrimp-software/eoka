@@ -52,7 +52,7 @@ function(text, mode) {
     }
     const controls = Array.from(targets).filter(isControl);
 
-    // Custom elements are no usual text elements, so the innermost usual match
+    // Custom elements, <article> and <section> are no usual text elements, so the innermost usual match
     // may be the box around a whole list of them, and pressing its middle
     // presses another item. (This reference used to stop at that box, too.)
     // The matches in it that are one of several alike stand for it, each at the
@@ -60,10 +60,10 @@ function(text, mode) {
     const letters = raw => squash(raw).toLowerCase().replace(/\s/g, '');
     const itemsIn = el => {
         if (Array.from(el.childNodes).some(node => node.nodeType === Node.TEXT_NODE && holdsNeedle(squash(node.data)))) return [el];
-        const isCustom = part => part.localName.includes('-') && part instanceof HTMLElement;
+        const isItem = part => (part.localName.includes('-') || ['article', 'section'].includes(part.localName)) && part instanceof HTMLElement;
         const pressable = part => part.getBoundingClientRect().width > 0 && part.getBoundingClientRect().height > 0
             && (getComputedStyle(part).pointerEvents !== 'none' || getComputedStyle(el).pointerEvents === 'none');
-        const parts = Array.from(el.querySelectorAll('*')).filter(part => isCustom(part)
+        const parts = Array.from(el.querySelectorAll('*')).filter(part => isItem(part)
             && letters(part.textContent).includes(letters(needle))
             && part.checkVisibility({ visibilityProperty: true }) && matches(part));
         const items = parts.filter(part => !parts.some(other => other !== part && part.contains(other))).map(part => {
@@ -71,8 +71,8 @@ function(text, mode) {
             const path = [];
             for (let up = part; up !== el; up = up.parentElement) path.push(up);
             const alike = up => Array.from(up.parentElement.children).filter(other => other.localName === up.localName).length > 1;
-            const level = path.findIndex((up, i) => alike(up) && path.slice(0, i + 1).some(up => isCustom(up) && pressable(up)));
-            const item = level < 0 ? el : path.slice(0, level + 1).findLast(up => isCustom(up) && pressable(up));
+            const level = path.findIndex((up, i) => alike(up) && path.slice(0, i + 1).some(up => isItem(up) && pressable(up)));
+            const item = level < 0 ? el : path.slice(0, level + 1).findLast(up => isItem(up) && pressable(up));
             const inside = item === el ? path : path.slice(0, path.indexOf(item));
             const whole = item.getBoundingClientRect();
             const box = part.getBoundingClientRect();

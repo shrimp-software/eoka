@@ -390,3 +390,63 @@ async fn a_label_in_a_drawing_is_pressed_through_its_own_shape_only() {
         browser.close().await.unwrap();
     }
 }
+
+/// Areas of all shapes. `#first` lies over the middle of `#behind`, and
+/// `#slash` is thin and far from the middle of its box. The image is drawn at
+/// 60%, and it is larger than the scroller it is in, whose end shows `#low`.
+const IMAGE_MAP: &str = "<!doctype html><style>img{display:block;padding:11px;border:7px solid;transform:scale(.6);transform-origin:0 0}</style>
+<map name=plan><area id=square coords='10,10,110,90' href=#1 alt=Square>
+  <area id=round shape=circle coords=300,80,50 href=#2 alt=Round>
+  <area id=slash shape=poly coords='20,150,30,150,30,380,150,380,150,390,20,390' href=#3 alt=Slash>
+  <area id=first shape=rect coords=200,180,280,260 href=#4 alt=First><area id=behind shape=rect coords=190,170,290,270 href=#5 alt=Behind>
+  <area id=low shape=rect coords=100,1900,9999,9999 href=#6 alt=Low>
+  <area id=rest shape=default href=#7 alt=Rest></map>
+<map name=unused><area id=nowhere coords=0,0,50,50 href=#8 alt=Nowhere></map>
+<div style='height:300px;width:500px;overflow:auto;position:relative'><img id=plan usemap=#plan width=400 height=2000 alt=Plan
+  src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'></div>
+<div id=cover hidden style='position:fixed;inset:0'></div><p id=log></p><p id=over></p><div style='height:3000px'></div>
+<script>addEventListener('click', e => { e.preventDefault(); log.textContent = e.target.id; });
+addEventListener('mouseover', e => { over.textContent = e.target.id; });</script>";
+
+// Regression: an <area> has no box of its own, so it was never ready.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_area_of_an_image_map_takes_clicks_and_hovers() {
+    let server = HttpFixture::html(IMAGE_MAP).await;
+    for mode in [
+        eoka::Mode::Plain,
+        eoka::Mode::Stealth(eoka::Stealth::default()),
+    ] {
+        let browser = crate::support::pinned(|config| config.mode = mode)
+            .await
+            .unwrap();
+        let page = browser.new_page(&server.url).await.unwrap();
+        for id in ["square", "round", "slash", "low", "behind", "first", "rest"] {
+            page.locator(format!("#{id}").as_str())
+                .click()
+                .expect(Expectation::text("#log", id))
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+        }
+        page.locator("role:link:Round")
+            .hover()
+            .expect(Expectation::text("#over", "round"))
+            .await
+            .unwrap();
+        assert!(!page.locator("role:link:Nowhere").exists().await.unwrap());
+
+        page.eval("cover.hidden = false").discard().await.unwrap();
+        for (id, why) in [("round", "covered by div#cover"), ("nowhere", "hidden")] {
+            let error = page
+                .locator(format!("#{id}").as_str())
+                .click()
+                .timeout(Duration::from_millis(1500))
+                .await
+                .unwrap_err();
+            let receipt = error.receipt().unwrap();
+            assert_eq!(receipt.dispatch, eoka::DispatchState::NotSent, "{id}");
+            assert!(error.to_string().contains(why), "{id}: {error}");
+        }
+        browser.close().await.unwrap();
+    }
+}

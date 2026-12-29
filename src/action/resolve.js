@@ -73,6 +73,7 @@ function(query, pick, scope, ...closed) {
         needle = squash(needle);
         return exact ? value === needle : value.toLowerCase().includes(needle.toLowerCase());
     };
+    DRAWN_BY;
     // Hidden from assistive technology: aria-hidden, or not rendered.
     // Options of a closed <select> have no box but are still exposed, unless
     // the <select> itself is not rendered: a drop-down that the page draws in
@@ -81,7 +82,7 @@ function(query, pick, scope, ...closed) {
         for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
             if (node.getAttribute?.('aria-hidden') === 'true') return true;
         }
-        const shown = el.localName === 'option' || el.localName === 'optgroup' ? el.closest('select') : el;
+        const shown = el.localName === 'option' || el.localName === 'optgroup' ? el.closest('select') : drawnBy(el);
         return shown !== null && !shown.checkVisibility({ visibilityProperty: true });
     };
     const referenced = (el, attribute) => {
