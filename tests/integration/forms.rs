@@ -1297,6 +1297,40 @@ async fn an_amount_shown_in_another_notation_counts_only_if_the_page_took_it() {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_finds_a_label_by_how_it_looks() {
+    let (server, log) = logging(
+        "<meta charset=utf-8><select id=s onchange='send(value)'><option value=0>--\
+         <option value=1>Rechts&shy;schutz<option value=2>東京　都<option value=3>O&#x308;sterreich\
+         <option value=4>&rlm;ישראל<option value=5>a&shy;b<option value=6>a&#8203;b<option value=7>ab</select>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let list = page.locator("#s");
+        for (label, value) in [
+            ("Rechtsschutz", "1"),
+            ("東京 都", "2"),
+            ("Österreich", "3"),
+            ("ישראל", "4"),
+            // Exactly this one, though others look the same.
+            ("ab", "7"),
+        ] {
+            list.select_by_label([label]).await.unwrap();
+            assert_eq!(received(&log, value).await, [value], "{label}");
+        }
+        for label in ["a\u{2060}b", "Osterreich", "東京都"] {
+            let call = list.select_by_label([label]);
+            let refused = call.options(ActionOptions::default().fail_fast()).await;
+            assert!(refused.is_err(), "{label:?}");
+        }
+        assert_eq!(page.eval::<String>("s.value").await.unwrap(), "7");
+        browser.close().await.unwrap();
+    }
+}
+
 // Runs once more in a process without a locale, as in a bare container.
 #[tokio::test]
 #[ignore = "requires Chrome"]

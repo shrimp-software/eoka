@@ -82,9 +82,11 @@ static SETTLED: LazyLock<String> = LazyLock::new(|| {
     )
 });
 /// For each entry of `v`, the enabled options matching it by value (with
-/// `byValue`), else by exact trimmed label: how many, and the value of the
-/// first. Null when there is none.
-const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}return v.map(t=>values.get(t)||labels.get(t)||null)}";
+/// `byValue`), else by exact trimmed label, else by a label that looks the same
+/// (as text locators compare: composed accents, any white space as one space, no
+/// invisible characters): how many, and the value of the first. Null when there
+/// is none.
+const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}let like;const squash=s=>s.normalize('NFC').replace(/[\\u00AD\\u061C\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]/g,'').replace(/\\s+/g,' ').trim();const alike=t=>{if(!like){like=new Map();for(const [label,[count,value]] of labels){const key=squash(label),found=like.get(key);if(found)found[0]+=count;else like.set(key,[count,value])}}return like.get(squash(t))};return v.map(t=>values.get(t)||labels.get(t)||alike(t)||null)}";
 /// The labels of a select's enabled options (at most 20), or null for an
 /// element that is not a select.
 const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";

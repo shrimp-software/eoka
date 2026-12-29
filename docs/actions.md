@@ -707,6 +707,11 @@ page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // an
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
 
+A label need not hold the invisible characters of the option's text (soft
+hyphens, direction marks); any white space counts as one space, and accents
+match however they are composed. If two options match only that way, `select`
+fails.
+
 An upload succeeds once the input held exactly these files (names, sizes and
 count) as the page was told of them. The page may empty or replace the input
 right after, as upload widgets do. Whether it then accepts or sends the files is

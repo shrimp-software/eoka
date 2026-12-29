@@ -492,6 +492,8 @@ All notable changes to this project will be documented in this file.
   everywhere count, so `1500` shown as `1.500` still fails. The same goes for
   full-width characters, half-width katakana, the digits of Arabic, Persian and
   Hindi, and Turkish capitals.
+- `select` by label finds an option whose text holds soft hyphens, direction
+  marks, full-width spaces or accents composed in another way.
 - Text in a closed `<details>`, or under `content-visibility: hidden`, counts as
   hidden for `Expectation::hidden`, `visible` and `enabled`, `is_visible` and
   `Locator::state`. It counted as visible, so a wait for it to go never ended.
