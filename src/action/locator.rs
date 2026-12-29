@@ -610,10 +610,23 @@ impl Node {
         Ok(true)
     }
 
-    /// The offset `aim.js` gives for these fractions of the target's half-size.
-    pub(super) async fn aim(&self, fx: f64, fy: f64) -> Result<Value> {
-        let args = vec![json!(self.press.name()), json!(fx), json!(fy)];
-        self.call(with_helpers!("aim.js"), args).await
+    /// What `aim.js` gives for these fractions of the target's half-size and
+    /// a pointer that is `from` away from the target's point.
+    pub(super) async fn aim(
+        &self,
+        fx: f64,
+        fy: f64,
+        from: Option<(f64, f64)>,
+    ) -> Result<super::perform::Aim> {
+        const AIM: &str = concat!(
+            "function(...args){",
+            include_str!("hover_route.js"),
+            "return (",
+            with_helpers!("aim.js"),
+            ").apply(this,args)}"
+        );
+        let args = vec![json!(self.press.name()), json!(fx), json!(fy), json!(from)];
+        Ok(serde_json::from_value(self.call(AIM, args).await?)?)
     }
 
     /// Starts recording what the page does in this node's document once

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
-use crate::stealth::human::profile::{self, HumanSpeed};
+use crate::stealth::human::profile::{self, HumanSpeed, Steering};
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
@@ -186,7 +186,8 @@ impl ActionInput {
     /// Follow the human profile's path from the real pointer. An untouched
     /// page has no pointer, and then the path comes in from a random point
     /// in the viewport, as `Human::move_to` does.
-    /// With `stop_short` the last point is left for the caller to send.
+    /// With `stop_short` the last point is left for the caller to send. A
+    /// `route` replaces the usual wide curve.
     pub(crate) async fn human_move(
         &mut self,
         dispatch: &Dispatch,
@@ -194,6 +195,7 @@ impl ActionInput {
         y: f64,
         target: Option<(f64, f64)>,
         stop_short: bool,
+        route: Option<Steering>,
     ) -> Result<()> {
         // A read, not input: sent directly, outside the action's dispatch record.
         let metrics = self
@@ -203,7 +205,10 @@ impl ActionInput {
             .ok();
         let viewport = profile::viewport_size(metrics.as_ref());
         let start = profile::approach_start(self.state.pointer, viewport);
-        let mut path = HUMAN_SPEED.motion(start, (x, y), target, Some(viewport));
+        let mut path = match route {
+            Some(route) => HUMAN_SPEED.steer(start, &route, (x, y), target),
+            None => HUMAN_SPEED.motion(start, (x, y), target, Some(viewport)),
+        };
         if stop_short {
             // The caller's own move ends the path; no point before it may
             // land in its pixel, or that move would have zero movement.

@@ -154,6 +154,11 @@ All notable changes to this project will be documented in this file.
   to the end first, and after 5s eoka left without closing it.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
+- In `Mode::Stealth`, clicks and hovers reach the entries of submenus and mega
+  menus that open on hover, in iframes too. The curved path cut across the next
+  item, the submenu closed, and the click ran into its deadline, for a far entry
+  every time. The pointer now steers inside such a menu. Other paths are as
+  before.
 - Raw mouse input (`page.mouse()`, `Human`) carries the keys held with
   `keyboard().down`, wheel and drags included. Shift+click arrived as a plain
   click while eoka reported success. Two raw clicks within half a second at one
