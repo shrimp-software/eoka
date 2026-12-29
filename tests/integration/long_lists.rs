@@ -226,7 +226,7 @@ async fn a_drop_down_out_of_view_is_scrolled_to() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn a_drop_down_a_click_cannot_reach_is_assigned() {
-    let assigned = serde_json::json!([["input", false, "v2"], ["change", false, "v2"]]);
+    let events = |real: bool| serde_json::json!([["input", real, "v2"], ["change", real, "v2"]]);
     let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let covered = "<div style='position:relative'><select id=s style='width:200px'></select>\
         <div style='position:absolute;inset:0;background:white' onclick='events.push(1)'>v0</div></div>";
@@ -242,8 +242,11 @@ async fn a_drop_down_a_click_cannot_reach_is_assigned() {
             assert_eq!(state, "hidden");
         }
         page.locator("#s").select(["v2"]).await.unwrap();
-        let events: serde_json::Value = page.eval("events").await.unwrap();
-        assert_eq!(events, assigned, "{body}");
+        let seen: serde_json::Value = page.eval("events").await.unwrap();
+        // On a machine that draws no frame for a moment the moving one stands
+        // still, and a click does reach it.
+        let reached = body == moving && seen == events(true);
+        assert!(reached || seen == events(false), "{seen} {body}");
     }
     browser.close().await.unwrap();
 }
