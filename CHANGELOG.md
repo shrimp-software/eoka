@@ -160,6 +160,12 @@ All notable changes to this project will be documented in this file.
   the page replaces while the button is down, as a live list does, no longer
   reports success. Chrome makes no click event then. The action fails with
   `target_stale`, or its expectation decides. eoka does not click again.
+- In `Mode::Stealth`, a scroll to the next target no longer changes the number
+  just filled in. The wheel turned over the focused number field, and Chrome
+  took a notch as a step: a quantity of 30 was sent as 29. The pointer now
+  leaves such a field first, also for `Human::scroll`. A press on a narrow
+  number field no longer lands on its arrows, which made a fill of 30 end as
+  130.
 - When two eoka programs drive one page, a lookup right after a navigation no
   longer fails now and then with "Cannot find context with specified id".
   Chrome gives both the same isolated world, where each now uses its own names.

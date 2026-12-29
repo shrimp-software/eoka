@@ -15,6 +15,7 @@ use tokio::time::sleep;
 pub use profile::HumanSpeed;
 use profile::{approach_start, bezier_curve, pause, random_f64_range, random_range, Point};
 
+use crate::action::{wheel_place, WheelPlace};
 use crate::cdp::Session;
 use crate::error::Result;
 use crate::page::{
@@ -257,15 +258,35 @@ impl<'a> Human<'a> {
     /// nearest whole number of notches, at least one. Wheel events land at the
     /// current pointer, or the viewport centre when no pointer position is
     /// known yet.
+    ///
+    /// Chrome takes a notch over a focused number field as a step of its value
+    /// and scrolls nothing, so the pointer first moves beside such a field, or
+    /// another control that counts with the wheel. If it fills the viewport,
+    /// the wheel stays still. A field in a cross-site iframe is not seen.
     pub async fn scroll(&self, delta_y: f64) -> Result<()> {
-        let notch = self.session.held_input().lock().await.wheel_notch();
+        let (notch, holds_button) = {
+            let state = self.session.held_input().lock().await;
+            (state.wheel_notch(), state.mouse_button_mask() != 0)
+        };
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "a small, non-negative notch count"
         )]
         let notches = (delta_y.abs() / notch).round().max(1.0) as usize;
-        let (x, y) = self.pointer_point(scroll_origin).await;
+        let (mut x, mut y) = self.pointer_point(scroll_origin).await;
+        // A move with a button down would drag. Without an answer the wheel
+        // turns where it is.
+        if !holds_button {
+            match wheel_place(self.session, (x, y), delta_y > 0.0).await {
+                Ok(WheelPlace::At(at)) => {
+                    self.move_to(at.0, at.1).await?;
+                    (x, y) = at;
+                }
+                Ok(WheelPlace::Nowhere) => return Ok(()),
+                Ok(WheelPlace::Here) | Err(_) => {}
+            }
+        }
         for i in 0..notches {
             if i > 0 {
                 profile::wheel_gap().await;

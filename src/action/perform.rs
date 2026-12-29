@@ -849,9 +849,79 @@ async fn has_scroll_room(page: &Page, down: bool) -> bool {
 /// reach, before `scrollIntoView` jumps there: the jump comes either way.
 const FAR_WHEEL_NOTCHES: std::ops::RangeInclusive<u32> = 4..=6;
 
+/// Times the pointer gets out of the way of a field on one scroll before the
+/// rest is left to `scrollIntoView`.
+const MAX_DETOURS: u8 = 3;
+
+/// Where the target is, and where to turn the wheel towards it for a pointer
+/// at the given point; see `wheel_place.js`.
+const WHEEL_LOOK: &str = concat!(
+    "function(x,y){",
+    include_str!("wheel_place.js"),
+    "const {top,height}=this.getBoundingClientRect();",
+    "return {top,height,place:wheelPlace(this,x,y,top+height/2>innerHeight/2)}}"
+);
+
+/// [`WHEEL_LOOK`] without a target: `down` or not, whatever scrolls there.
+const WHEEL_PLACE: &str = concat!(
+    "function(x,y,down){",
+    include_str!("wheel_place.js"),
+    "return wheelPlace(null,x,y,down)}"
+);
+
+/// Where the wheel does no harm.
+#[derive(serde::Deserialize)]
+#[serde(from = "WheelAnswer")]
+pub(crate) enum WheelPlace {
+    /// Where the pointer is.
+    Here,
+    /// At this point, to which the pointer has to go first.
+    At((f64, f64)),
+    /// Nowhere in the viewport.
+    Nowhere,
+}
+
+/// The answer of `wheel_place.js`: null, a point or false.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum WheelAnswer {
+    Point((f64, f64)),
+    Found(Option<bool>),
+}
+
+impl From<WheelAnswer> for WheelPlace {
+    fn from(answer: WheelAnswer) -> Self {
+        match answer {
+            WheelAnswer::Point(at) => Self::At(at),
+            WheelAnswer::Found(None) => Self::Here,
+            WheelAnswer::Found(Some(_)) => Self::Nowhere,
+        }
+    }
+}
+
+/// Where to turn the wheel for a pointer at `(x, y)` when no target tells.
+pub(crate) async fn wheel_place(
+    session: &crate::cdp::Session,
+    (x, y): (f64, f64),
+    down: bool,
+) -> Result<WheelPlace> {
+    let args = [json!(x), json!(y), json!(down)];
+    let place = super::call_in_top_world(session, WHEEL_PLACE, &args).await?;
+    Ok(serde_json::from_value(place)?)
+}
+
+/// What [`WHEEL_LOOK`] returns.
+#[derive(serde::Deserialize)]
+struct WheelLook {
+    top: f64,
+    height: f64,
+    place: WheelPlace,
+}
+
 /// Bring a top-frame target into view with wheel notches at the pointer, as
 /// a person scrolls, instead of a script scroll that fires `scroll` events
-/// with no wheel input. Stops when the target is in the middle of the
+/// with no wheel input. The pointer first leaves a field whose value the wheel
+/// would change. Stops when the target is in the middle of the
 /// viewport, when a notch moves nothing (the pointer is over another
 /// scroller, or the page cannot scroll further) or after
 /// [`MAX_WHEEL_NOTCHES`] ([`FAR_WHEEL_NOTCHES`] if those would leave the target
@@ -873,7 +943,7 @@ async fn wheel_into_view(
         .ok();
     let (width, height) = crate::stealth::human::profile::viewport_size(metrics.as_ref());
     let notch = input.wheel_notch();
-    let origin = match input.pointer() {
+    let mut origin = match input.pointer() {
         Some((x, y)) if x >= 0.0 && y >= 0.0 && x < width && y < height => (x, y),
         _ => {
             let x = width * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
@@ -887,14 +957,29 @@ async fn wheel_into_view(
     let mut turned = 0;
     let mut unmoved = 0;
     let mut turned_at = Instant::now();
+    let mut detours = 0;
     while turned < notches {
-        let rect = &node.properties().await?["rect"];
-        let (Some(top), Some(rect_height)) = (rect[1].as_f64(), rect[3].as_f64()) else {
-            return Ok(());
-        };
+        let look = node
+            .call(WHEEL_LOOK, vec![json!(origin.0), json!(origin.1)])
+            .await?;
+        let WheelLook {
+            top,
+            height: rect_height,
+            place,
+        } = serde_json::from_value(look)?;
         let offset = top + rect_height / 2.0 - height / 2.0;
         if offset.abs() <= height / 4.0 {
             return Ok(());
+        }
+        match place {
+            WheelPlace::Here => {}
+            WheelPlace::At((x, y)) if detours < MAX_DETOURS => {
+                detours += 1;
+                input.human_move(dispatch, x, y, None, false, None).await?;
+                origin = (x, y);
+                continue;
+            }
+            _ => return Ok(()),
         }
         if last.is_some_and(|previous| (previous - top).abs() < 1.0) {
             // A slow page draws the last notch late; one that cannot scroll
