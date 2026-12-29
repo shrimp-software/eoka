@@ -1291,25 +1291,22 @@ async fn insert_lines_at_once(page: &Page, node: &Node, text: &str) {
     }
 }
 
-/// Type into the node. True if the text went one character each into a row of
-/// boxes that starts with it.
+/// Type `text` into the node of `boxes`, which was made for it, or one
+/// character each into the row of boxes that starts with the node.
 async fn type_into(
-    page: &Page,
-    node: &Node,
+    boxes: &Boxes<'_>,
     input: &mut ActionInput,
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
     tab: Tab,
-) -> Result<bool> {
+) -> Result<()> {
     if mode == crate::InputMode::Bulk {
-        insert_lines_at_once(page, node, text).await;
+        insert_lines_at_once(boxes.page, boxes.node, text).await;
     }
-    let boxes = Boxes::new(page, node, text);
     input
         .text(dispatch, text, mode, tab, || boxes.ready())
-        .await?;
-    Ok(boxes.followed())
+        .await
 }
 
 /// Moves the pointer to the target and returns the point to press.
@@ -1459,7 +1456,8 @@ pub(super) async fn perform(
             }
             let human = mode == crate::InputMode::Human;
             focus_to_append(page, node, input, dispatch, human).await?;
-            type_into(page, node, input, dispatch, text, mode, Tab::Key).await?;
+            let boxes = Boxes::new(page, node, text);
+            type_into(&boxes, input, dispatch, text, mode, Tab::Key).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -1936,14 +1934,16 @@ async fn fill(
             return Ok(Verification::Noop);
         }
     }
-    let mut boxes = false;
+    let boxes = Boxes::new(page, node, value);
     if props["fillMode"] == "native" {
         if !step_to(page, node, input, dispatch, &step).await? {
             mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
         }
     } else {
         if mode == crate::InputMode::Human {
-            click_to_focus(page, node, input, dispatch, false).await?;
+            if let Err(error) = click_to_focus(page, node, input, dispatch, false).await {
+                return untyped(node, dispatch, error).await;
+            }
             let empty = props["value"].as_str().is_some_and(str::is_empty);
             if !empty {
                 input.select_all(dispatch).await?;
@@ -1951,9 +1951,14 @@ async fn fill(
         } else {
             take_focus(node, dispatch, true, true).await?;
         }
-        let cleared = value.is_empty()
-            && props["input"] == true
-            && clear(page, node, input, dispatch, &props["value"]).await?;
+        let cleared = if value.is_empty() && props["input"] == true {
+            match clear(page, node, input, dispatch, &props["value"]).await {
+                Err(error) => return untyped(node, dispatch, error).await,
+                cleared => cleared?,
+            }
+        } else {
+            false
+        };
         let lines = match input_mode {
             _ if props["editor"] != true => false,
             None => value.contains(['\n', '\r', '\t']),
@@ -1966,18 +1971,36 @@ async fn fill(
         if lines {
             fill_lines(page, node, input, dispatch, value).await?;
         } else if !cleared {
-            boxes = type_into(page, node, input, dispatch, value, mode, Tab::Text).await?;
+            let typed = type_into(&boxes, input, dispatch, value, mode, Tab::Text).await;
+            match typed {
+                Err(error) if boxes.untouched() => return untyped(node, dispatch, error).await,
+                typed => typed?,
+            }
         }
     }
     if value.is_empty() && props["editor"] == true {
         clear_editor(page, node, input, dispatch, mode).await?;
     }
-    if boxes {
+    if boxes.followed() {
         return Ok(Verification::Boxes {
             expected: value.to_owned(),
         });
     }
     Ok(refilled(&props, expected, mode))
+}
+
+/// What it means that a fill failed with `error` before it typed a character.
+/// The press may have taken the focus from a field for whose change the page
+/// draws the whole form anew.
+async fn untyped(node: &Node, dispatch: &Dispatch, error: Error) -> Result<Verification> {
+    // Without input so far, the action starts over by itself.
+    if error.code() == ErrorCode::ActionabilityChanged
+        && dispatch.state() != DispatchState::NotSent
+        && matches!(node.call(CONNECTED, vec![]).await, Ok(Value::Bool(false)))
+    {
+        return Ok(Verification::StartOver(error));
+    }
+    Err(error)
 }
 
 /// What a fill of the field with these properties from before leaves to verify.
@@ -2013,9 +2036,8 @@ pub(super) async fn retype(
     mode: crate::InputMode,
 ) -> Result<()> {
     take_focus(node, dispatch, true, true).await?;
-    type_into(page, node, input, dispatch, text, mode, Tab::Text)
-        .await
-        .map(drop)
+    let boxes = Boxes::new(page, node, text);
+    type_into(&boxes, input, dispatch, text, mode, Tab::Text).await
 }
 
 /// Set a slider to the value `step` is near and press the key from there; see
@@ -2089,7 +2111,8 @@ async fn fill_lines(
         }
         if !code.is_empty() {
             let bulk = crate::InputMode::Bulk;
-            type_into(page, node, input, dispatch, code, bulk, Tab::Text).await?;
+            let boxes = Boxes::new(page, node, code);
+            type_into(&boxes, input, dispatch, code, bulk, Tab::Text).await?;
         }
         return Ok(());
     }

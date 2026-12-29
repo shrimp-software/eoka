@@ -155,6 +155,9 @@ All notable changes to this project will be documented in this file.
   the rest selected) succeeds with the effect `value_change` instead of failing
   with `value_mismatch`. Numbers, codes and single letters that the page
   completes still fail.
+- Filling a form at a person's pace that the page draws anew after each field no
+  longer fails with `actionability_changed`. The click that leaves one field
+  replaces the next, which is looked up again, once, if nothing was typed yet.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
   held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
   Meta, except on Linux, where Chrome does report it.

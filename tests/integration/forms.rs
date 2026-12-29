@@ -957,3 +957,43 @@ async fn words_that_the_page_completes_count_and_numbers_do_not() {
         browser.close().await.unwrap();
     }
 }
+
+// Leaving a field draws the whole form anew, as with a partial postback, so the
+// press on the next field takes that one away before anything is typed.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fields_of_a_form_that_is_drawn_anew_after_each_are_filled_once() {
+    let (server, log) = logging(
+        "<div id=box></div><button onclick=\"send('saved '+JSON.stringify(held))\">Save</button><script>\
+         const held={a:'',b:'old',c:'old'};let always=false;const draw=()=>{box.innerHTML='';\
+         for(const id in held){const e=document.createElement('input');e.id=id;e.value=held[id];\
+         e.onchange=()=>{held[id]=e.value;send(id+'='+e.value);draw()};\
+         e.onmousedown=()=>{if(always){send('pressed');draw()}};box.append(e)}};draw()</script>",
+    )
+    .await;
+    for mode in modes() {
+        let stealth = matches!(mode, eoka::Mode::Stealth(_));
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (field, value) in [("#a", "Ada"), ("#b", "Bonn"), ("#c", "")] {
+            page.locator(field).fill(value).await.unwrap();
+        }
+        page.locator("button").click().await.unwrap();
+        let saved = r#"saved {"a":"Ada","b":"Bonn","c":""}"#;
+        assert_eq!(
+            received(&log, saved).await,
+            ["a=Ada", "b=Bonn", "c=", saved]
+        );
+
+        // A page that does so at every press gets two presses, and no text.
+        if stealth {
+            page.eval("always=true").discard().await.unwrap();
+            let error = page.locator("#b").fill("Rome").await.unwrap_err();
+            let changed = eoka::ErrorCode::ActionabilityChanged;
+            assert_eq!(error.code(), changed, "{error}");
+            page.eval("send('end')").discard().await.unwrap();
+            assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
+        }
+        browser.close().await.unwrap();
+    }
+}
