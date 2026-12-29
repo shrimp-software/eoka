@@ -1,7 +1,7 @@
 use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Node},
+    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Miss, Node},
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -1817,12 +1817,12 @@ async fn give_up(page: &Page, target: &LocatorSpec, grace: Duration) -> Result<O
     }
     Ok(Some(Error::coded(
         ErrorCode::TargetUnavailable,
-        missing_message(target, grace, &miss.similar),
+        missing_message(target, grace, &miss),
     )))
 }
 
 /// "`target` matched nothing after 5s; similar: …".
-fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) -> String {
+fn missing_message(target: &LocatorSpec, grace: Duration, miss: &Miss) -> String {
     let waited = grace.as_millis();
     let waited = if waited % 1000 == 0 {
         format!("{}s", waited / 1000)
@@ -1836,9 +1836,12 @@ fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) ->
             message.push_str(text);
         }
     }
-    if !similar.is_empty() {
+    if miss.choice {
+        message.push_str("; it is a choice of a drop-down: select it there");
+    }
+    if !miss.similar.is_empty() {
         message.push_str("; similar: ");
-        message.push_str(&similar.join(", "));
+        message.push_str(&miss.similar.join(", "));
     }
     message
 }
@@ -1946,22 +1949,44 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_upload_files, missing_message, normalized_values, retryable_preparation};
+    use super::{
+        inspect_upload_files, missing_message, normalized_values, retryable_preparation, Miss,
+    };
     use crate::{Action, Error, ErrorCode, LocatorQuery, LocatorSpec};
     use serde_json::json;
 
     #[test]
     fn missing_message_names_the_locator_and_similar_ones() {
         let spec: LocatorSpec = "placeholder:Search".parse().unwrap();
-        let similar = ["placeholder:Search products".to_owned()];
+        let miss = |similar: &[&str], choice| Miss {
+            loaded: true,
+            similar: similar.iter().map(ToString::to_string).collect(),
+            choice,
+        };
         assert_eq!(
-            missing_message(&spec, std::time::Duration::from_secs(5), &similar),
+            missing_message(
+                &spec,
+                std::time::Duration::from_secs(5),
+                &miss(&["placeholder:Search products"], false)
+            ),
             "placeholder:Search matched nothing after 5s; similar: placeholder:Search products"
         );
         let spec = LocatorSpec::text("#go");
         assert_eq!(
-            missing_message(&spec, std::time::Duration::from_millis(1500), &[]),
+            missing_message(
+                &spec,
+                std::time::Duration::from_millis(1500),
+                &miss(&[], false)
+            ),
             "text:#go matched nothing after 1500ms; for a CSS selector write css:#go"
+        );
+        assert_eq!(
+            missing_message(
+                &LocatorSpec::text("Rome"),
+                std::time::Duration::from_secs(5),
+                &miss(&[], true)
+            ),
+            "text:Rome matched nothing after 5s; it is a choice of a drop-down: select it there"
         );
     }
 

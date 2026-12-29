@@ -1697,6 +1697,9 @@ pub(super) struct Miss {
     /// Up to three one-line locators of the same kind whose text resembles
     /// the query's, best first.
     pub(super) similar: Vec<String>,
+    /// Whether the text looked for is a choice of a drop-down, which draws
+    /// only the chosen one.
+    pub(super) choice: bool,
 }
 
 /// Inspects the page after `spec` matched nothing: whether its document has
@@ -1729,6 +1732,7 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
     Ok(Miss {
         // An unreadable state (a throwing page) must not keep the action waiting.
         loaded: value["loaded"].as_bool().unwrap_or(true),
+        choice: value["choice"] == true && spec.within.is_none(),
         similar,
     })
 }

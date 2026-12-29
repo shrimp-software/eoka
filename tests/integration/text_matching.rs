@@ -281,3 +281,96 @@ async fn usual_elements_go_before_any_other_wherever_they_are() {
         .unwrap();
     browser.close().await.unwrap();
 }
+
+/// `innerText` around a `<select>` holds every choice, drawn or not.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn choices_that_are_not_drawn_match_no_text() {
+    let browser = support::browser().await;
+    let tags: Vec<_> = (0..200).map(|i| format!("<option>tag {i}")).collect();
+    let tags = tags.concat();
+    let page = browser
+        .new_page(&format!(
+            "data:text/html,<!doctype html><body><p>Trip</p>\
+             <label id=city>City <select id=closed><option>Oslo<option selected>Paris<option>Rome</select></label>\
+             <div><div id=group><select><optgroup label=North><option>Bergen<option>Malmo</optgroup></select></div></div>\
+             <div id=hidden style='height:20px'><select style='display:none'><option>Tunis</select></div>\
+             <div id=typed style='height:20px'><input list=l><datalist id=l><option>Kyoto</datalist></div>\
+             <div id=around><select id=tags multiple size=4>{tags}</select></div>\
+             <div><select id=few size=3><option>Lima<option id=quito>Quito</select></div>"
+        ))
+        .await
+        .unwrap();
+    for (text, found) in [
+        // The chosen one shows, and so does all of a list box.
+        ("Paris", vec!["city"]),
+        ("City", vec!["city"]),
+        ("Bergen", vec!["group"]),
+        ("Quito", vec!["quito"]),
+        ("Rome", vec![]),
+        ("Oslo", vec![]),
+        ("City Oslo", vec![]),
+        ("Malmo", vec![]),
+        ("Tunis", vec![]),
+        ("Kyoto", vec![]),
+    ] {
+        assert_eq!(ids(&page, text).await, found, "{text}");
+    }
+    // The whole text of the drop-down itself is still there to wait for.
+    page.wait_until(Expectation::text_contains("css:#closed", "Rome"))
+        .await
+        .unwrap();
+    page.wait_until(Expectation::hidden("text:Rome"))
+        .await
+        .unwrap();
+
+    page.locator("text:tag 151").click().await.unwrap();
+    page.wait_until(Expectation::selected("#tags", ["tag 151"]))
+        .await
+        .unwrap();
+
+    let error = page
+        .locator("text:Rome")
+        .click()
+        .options(
+            eoka::ActionOptions::default()
+                .with_missing_target(std::time::Duration::from_millis(100)),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("choice of a drop-down"),
+        "{error}"
+    );
+    page.locator("#closed")
+        .select_by_label(["Rome"])
+        .await
+        .unwrap();
+    assert_eq!(ids(&page, "Rome").await, ["city"]);
+    browser.close().await.unwrap();
+}
+
+/// A drop-down that the page styles as a whole draws its choices once open.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn choices_of_an_open_styled_drop_down_match_and_take_a_click() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><style>select,select::picker(select){appearance:base-select}</style>\
+             <div><select id=s><option>Tokyo<option id=osaka>Osaka</select></div>",
+        )
+        .await
+        .unwrap();
+    assert!(ids(&page, "Osaka").await.is_empty());
+    page.locator("#s").click().await.unwrap();
+    page.wait_until(Expectation::visible("text:Osaka"))
+        .await
+        .unwrap();
+    assert_eq!(ids(&page, "Osaka").await, ["osaka"]);
+    page.locator("text:Osaka").click().await.unwrap();
+    page.wait_until(Expectation::selected("#s", ["Osaka"]))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}

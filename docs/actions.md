@@ -252,6 +252,13 @@ only joins the texts of its cells is none. An action waits half a second for a
 usual element with the text before it takes such a match. Text of a `<select>`,
 `<textarea>`, `<script>`, `<style>` or `<noscript>` never matches this way.
 
+A drop-down draws only its chosen option, so the others match no text locator
+until it opens one that the page draws itself. Pick them with `select_by_label`,
+and wait for one to load with
+`Expectation::text_contains("css:#state", "California")`: the text of the
+`<select>` itself holds all its options. The options of a list box (`multiple`,
+or a `size` over 1) are drawn, so `text:` finds and clicks the option itself.
+
 Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text

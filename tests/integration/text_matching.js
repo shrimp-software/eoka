@@ -57,8 +57,14 @@ function(seed, count, reference, current) {
         select: () => {
             const select = dress(make('select'));
             if (chance(0.5)) select.size = 3;
-            for (let i = 0; i < 2; i++) select.append(new Option(text()));
+            else if (chance(0.3)) select.multiple = true;
+            for (let i = 0; i < 2 + below(2); i++) select.append(new Option(text(), i, false, chance(0.3)));
             return select;
+        },
+        datalist: () => {
+            const list = make('datalist');
+            list.append(new Option(text()));
+            return list;
         },
         input: () => {
             const input = dress(make('input'));

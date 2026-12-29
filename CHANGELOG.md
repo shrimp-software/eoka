@@ -250,6 +250,13 @@ All notable changes to this project will be documented in this file.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
+- Text locators no longer match the choices of a drop-down that it does not
+  draw. `text:Rome` was visible while Rome was only a choice of a closed
+  `<select>`, and a click on it pressed the middle of the drop-down. The chosen
+  one still matches. The options of a list box match themselves, so
+  `click("text:tag 151")` selects that tag, not the one in the middle of the
+  list. To wait for a choice to load, use `Expectation::text_contains` on the
+  `<select>`.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
