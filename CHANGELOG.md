@@ -10,6 +10,78 @@ All notable changes to this project will be documented in this file.
   `type_text` at machine speed take two answers of the page for each character
   instead of three, and `select` a third fewer. With 50 ms of work in each frame
   16 characters take 1.75 s instead of 2.7.
+
+### Fixed
+
+- Raw mouse and key input (`page.mouse()`, `page.keyboard()`, `page.human()`)
+  right after a page load is no longer lost in a headed window whose first paint is
+  late. Chrome dropped it and acknowledged it, and so it did a `type_text` or key
+  press that ran out of time to wait for the paint. Launches now pass
+  `--allow-pre-commit-input`; a Chrome that eoka connects to needs it on its own
+  command line.
+- Chrome no longer keeps the bodies of what `Browser::fetch` and
+  `BrowserContext::fetch` loaded. After 12,000 fetches of 107 KB from 8 sites its
+  renderers held 1.4 GB, now 173 MB.
+- An `eval` that throws no longer leaves what it threw in the page's memory until
+  the next navigation: 8,000 errors with 1,000 numbers each held 65 MB.
+- `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
+  themselves finds the one with the text, not the `<div>`, whose middle a click
+  pressed.
+- `text:` no longer matches text that is hidden in a box showing none, such as a
+  spinner's box over content that is still to come. `click("text:Save")` pressed
+  the middle of that box and reported Ok, and a wait for the text to go ran into
+  its deadline. A control, a label or an icon to press is still found by the name
+  hidden in it, and an SVG icon by its `<title>`.
+- `text:` finds a label of an SVG drawing (a chart's legend, an axis, a node of a
+  diagram), not the box around the drawing, whose middle a click, double click
+  or drag pressed with the receipt saying Ok. A press on a text that several
+  labels show fails with `ambiguous_target`, as in HTML, so pick one with
+  `.nth(i)`; `count()` and `all()` list each label. Waits, expectations, `state()`
+  and searches inside such a match are as before, however many labels show it.
+- Text, label and role locators and `Expectation::text` ignore the invisible marks
+  that set the direction of Hebrew or Arabic text. A page that puts one next to a
+  number or a name hid the text from them.
+- `text:`, `label:` and `Expectation::text` find text under
+  `text-transform: uppercase` as the page spells it, where capitals change its
+  letters ("Schließen", "Giriş Yap", "Σύνδεση") or the text is to be exact ("Sign
+  in" shown as "SIGN IN"). They knew only what is shown, and ran into the
+  deadline. What is shown is still looked for first.
+- A label of a drawing under a shape that paints nothing, as in Plotly's legends
+  and bpmn-js, is pressed through that shape, not refused as covered. The shape
+  has to be in a `<g>` whose only text is the label.
+- An `<area>` of an image map can be clicked, hovered and scrolled to, and
+  `role:link` finds it by its `alt`. It never counted as visible before, so
+  every action on it ran into its deadline.
+- `Expectation::url` and `url_contains` match a URL with letters beyond ASCII or
+  a space (`/日本/東京`, `q=Zürich`, `münchen.de`) however it is written. Chrome
+  reports these escaped, so an action that expected one always ran into its
+  deadline, though the page had arrived.
+- Linux: uploading a file whose name is not ASCII no longer fails where no locale
+  is set, as in a bare container. Chrome could not open it, and the upload ran
+  into its deadline without a reason. eoka now names a character set for Chrome
+  (`C.UTF-8`) if no locale variable does; nothing else about the locale changes.
+  Downloads with such names no longer report `download` as their suggested name.
+- `fill` accepts an amount that the page shows in another country's notation:
+  `1234,56` as `1.234,56 €`, `1 234,56` or `R$ 1.234,56`. The field was right, but
+  `fill` reported `value_mismatch`. Only amounts that read the same way
+  everywhere count, so `1500` shown as `1.500` still fails. The same goes for
+  full-width characters, half-width katakana, the digits of Arabic, Persian and
+  Hindi, and Turkish capitals.
+- `select` by label finds an option whose text holds soft hyphens, direction
+  marks, full-width spaces or accents composed in another way.
+- `select` in a menu that goes back to its title after the choice succeeds with
+  the outcome `OutcomeUnknown` whatever the language of that title, and a page
+  that takes the choice in a handler above the drop-down gets it once. A
+  drop-down that is drawn anew and then holds something else is
+  `OutcomeUnknown` too, not a success.
+- Clicks and boxes in an iframe that goes on changing size are measured again
+  for up to 10 s, not 2, and a recording no longer shows black pictures while such
+  a page is drawn anew.
+
+## [0.27.3] - 2026-12-29
+
+### Changed
+
 - Picking an option of a long `<select>` no longer presses one arrow key per
   option. More than five options away it types part of a label, checks which
   option the control shows, and only then presses Enter: among 1,000 options it
@@ -100,17 +172,6 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Raw mouse and key input (`page.mouse()`, `page.keyboard()`, `page.human()`)
-  right after a page load is no longer lost in a headed window whose first paint is
-  late. Chrome dropped it and acknowledged it, and so it did a `type_text` or key
-  press that ran out of time to wait for the paint. Launches now pass
-  `--allow-pre-commit-input`; a Chrome that eoka connects to needs it on its own
-  command line.
-- Chrome no longer keeps the bodies of what `Browser::fetch` and
-  `BrowserContext::fetch` loaded. After 12,000 fetches of 107 KB from 8 sites its
-  renderers held 1.4 GB, now 173 MB.
-- An `eval` that throws no longer leaves what it threw in the page's memory until
-  the next navigation: 8,000 errors with 1,000 numbers each held 65 MB.
 - A shortcut or key that closes its own page is not reported as failed when Chrome
   ends the page before it answers the first key.
 - A `text:` locator inside another one (`page.locator("#results").locator("text:Seed 7")`)
@@ -163,15 +224,12 @@ All notable changes to this project will be documented in this file.
   lists, ASP.NET `AutoPostBack`, the month list of a jQuery UI calendar) no
   longer fails with `target_stale` though the page took the choice, which a retry
   made twice. One that the page replaces as it is pressed, before anything is
-  chosen, is looked up again, once; a choice that may have been made is not. If
-  the new drop-down holds something else, the outcome is `OutcomeUnknown`.
+  chosen, is looked up again, once; a choice that may have been made is not.
 - A `select` in a menu that resets itself in its own `change` handler
   ("Actions...") no longer gives the page the choice twice and then fails with
-  `action_timeout`. It succeeds with the outcome `OutcomeUnknown`, whatever the
-  language of the menu's title. No choice that reached the page is made again,
-  also where a handler above the drop-down takes it. If the drop-down goes back to
-  an option that is a choice of its own, as after a refusal, the `select` still
-  fails.
+  `action_timeout`. It succeeds with the outcome `OutcomeUnknown`. No choice that
+  reached the page is made again. If the drop-down goes back to an option that is
+  a choice of its own, as after a refusal, the `select` still fails.
 - Refilling a field at machine speed on a page that moves the caret just after
   the focus, as Ext JS does, no longer leaves the old text before the new one (1
   filled with 5 gave 15 and `value_mismatch`). If the field holds exactly both
@@ -339,34 +397,6 @@ All notable changes to this project will be documented in this file.
   `<div>` around the list, whose middle a click pressed: another item was chosen
   and the receipt said Ok. A text that several items show is now ambiguous there,
   as in any other list.
-- `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
-  themselves finds the one with the text, not the `<div>`, whose middle a click
-  pressed.
-- `text:` no longer matches text that is hidden in a box showing none, such as a
-  spinner's box over content that is still to come. `click("text:Save")` pressed
-  the middle of that box and reported Ok, and a wait for the text to go ran into
-  its deadline. A control, a label or an icon to press is still found by the name
-  hidden in it, and an SVG icon by its `<title>`.
-- `text:` finds a label of an SVG drawing (a chart's legend, an axis, a node of a
-  diagram), not the box around the drawing, whose middle a click, double click
-  or drag pressed with the receipt saying Ok. A press on a text that several
-  labels show fails with `ambiguous_target`, as in HTML, so pick one with
-  `.nth(i)`; `count()` and `all()` list each label. Waits, expectations, `state()`
-  and searches inside such a match are as before, however many labels show it.
-- Text, label and role locators and `Expectation::text` ignore the invisible marks
-  that set the direction of Hebrew or Arabic text. A page that puts one next to a
-  number or a name hid the text from them.
-- `text:`, `label:` and `Expectation::text` find text under
-  `text-transform: uppercase` as the page spells it, where capitals change its
-  letters ("Schließen", "Giriş Yap", "Σύνδεση") or the text is to be exact ("Sign
-  in" shown as "SIGN IN"). They knew only what is shown, and ran into the
-  deadline. What is shown is still looked for first.
-- A label of a drawing under a shape that paints nothing, as in Plotly's legends
-  and bpmn-js, is pressed through that shape, not refused as covered. The shape
-  has to be in a `<g>` whose only text is the label.
-- An `<area>` of an image map can be clicked, hovered and scrolled to, and
-  `role:link` finds it by its `alt`. It never counted as visible before, so
-  every action on it ran into its deadline.
 - `role:option` no longer matches the options of a `<select>` that is not
   rendered, which made those of the styled drop-down in its place (jQuery UI)
   ambiguous.
@@ -384,8 +414,7 @@ All notable changes to this project will be documented in this file.
 - A click in a cross-site iframe that is changing size, such as a payment form
   that opens or grows, no longer fails at once with `precondition_failed`, and
   neither do `Element::bounding_box` and `Page::frame_point_to_viewport`. They
-  measure again until the iframe's document has its new size: for up to 2 s once
-  the iframe is at rest, and up to 10 s while it goes on changing size.
+  measure again until the iframe's document has its new size, for up to 2 s.
 - A click in a cross-site iframe that Chrome sends no pointer input, which
   happens rarely after a nested one has moved, no longer waits out its deadline.
   After half a second eoka has Chrome draw the page anew, once per action.
@@ -519,23 +548,6 @@ All notable changes to this project will be documented in this file.
   that lists the options; `ActionOptions::fail_fast()` still fails at once.
 - `fill` sets an `<input type=color>` to a `#rrggbb` value. It failed with
   `unsupported_input`. Any other value fails with `invalid_input_value`.
-- `Expectation::url` and `url_contains` match a URL with letters beyond ASCII or
-  a space (`/日本/東京`, `q=Zürich`, `münchen.de`) however it is written. Chrome
-  reports these escaped, so an action that expected one always ran into its
-  deadline, though the page had arrived.
-- Linux: uploading a file whose name is not ASCII no longer fails where no locale
-  is set, as in a bare container. Chrome could not open it, and the upload ran
-  into its deadline without a reason. eoka now names a character set for Chrome
-  (`C.UTF-8`) if no locale variable does; nothing else about the locale changes.
-  Downloads with such names no longer report `download` as their suggested name.
-- `fill` accepts an amount that the page shows in another country's notation:
-  `1234,56` as `1.234,56 €`, `1 234,56` or `R$ 1.234,56`. The field was right, but
-  `fill` reported `value_mismatch`. Only amounts that read the same way
-  everywhere count, so `1500` shown as `1.500` still fails. The same goes for
-  full-width characters, half-width katakana, the digits of Arabic, Persian and
-  Hindi, and Turkish capitals.
-- `select` by label finds an option whose text holds soft hyphens, direction
-  marks, full-width spaces or accents composed in another way.
 - Text in a closed `<details>`, or under `content-visibility: hidden`, counts as
   hidden for `Expectation::hidden`, `visible` and `enabled`, `is_visible` and
   `Locator::state`. It counted as visible, so a wait for it to go never ended.
