@@ -278,6 +278,7 @@ function(query, pick, scope, ...closed) {
         return false;
     };
     let wider = null;
+    let labelsIn = null;
     let all = (() => {
         switch (query.kind) {
             case 'css': return deepAll(query.selector);
@@ -296,7 +297,7 @@ function(query, pick, scope, ...closed) {
                         .some(name => squash(name) && same(name, query.text, query.exact)));
             case 'text': {
                 const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains', scope ? inside : undefined);
-                wider = text.wider;
+                ({ wider, labelsIn } = text);
                 return text.usual;
             }
             default: throw new Error('Unsupported locator');
@@ -304,6 +305,9 @@ function(query, pick, scope, ...closed) {
     })();
     const scoped = found => scope ? found.filter(inside) : found;
     all = scoped(all);
+    // To wait for a text or to search around it, the box around a drawing does,
+    // however many of its labels show the text (`pick.whole`). Not to press it.
+    if (labelsIn && !(pick?.whole && all.length > (pick.index ?? 0))) all = all.flatMap(labelsIn);
     // A control that no one can use now answers only when no other does.
     let unusable = [];
     if (query.kind === 'role') {

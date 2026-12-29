@@ -93,6 +93,32 @@ function(text, mode) {
         return innermost.length ? innermost : [el];
     };
 
+    // The box around a drawing gives way to the drawing's labels that show the
+    // text. (This reference used to stop at that box.)
+    const labelsIn = el => {
+        if (isControl(el) || el.localName === 'label'
+            || Array.from(el.childNodes).some(node => node.nodeType === Node.TEXT_NODE && holdsNeedle(squash(node.data)))) return [el];
+        const middle = of => {
+            const { left, right, top, bottom } = of.getBoundingClientRect();
+            return [(left + right) / 2, (top + bottom) / 2];
+        };
+        let labels = Array.from(el.querySelectorAll('text')).filter(label => label.ownerSVGElement
+            && label.getBoundingClientRect().width > 0 && label.getBoundingClientRect().height > 0
+            && [label.ownerSVGElement, ...label.ownerSVGElement.querySelectorAll('*')].some(part => getComputedStyle(part).pointerEvents !== 'none')
+            && letters(label.textContent).includes(letters(needle))
+            && label.checkVisibility({ visibilityProperty: true }) && holdsNeedle(squash(drawn(label))));
+        // Of labels drawn at one place, the last.
+        const alike = (one, other) => squash(one.textContent) === squash(other.textContent)
+            && middle(one).map(Math.round).join() === middle(other).map(Math.round).join();
+        labels = labels.filter((label, i) => !labels.slice(i + 1).some(later => alike(label, later)));
+        const seen = labels.filter(label => label.checkVisibility({ opacityProperty: true }));
+        if (seen.length) labels = seen;
+        const [x, y] = middle(el);
+        const inside = labels.length === 1 && [labels[0].getBoundingClientRect()]
+            .some(({ left, right, top, bottom }) => x > left && x < right && y > top && y < bottom);
+        return labels.length && !inside ? labels : [el];
+    };
+
     // Every other element that shows the text and has it in a text of its own,
     // or has a part of it and holds no element that shows it all. Of those, the
     // innermost.
@@ -112,7 +138,9 @@ function(text, mode) {
             return all.includes(mine) || Array.from(all, (_, i) => i).slice(1)
                 .some(i => mine.endsWith(all.slice(0, i)) || mine.startsWith(all.slice(i)));
         };
-        const outer = around(visible.filter(el => shows(el) || has(drawn(el))));
+        // `innerText` is what is shown, unless a shadow root shows it.
+        const shadowed = allRoots().length > 1;
+        const outer = around(visible.filter(el => shows(el) || (shadowed && has(drawn(el)))));
         const own = el => [...el.childNodes, ...(shadowOf(el)?.childNodes || [])]
             .filter(node => node.nodeType === Node.TEXT_NODE && squash(node.data)).map(node => node.data);
         const standing = showing.filter(el => !el.matches(CONTROL + ',' + STATIC + ',option') && !el.closest(UNSHOWN)
@@ -120,5 +148,5 @@ function(text, mode) {
         const holders = around(standing);
         return standing.filter(el => !holders.has(el));
     };
-    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), wider };
+    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), labelsIn, wider };
 }

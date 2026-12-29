@@ -202,8 +202,9 @@ impl Locator {
     /// Inspect the current match without dispatching input or generating a selector.
     pub async fn state(&self) -> Result<Option<ControlState>> {
         self.live()?;
-        let look = Look::state();
-        let Some(mut node) = resolve(&self.page, &self.spec, Some(&look)).await? else {
+        let look = Some(Look::state());
+        let pick = Pick::whole(&self.spec);
+        let Some(mut node) = resolve_as(&self.page, &self.spec, pick, look.as_ref()).await? else {
             return Ok(None);
         };
         let properties = node.look().await?;
@@ -1235,11 +1236,20 @@ pub(super) async fn resolve(
     spec: &LocatorSpec,
     look: Option<&Look>,
 ) -> Result<Option<Node>> {
+    resolve_as(page, spec, Pick::one(spec), look).await
+}
+
+/// [`resolve`] with the match to `pick`.
+async fn resolve_as(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    look: Option<&Look>,
+) -> Result<Option<Node>> {
     if let Some(params) = pinned(spec) {
         let node = resolve_pinned(page, spec, look, params, true).await?;
         return Ok(Some(node));
     }
-    let pick = spec.index.map_or(Pick::Strict, Pick::Index);
     Box::pin(query(page, spec, pick, look)).await
 }
 
@@ -1259,6 +1269,7 @@ const REMOVAL_GRACE: Duration = Duration::from_millis(500);
 pub(super) async fn resolve_settled(
     page: &Page,
     spec: &LocatorSpec,
+    pick: Pick,
     look: &Look,
     on_wait: impl Fn(),
 ) -> Result<Option<Node>> {
@@ -1266,7 +1277,7 @@ pub(super) async fn resolve_settled(
     let mut looks_left = None;
     let mut last_running: Option<Instant> = None;
     loop {
-        let error = match resolve(page, spec, Some(look)).await {
+        let error = match resolve_as(page, spec, pick, Some(look)).await {
             Err(error) if error.code() == ErrorCode::AmbiguousTarget => error,
             result => return result,
         };
@@ -1581,6 +1592,21 @@ pub(super) enum Pick {
     Strict,
     /// The match at a zero-based index.
     Index(usize),
+    /// The only match, or the one at an index, to look at or search in: the box
+    /// around a drawing for a text on its labels, on however many it is.
+    Whole(Option<usize>),
+}
+
+impl Pick {
+    /// The match that `spec` names, to act on.
+    pub(super) fn one(spec: &LocatorSpec) -> Self {
+        spec.index.map_or(Self::Strict, Self::Index)
+    }
+
+    /// The match that `spec` names, to look at or search in.
+    pub(super) fn whole(spec: &LocatorSpec) -> Self {
+        Self::Whole(spec.index)
+    }
 }
 
 /// How far a text or role query goes. For text, controls and the usual text
@@ -1671,7 +1697,7 @@ async fn query_within(
             "{spec}: a scoped locator takes its scope's frame and cannot pin a node"
         )));
     }
-    let Some(node) = Box::pin(resolve(page, scope, None)).await? else {
+    let Some(node) = Box::pin(resolve_as(page, scope, Pick::whole(scope), None)).await? else {
         return Ok(None);
     };
     // An iframe's descendants are its document's, which lives in its own
@@ -1811,6 +1837,7 @@ async fn query_frame(
         Pick::All => Value::Null,
         Pick::Strict => json!({ "index": null }),
         Pick::Index(index) => json!({ "index": index }),
+        Pick::Whole(index) => json!({ "index": index, "whole": true }),
     };
     for closed in [false, true] {
         let Some(Reply {

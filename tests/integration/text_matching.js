@@ -96,6 +96,29 @@ function(seed, count, reference, current) {
             svg.append(title, label, fill(foreign, depth));
             return svg;
         },
+        // A drawing with several labels, some of them drawn twice.
+        chart: () => {
+            const box = dress(make(pick(['div', 'div', 'span', 'section', 'x-item'])));
+            const svg = make('svg', SVG);
+            if (chance(0.2)) svg.style.pointerEvents = 'none';
+            for (let i = 1 + below(4); i > 0; i--) {
+                const label = dress(make('text', SVG));
+                label.setAttribute('x', 10 * below(20));
+                label.setAttribute('y', 10 * below(12));
+                label.append(text());
+                if (chance(0.3)) {
+                    const part = dress(make('tspan', SVG));
+                    part.append(text());
+                    label.append(part);
+                }
+                svg.append(label);
+                if (chance(0.2)) svg.append(label.cloneNode(true));
+                if (chance(0.1)) label.style.pointerEvents = 'auto';
+            }
+            box.append(svg);
+            if (chance(0.2)) box.append(node(0));
+            return box;
+        },
         details: depth => {
             const details = dress(make('details'));
             details.open = chance(0.5);
@@ -152,10 +175,16 @@ function(seed, count, reference, current) {
         if (SPECIAL[kind]) return SPECIAL[kind](depth);
         return kind === 'br' || kind === 'wbr' ? make(kind) : fill(dress(make(kind)), depth);
     };
+    // A word that something unseen splits, as a <textarea> between its letters,
+    // is one that the wider search takes for absent.
+    const split = wanted => {
+        const source = document.documentElement.textContent.normalize('NFC').toLowerCase();
+        return !wanted.normalize('NFC').toLowerCase().split(/\s+/).every(word => source.includes(word));
+    };
     const everything = root => Array.from(root.querySelectorAll('*'))
         .flatMap(el => el.shadowRoot ? [el, ...everything(el.shadowRoot)] : [el]);
 
-    const result = { queries: 0, matched: 0, wider: 0, items: 0, different: [] };
+    const result = { queries: 0, matched: 0, wider: 0, items: 0, labels: 0, different: [] };
     document.head.innerHTML = '<style>.generated::before{content:"Save "}</style>';
     for (let round = 0; round < count; round++) {
         closed.length = 0;
@@ -192,7 +221,9 @@ function(seed, count, reference, current) {
                     result.queries++;
                     if (want.length) result[wantWider ? 'wider' : 'matched']++;
                     if (!wantWider && want.some(el => el.localName.startsWith('x-') && !el.matches('[onclick],[role="button"]'))) result.items++;
+                    if (!wantWider && want.some(el => el.localName === 'text')) result.labels++;
                     if ((wantWider || gotWider) && !plain) continue;
+                    if (wantWider && !gotWider && split(wanted)) continue;
                     if (wantWider !== gotWider) result.different.push({ round, query, wantWider, gotWider, want: want.map(el => el.outerHTML), got: got.map(el => el.outerHTML), body: document.body.outerHTML });
                     if (want.length !== got.length || want.some((el, i) => el !== got[i])) {
                         result.different.push({ round, query, want: want.map(el => el.outerHTML), got: got.map(el => el.outerHTML), body: document.body.outerHTML });

@@ -332,6 +332,12 @@ All notable changes to this project will be documented in this file.
   the middle of that box and reported Ok, and a wait for the text to go ran into
   its deadline. A control, a label or an icon to press is still found by the name
   hidden in it, and an SVG icon by its `<title>`.
+- `text:` finds a label of an SVG drawing (a chart's legend, an axis, a node of a
+  diagram), not the box around the drawing, whose middle a click, double click
+  or drag pressed with the receipt saying Ok. A press on a text that several
+  labels show fails with `ambiguous_target`, as in HTML, so pick one with
+  `.nth(i)`; `count()` and `all()` list each label. Waits, expectations, `state()`
+  and searches inside such a match are as before, however many labels show it.
 - An `<area>` of an image map can be clicked, hovered and scrolled to, and
   `role:link` finds it by its `alt`. It never counted as visible before, so
   every action on it ran into its deadline.

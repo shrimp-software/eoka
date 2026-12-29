@@ -280,6 +280,14 @@ are one thing, and the `<div>` around
 them stays the match. An only child is the match when the middle of the `<div>`
 misses it.
 
+Labels of an SVG drawing (`<text>` in a chart or diagram) are not usual text
+elements either. The match is then the label, or each of several that show the
+text: a press on `text:Alpha` fails with `ambiguous_target` when two labels say
+Alpha, so add `.nth(i)`. It stays the element around the drawing if its middle
+is the label anyway, if it is a control or a `<label>`, if all of the drawing
+has `pointer-events: none`, and for whatever does not press: waits, expectations,
+`state()`, `scroll_into_view` and searches inside the match.
+
 Text that stands right in any other element (`<pre>`, `<section>`, a custom
 element, `<body>`, a plain-text or JSON page) is found too, but only when no
 control and none of the usual text elements (`<p>`, `<div>`, `<span>`, `<li>`,

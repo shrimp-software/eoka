@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{is_pinned, resolve_settled, Look, Node},
+    locator::{is_pinned, resolve_settled, Look, Node, Pick},
     perform::{self, Back, Verification},
     reformat::{emptied, reformatted},
     *,
@@ -1125,7 +1125,8 @@ impl Page {
                 false,
             ),
         };
-        let Some(mut node) = resolve_settled(self, target, &Look::state(), || {}).await? else {
+        let (pick, look) = (Pick::whole(target), Look::state());
+        let Some(mut node) = resolve_settled(self, target, pick, &look, || {}).await? else {
             return Ok(Observed::new(
                 matches!(expect, Expectation::Hidden { .. }),
                 format!("{target} was not found"),

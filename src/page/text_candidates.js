@@ -4,8 +4,9 @@ function(text, mode, inScope = () => true) {
     // which reaches open shadow roots and the closed ones CDP hands it.
     //
     // Returns the matches among controls and the usual text elements (`usual`),
-    // and a function that looks in every other element (`wider`), for a page
-    // where those hold no match.
+    // a function that takes a match for the labels of a drawing in it (`labelsIn`),
+    // and one that looks in every other element (`wider`), for a page where the
+    // usual ones hold no match.
     //
     // A match is the innermost rendered element whose text matches: never an
     // ancestor that merely contains it (`<div onclick><button>Buy now</button>`
@@ -206,10 +207,10 @@ function(text, mode, inScope = () => true) {
         }
         return false;
     };
+    // Text of its own is no item's.
+    const standsIn = el => Array.from(el.childNodes).some(node => node.nodeType === Node.TEXT_NODE && matches(squash(node.data)));
     const itemsIn = el => {
-        // Text of its own is no item's.
-        const own = node => node.nodeType === Node.TEXT_NODE && matches(squash(node.data));
-        if (!el.firstElementChild || Array.from(el.childNodes).some(own)) return [el];
+        if (!el.firstElementChild || standsIn(el)) return [el];
         const around = new Set();
         const items = new Set();
         const lets = getComputedStyle(el).pointerEvents === 'none';
@@ -266,6 +267,39 @@ function(text, mode, inScope = () => true) {
             for (let up = item; up !== el;) items.delete(up = up.parentElement);
         }
         return items.size ? Array.from(items).reverse() : [el];
+    };
+
+    // Nor is a label of a drawing (a chart's legend, a node of a diagram) a usual
+    // text element, so the match above is the box around the drawing, whose middle
+    // is something else. The labels that show the text stand for such a box.
+    const labelsIn = el => {
+        if (isControl(el) || el.localName === 'label' || standsIn(el)) return [el];
+        // Where all of a drawing lets the pointer through, the box takes the press.
+        const passing = new Map();
+        const passes = svg => {
+            const lets = part => getComputedStyle(part).pointerEvents === 'none';
+            if (!passing.has(svg)) passing.set(svg, lets(svg) && Array.from(svg.querySelectorAll('*')).every(lets));
+            return passing.get(svg);
+        };
+        const labels = new Map();
+        for (const label of el.querySelectorAll('svg text')) {
+            if (!letters(label.textContent).includes(needleLetters) || !rendered(label) || !matches(squash(drawn(label)))) continue;
+            const { left, right, top, bottom } = label.getBoundingClientRect();
+            if (left === right || top === bottom || passes(label.ownerSVGElement)) continue;
+            // One drawn twice in its place, first as an outline, is one label.
+            const [x, y] = [(left + right) / 2, (top + bottom) / 2].map(Math.round);
+            labels.set(`${x} ${y} ${squash(label.textContent)}`, label);
+        }
+        const all = Array.from(labels.values());
+        const opaque = all.filter(label => label.checkVisibility({ opacityProperty: true }));
+        const found = opaque.length ? opaque : all;
+        if (found.length === 1) {
+            const { left, right, top, bottom } = el.getBoundingClientRect();
+            const box = found[0].getBoundingClientRect();
+            const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+            if (x > box.left && x < box.right && y > box.top && y < box.bottom) return [el];
+        }
+        return found.length ? found : [el];
     };
 
     // Text can also stand right in any other element: a <pre>, a <section>, a
@@ -348,5 +382,5 @@ function(text, mode, inScope = () => true) {
         const matched = new Set(standing);
         return deepAll('*').filter(el => matched.has(el));
     };
-    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), wider };
+    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), labelsIn, wider };
 }
