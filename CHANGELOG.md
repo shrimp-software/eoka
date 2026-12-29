@@ -96,6 +96,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `type_text` on a cell of a spreadsheet such as AG Grid or Handsontable clicks
+  the cell and types into it. It waited for the cell to become a text field until
+  the deadline and failed.
+- A wait or call on a page whose JavaScript dialog is open fails with
+  `dialog_open` and names the dialog ("leave page?" included) instead of
+  `unresponsive`; a wait with a shorter timeout names it too.
+- Input into a cross-site iframe that the page replaces meanwhile fails with
+  `target_stale`. It reported `target_closed`, as if the tab were gone.
 - WebSocket and server-sent messages that a page receives no longer hold calls
   up on the connection to a distant Chrome (one that takes 20ms or more to
   answer). eoka never read them, but a page with a live video, dashboard or price

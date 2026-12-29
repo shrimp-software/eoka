@@ -13,6 +13,9 @@ function(by) {
     const nativeInput = input && ['range','date','time','datetime-local','month','week','color'].includes(this.type);
     const fillMode = this.isContentEditable || this instanceof HTMLTextAreaElement || textInput ? 'text' : nativeInput ? 'native' : null;
     const editable = !disabled && !this.readOnly && this.getAttribute('aria-readonly') !== 'true' && fillMode !== null;
+    // One that says it takes no text is not waited for as a cell.
+    const cell = fillMode === null && !!this.closest('[role="gridcell"]')
+        && this.closest('[aria-readonly]')?.getAttribute('aria-readonly') !== 'true';
     const {x,y,hit,taker} = spot(this, by, boxed);
     const receives = taker !== null;
     // What takes the pointer instead (a consent banner, a modal), so a
@@ -29,7 +32,7 @@ function(by) {
         const owner = hit.parentElement && hit.parentElement.closest('[id]');
         if (owner && owner !== hit && owner !== document.body && owner !== document.documentElement) coveredBy += ' in ' + name(owner);
     }
-    return {connected:this.isConnected,boxed,visible,disabled,editable,editor:this.isContentEditable,input,fillMode,receives,byLabel:taker === 'label',coveredBy,x,y,
+    return {connected:this.isConnected,boxed,visible,disabled,editable,editor:this.isContentEditable,input,fillMode,cell,receives,byLabel:taker === 'label',coveredBy,x,y,
         rect:[rect.left,rect.top,rect.width,rect.height],value:this.isContentEditable ? this.textContent : this.value,
         text:(this.innerText || this.textContent || '').normalize('NFC'),checked:typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true',
         selected:this.selectedOptions ? Array.from(this.selectedOptions,o=>o.value) : [],

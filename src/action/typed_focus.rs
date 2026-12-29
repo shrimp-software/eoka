@@ -61,9 +61,7 @@ pub(super) async fn type_text(
                     .await;
             }
             Focus::Cell if mode == InputMode::Bulk => {
-                return Err(Error::input_state(
-                    "A grid cell has the focus, and only a key press opens its editor; type key by key",
-                ));
+                return Err(keys_only());
             }
             Focus::Cell => {}
             Focus::ReadOnly => {
@@ -88,6 +86,11 @@ pub(super) async fn type_text(
         rest = next;
         until = Instant::now() + EDITOR_WAIT;
     }
+}
+
+/// Why text inserted without keys is refused for a grid's cell.
+pub(super) fn keys_only() -> Error {
+    Error::input_state("Only a key press opens the editor of a grid cell; type key by key")
 }
 
 /// The part of `text` that goes to one cell, up to and with the Enter or Tab
