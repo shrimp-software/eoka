@@ -415,6 +415,11 @@ All notable changes to this project will be documented in this file.
 - Headless, a page that called `window.print()` gets its `afterprint` event and
   can still be saved with `Page.printToPDF`, which failed with "Page is already
   being printed". Ephemeral profiles only, as above.
+- Headless on Linux, a link to another app (`tel:`, `sms:`, `zoommtg:`) no longer
+  makes the tab lose every later click and key. Chrome asked whether to open the
+  app, in a dialog nobody could answer; it now ignores such links, and the page
+  sees the same events as for a link that opens its app without a question.
+  macOS, Windows, headed windows and connected Chromes still ask.
 - `select` waits for an option that is not in the drop-down yet, such as a state
   that loads once a country is chosen, for as long as an action waits for a
   target that matches nothing (`missing_target_ms`, 5s by default). It failed at

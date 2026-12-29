@@ -245,3 +245,41 @@ fn debugging_ports_preserve_explicit_configuration_and_native_launches() {
             .is_some()
     );
 }
+
+/// Chrome's own questions about app links are answered; the rest reach the
+/// system's `xdg-settings`, also when there is none.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_checks_of_app_link_schemes_are_answered_for_xdg_settings() {
+    let runtime = crate::cdp::transport::RuntimeDirectory::create(None).unwrap();
+    let path = ignore_app_links(runtime.path()).unwrap();
+    let (first, rest) = path.to_str().unwrap().split_once(':').unwrap();
+    assert_eq!(first, runtime.path().join("bin").to_str().unwrap());
+    assert_eq!(rest, std::env::var("PATH").unwrap());
+
+    let system = runtime.path().join("system");
+    std::fs::create_dir(&system).unwrap();
+    let ask = |arguments: &str| {
+        let output = Command::new("/bin/sh")
+            .arg(format!("{first}/xdg-settings"))
+            .args(arguments.split(' '))
+            .env("PATH", format!("{first}:{}", system.display()))
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    let app = "check default-url-scheme-handler tel chrome.desktop";
+    let mail = "check default-url-scheme-handler mailto chrome.desktop";
+    let browser = "get default-web-browser";
+    assert_eq!(ask(app), (true, "yes\n".into()));
+    assert_eq!(ask(mail), (false, String::new()));
+
+    // A link, as a script written here can be busy when another test forks.
+    std::os::unix::fs::symlink("/bin/echo", system.join("xdg-settings")).unwrap();
+    assert_eq!(ask(app), (true, "yes\n".into()));
+    assert_eq!(ask(mail), (true, format!("{mail}\n")));
+    assert_eq!(ask(browser), (true, format!("{browser}\n")));
+}

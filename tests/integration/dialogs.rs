@@ -264,3 +264,60 @@ async fn a_page_that_prints_goes_on_headless() {
 async fn a_page_that_prints_goes_on_in_a_headed_browser() {
     a_page_that_prints_goes_on(false).await;
 }
+
+#[cfg(target_os = "linux")]
+const APP_LINKS: &str = r#"<a href="tel:+123">Call</a> <a href="eoka-app://x">Open</a>
+<a href="sms:+1" target="_blank">Text</a> <a href="/redirect">Redirect</a>
+<button onclick="location = 'eoka-app://x'">Script</button>
+<button onclick="const f = document.createElement('iframe'); f.src = 'eoka-app://x'; document.body.append(f)">Frame</button>
+<input><button onclick="out.textContent = 'next'">Next</button><p id="out">pending</p>
+<script>window.seen = [];
+for (const type of ['navigate', 'navigateerror', 'navigatesuccess'])
+  navigation.addEventListener(type, (e) => seen.push(type + ' ' + e.defaultPrevented));
+addEventListener('click', (e) => seen.push('click ' + e.defaultPrevented));</script>"#;
+
+// Regression: Chrome asks whether to open the app in a dialog nobody can
+// answer headless, and the tab lost every later click and key.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Chrome; local dialog fixture"]
+async fn a_link_to_an_app_leaves_a_headless_page_usable() {
+    let server = support::HttpFixture::start(|request| async move {
+        let mut response = support::Response::html(APP_LINKS);
+        if request.target == "/redirect" {
+            response.status = "302 Found";
+            response
+                .headers
+                .push(("Location".into(), "eoka-app://x".into()));
+        }
+        response
+    })
+    .await;
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        for link in [
+            "role:link:Call",
+            "role:link:Open",
+            "role:link:Text",
+            "role:link:Redirect",
+            "role:button:Script",
+            "role:button:Frame",
+        ] {
+            let page = browser.new_page(&server.url).await.unwrap();
+            page.locator(link).click().await.unwrap();
+            page.locator("input").fill("abc").await.unwrap();
+            page.locator("role:button:Next")
+                .click()
+                .expect(Expectation::text("#out", "next"))
+                .await
+                .unwrap();
+            // Nothing eoka did shows: no event is cancelled and none is added.
+            let seen: Vec<String> = page.eval("window.seen").await.unwrap();
+            let extra = seen
+                .iter()
+                .filter(|event| !["click false", "navigate false"].contains(&event.as_str()));
+            assert_eq!(extra.count(), 0, "{link}: {seen:?}");
+        }
+        browser.close().await.unwrap();
+    }
+}

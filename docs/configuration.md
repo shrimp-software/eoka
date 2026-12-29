@@ -131,7 +131,10 @@ patch artifacts, Chrome temporary files and (on Linux) crash dumps; with an ephe
 profile, downloads no `DownloadWatch` asked for land there too, not in the
 user's Downloads folder. `TMPDIR`, `TMP`, `TEMP` and, on Linux, `BREAKPAD_DUMP_LOCATION`
 (unless the caller set it) are set only on child commands, never on the
-calling process. An explicit runtime root does not depend on the default
+calling process. A headless Chrome on Linux also gets a `PATH` that starts with a
+small `xdg-settings` from this directory: it makes Chrome ignore links to other
+apps (`tel:`, `zoommtg:`), which it would ask about in a dialog nobody can
+answer. An explicit runtime root does not depend on the default
 temporary directory. The caller's root and any durable profile directory are
 preserved, including existing profile permissions. Closing or dropping the
 browser removes the child; one left by a process that was killed is removed
