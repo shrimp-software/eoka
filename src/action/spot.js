@@ -1,4 +1,4 @@
-// Shared by properties.js, aim.js and stand_in.js; see `Node::script`.
+// Shared by properties.js, aim.js, stand_in.js and tucked_in.js; see `Node::script`.
 const otherControl = 'a,button,input,select,textarea,summary,iframe,audio,video,[contenteditable],[role="button"],[role="link"]';
 function spot(target, by, visible) {
     // Where to press `target`: the middle of its visible box, or of a smaller

@@ -422,7 +422,8 @@ pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: 
 
 /// The node's properties, with its label taken into account: a click, fill or
 /// typing may press the label that covers its control, and a click on a hidden
-/// checkbox or radio button turns `node` into the visible part of its label.
+/// checkbox or radio button turns `node` into the visible part of its label. A
+/// pointer on a slider's hidden input goes to its thumb.
 async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
     if matches!(action, Action::Focus { .. } | Action::ScrollIntoView { .. }) {
         return node.properties().await;
@@ -432,8 +433,15 @@ async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
         node.accept_label();
     }
     let props = node.properties_before_input().await?;
-    if click
-        && matches!(props["type"].as_str(), Some("checkbox" | "radio"))
+    let stands_in = match props["type"].as_str() {
+        Some("checkbox" | "radio") => click,
+        Some("range") => matches!(
+            action,
+            Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. }
+        ),
+        _ => false,
+    };
+    if stands_in
         && props["disabled"] != true
         && (props["receives"] != true || props["byLabel"] == true)
         && node.stand_in().await?
@@ -1570,10 +1578,13 @@ async fn fill(
     } else {
         mode(input_mode)
     };
+    let mut step = Value::Null;
     let expected = if props["fillMode"] == "native" {
-        let normalized = node
-            .call(include_str!("normalize_fill.js"), vec![json!(value)])
-            .await?;
+        let mut normalized = node.normalized(value).await?;
+        if normalized.is_object() {
+            step = normalized;
+            normalized = step["value"].take();
+        }
         if normalized.is_null() {
             let kind = props["type"].as_str().unwrap_or_default();
             return Err(Error::coded(
@@ -1600,7 +1611,9 @@ async fn fill(
     }
     let mut boxes = false;
     if props["fillMode"] == "native" {
-        mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
+        if !step_to(page, node, input, dispatch, &step).await? {
+            mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
+        }
     } else {
         if mode == crate::InputMode::Human {
             click_to_focus(page, node, input, dispatch, false).await?;
@@ -1632,6 +1645,32 @@ async fn fill(
         field: Evidence::Value,
         expected,
     })
+}
+
+/// Set a slider to the value `step` is near and press the key from there; see
+/// `normalize_fill.js`. False, with no key pressed, if there is no such step or
+/// the slider does not take the focus or that value.
+async fn step_to(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    step: &Value,
+) -> Result<bool> {
+    let Some(key) = step["key"].as_str() else {
+        return Ok(false);
+    };
+    let focused = take_focus(node, dispatch, false, true).await?;
+    if !kept_focus(page, node, focused).await? {
+        return Ok(false);
+    }
+    mutation(node, dispatch, SET_VALUE, vec![step["near"].clone()], false).await?;
+    let near = node.properties().await?;
+    if near["value"] != step["near"] || !kept_focus(page, node, near["focused"].clone()).await? {
+        return Ok(false);
+    }
+    input.key(dispatch, key).await?;
+    Ok(true)
 }
 
 /// Press Delete on the selected content of an `<input>`, as a person does:

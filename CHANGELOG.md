@@ -280,6 +280,11 @@ All notable changes to this project will be documented in this file.
 - A click with `Expectation::DownloadStarted` accepts a download that starts in
   an iframe or new tab the page opens for it. The file arrived, but the click
   failed at its deadline.
+- Sliders that hide their `<input type=range>` in the thumb they draw, as React
+  Aria and Streamlit do, can be set. A `fill` said Ok but the page, which uses a
+  value only after a key or a drag, never got it; it now goes next to the value
+  and takes the last step with an arrow key. Clicks, hovers and drags go to the
+  thumb instead of running into the deadline.
 - `goto` and `Expectation::DocumentReady` no longer fail at the deadline on a
   page that calls `document.open()` and never closes the document. It counts as
   ready half a second after nothing it could still be waiting for is left.

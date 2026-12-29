@@ -400,6 +400,7 @@ macro_rules! with_helpers {
             "function(...args){",
             include_str!("spot.js"),
             include_str!("focus.js"),
+            include_str!("tucked_in.js"),
             "return (",
             include_str!($file),
             ").apply(this,args)}"
@@ -638,7 +639,8 @@ impl Node {
     }
 
     /// For a checkbox or radio button that the page hides: makes this node the
-    /// visible piece of its label, which a person clicks instead. False,
+    /// visible piece of its label, which a person clicks instead. For a slider,
+    /// the thumb that its input is tucked away in. False,
     /// changing nothing, if there is none or the control itself shows.
     pub(super) async fn stand_in(&mut self) -> Result<bool> {
         let Some(part) = self.arm(with_helpers!("stand_in.js")).await? else {
@@ -647,6 +649,13 @@ impl Node {
         self.object = part;
         self.press = Press::Part;
         Ok(true)
+    }
+
+    /// The value the field holds once `value` is assigned, or null if it cannot;
+    /// with a key to press for some sliders. See `normalize_fill.js`.
+    pub(super) async fn normalized(&self, value: &str) -> Result<Value> {
+        self.call(with_helpers!("normalize_fill.js"), vec![json!(value)])
+            .await
     }
 
     /// What `aim.js` gives for these fractions of the target's half-size and

@@ -321,7 +321,10 @@ lines. A control's own `<label>` does not count as covering it for a click,
 fill or typing. A click on a checkbox or radio button that the page hides to
 draw its own goes to the visible part of its label, never to a link or another
 control in that label. With no such part to press, it waits like any hidden
-target.
+target. A click, hover or drag on a slider whose `<input type=range>` the page
+hides inside the thumb it draws, as React Aria does, goes to the thumb. A `fill`
+sets such a slider to the value next to the wanted one and takes the last step
+with an arrow key, because the page uses a value only after a key or a drag.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
