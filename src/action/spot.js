@@ -95,7 +95,8 @@ function spot(target, by, visible) {
         return middle;
     }
     let boxes = Array.from(target.getClientRects());
-    if (by === 'part') {
+    // The lines of a label in a drawing are parts of one box, too.
+    if (by === 'part' || target instanceof SVGTextElement) {
         const range = target.ownerDocument.createRange();
         const walker = target.ownerDocument.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
         while (boxes.length < 64 && walker.nextNode()) {

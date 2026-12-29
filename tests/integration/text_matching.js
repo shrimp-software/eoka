@@ -12,8 +12,8 @@ function(seed, count, reference, current) {
     const below = n => Math.floor(random() * n);
     const pick = list => list[below(list.length)];
     const WORDS = ['Save', 'save', 'Sign', 'In', 'Open', '7', 'now', 'Straße', 'STRASSE', 'ﬁn', 'ΟΔΟΣ', 'οδός', 'Ά',
-        'İstanbul', 'istanbul', 'ı', 'I', 'é', 'e\u0301', 'e', '\u0301', 'a', '日本', 'ｶﾞ', 'ぁ', '한', '\u1112', '\u1161', '•'];
-    const GAPS = ['', '', ' ', '  ', '\n', '\t', '\u00a0', '\u200b', '\u00ad', '\ufeff', '\u2060', '\u200d', '\u3000', ' \n '];
+        'İstanbul', 'istanbul', 'ı', 'I', 'é', 'e\u0301', 'e', '\u0301', 'a', '日本', 'ｶﾞ', 'ぁ', '한', '\u1112', '\u1161', '•', 'שלום', 'مرحبا'];
+    const GAPS = ['', '', ' ', '  ', '\n', '\t', '\u00a0', '\u200b', '\u00ad', '\ufeff', '\u2060', '\u200d', '\u200e', '\u200f', '\u2067', '\u2069', '\u3000', ' \n '];
     const text = () => Array.from({ length: 1 + below(3) }, () => pick(WORDS) + pick(GAPS)).join('');
     const STYLES = ['display:none', 'display:contents', 'display:inline-block', 'display:flex', 'display:block', 'display:inline',
         'display:table-cell', 'visibility:hidden', 'visibility:visible', 'visibility:collapse', 'text-transform:uppercase',
@@ -96,6 +96,29 @@ function(seed, count, reference, current) {
             svg.append(title, label, fill(foreign, depth));
             return svg;
         },
+        // A drawing with several labels, some of them drawn twice.
+        chart: () => {
+            const box = dress(make(pick(['div', 'div', 'span', 'section', 'x-item'])));
+            const svg = make('svg', SVG);
+            if (chance(0.2)) svg.style.pointerEvents = 'none';
+            for (let i = 1 + below(4); i > 0; i--) {
+                const label = dress(make('text', SVG));
+                label.setAttribute('x', 10 * below(20));
+                label.setAttribute('y', 10 * below(12));
+                label.append(text());
+                if (chance(0.3)) {
+                    const part = dress(make('tspan', SVG));
+                    part.append(text());
+                    label.append(part);
+                }
+                svg.append(label);
+                if (chance(0.2)) svg.append(label.cloneNode(true));
+                if (chance(0.1)) label.style.pointerEvents = 'auto';
+            }
+            box.append(svg);
+            if (chance(0.2)) box.append(node(0));
+            return box;
+        },
         details: depth => {
             const details = dress(make('details'));
             details.open = chance(0.5);
@@ -130,6 +153,16 @@ function(seed, count, reference, current) {
             }
             return list;
         },
+        // A spinner or an icon beside content that is not shown.
+        loading: depth => {
+            const box = make(pick(['div', 'div', 'span', 'section', 'x-item']));
+            if (chance(0.2)) box.style.cursor = 'pointer';
+            const late = fill(make('div'), depth);
+            late.style.cssText = pick(['display:none', 'visibility:hidden']);
+            box.append(make('i'), late);
+            if (chance(0.3)) box.append(SPECIAL.svg(0));
+            return box;
+        },
         generated: depth => {
             const el = fill(make(pick(['span', 'button'])), depth);
             el.className = 'generated';
@@ -138,14 +171,30 @@ function(seed, count, reference, current) {
     };
     const PLAIN = ['div', 'div', 'span', 'span', 'p', 'a', 'b', 'em', 'h2', 'li', 'label', 'section', 'pre', 'time', 'br', 'wbr', 'x-plain'];
     const node = depth => {
-        const kind = pick([...PLAIN, ...Object.keys(SPECIAL), 'items', 'items']);
+        const kind = pick([...PLAIN, ...Object.keys(SPECIAL), 'items', 'items', 'loading']);
         if (SPECIAL[kind]) return SPECIAL[kind](depth);
         return kind === 'br' || kind === 'wbr' ? make(kind) : fill(dress(make(kind)), depth);
+    };
+    // A word that something unseen splits, as a <textarea> between its letters,
+    // is one that the wider search takes for absent.
+    const split = wanted => {
+        const source = document.documentElement.textContent.normalize('NFC').toLowerCase();
+        return !wanted.normalize('NFC').toLowerCase().split(/\s+/).every(word => source.includes(word));
     };
     const everything = root => Array.from(root.querySelectorAll('*'))
         .flatMap(el => el.shadowRoot ? [el, ...everything(el.shadowRoot)] : [el]);
 
-    const result = { queries: 0, matched: 0, wider: 0, items: 0, different: [] };
+    // Texts drawn in letters that CSS changes, which are found by the page's own.
+    const UNREAD = 'head,script,style,noscript,template,title,select,datalist,textarea';
+    // (`innerText` is empty where a shadow root around the element shows it nowhere.)
+    const respelled = all => all.filter(el => el.checkVisibility({ visibilityProperty: true }) && el.innerText && !shadowIn(el)
+        && getComputedStyle(el).textTransform !== 'none' && !el.closest(UNREAD))
+        .flatMap(el => Array.from(el.childNodes)).filter(node => node.nodeType === Node.TEXT_NODE);
+    const shadowIn = el => el.shadowRoot || closed.some(root => root.host === el);
+    const plainly = s => s.replace(/[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').normalize('NFC')
+        .replace(/\s+/g, ' ').trim().toLowerCase();
+
+    const result = { respelled: 0, queries: 0, matched: 0, wider: 0, items: 0, labels: 0, different: [] };
     document.head.innerHTML = '<style>.generated::before{content:"Save "}</style>';
     for (let round = 0; round < count; round++) {
         closed.length = 0;
@@ -169,20 +218,35 @@ function(seed, count, reference, current) {
                 texts.add(letters.slice(0, 60).join('')).add(pick([part, part.toUpperCase(), part.toLowerCase()]));
             }
         }
+        // An accent at the start of a text joins the letter before it, in another.
+        const accented = elements.flatMap(el => Array.from(el.childNodes)).some(node =>
+            node.nodeType === Node.TEXT_NODE && /^\p{M}/u.test(plainly(node.data)));
+        const changed = accented ? [] : respelled(elements);
+        for (let i = 0; i < 2 && changed.length; i++) texts.add(pick(changed).data);
         for (const wanted of texts) {
             if (!wanted.trim()) continue;
+            if (plainly(wanted)) {
+                const missed = changed.filter(node => plainly(node.data).includes(plainly(wanted)));
+                const query = { kind: 'text', text: wanted, exact: false };
+                if (missed.length) result.respelled++;
+                if (missed.length && !current(query, null, null, ...closed)) {
+                    result.different.push({ round, query, missed: missed.map(node => node.data), body: document.body.outerHTML });
+                }
+            }
             for (const exact of [true, false]) {
                 for (const roots of closed.length ? [[], closed] : [[]]) {
                     const query = { kind: 'text', text: wanted, exact };
                     // `true`: only the wider search finds something.
                     const [[want, wantWider], [got, gotWider]] = [reference, current].map(match => {
-                        const usual = match(query, null, null, roots);
-                        return usual === true ? [match({ ...query, wider: true }, null, null, roots), true] : [usual || [], false];
+                        const usual = match(query, null, null, ...roots);
+                        return usual === true ? [match({ ...query, wider: true }, null, null, ...roots), true] : [usual || [], false];
                     });
                     result.queries++;
                     if (want.length) result[wantWider ? 'wider' : 'matched']++;
                     if (!wantWider && want.some(el => el.localName.startsWith('x-') && !el.matches('[onclick],[role="button"]'))) result.items++;
+                    if (!wantWider && want.some(el => el.localName === 'text')) result.labels++;
                     if ((wantWider || gotWider) && !plain) continue;
+                    if (wantWider && !gotWider && split(wanted)) continue;
                     if (wantWider !== gotWider) result.different.push({ round, query, wantWider, gotWider, want: want.map(el => el.outerHTML), got: got.map(el => el.outerHTML), body: document.body.outerHTML });
                     if (want.length !== got.length || want.some((el, i) => el !== got[i])) {
                         result.different.push({ round, query, want: want.map(el => el.outerHTML), got: got.map(el => el.outerHTML), body: document.body.outerHTML });

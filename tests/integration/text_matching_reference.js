@@ -3,7 +3,7 @@
 // among controls and usual text elements and, where those hold none, among all
 // others.
 function(text, mode) {
-    const squash = s => s.normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    const squash = s => s.replace(/[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').normalize('NFC').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const holdsNeedle = text => mode === 'exact' ? text === needle : text.toLowerCase().includes(needle);
     // Choices that are not drawn show nothing, but for the chosen one of a
@@ -20,7 +20,15 @@ function(text, mode) {
         gone.forEach((option, i) => { option.textContent = texts[i]; });
         return left;
     };
-    const matches = el => holdsNeedle(textOf(el));
+    // An element that draws no text is matched by all it holds, hidden or not, only
+    // if that names it: it is something to press, or a drawing in it has that title.
+    // (This reference used to match any such element, so that a spinner's box
+    // stood for the content hidden in it.)
+    const named = el => isControl(el) || el.localName === 'label' || getComputedStyle(el).cursor === 'pointer'
+        || Array.from(el.querySelectorAll('title')).some(title => title.ownerSVGElement
+            && title.parentElement.checkVisibility({ visibilityProperty: true }) && holdsNeedle(squash(title.textContent)));
+    const matches = el => holdsNeedle(textOf(el))
+        && (!!el.innerText || !el.textContent || named(el) || holdsNeedle(squash(drawn(el))));
     const CONTROL = 'a,button,input[type="submit"],input[type="button"],[role="button"],[onclick]';
     const isControl = el => el.matches(CONTROL) && el.localName !== 'body' && el.localName !== 'html';
     const STATIC = 'label,span,div,p,h1,h2,h3,h4,h5,h6,li,td,th,dt,dd,legend,summary,caption,figcaption,b,strong,em,i,small,mark,code';
@@ -31,7 +39,8 @@ function(text, mode) {
     const component = el => slotted(el) && (isControl(el) || el.localName === 'label')
         && !hostsOf(el).some(host => host.matches(CONTROL + ',' + STATIC));
     const textOf = el => component(el) ? squash(drawn(el))
-        : shown(el, el => squash(el.innerText || el.textContent || el.value || ''), holdsNeedle);
+        // The `value` of a <button> is not shown for want of drawn choices in it.
+        : shown(el, el => squash(el.innerText || el.textContent), holdsNeedle) || (el.innerText || el.textContent ? '' : squash(String(el.value || '')));
     const found = deepAll(CONTROL + ',' + STATIC + ',option').filter(el => isControl(el) || el.matches(STATIC) || el.closest('select'))
         .filter(el => matches(el) && el.checkVisibility({ visibilityProperty: true }));
     const holders = new Set();
@@ -84,6 +93,32 @@ function(text, mode) {
         return innermost.length ? innermost : [el];
     };
 
+    // The box around a drawing gives way to the drawing's labels that show the
+    // text. (This reference used to stop at that box.)
+    const labelsIn = el => {
+        if (isControl(el) || el.localName === 'label'
+            || Array.from(el.childNodes).some(node => node.nodeType === Node.TEXT_NODE && holdsNeedle(squash(node.data)))) return [el];
+        const middle = of => {
+            const { left, right, top, bottom } = of.getBoundingClientRect();
+            return [(left + right) / 2, (top + bottom) / 2];
+        };
+        let labels = Array.from(el.querySelectorAll('text')).filter(label => label.ownerSVGElement
+            && label.getBoundingClientRect().width > 0 && label.getBoundingClientRect().height > 0
+            && [label.ownerSVGElement, ...label.ownerSVGElement.querySelectorAll('*')].some(part => getComputedStyle(part).pointerEvents !== 'none')
+            && letters(label.textContent).includes(letters(needle))
+            && label.checkVisibility({ visibilityProperty: true }) && holdsNeedle(squash(drawn(label))));
+        // Of labels drawn at one place, the last.
+        const alike = (one, other) => squash(one.textContent) === squash(other.textContent)
+            && middle(one).map(Math.round).join() === middle(other).map(Math.round).join();
+        labels = labels.filter((label, i) => !labels.slice(i + 1).some(later => alike(label, later)));
+        const seen = labels.filter(label => label.checkVisibility({ opacityProperty: true }));
+        if (seen.length) labels = seen;
+        const [x, y] = middle(el);
+        const inside = labels.length === 1 && [labels[0].getBoundingClientRect()]
+            .some(({ left, right, top, bottom }) => x > left && x < right && y > top && y < bottom);
+        return labels.length && !inside ? labels : [el];
+    };
+
     // Every other element that shows the text and has it in a text of its own,
     // or has a part of it and holds no element that shows it all. Of those, the
     // innermost.
@@ -103,7 +138,9 @@ function(text, mode) {
             return all.includes(mine) || Array.from(all, (_, i) => i).slice(1)
                 .some(i => mine.endsWith(all.slice(0, i)) || mine.startsWith(all.slice(i)));
         };
-        const outer = around(visible.filter(el => shows(el) || has(drawn(el))));
+        // `innerText` is what is shown, unless a shadow root shows it.
+        const shadowed = allRoots().length > 1;
+        const outer = around(visible.filter(el => shows(el) || (shadowed && has(drawn(el)))));
         const own = el => [...el.childNodes, ...(shadowOf(el)?.childNodes || [])]
             .filter(node => node.nodeType === Node.TEXT_NODE && squash(node.data)).map(node => node.data);
         const standing = showing.filter(el => !el.matches(CONTROL + ',' + STATIC + ',option') && !el.closest(UNSHOWN)
@@ -111,5 +148,5 @@ function(text, mode) {
         const holders = around(standing);
         return standing.filter(el => !holders.has(el));
     };
-    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), wider };
+    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), labelsIn, wider };
 }

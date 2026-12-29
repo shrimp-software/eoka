@@ -2,7 +2,8 @@ use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
     locator::{
-        is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Press, PROPERTIES,
+        is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Pick, Press,
+        PROPERTIES,
     },
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
@@ -474,7 +475,11 @@ async fn look_up(
     if !waits {
         return resolve(page, target, Some(&look)).await;
     }
-    resolve_settled(page, target, &look, || {
+    let pick = match action {
+        Action::ScrollIntoView { .. } => Pick::whole(target),
+        _ => Pick::one(target),
+    };
+    resolve_settled(page, target, pick, &look, || {
         dispatch.note("preparation: target matches several elements, one animating");
     })
     .await

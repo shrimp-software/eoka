@@ -264,6 +264,11 @@ the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
 `Locator::count` and `all` see the same list.
 
+An element that shows no text at all is matched by the text hidden in it only if
+it is a control, a `<label>` or has a pointer cursor, as an icon to press has, or
+if the text is the `<title>` of an SVG icon. The box of a spinner over hidden
+content does not match the text of that content.
+
 Custom elements, `<article>` and `<section>` are not among the usual text
 elements (below), so the innermost match can be a `<div>` around a list of them.
 The match is then the item that shows the text, one with a sibling of the same
@@ -274,6 +279,14 @@ as an `<x-icon>` beside its `<x-label>`, or under one link stretched over them a
 are one thing, and the `<div>` around
 them stays the match. An only child is the match when the middle of the `<div>`
 misses it.
+
+Labels of an SVG drawing (`<text>` in a chart or diagram) are not usual text
+elements either. The match is then the label, or each of several that show the
+text: a press on `text:Alpha` fails with `ambiguous_target` when two labels say
+Alpha, so add `.nth(i)`. It stays the element around the drawing if its middle
+is the label anyway, if it is a control or a `<label>`, if all of the drawing
+has `pointer-events: none`, and for whatever does not press: waits, expectations,
+`state()`, `scroll_into_view` and searches inside the match.
 
 Text that stands right in any other element (`<pre>`, `<section>`, a custom
 element, `<body>`, a plain-text or JSON page) is found too, but only when no
@@ -296,8 +309,14 @@ Exact text needs a `LocatorSpec` built with
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
 locators and `Expectation::text` read each run of whitespace (line breaks,
 `&nbsp;`) as one space, so `text:Sign In` matches `Sign&nbsp;In`. They ignore
-soft hyphens and zero-width spaces, and read page text in Unicode NFC, so
-`text:Café` matches a page that writes `e` and a combining accent. Text,
+soft hyphens, zero-width spaces and the marks that set the direction of Hebrew or
+Arabic, and read page text in Unicode NFC, so
+`text:Café` matches a page that writes `e` and a combining accent. Where no
+element shows the text, `text:`, `label:` and `Expectation::text` also take the
+page's own spelling of what CSS shows in other letters: `text:Schließen` is the
+button that `text-transform: uppercase` shows as "SCHLIESSEN", and the exact text
+"Sign in" one that shows "SIGN IN". An action waits half a second for a better
+match first. Text,
 label and placeholder queries that are blank (`text:`) fail with
 `invalid_argument`, since they would match every element.
 

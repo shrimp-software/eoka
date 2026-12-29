@@ -38,9 +38,10 @@ function(query, pick, scope, ...closed) {
         }
         return roots;
     };
-    // As text_candidates.js: one space per whitespace run, NFC, no
-    // soft hyphens or zero-width spaces.
-    const squash = s => (s || '').normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    UNSEEN_TEXT;
+    SPELLED_IN;
+    // As text_candidates.js: one space per whitespace run, NFC, nothing unseen.
+    const squash = s => (s || '').replace(unseen, '').normalize('NFC').replace(/\s+/g, ' ').trim();
     // `innerText` leaves out what a <slot> shows, the light text of the shadow
     // host, so an element that holds slots is read as it is drawn.
     const slotted = el => el.getRootNode() instanceof ShadowRoot && el.querySelector('slot') !== null;
@@ -85,14 +86,12 @@ function(query, pick, scope, ...closed) {
         const shown = el.localName === 'option' || el.localName === 'optgroup' ? el.closest('select') : drawnBy(el);
         return shown !== null && !shown.checkVisibility({ visibilityProperty: true });
     };
-    const referenced = (el, attribute) => {
+    const referencedBy = (el, attribute) => {
         const ids = (el.getAttribute(attribute) || '').split(/\s+/).filter(Boolean);
         const root = el.getRootNode();
-        return squash(ids.map(id => {
-            const target = root.getElementById?.(id) || document.getElementById(id);
-            return target ? textOf(target) : '';
-        }).join(' '));
+        return ids.map(id => root.getElementById?.(id) || document.getElementById(id)).filter(Boolean);
     };
+    const referenced = (el, attribute) => squash(referencedBy(el, attribute).map(textOf).join(' '));
     // Made inert, by itself or by the modal dialog open in front of it: no one
     // can use it, and it is not in the accessibility tree.
     let modals = null;
@@ -278,6 +277,7 @@ function(query, pick, scope, ...closed) {
         return false;
     };
     let wider = null;
+    let labelsIn = null;
     let all = (() => {
         switch (query.kind) {
             case 'css': return deepAll(query.selector);
@@ -289,14 +289,19 @@ function(query, pick, scope, ...closed) {
                 wider = () => (EXPOSED_NAMES)(role, query.name, query.exact);
                 return query.name == null ? found : withoutInner(found);
             }
-            case 'label':
-                return deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
-                    .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el))
-                    .filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
-                        .some(name => squash(name) && same(name, query.text, query.exact)));
+            case 'label': {
+                const controls = deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
+                    .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el));
+                const letters = s => squash(s).toLowerCase().replace(/\s/g, '');
+                const spelled = label => spelledIn(label, letters(query.text), letters).length
+                    && same(drawn(label), query.text, query.exact);
+                wider = () => controls.filter(el => [...labelsFor(el), ...referencedBy(el, 'aria-labelledby')].some(spelled));
+                return controls.filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
+                    .some(name => squash(name) && same(name, query.text, query.exact)));
+            }
             case 'text': {
                 const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains', scope ? inside : undefined);
-                wider = text.wider;
+                ({ wider, labelsIn } = text);
                 return text.usual;
             }
             default: throw new Error('Unsupported locator');
@@ -304,6 +309,9 @@ function(query, pick, scope, ...closed) {
     })();
     const scoped = found => scope ? found.filter(inside) : found;
     all = scoped(all);
+    // To wait for a text or to search around it, the box around a drawing does,
+    // however many of its labels show the text (`pick.whole`). Not to press it.
+    if (labelsIn && !(pick?.whole && all.length > (pick.index ?? 0))) all = all.flatMap(labelsIn);
     // A control that no one can use now answers only when no other does.
     let unusable = [];
     if (query.kind === 'role') {
@@ -311,8 +319,8 @@ function(query, pick, scope, ...closed) {
         if (!usable.length) unusable = all;
         all = usable;
     }
-    // Text in any other element, and a control by all that its name is made
-    // of, answer only when the usual search finds nothing, in no frame and no
+    // Text in any other element or as CSS changes it, and a control by all that
+    // its name is made of, answer only when the usual search finds nothing, in no frame and no
     // closed shadow root either. So a miss just says that there is some
     // (`true`), and a second search (`query.wider`) returns it.
     if (wider && !all.length) {

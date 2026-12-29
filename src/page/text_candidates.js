@@ -1,11 +1,12 @@
 function(text, mode, inScope = () => true) {
     // The one text matcher, behind text locators. `deepAll`, `allRoots`,
-    // `shadowOf`, `slotted` and `drawn` come from the enclosing resolve.js,
+    // `shadowOf`, `slotted`, `drawn` and `spelledIn` come from the enclosing resolve.js,
     // which reaches open shadow roots and the closed ones CDP hands it.
     //
     // Returns the matches among controls and the usual text elements (`usual`),
-    // and a function that looks in every other element (`wider`), for a page
-    // where those hold no match.
+    // a function that takes a match for the labels of a drawing in it (`labelsIn`),
+    // and one that looks in every other element (`wider`), for a page where the
+    // usual ones hold no match.
     //
     // A match is the innermost rendered element whose text matches: never an
     // ancestor that merely contains it (`<div onclick><button>Buy now</button>`
@@ -18,11 +19,11 @@ function(text, mode, inScope = () => true) {
     //
     // Runs of whitespace, line breaks and no-break spaces included, read as
     // one space: "Sign&nbsp;In" and "Sign<br>In" both match "Sign In".
-    // Composed and decomposed accents compare equal, and soft hyphens and
-    // zero-width spaces are not text. Most text is printable ASCII with single
+    // Composed and decomposed accents compare equal, and soft hyphens, zero-width
+    // spaces and direction marks (`unseen`) are not text. Most text is printable ASCII with single
     // spaces already, which stays as it is.
     const squash = s => /^[!-~]+(?: [!-~]+)*$/.test(s) ? s
-        : s.normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+        : s.replace(unseen, '').normalize('NFC').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const read = (el, inner = el.innerText) => shownText(el, squash(String(inner || el.textContent || el.value || '')), inner);
     const texts = new Map();
@@ -46,11 +47,18 @@ function(text, mode, inScope = () => true) {
     const needleKey = key(needle);
     // The start is enough to look for, and a long pattern overflows RegExp.
     const start = Array.from(needle.toLowerCase().replace(/\s/g, '')).slice(0, 100);
-    const spaced = new RegExp(start.map(c => c.replace(/[\\^$.*+?()[\]{}|]/, '\\$&')).join('[\\s\\u00AD\\u200B\\u2060\\uFEFF]*'));
+    const spaced = new RegExp(start.map(c => c.replace(/[\\^$.*+?()[\]{}|]/, '\\$&')).join(`[\\s${UNSEEN}]*`));
     const mayHold = s => /[\p{M}\u03A3\u1160-\u11FF]/u.test(s)
         ? key(s).includes(needleKey)
         : spaced.test(s.normalize('NFC').toLowerCase());
     const matches = raw => mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle);
+    // Whether `el`, whose `innerText` is empty, holds the text only out of sight:
+    // a spinner's box over content that is not shown yet. Not an icon that the
+    // text names, in the <title> of its drawing or, for one to press, hidden in it.
+    const onlyHolds = el => !!el.textContent && !matches(squash(drawn(el)))
+        && !(isControl(el) || el.localName === 'label' || getComputedStyle(el).cursor === 'pointer')
+        && !Array.from(el.querySelectorAll('svg title')).some(title =>
+            matches(squash(title.textContent)) && rendered(title.parentElement));
     // The choices of a drop-down are not drawn until it opens, but for the
     // chosen one, yet `innerText` around it holds them all. Those of a list box
     // are drawn, and are candidates themselves.
@@ -150,7 +158,7 @@ function(text, mode, inScope = () => true) {
         const inner = el.innerText;
         const raw = read(el, inner);
         if (matches(raw)) {
-            if (!rendered(el)) continue;
+            if (!rendered(el) || (!inner && onlyHolds(el))) continue;
             found.push(el);
             texts.set(el, raw);
             for (let up = parentOf(el); up && !holders.has(up); up = parentOf(up)) holders.add(up);
@@ -199,10 +207,10 @@ function(text, mode, inScope = () => true) {
         }
         return false;
     };
+    // Text of its own is no item's.
+    const standsIn = el => Array.from(el.childNodes).some(node => node.nodeType === Node.TEXT_NODE && matches(squash(node.data)));
     const itemsIn = el => {
-        // Text of its own is no item's.
-        const own = node => node.nodeType === Node.TEXT_NODE && matches(squash(node.data));
-        if (!el.firstElementChild || Array.from(el.childNodes).some(own)) return [el];
+        if (!el.firstElementChild || standsIn(el)) return [el];
         const around = new Set();
         const items = new Set();
         const lets = getComputedStyle(el).pointerEvents === 'none';
@@ -248,7 +256,7 @@ function(text, mode, inScope = () => true) {
         };
         for (const part of Array.from(el.querySelectorAll('*')).reverse()) {
             if (!listed(part) || around.has(part) || !letters(part.textContent).includes(needleLetters)
-                || !rendered(part) || !matches(read(part))) continue;
+                || !rendered(part) || !matches(read(part)) || (!part.innerText && onlyHolds(part))) continue;
             for (let up = part.parentElement; up !== el && !around.has(up); up = up.parentElement) around.add(up);
             const own = itemOf(part);
             const item = own && !covered(own) ? own : el;
@@ -261,14 +269,48 @@ function(text, mode, inScope = () => true) {
         return items.size ? Array.from(items).reverse() : [el];
     };
 
+    // Nor is a label of a drawing (a chart's legend, a node of a diagram) a usual
+    // text element, so the match above is the box around the drawing, whose middle
+    // is something else. The labels that show the text stand for such a box.
+    const labelsIn = el => {
+        if (isControl(el) || el.localName === 'label' || standsIn(el)) return [el];
+        // Where all of a drawing lets the pointer through, the box takes the press.
+        const passing = new Map();
+        const passes = svg => {
+            const lets = part => getComputedStyle(part).pointerEvents === 'none';
+            if (!passing.has(svg)) passing.set(svg, lets(svg) && Array.from(svg.querySelectorAll('*')).every(lets));
+            return passing.get(svg);
+        };
+        const labels = new Map();
+        for (const label of el.querySelectorAll('svg text')) {
+            if (!letters(label.textContent).includes(needleLetters) || !rendered(label) || !matches(squash(drawn(label)))) continue;
+            const { left, right, top, bottom } = label.getBoundingClientRect();
+            if (left === right || top === bottom || passes(label.ownerSVGElement)) continue;
+            // One drawn twice in its place, first as an outline, is one label.
+            const [x, y] = [(left + right) / 2, (top + bottom) / 2].map(Math.round);
+            labels.set(`${x} ${y} ${squash(label.textContent)}`, label);
+        }
+        const all = Array.from(labels.values());
+        const opaque = all.filter(label => label.checkVisibility({ opacityProperty: true }));
+        const found = opaque.length ? opaque : all;
+        if (found.length === 1) {
+            const { left, right, top, bottom } = el.getBoundingClientRect();
+            const box = found[0].getBoundingClientRect();
+            const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+            if (x > box.left && x < box.right && y > box.top && y < box.bottom) return [el];
+        }
+        return found.length ? found : [el];
+    };
+
     // Text can also stand right in any other element: a <pre>, a <section>, a
     // custom element, <body>. Of those, the innermost rendered one whose text
     // matches counts, and only if some of the match is text of its own: a <tr>
     // or <ul> that merely joins the texts of others is none.
-    const wider = () => {
-        // Their text is not shown as text of the page.
-        const UNSHOWN = new Set(['head', 'script', 'style', 'noscript', 'template', 'title', 'select', 'datalist',
-            'textarea', 'canvas', 'video', 'audio', 'object', 'iframe']);
+    //
+    // Their text is not shown as text of the page.
+    const UNSHOWN = new Set(['head', 'script', 'style', 'noscript', 'template', 'title', 'select', 'datalist',
+        'textarea', 'canvas', 'video', 'audio', 'object', 'iframe']);
+    const standing = roots => {
         const shows = el => {
             if (shadowOf(el) || !(el instanceof HTMLElement)) return squash(drawn(el));
             const inner = el.innerText;
@@ -294,13 +336,12 @@ function(text, mode, inScope = () => true) {
             }
             return false;
         };
-        const roots = allRoots();
         // `textContent` costs next to nothing, so while a word of the text is
         // nowhere, waiting for it costs no walk. (It lacks what only
         // `text-transform` spells.) By word, since what is not rendered can
         // stand between them.
         const source = roots.length === 1 ? (document.documentElement?.textContent ?? '').normalize('NFC').toLowerCase() : '';
-        if (source && !/[\p{M}\u03C2\u03C3\u1160-\u11FF\u00AD\u200B\u2060\uFEFF]/u.test(source)
+        if (source && !new RegExp(`[\\p{M}\\u03C2\\u03C3\\u1160-\\u11FF${UNSEEN}]`, 'u').test(source)
             && !needle.toLowerCase().split(' ').every(word => source.includes(word))) return [];
         const holding = new Set();
         const seen = new Set(candidates);
@@ -324,7 +365,7 @@ function(text, mode, inScope = () => true) {
         // Reading the page once is cheaper than reading many elements.
         const absent = holding.size > 20 && !mayHold(document.body?.innerText ?? '');
         const around = new Set();
-        const standing = [];
+        const found = [];
         for (const el of Array.from(holding).reverse()) {
             if (around.has(el) || (absent && el instanceof HTMLElement && !shadowOf(el) && el.getRootNode() === document)) continue;
             if (!rendered(el) || !matches(shows(el))) continue;
@@ -333,13 +374,43 @@ function(text, mode, inScope = () => true) {
             // shows it all. (`innerText` lacks what shadow roots inside show.)
             if (!own.some(matches) && (!own.some(shares) || Array.from((shadowOf(el) || el).children).some(child =>
                 rendered(child) && (matches(shows(child)) || (roots.length > 1 && matches(squash(drawn(child)))))))) continue;
-            standing.push(el);
+            found.push(el);
             for (let up = parentOf(el); up && !around.has(up); up = parentOf(up)) around.add(up);
         }
         // Back in composed order.
-        if (standing.length < 2 || roots.length === 1) return standing.reverse();
-        const matched = new Set(standing);
+        if (found.length < 2 || roots.length === 1) return found.reverse();
+        const matched = new Set(found);
         return deepAll('*').filter(el => matched.has(el));
     };
-    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), wider };
+
+    // Last, text that CSS shows in other letters, as the page spells it. Here too
+    // the innermost element counts, or the control that shows just that.
+    const spelled = roots => {
+        const read = new Map();
+        for (const run of roots.flatMap(root => spelledIn(root, needleLetters, letters))) {
+            let el = run[0].parentElement;
+            while (el && !el.contains(run[run.length - 1])) el = el.parentElement;
+            if (!el || read.has(el)) continue;
+            const own = el.matches(USUAL) || run.some(node => node.parentElement === el);
+            read.set(el, own && !el.closest(Array.from(UNSHOWN).join()) && matches(squash(drawn(el))));
+        }
+        const found = Array.from(read.keys()).filter(el => read.get(el));
+        const around = new Set();
+        for (const el of found) {
+            for (let up = parentOf(el); up && !around.has(up); up = parentOf(up)) around.add(up);
+        }
+        const all = new Set(found.filter(el => inScope(el) && !around.has(el)).map(el => {
+            const control = el.closest(CONTROL);
+            return control && inScope(control) && squash(drawn(control)) === squash(drawn(el)) ? control : el;
+        }));
+        const some = Array.from(all).filter(isControl);
+        return some.length ? some : Array.from(all);
+    };
+
+    const wider = () => {
+        const roots = allRoots();
+        const found = standing(roots);
+        return found.length ? found : spelled(roots);
+    };
+    return { usual: controls.length ? controls : Array.from(targets).flatMap(itemsIn), labelsIn, wider };
 }

@@ -327,6 +327,28 @@ All notable changes to this project will be documented in this file.
 - `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
   themselves finds the one with the text, not the `<div>`, whose middle a click
   pressed.
+- `text:` no longer matches text that is hidden in a box showing none, such as a
+  spinner's box over content that is still to come. `click("text:Save")` pressed
+  the middle of that box and reported Ok, and a wait for the text to go ran into
+  its deadline. A control, a label or an icon to press is still found by the name
+  hidden in it, and an SVG icon by its `<title>`.
+- `text:` finds a label of an SVG drawing (a chart's legend, an axis, a node of a
+  diagram), not the box around the drawing, whose middle a click, double click
+  or drag pressed with the receipt saying Ok. A press on a text that several
+  labels show fails with `ambiguous_target`, as in HTML, so pick one with
+  `.nth(i)`; `count()` and `all()` list each label. Waits, expectations, `state()`
+  and searches inside such a match are as before, however many labels show it.
+- Text, label and role locators and `Expectation::text` ignore the invisible marks
+  that set the direction of Hebrew or Arabic text. A page that puts one next to a
+  number or a name hid the text from them.
+- `text:`, `label:` and `Expectation::text` find text under
+  `text-transform: uppercase` as the page spells it, where capitals change its
+  letters ("Schließen", "Giriş Yap", "Σύνδεση") or the text is to be exact ("Sign
+  in" shown as "SIGN IN"). They knew only what is shown, and ran into the
+  deadline. What is shown is still looked for first.
+- A label of a drawing under a shape that paints nothing, as in Plotly's legends
+  and bpmn-js, is pressed through that shape, not refused as covered. The shape
+  has to be in a `<g>` whose only text is the label.
 - An `<area>` of an image map can be clicked, hovered and scrolled to, and
   `role:link` finds it by its `alt`. It never counted as visible before, so
   every action on it ran into its deadline.

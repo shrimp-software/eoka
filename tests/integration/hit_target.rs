@@ -391,6 +391,44 @@ async fn a_label_in_a_drawing_is_pressed_through_its_own_shape_only() {
     }
 }
 
+/// A chart's legend, whose entries are pressed through shapes that paint nothing.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_label_is_pressed_through_a_clear_shape_laid_over_it_alone() {
+    let server = HttpFixture::html(
+        "<!doctype html><style>text{font:16px sans-serif}svg{display:block}</style>
+<div><svg width=600 height=200><g id=legend>
+  <g><text x=300 y=30>North</text><g><rect id=north x=280 y=10 width=120 height=30 style='fill:#000;fill-opacity:0'/></g></g>
+  <g><g><text x=300 y=70 pointer-events=none>South</text></g><path id=south d='M280 50h120v30h-120z' fill=none stroke=red stroke-opacity=0 pointer-events=all /></g>
+  <g><text x=300 y=110>West</text><rect id=west x=280 y=90 width=120 height=30 fill=#ccc /></g>
+  <g><text x=300 y=150>East</text><text x=20 y=150>Total</text><rect id=both x=0 y=130 width=400 height=30 opacity=0 /></g>
+</g></svg></div>
+<div><svg width=600 height=100><g><text x=300 y=30>Title</text><rect id=brush width=600 height=100 opacity=0 /></g></svg></div>
+<p id=log></p><script>onclick = e => log.append(e.target.id + ' ')</script>",
+    )
+    .await;
+    let browser = crate::support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for text in ["North", "South"] {
+        page.locator(LocatorSpec::text(text)).click().await.unwrap();
+    }
+    // Under a painted shape, or one that is not the label's alone.
+    for text in ["West", "East", "Title"] {
+        let error = page
+            .locator(LocatorSpec::text(text))
+            .click()
+            .timeout(Duration::from_millis(1500))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("covered by"), "{text}: {error}");
+        assert_eq!(error.receipt().unwrap().dispatch, DispatchState::NotSent);
+    }
+    page.wait_until(Expectation::text("#log", "north south"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
 /// Areas of all shapes. `#first` lies over the middle of `#behind`, and
 /// `#slash` is thin and far from the middle of its box. The image is drawn at
 /// 60%, and it is larger than the scroller it is in, whose end shows `#low`.
