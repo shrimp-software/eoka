@@ -96,6 +96,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Element::bounding_box` and `center` of an element in an iframe that has since
+  moved to another site fail with `target_stale`. They could report the box of an
+  element of the page around the iframe.
+- A hover in a cross-site iframe that has just loaded moves the pointer again until
+  Chrome sends it there, as clicks do. The move could be lost and the hover fail.
 - WebSocket and server-sent messages that a page receives no longer hold calls
   up on the connection to a distant Chrome (one that takes 20ms or more to
   answer). eoka never read them, but a page with a live video, dashboard or price

@@ -197,6 +197,36 @@ async fn an_iframe_that_navigates_or_changes_process_is_followed() {
     }
 }
 
+// Regression: the iframe's old node id named a node of the page around it, whose
+// box was reported.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn the_box_of_an_element_that_went_with_its_iframes_process_is_no_other_nodes() {
+    let fixture = fixture(&["b.test"]).await;
+    for browser in browsers().await {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let id = frame(&page, "b.test", "/form").await;
+        // Every low id names a node of the page that has a box.
+        page.eval(
+            "for (let i = 0; i < 300; i++) document.body.append(document.createElement('p'), 'x')",
+        )
+        .discard()
+        .await
+        .unwrap();
+        page.eval::<usize>("document.querySelectorAll('*').length")
+            .await
+            .unwrap();
+        page.locator("p").all().await.unwrap();
+        let go = page.locator("#go").in_frame(id.clone());
+        let go = go.element().await.unwrap();
+        assert!(go.bounding_box().await.unwrap().is_some());
+        show(&page, &fixture, "a.test").await;
+        let error = go.bounding_box().await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+        browser.close().await.unwrap();
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn reads_racing_an_iframe_navigation_see_one_of_its_documents_or_fail() {
