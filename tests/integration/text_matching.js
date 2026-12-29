@@ -112,9 +112,10 @@ function(seed, count, reference, current) {
             if (chance(0.6)) inside.append(fill(make('slot'), 0, 2));
             return fill(host, depth);
         },
-        // A list of custom elements, whose items may have parts of their own.
+        // A list of custom elements or articles, whose items may have parts of their own.
         items: depth => {
             const list = dress(make(pick(['div', 'x-list', 'section'])));
+            const [kind, other] = pick([['x-item', 'x-title'], ['x-item', 'x-title'], ['article', 'section']]);
             const part = tag => {
                 const el = dress(make(tag));
                 if (chance(0.15)) el.style.pointerEvents = 'none';
@@ -122,7 +123,7 @@ function(seed, count, reference, current) {
                 return el;
             };
             for (let i = 0; i < 1 + below(4); i++) {
-                const item = part(chance(0.85) ? 'x-item' : 'x-title');
+                const item = part(chance(0.85) ? kind : other);
                 if (chance(0.5)) item.replaceChildren(part('x-icon'), part(pick(['x-icon', 'x-label'])));
                 if (chance(0.1)) item.append(node(depth - 1));
                 list.append(item);

@@ -446,7 +446,44 @@ async fn a_text_in_a_list_of_custom_elements_is_its_item() {
     browser.close().await.unwrap();
 }
 
-/// Where a usual element that holds custom ones is one thing, it stays the
+/// So are `<article>` and `<section>`.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_text_in_a_list_of_articles_is_its_article() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><style>article,section{height:40px}</style>\
+             <div id=list><article id=canada>Canada</article><article id=germany><b></b>Germany</article>\
+             <article id=france>France</article><article id=peru>Peru</article></div>\
+             <div id=steps><section id=one>Pay</section><section id=two>Ship</section>\
+             <section id=three>Track</section></div>\
+             <div id=news><article id=long>Rain<p id=inner>Rain in Lima</p></article><article>Sun</article></div>\
+             <div id=unlike><article>Total</article><section>5 USD</section></div>\
+             <p id=out></p><script>onclick = e => out.textContent = e.target.id</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Germany", "germany"),
+        ("Peru", "peru"),
+        ("Pay", "one"),
+        ("Rain in", "inner"),
+        ("Total", "unlike"),
+    ] {
+        assert_eq!(ids(&page, text).await, [found], "{text}");
+    }
+    for (text, pressed) in [("Canada", "canada"), ("Track", "three")] {
+        page.locator(LocatorSpec::text(text))
+            .click()
+            .expect(Expectation::text("#out", pressed))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+/// Where a usual element that holds such ones is one thing, it stays the
 /// match: it takes the click, and what is read from it is the same.
 #[tokio::test]
 #[ignore = "requires Chrome; local document"]
@@ -464,6 +501,11 @@ async fn a_text_in_the_parts_of_one_thing_is_still_the_whole() {
              <div id=wrap><x-text>Alone</x-text></div>\
              <div id=toasts style=height:20px><x-toast></x-toast><x-toast><template shadowrootmode=open>\
              <i style=position:fixed;bottom:0><slot></slot></i></template>Stored</x-toast></div>\
+             <div id=stretched style=position:relative><section>Oslo</section><section>in Norway</section>\
+             <a href=%23 aria-label=Go style=position:absolute;inset:0></a></div>\
+             <style>.after::after{content:'';position:absolute;inset:0}</style>\
+             <div id=after style=position:relative><section>Turin</section><section>in Italy</section>\
+             <a href=%23 class=after aria-label=Go></a></div>\
              <div id=mixed><x-item>Usual</x-item><x-item><span id=span>Usual text</span></x-item></div>",
         )
         .await
@@ -477,6 +519,8 @@ async fn a_text_in_the_parts_of_one_thing_is_still_the_whole() {
         ("Lima", "own"),
         ("Alone", "wrap"),
         ("Stored", "toasts"),
+        ("Oslo", "stretched"),
+        ("Turin", "after"),
         ("Usual", "span"),
     ] {
         assert_eq!(ids(&page, text).await, [found], "{text}");

@@ -258,12 +258,14 @@ the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
 `Locator::count` and `all` see the same list.
 
-Custom elements are not among the usual text elements (below), so the innermost
-match can be a `<div>` around a list of them. The match is then the item that
-shows the text, one with a sibling of the same tag name: `text:Germany` on
+Custom elements, `<article>` and `<section>` are not among the usual text
+elements (below), so the innermost match can be a `<div>` around a list of them.
+The match is then the item that shows the text, one with a sibling of the same
+tag name: `text:Germany` on
 `<div><x-item>Canada</x-item><x-item>Germany</x-item></div>` is the second item,
 and a text that several items show is ambiguous. Parts with different names, such
-as an `<x-icon>` beside its `<x-label>`, are one thing, and the `<div>` around
+as an `<x-icon>` beside its `<x-label>`, or under one link stretched over them all,
+are one thing, and the `<div>` around
 them stays the match. An only child is the match when the middle of the `<div>`
 misses it.
 

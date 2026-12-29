@@ -181,13 +181,14 @@ function(text, mode, inScope = () => true) {
     }
     const controls = Array.from(targets).filter(isControl);
 
-    // A custom element is no usual text element, so in a list of them the match
-    // above is what is around the list, whose middle is another item. Such a
-    // match gives way to the item that shows the text: the innermost custom
-    // element around it that has a sibling of its kind. Parts that differ, such
-    // as an icon beside its label, are one thing, and that is what is around
-    // them. So is an only child, unless the middle of what is around it misses it.
-    const custom = el => el instanceof HTMLElement && el.localName.includes('-');
+    // A custom element, an <article> and a <section> are no usual text elements,
+    // so in a list of them the match above is what is around the list, whose
+    // middle is another item. Such a match gives way to the item that shows the
+    // text: the innermost such element around it that has a sibling of its kind.
+    // Parts that differ, such as an icon beside its label, are one thing, and that
+    // is what is around them. So is an only child, unless the middle of what is
+    // around it misses it.
+    const listed = el => el instanceof HTMLElement && /-|^(article|section)$/.test(el.localName);
     const letters = s => squash(s).toLowerCase().replace(/\s/g, '');
     const needleLetters = letters(needle);
     const isPeer = el => {
@@ -210,10 +211,28 @@ function(text, mode, inScope = () => true) {
             const { width, height } = part.getBoundingClientRect();
             return width > 0 && height > 0 && (lets || getComputedStyle(part).pointerEvents !== 'none');
         };
+        // What a link stretched over a whole card covers takes no press either:
+        // the card does.
+        let stretched = null;
+        const covered = part => {
+            stretched ??= Array.from(el.querySelectorAll('a,button'), control => {
+                if (getComputedStyle(control).position === 'absolute') return control;
+                const fills = pseudo => {
+                    const { position, top, right, bottom, left } = getComputedStyle(control, pseudo);
+                    return position === 'absolute' && [top, right, bottom, left].every(side => side === '0px');
+                };
+                if (!fills('::after') && !fills('::before')) return null;
+                return getComputedStyle(control).position === 'static' ? control.offsetParent : control;
+            }).filter(Boolean).map(cover => [cover, cover.getBoundingClientRect()]);
+            const { left, right, top, bottom } = part.getBoundingClientRect();
+            const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+            return stretched.some(([cover, box]) => !part.contains(cover)
+                && x > box.left && x < box.right && y > box.top && y < box.bottom);
+        };
         const itemOf = part => {
             let item = null;
             for (let up = part; up !== el; up = up.parentElement) {
-                if (custom(up) && pressable(up)) item = up;
+                if (listed(up) && pressable(up)) item = up;
                 if (item && isPeer(up)) return item;
             }
             return null;
@@ -228,10 +247,11 @@ function(text, mode, inScope = () => true) {
             return x < box.left || x > box.right || y < box.top || y > box.bottom;
         };
         for (const part of Array.from(el.querySelectorAll('*')).reverse()) {
-            if (!custom(part) || around.has(part) || !letters(part.textContent).includes(needleLetters)
+            if (!listed(part) || around.has(part) || !letters(part.textContent).includes(needleLetters)
                 || !rendered(part) || !matches(read(part))) continue;
             for (let up = part.parentElement; up !== el && !around.has(up); up = up.parentElement) around.add(up);
-            const item = itemOf(part) || el;
+            const own = itemOf(part);
+            const item = own && !covered(own) ? own : el;
             items.add(item !== part && pressable(part) && missedBy(item, part) ? part : item);
         }
         // Innermost here too.
