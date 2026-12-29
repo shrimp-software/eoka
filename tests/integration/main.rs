@@ -69,6 +69,7 @@ mod reliability;
 mod repeated_looks;
 mod request_capture;
 mod role_names;
+mod round_trips;
 mod runtime_launch;
 mod shadow_click;
 mod shared_chrome;

@@ -37,7 +37,7 @@ pub(crate) use input::{
 };
 
 pub(crate) use elements::upload_call;
-pub(crate) use frames::AttachedFrame;
+pub(crate) use frames::{AttachedFrame, FrameRoute, PathFrame};
 pub(crate) use navigation::{classify_navigation, NavigationStart};
 pub(crate) use wait::poll;
 

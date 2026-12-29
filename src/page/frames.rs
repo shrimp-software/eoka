@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use futures_util::future::{join, join_all, try_join, try_join3, try_join_all, BoxFuture};
 use futures_util::FutureExt;
@@ -209,6 +209,11 @@ pub(crate) struct PathFrame {
 }
 
 impl PathFrame {
+    /// Whether this is the frame `id`.
+    pub(crate) fn is(&self, id: &str) -> bool {
+        self.id == id
+    }
+
     async fn attach(&mut self, page: &Session) -> Result<()> {
         if self.session.is_none() {
             let attached = AttachedFrame::attach(page, &self.id).await?;
@@ -320,15 +325,77 @@ impl Walk<'_> {
     }
 }
 
-/// A frame's owner element, measured in its parent frame.
-struct Owner {
-    geometry: Geometry,
+/// The way from a frame up to its page with everything found that measuring it
+/// takes, so that a measurement is one round trip, and a hit test one more for
+/// each iframe but the first.
+///
+/// It holds for as long as the frame lives: a frame keeps its element, and that
+/// element its document, until it is destroyed. A document replaced on the way
+/// takes the frame along, and Chrome then fails the measurement.
+pub(crate) struct FrameRoute(Vec<Level>);
+
+/// One frame of a [`FrameRoute`].
+struct Level {
+    frame: PathFrame,
+    /// eoka's isolated world in the frame.
+    context: i64,
+    /// The element that shows it, in its parent's world; `None` for the page.
+    owner: Option<OwnerElement>,
+}
+
+struct OwnerElement {
     session: Session,
     object_id: String,
     _objects: ObjectGroup,
 }
 
-impl Owner {
+impl FrameRoute {
+    async fn find(path: Vec<PathFrame>) -> Result<Self> {
+        let found = path.iter().enumerate().map(|(level, frame)| {
+            let parent = path.get(level + 1);
+            try_join(
+                async { frame.session()?.create_isolated_world(&frame.id).await },
+                async move {
+                    match parent {
+                        Some(parent) => owner_element(frame, parent).await.map(Some),
+                        None => Ok(None),
+                    }
+                },
+            )
+        });
+        let found = try_join_all(found).await?;
+        let levels = path.into_iter().zip(found);
+        Ok(Self(
+            levels
+                .map(|(frame, (context, owner))| Level {
+                    frame,
+                    context,
+                    owner,
+                })
+                .collect(),
+        ))
+    }
+
+    /// Whether one iframe is all there is between the frame and the page.
+    pub(crate) fn is_single(&self) -> bool {
+        self.0.len() == 2
+    }
+
+    /// Maps a point of the frame to the page's viewport; fails unless every
+    /// document on the way hits its iframe there.
+    pub(crate) async fn map(&self, point: (f64, f64)) -> Result<(f64, f64)> {
+        let mapped = map_points(self, &[point], None, true).await?;
+        Ok(mapped.first().copied().unwrap_or(point))
+    }
+}
+
+/// A frame's owner element, measured in its parent frame.
+struct Owner<'a> {
+    geometry: Geometry,
+    element: &'a OwnerElement,
+}
+
+impl Owner<'_> {
     /// Fails unless the element is shown on screen, upright.
     fn is_shown(&self) -> Result<()> {
         let geometry = &self.geometry;
@@ -357,19 +424,11 @@ impl Owner {
 
     /// Fails unless its document hits the element at this point.
     async fn is_hit(&self, x: f64, y: f64) -> Result<()> {
-        let result: RuntimeEvaluateResult = self
-            .session
-            .send(
-                "Runtime.callFunctionOn",
-                &json!({
-                    "objectId": self.object_id,
-                    "functionDeclaration": OWNER_HIT_TEST,
-                    "arguments":[{"value":x},{"value":y}],
-                    "returnByValue":true,
-                }),
-            )
-            .await?;
-        if decode_lenient::<bool>(result)? {
+        let hit = match self.geometry.hit {
+            Some(hit) => hit,
+            None => self.hits(x, y).await?,
+        };
+        if hit {
             Ok(())
         } else {
             Err(Error::coded(
@@ -378,17 +437,30 @@ impl Owner {
             ))
         }
     }
+
+    async fn hits(&self, x: f64, y: f64) -> Result<bool> {
+        let result: RuntimeEvaluateResult = self
+            .element
+            .session
+            .send(
+                "Runtime.callFunctionOn",
+                &json!({
+                    "objectId": self.element.object_id,
+                    "functionDeclaration": OWNER_HIT_TEST,
+                    "arguments":[{"value":x},{"value":y}],
+                    "returnByValue":true,
+                }),
+            )
+            .await?;
+        decode_lenient(result)
+    }
 }
 
 /// The size of a frame's viewport.
-async fn viewport_size(frame: &PathFrame) -> Result<[f64; 2]> {
-    let session = frame.session()?;
-    let context = session.create_isolated_world(&frame.id).await?;
-    decode_lenient(
-        session
-            .evaluate("[innerWidth, innerHeight]", Some(context), true)
-            .await?,
-    )
+async fn viewport_size(level: &Level) -> Result<[f64; 2]> {
+    let session = level.frame.session()?;
+    let size = session.evaluate("[innerWidth, innerHeight]", Some(level.context), true);
+    decode_lenient(size.await?)
 }
 
 /// How many times too large Chrome makes the viewports of the page's
@@ -398,7 +470,7 @@ async fn viewport_size(frame: &PathFrame) -> Result<[f64; 2]> {
 /// divides them by the emulated device scale. The iframe's content is still
 /// drawn, and hit, at the page's own CSS scale from the iframe's top left
 /// corner: only the viewport's size is wrong.
-async fn viewport_ratios(page: &PathFrame) -> Result<Vec<f64>> {
+async fn viewport_ratios(page: &Level) -> Result<Vec<f64>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Screens {
@@ -410,10 +482,9 @@ async fn viewport_ratios(page: &PathFrame) -> Result<Vec<f64>> {
         device_pixel_ratio: f64,
     }
 
-    let session = page.session()?;
+    let session = page.frame.session()?;
     let pixel_ratio = async {
-        let context = session.create_isolated_world(&page.id).await?;
-        let ratio = session.evaluate("devicePixelRatio", Some(context), true);
+        let ratio = session.evaluate("devicePixelRatio", Some(page.context), true);
         decode_lenient::<f64>(ratio.await?)
     };
     let (pixel_ratio, layout, screens) = try_join3(
@@ -433,9 +504,8 @@ async fn viewport_ratios(page: &PathFrame) -> Result<Vec<f64>> {
         .collect())
 }
 
-/// The object id of the element of `parent` that shows `frame`, held in the
-/// returned group.
-async fn owner_element(frame: &PathFrame, parent: &PathFrame) -> Result<(String, ObjectGroup)> {
+/// The element of `parent` that shows `frame`.
+async fn owner_element(frame: &PathFrame, parent: &PathFrame) -> Result<OwnerElement> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct FrameOwner {
@@ -465,18 +535,21 @@ async fn owner_element(frame: &PathFrame, parent: &PathFrame) -> Result<(String,
             "Frame owner could not be resolved",
         )
     })?;
-    Ok((object_id.to_owned(), objects))
+    Ok(OwnerElement {
+        session: session.clone(),
+        object_id: object_id.to_owned(),
+        _objects: objects,
+    })
 }
 
-/// The element of `parent` that shows `frame`, as rendered now.
-async fn owner(frame: &PathFrame, parent: &PathFrame) -> Result<Owner> {
-    let session = parent.session()?;
-    let (object_id, objects) = owner_element(frame, parent).await?;
+/// `element` as rendered now, and whether it is hit at `point` of its frame.
+async fn owner(element: &OwnerElement, point: Option<(f64, f64)>) -> Result<Owner<'_>> {
+    let session = &element.session;
     let (model, geometry) = (
-        json!({"objectId": object_id}),
+        json!({"objectId": element.object_id}),
         json!({
-            "objectId": object_id, "functionDeclaration": OWNER_GEOMETRY,
-            "returnByValue": true,
+            "objectId": element.object_id, "functionDeclaration": *OWNER_GEOMETRY_AND_HIT,
+            "arguments": [{"value": point}], "returnByValue": true,
         }),
     );
     let (model, geometry) = join(
@@ -499,9 +572,7 @@ async fn owner(frame: &PathFrame, parent: &PathFrame) -> Result<Owner> {
     }
     Ok(Owner {
         geometry: decode_lenient(geometry?)?,
-        session: session.clone(),
-        object_id,
-        _objects: objects,
+        element,
     })
 }
 
@@ -514,6 +585,9 @@ struct Geometry {
     scale_x: f64,
     scale_y: f64,
     unsupported: bool,
+    /// Whether the element is hit at the point asked about.
+    #[serde(default)]
+    hit: Option<bool>,
 }
 
 const OWNER_FOCUSED: &str = concat!(
@@ -561,6 +635,16 @@ const OWNER_HIT_TEST: &str = r"function(x, y) {
     return hit === this;
 }";
 
+/// [`OWNER_GEOMETRY`], with [`OWNER_HIT_TEST`] at a point of the frame, if any.
+static OWNER_GEOMETRY_AND_HIT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "function(point){{const box=({OWNER_GEOMETRY}).call(this);\
+         if(point)box.hit=({OWNER_HIT_TEST}).call(this,\
+         box.x+point[0]*box.scale_x,box.y+point[1]*box.scale_y);\
+         return box}}"
+    )
+});
+
 /// How far a box may reach past its frame's viewport, which Chrome reports in
 /// whole CSS pixels.
 const EDGE_SLACK: f64 = 1.0;
@@ -569,8 +653,11 @@ const EDGE_SLACK: f64 = 1.0;
 /// no other frame on the path is. Under a device scale that is not the
 /// screen's, Chrome sends input for an iframe behind a second such boundary to
 /// the wrong place, and may draw it at another scale.
-fn only_process_boundary(path: &[PathFrame], level: usize) -> bool {
-    let session = |frame: &PathFrame| frame.session.as_ref().map(|s| s.session_id().clone());
+fn only_process_boundary(path: &[Level], level: usize) -> bool {
+    let session = |level: &Level| {
+        let session = level.frame.session.as_ref();
+        session.map(|s| s.session_id().clone())
+    };
     let mut boundaries = path
         .windows(2)
         .enumerate()
@@ -579,12 +666,12 @@ fn only_process_boundary(path: &[PathFrame], level: usize) -> bool {
     boundaries.next() == Some(level) && boundaries.next().is_none()
 }
 
-/// Map `points` of the path's first frame to top-level viewport coordinates.
+/// Map `points` of the route's first frame to top-level viewport coordinates.
 /// Every frame is measured once for all of them. A point outside a viewport on
 /// the way fails, and so does one on its right or bottom edge unless `slack`
 /// allows for it: a box that fills its frame has its corners there.
 async fn map_points(
-    path: &[PathFrame],
+    FrameRoute(path): &FrameRoute,
     points: &[(f64, f64)],
     slack: Option<f64>,
     hit_test: bool,
@@ -605,13 +692,18 @@ async fn map_points(
         }
         Ok(())
     };
+    // Only the first frame's point is known before anything is measured.
+    let first = match points {
+        [point] if hit_test => Some(*point),
+        _ => None,
+    };
     let mut points = points.to_vec();
     // Measured together, then checked from the frame up.
     let measured = join_all(path.iter().enumerate().map(|(level, entry)| {
-        let parent = path.get(level + 1);
+        let point = first.filter(|_| level == 0);
         join(viewport_size(entry), async move {
-            match parent {
-                Some(parent) => owner(entry, parent).await.map(Some),
+            match &entry.owner {
+                Some(element) => owner(element, point).await.map(Some),
                 None => Ok(None),
             }
         })
@@ -705,15 +797,18 @@ impl Page {
             .to_owned())
     }
 
-    /// The session that owns a frame's document, and what keeps it attached
-    /// when it is not this page's.
+    /// The session that owns a frame's document, what keeps it attached when
+    /// it is not this page's, and the way up from the frame, on which it was
+    /// found.
     pub(crate) async fn frame_session(
         &self,
         frame_id: &str,
-    ) -> Result<(Session, Option<Arc<AttachedFrame>>)> {
-        let mut path = self.frame_path(frame_id, 1).await?;
-        let frame = path.swap_remove(0);
-        Ok((frame.session()?.clone(), frame.attachment))
+    ) -> Result<(Session, Option<Arc<AttachedFrame>>, Vec<PathFrame>)> {
+        let path = self.frame_path(frame_id, 1).await?;
+        let frame = path
+            .first()
+            .ok_or_else(|| Error::cdp_msg("Empty frame path"))?;
+        Ok((frame.session()?.clone(), frame.attachment.clone(), path))
     }
 
     /// Convert frame-local CSS coordinates to top-level viewport coordinates.
@@ -757,10 +852,33 @@ impl Page {
             return Err(Error::invalid_argument("Frame coordinates must be finite"));
         }
         let map = |path: Vec<PathFrame>| async move {
-            let mapped = map_points(&path, &[point], None, hit_test).await?;
+            let route = FrameRoute::find(path).await?;
+            let mapped = map_points(&route, &[point], None, hit_test).await?;
             Ok(mapped.first().copied().unwrap_or(point))
         };
         self.on_frame_path(frame_id, map).await
+    }
+
+    /// The way from the frame `id` up to this page. `known` is what
+    /// [`Self::frame_session`] found of it.
+    pub(crate) async fn frame_route(
+        &self,
+        id: &str,
+        known: Option<Vec<PathFrame>>,
+    ) -> Result<FrameRoute> {
+        if let Some(mut path) = known {
+            let found = async {
+                try_join_all(path.iter_mut().map(|frame| frame.attach(&self.session))).await?;
+                FrameRoute::find(path).await
+            };
+            match found.await {
+                Err(error) if error.raised_by_chrome() => {
+                    tracing::debug!("looking the way from frame {id} up again: {error}");
+                }
+                result => return result,
+            }
+        }
+        self.on_frame_path(id, FrameRoute::find).await
     }
 
     /// Whether Chrome sized an iframe on the way from the frame `id` up to the
@@ -768,10 +886,14 @@ impl Page {
     /// some of them, such as one with rounded corners, to the page around it.
     pub(crate) async fn frame_is_missized(&self, id: &str) -> Result<bool> {
         let missized = |path: Vec<PathFrame>| async move {
-            let fits = path.iter().zip(path.iter().skip(1));
-            let fits = fits.map(|(frame, parent)| async move {
-                let (size, owner) = try_join(viewport_size(frame), owner(frame, parent)).await?;
-                Ok::<_, Error>(owner.fits(size, 1.0))
+            let FrameRoute(levels) = FrameRoute::find(path).await?;
+            let fits = levels.iter().filter_map(|level| {
+                let element = level.owner.as_ref()?;
+                Some(async move {
+                    let measured = try_join(viewport_size(level), owner(element, None));
+                    let (size, owner) = measured.await?;
+                    Ok::<_, Error>(owner.fits(size, 1.0))
+                })
             });
             Ok(try_join_all(fits).await?.contains(&false))
         };
@@ -785,9 +907,9 @@ impl Page {
         let focused = |path: Vec<PathFrame>| async move {
             let owners = path.iter().zip(path.iter().skip(1));
             let owners = owners.map(|(frame, parent)| async move {
-                let (object_id, _objects) = owner_element(frame, parent).await?;
+                let owner = owner_element(frame, parent).await?;
                 let call = json!({
-                    "objectId": object_id, "functionDeclaration": OWNER_FOCUSED,
+                    "objectId": owner.object_id, "functionDeclaration": OWNER_FOCUSED,
                     "returnByValue": true,
                 });
                 let reply = parent
@@ -812,7 +934,7 @@ impl Page {
         backend_node_id: i64,
     ) -> Result<BoxModel> {
         let page = self.session.session_id();
-        let measure = |path: Vec<PathFrame>| async move {
+        let measure = |mut path: Vec<PathFrame>| async move {
             let Some(frame) = path.first() else {
                 return Err(Error::cdp_msg("Empty frame path"));
             };
@@ -828,8 +950,8 @@ impl Page {
                     let above = above.session.as_ref().map(Session::session_id);
                     above == Some(session.session_id())
                 });
-                let path = path.get(root.unwrap_or(0)..).unwrap_or_default();
-                let mapped = map_points(path, &corners, Some(EDGE_SLACK), false).await?;
+                let route = FrameRoute::find(path.split_off(root.unwrap_or(0))).await?;
+                let mapped = map_points(&route, &corners, Some(EDGE_SLACK), false).await?;
                 model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
             }
             Ok(model)
@@ -934,7 +1056,7 @@ impl Page {
         let (session, _attached, context) = if let Some(held) = held {
             held
         } else {
-            let (session, attached) = self.frame_session(frame_id).await?;
+            let (session, attached, _) = self.frame_session(frame_id).await?;
             let context = session.create_isolated_world(frame_id).await?;
             (session, attached, context)
         };

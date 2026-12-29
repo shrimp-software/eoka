@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve_settled, Node},
+    locator::{resolve_settled, Look, Node},
     perform::{self, Verification},
     reformat::{emptied, reformatted},
     *,
@@ -361,8 +361,9 @@ impl Page {
     /// loads a new one; a page target's main frame id is its target id.
     async fn main_frame(&self, action: &Action) -> Result<MainFrame> {
         // Chrome answers nothing renderer-side while a navigation is pending,
-        // and a new navigation replaces it.
-        if action.is_navigation() && self.navigation_pending() {
+        // and a new navigation replaces it. The loader matters to a
+        // navigation only, and finding a target asks the page soon enough.
+        if action.target().is_some() || (action.is_navigation() && self.navigation_pending()) {
             return Ok(MainFrame {
                 id: self.target_id().as_str().to_owned(),
                 loader: None,
@@ -874,13 +875,13 @@ impl Page {
                 false,
             ),
         };
-        let Some(node) = resolve_settled(self, target, || {}).await? else {
+        let Some(mut node) = resolve_settled(self, target, &Look::state(), || {}).await? else {
             return Ok(Observed::new(
                 matches!(expect, Expectation::Hidden { .. }),
                 format!("{target} was not found"),
             ));
         };
-        let properties = node.properties().await?;
+        let properties = node.look().await?;
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
             return Ok(Observed::new(false, format!("{target} was not visible")));
         }

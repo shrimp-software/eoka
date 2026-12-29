@@ -37,6 +37,7 @@ impl Counted {
             port,
             bytes,
             one_way,
+            ..
         } = link;
         one_way.store(0, Ordering::Relaxed);
         let browser = match mode {
