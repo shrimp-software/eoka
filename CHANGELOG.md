@@ -269,6 +269,11 @@ All notable changes to this project will be documented in this file.
   breaks; it now also reads the editor line by line, as does
   `Expectation::value`. A fill of "ab" no longer counts as already done when
   the editor holds "a" and "b" on two lines.
+- Filling a CodeMirror editor, such as a JupyterLab cell, with code of several
+  lines works at a person's pace too. Enter indents the next line there, so
+  typed code came out indented twice and the fill failed after about 10 s. It
+  now goes in at once, as `Mode::Plain` does and as a person pastes it. Code
+  that starts with a blank line works in both modes.
 - `Expectation::network_idle` holds again after going back or forward to a page
   that Chrome kept: such a page sends no load events, so the wait ran into its
   deadline. Requests the page was left with still count. `replaceState`,

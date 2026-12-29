@@ -1627,7 +1627,16 @@ async fn fill(
         let cleared = value.is_empty()
             && props["input"] == true
             && clear(page, node, input, dispatch, &props["value"]).await?;
-        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r', '\t']) {
+        let lines = match input_mode {
+            _ if props["editor"] != true => false,
+            None => value.contains(['\n', '\r', '\t']),
+            // Typed code would be indented twice; a person pastes it.
+            Some(crate::InputMode::Human) => {
+                value.contains(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true
+            }
+            Some(_) => false,
+        };
+        if lines {
             fill_lines(page, node, input, dispatch, value).await?;
         } else if !cleared {
             boxes = type_into(page, node, input, dispatch, value, mode, Tab::Text).await?;
@@ -1702,18 +1711,18 @@ async fn fill_lines(
     text: &str,
 ) -> Result<()> {
     // Code brings its own indentation. CodeMirror takes text as it is, but
-    // drops a line break at its start.
-    if !text.starts_with(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true {
-        type_into(
-            page,
-            node,
-            input,
-            dispatch,
-            text,
-            crate::InputMode::Bulk,
-            Tab::Text,
-        )
-        .await?;
+    // drops line breaks at its start, where Enter has nothing to indent.
+    if node.call(INDENTS, vec![]).await? == true {
+        let text = crate::util::line_feeds(text);
+        let code = text.trim_start_matches('\n');
+        for _ in code.len()..text.len() {
+            require_focused_editable(page, node).await?;
+            input.key(dispatch, "Enter").await?;
+        }
+        if !code.is_empty() {
+            let bulk = crate::InputMode::Bulk;
+            type_into(page, node, input, dispatch, code, bulk, Tab::Text).await?;
+        }
         return Ok(());
     }
     input
