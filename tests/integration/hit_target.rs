@@ -328,3 +328,65 @@ async fn a_click_whose_target_is_replaced_before_the_release_is_no_success() {
     }
     browser.close().await.unwrap();
 }
+
+/// Drawings whose labels let the pointer through. Every press is noted with
+/// the `id` of what took it.
+const DRAWING: &str = "<!doctype html><style>text{pointer-events:none;font:16px sans-serif}svg{display:block}</style>
+<svg width=700 height=420>
+  <g><g id=node><rect id=box x=10 y=10 width=120 height=40 fill=#ddd />
+    <g id=icon><rect id=shade x=10 y=10 width=20 height=40 fill=#bbb /></g>
+    <g><text x=40 y=35>Inject</text></g></g>
+    <g id=covered><rect id=under x=10 y=70 width=120 height=40 fill=#ddd /><text x=40 y=95>Covered</text></g>
+    <g id=other><rect id=over x=20 y=60 width=100 height=60 fill=#dcc /></g>
+    <g id=topped><rect id=below x=10 y=130 width=120 height=40 fill=#ddd /><text x=40 y=155>Topped</text>
+      <rect id=badge x=30 y=135 width=90 height=30 fill=#cdc /></g>
+  </g>
+  <g id=canvas><rect id=back x=200 y=0 width=480 height=400 fill=#eef />
+    <circle id=one cx=220 cy=30 r=10 /><text x=240 y=35>Beside</text>
+    <circle id=two cx=220 cy=80 r=10 /><text x=240 y=85>Second</text>
+    <g id=shapes><rect id=apart x=220 y=120 width=120 height=40 fill=#ddd /></g>
+    <g id=labels><text x=240 y=145>Layered</text><text x=240 y=200>Loose</text></g>
+  </g>
+</svg><svg width=300 height=60><g><rect id=paper width=300 height=60 fill=#efe /><g><circle cx=20 cy=30 r=10 /></g><text x=40 y=35>Lonely</text></g></svg><p id=log></p>
+<script>for (const type of ['click', 'dblclick']) addEventListener(type, e => log.append(`${type}:${e.target.id} `));</script>";
+
+// Regression: a label that leaves the pointer to the shape it is written on was
+// refused as covered by that shape.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_label_in_a_drawing_is_pressed_through_its_own_shape_only() {
+    let server = HttpFixture::html(DRAWING).await;
+    for mode in [
+        eoka::Mode::Plain,
+        eoka::Mode::Stealth(eoka::Stealth::default()),
+    ] {
+        let browser = crate::support::pinned(|config| config.mode = mode)
+            .await
+            .unwrap();
+        let page = browser.new_page(&server.url).await.unwrap();
+        let label = |text: &str| page.locator(eoka::LocatorSpec::text(text));
+        label("Inject")
+            .double_click()
+            .expect(Expectation::text_contains("#log", "dblclick:box"))
+            .await
+            .unwrap();
+        label("Inject").hover().await.unwrap();
+        // Another object lies there, or the label may not belong to the shape.
+        for text in [
+            "Covered", "Topped", "Beside", "Second", "Layered", "Loose", "Lonely",
+        ] {
+            // Half a second goes to waiting for a control with the text.
+            let error = label(text)
+                .click()
+                .timeout(Duration::from_millis(1500))
+                .await
+                .unwrap_err();
+            let receipt = error.receipt().unwrap();
+            assert_eq!(receipt.dispatch, eoka::DispatchState::NotSent, "{text}");
+            assert!(error.to_string().contains("covered by"), "{text}: {error}");
+        }
+        let log = page.eval::<String>("log.textContent").await.unwrap();
+        assert_eq!(log.trim(), "click:box click:box dblclick:box");
+        browser.close().await.unwrap();
+    }
+}

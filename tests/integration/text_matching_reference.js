@@ -5,7 +5,22 @@
 function(text, mode) {
     const squash = s => s.normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
-    const matches = el => mode === 'exact' ? textOf(el) === needle : textOf(el).toLowerCase().includes(needle);
+    const holdsNeedle = text => mode === 'exact' ? text === needle : text.toLowerCase().includes(needle);
+    // Choices that are not drawn show nothing, but for the chosen one of a
+    // drop-down that is drawn itself. What only their absence makes match is none.
+    const shown = (el, read, fits) => {
+        const all = read(el);
+        if (!fits(all)) return all;
+        const gone = Array.from(el.querySelectorAll('option')).filter(option => !option.checkVisibility({ visibilityProperty: true })
+            && !(option.selected && option.closest('select')?.checkVisibility({ visibilityProperty: true })));
+        if (!gone.length) return all;
+        const texts = gone.map(option => option.textContent);
+        gone.forEach(option => { option.textContent = ''; });
+        const left = read(el);
+        gone.forEach((option, i) => { option.textContent = texts[i]; });
+        return left;
+    };
+    const matches = el => holdsNeedle(textOf(el));
     const CONTROL = 'a,button,input[type="submit"],input[type="button"],[role="button"],[onclick]';
     const isControl = el => el.matches(CONTROL) && el.localName !== 'body' && el.localName !== 'html';
     const STATIC = 'label,span,div,p,h1,h2,h3,h4,h5,h6,li,td,th,dt,dd,legend,summary,caption,figcaption,b,strong,em,i,small,mark,code';
@@ -15,8 +30,9 @@ function(text, mode) {
     const hostsOf = el => el.getRootNode().host ? [el.getRootNode().host, ...hostsOf(el.getRootNode().host)] : [];
     const component = el => slotted(el) && (isControl(el) || el.localName === 'label')
         && !hostsOf(el).some(host => host.matches(CONTROL + ',' + STATIC));
-    const textOf = el => squash(component(el) ? drawn(el) : el.innerText || el.textContent || el.value || '');
-    const found = deepAll(CONTROL + ',' + STATIC).filter(el => isControl(el) || el.matches(STATIC))
+    const textOf = el => component(el) ? squash(drawn(el))
+        : shown(el, el => squash(el.innerText || el.textContent || el.value || ''), holdsNeedle);
+    const found = deepAll(CONTROL + ',' + STATIC + ',option').filter(el => isControl(el) || el.matches(STATIC) || el.closest('select'))
         .filter(el => matches(el) && el.checkVisibility({ visibilityProperty: true }));
     const holders = new Set();
     for (const el of found) {
@@ -42,7 +58,7 @@ function(text, mode) {
     const wider = () => {
         const UNSHOWN = 'head,script,style,noscript,template,title,select,datalist,textarea,canvas,video,audio,object,iframe';
         const has = raw => mode === 'exact' ? squash(raw) === needle : squash(raw).toLowerCase().includes(needle);
-        const shows = el => has(shadowOf(el) || !(el instanceof HTMLElement) ? drawn(el) : el.innerText);
+        const shows = el => has(shadowOf(el) || !(el instanceof HTMLElement) ? drawn(el) : shown(el, el => el.innerText, has));
         const visible = deepAll('*').filter(el => el.checkVisibility({ visibilityProperty: true }));
         const showing = visible.filter(shows);
         const around = found => new Set(found.flatMap(el => {
@@ -58,7 +74,7 @@ function(text, mode) {
         const outer = around(visible.filter(el => shows(el) || has(drawn(el))));
         const own = el => [...el.childNodes, ...(shadowOf(el)?.childNodes || [])]
             .filter(node => node.nodeType === Node.TEXT_NODE && squash(node.data)).map(node => node.data);
-        const standing = showing.filter(el => !el.matches(CONTROL + ',' + STATIC) && !el.closest(UNSHOWN)
+        const standing = showing.filter(el => !el.matches(CONTROL + ',' + STATIC + ',option') && !el.closest(UNSHOWN)
             && (own(el).some(has) || (own(el).some(part) && !outer.has(el))));
         const holders = around(standing);
         return standing.filter(el => !holders.has(el));

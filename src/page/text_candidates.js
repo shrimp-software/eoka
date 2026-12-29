@@ -1,4 +1,4 @@
-function(text, mode) {
+function(text, mode, inScope = () => true) {
     // The one text matcher, behind text locators. `deepAll`, `allRoots`,
     // `shadowOf`, `slotted` and `drawn` come from the enclosing resolve.js,
     // which reaches open shadow roots and the closed ones CDP hands it.
@@ -24,7 +24,7 @@ function(text, mode) {
     const squash = s => /^[!-~]+(?: [!-~]+)*$/.test(s) ? s
         : s.normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
-    const read = (el, inner = el.innerText) => squash(String(inner || el.textContent || el.value || ''));
+    const read = (el, inner = el.innerText) => shownText(el, squash(String(inner || el.textContent || el.value || '')), inner);
     const texts = new Map();
     const textOf = el => {
         if (!texts.has(el)) texts.set(el, read(el));
@@ -50,7 +50,51 @@ function(text, mode) {
     const mayHold = s => /[\p{M}\u03A3\u1160-\u11FF]/u.test(s)
         ? key(s).includes(needleKey)
         : spaced.test(s.normalize('NFC').toLowerCase());
-    const USUAL = CONTROL + ',' + STATIC;
+    const matches = raw => mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle);
+    // The choices of a drop-down are not drawn until it opens, but for the
+    // chosen one, yet `innerText` around it holds them all. Those of a list box
+    // are drawn, and are candidates themselves.
+    const drawsChoices = select => {
+        for (const option of select.options) {
+            if (rendered(option)) return true;
+            if (getComputedStyle(option).display !== 'none') return false;
+        }
+        return false;
+    };
+    // The `innerText` of a drop-down that shows its chosen one, or ''.
+    const choices = new Map();
+    const choicesOf = select => {
+        if (!choices.has(select)) choices.set(select, rendered(select) && !drawsChoices(select) ? select.innerText : '');
+        return choices.get(select);
+    };
+    const chosen = select => select.selectedOptions?.[0]?.text || '';
+    const LISTS = 'select,datalist';
+    const listsIn = el => el.matches(LISTS) ? [el] : el.querySelectorAll(LISTS);
+    // The `innerText` of `el`, which is `inner`, less the choices not drawn.
+    const innerLess = (el, inner) => {
+        let kept = '';
+        let from = 0;
+        for (const list of listsIn(el)) {
+            const all = choicesOf(list);
+            const at = all ? inner.indexOf(all, from) : -1;
+            if (at < 0) continue;
+            kept += `${inner.slice(from, at)} ${chosen(list)} `;
+            from = at + all.length;
+        }
+        return kept + inner.slice(from);
+    };
+    // The same for its `textContent`.
+    const contentLess = node => {
+        if (node.nodeType !== Node.ELEMENT_NODE) return node.nodeType === Node.TEXT_NODE ? node.data : '';
+        if (node.matches(LISTS)) return !rendered(node) ? '' : drawsChoices(node) ? node.textContent : chosen(node);
+        return node.querySelector(LISTS) ? Array.from(node.childNodes, contentLess).join('') : node.textContent;
+    };
+    // The text of `el`, read as `raw`, as far as a match goes.
+    const shownText = (el, raw, inner) => !el.firstElementChild || !matches(raw) || !listsIn(el).length ? raw
+        : squash(inner ? innerLess(el, inner) : contentLess(el));
+    const LISTED = 'select[multiple] option,select[size] option'
+        + (CSS.supports('selector(select:open)') ? ',select:open option' : '');
+    const USUAL = CONTROL + ',' + STATIC + ',' + LISTED;
     const candidates = deepAll(USUAL);
     // The text of a web component is its host's, shown by a <slot> in the
     // control or label of its shadow root, whose own `innerText` lacks it.
@@ -74,7 +118,9 @@ function(text, mode) {
     const probed = new Map();
     const probe = top => {
         if (!probed.has(top)) {
-            const shown = !(top instanceof HTMLElement) || mayHold(top.innerText);
+            const inner = top.innerText;
+            const shown = !(top instanceof HTMLElement)
+                || (mayHold(inner) && mayHold(innerLess(top, inner)));
             probed.set(top, { shown, held: !shown && mayHold(top.textContent) });
         }
         return probed.get(top);
@@ -88,7 +134,7 @@ function(text, mode) {
         const el = candidates[i];
         if (slots.has(el)) {
             const raw = textOf(el);
-            if ((mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle)) && !holders.has(el)
+            if (matches(raw) && !holders.has(el)
                 && rendered(el) && !slots.get(el).some(node => holders.has(node) || found.includes(node))) {
                 found.push(el);
                 for (let up = parentOf(el); up && !holders.has(up); up = parentOf(up)) holders.add(up);
@@ -103,7 +149,7 @@ function(text, mode) {
         if (!shown && !el.value && !mayHold(el.textContent)) continue;
         const inner = el.innerText;
         const raw = read(el, inner);
-        if (mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle)) {
+        if (matches(raw)) {
             if (!rendered(el)) continue;
             found.push(el);
             texts.set(el, raw);
@@ -120,10 +166,11 @@ function(text, mode) {
     found.reverse();
     const targets = new Set();
     for (const el of found) {
+        if (!inScope(el)) continue;
         let target = el;
         if (!isControl(el)) {
             const own = textOf(el);
-            for (let up = parentOf(el); up; up = parentOf(up)) {
+            for (let up = parentOf(el); up && inScope(up); up = parentOf(up)) {
                 if (isControl(up)) {
                     if (textOf(up) === own) target = up;
                     break;
@@ -142,8 +189,11 @@ function(text, mode) {
         // Their text is not shown as text of the page.
         const UNSHOWN = new Set(['head', 'script', 'style', 'noscript', 'template', 'title', 'select', 'datalist',
             'textarea', 'canvas', 'video', 'audio', 'object', 'iframe']);
-        const matches = raw => mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle);
-        const shows = el => squash(shadowOf(el) || !(el instanceof HTMLElement) ? drawn(el) : el.innerText);
+        const shows = el => {
+            if (shadowOf(el) || !(el instanceof HTMLElement)) return squash(drawn(el));
+            const inner = el.innerText;
+            return shownText(el, squash(inner), inner);
+        };
         const ownText = el => {
             const own = [];
             for (const node of [el, shadowOf(el)]) {

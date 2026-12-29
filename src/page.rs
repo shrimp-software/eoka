@@ -31,13 +31,13 @@ use crate::error::Result;
 use crate::{BrowserConfig, FrameId, TargetId};
 
 pub(crate) use input::{
-    coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_up,
-    coordinated_mouse_wheel, coordinated_type_char, paced_moves, ActionInput, DragInput,
-    HeldInputState, HeldMoves, Sink, Tab, MOUSE_DRAG,
+    coordinated_key_down, coordinated_key_press, coordinated_key_up, coordinated_mouse_down,
+    coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, paced_moves, ActionInput,
+    DragInput, HeldInputState, HeldMoves, Sink, Tab, MOUSE_DRAG,
 };
 
 pub(crate) use elements::upload_call;
-pub(crate) use frames::AttachedFrame;
+pub(crate) use frames::{AttachedFrame, FrameRoute, PathFrame};
 pub(crate) use navigation::{classify_navigation, NavigationStart};
 pub(crate) use wait::poll;
 

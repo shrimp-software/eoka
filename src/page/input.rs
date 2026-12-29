@@ -3,11 +3,13 @@ mod coordinated;
 mod drag;
 mod held;
 pub(crate) use action::{ActionInput, HeldMoves, Tab};
-use coordinated::{char_key_events, key_event, mouse_event, release_held, type_char};
+use coordinated::{
+    after_press, char_key_events, key_event, mouse_event, press_combo, release_held, type_char,
+};
 pub(crate) use coordinated::{
-    coordinated_key_down, coordinated_key_up, coordinated_mouse_down, coordinated_mouse_move,
-    coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, held_mouse_down,
-    held_mouse_move, held_mouse_up, paced_moves, Sink, MOUSE_DRAG,
+    coordinated_key_down, coordinated_key_press, coordinated_key_up, coordinated_mouse_down,
+    coordinated_mouse_move, coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char,
+    held_mouse_down, held_mouse_move, held_mouse_up, paced_moves, Sink, MOUSE_DRAG,
 };
 pub(crate) use drag::DragInput;
 pub(crate) use held::HeldInputState;
@@ -94,7 +96,8 @@ impl Keyboard<'_> {
     /// Press and hold a key, optionally including modifiers in `key`.
     ///
     /// For example, `down("Ctrl+A")` dispatches `A` with the Control
-    /// modifier. To hold a modifier across calls, use `down("Ctrl")`,
+    /// modifier, but no key-down for Control itself, unlike
+    /// [`Keyboard::press`]. To hold a modifier across calls, use `down("Ctrl")`,
     /// then `down("A")`. Printable key-downs can insert text; key-up and
     /// cleanup never insert text. A literal `"A"` means uppercase, while `"a"`
     /// means lowercase unless Shift is held. An unknown key name fails with
@@ -105,12 +108,14 @@ impl Keyboard<'_> {
         coordinated_key_down(self.session, key).await
     }
 
-    /// Press and release `key` (`down` then `up`) as a raw primitive that,
-    /// unlike [`Action::press_key`](crate::Action::press_key), runs while other keys or buttons are held,
-    /// so held modifiers apply. It verifies nothing and returns no receipt.
+    /// Press and release `key` as a raw primitive that, unlike
+    /// [`Action::press_key`](crate::Action::press_key), runs while other keys or buttons are held,
+    /// so held modifiers apply. The modifiers of a combination are pressed
+    /// first and released last, except those held already. It verifies nothing
+    /// and returns no receipt.
     pub async fn press(self, key: &str) -> Result<()> {
-        self.down(key).await?;
-        self.up(key).await
+        crate::keyboard::validate_key_combo(key)?;
+        coordinated_key_press(self.session, key, None).await
     }
 
     /// Release a key held with [`Keyboard::down`].

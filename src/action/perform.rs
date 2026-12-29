@@ -1,7 +1,9 @@
 use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Node},
+    locator::{
+        is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Press, PROPERTIES,
+    },
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -53,6 +55,13 @@ const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('
 /// whole action deadline on a visible tab), or `"hidden"` at once in a tab
 /// that is hidden or becomes so, which renders no frames.
 const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
+/// What [`STABLE_BOX`] finds, and the target's properties right after it.
+static SETTLED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "async function(by){{const stable=await ({STABLE_BOX}).call(this);\
+         return [stable,stable==='hidden'?null:({PROPERTIES}).call(this,by)]}}"
+    )
+});
 /// For each entry of `v`, the enabled options matching it by value (with
 /// `byValue`), else by exact trimmed label: how many, and the value of the
 /// first. Null when there is none.
@@ -127,6 +136,8 @@ pub(super) enum Verification {
         expected: String,
     },
 }
+
+const CELL_FOCUSED: &str = include_str!("cell_focused.js");
 
 pub(super) const CLICK_LOST: &str =
     "the page replaced the target between the press and the release, so it got no click";
@@ -217,7 +228,7 @@ pub(super) async fn prepare(
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
         let mut held = turn.take();
-        let resolved = look_up(page, target, wait.is_some(), dispatch).await?;
+        let resolved = look_up(page, action, target, wait.is_some(), dispatch).await?;
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
@@ -240,20 +251,14 @@ pub(super) async fn prepare(
             continue;
         };
         missing = None;
-        let props = pressable(&mut node, action).await?;
+        let mut props = pressable(&mut node, action).await?;
         let upload = matches!(action, Action::Upload { .. });
-        let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
+        let cell = is_cell(action, &props);
+        let editable = !cell && matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
-            if let Some(why) = unsupported_text_input(action, &props) {
-                return Err(Error::coded(ErrorCode::UnsupportedInput, why));
-            }
+            refuse_unsupported(action, &props)?;
         }
-        // A human fill or typing clicks its field, so it prepares like a click.
-        // A native control (a slider, a date) is set by script, with no pointer.
-        let pointer = matches!(
-            action,
-            Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. }
-        ) || (is_human(action) && editable && props["fillMode"] != "native");
+        let pointer = needs_pointer(action, &props);
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
@@ -283,7 +288,7 @@ pub(super) async fn prepare(
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
             // One frame apart: animations advance before rAF callbacks, so a moving
             // target reports a different box in the next frame's callback.
-            let stable = node.call(STABLE_BOX, vec![]).await?;
+            let (stable, current) = settled(page, &node, pointer).await?;
             if stable == "hidden" {
                 // A tab another tab hid (a popup opened in front of it) draws
                 // nothing until shown; switch to it, as a user would.
@@ -296,7 +301,6 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
-            let current = node.properties().await?;
             let blocker = blocker(&stable, pointer, &current);
             dispatch.note_blocker(blocker.as_ref().map(|(_, why)| why.clone()));
             if let Some((note, _)) = blocker {
@@ -307,7 +311,9 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
+            props = current;
         }
+        node.prepared = Some(props);
         if leaves(page, dispatch, &mut leaving).await {
             continue;
         }
@@ -317,18 +323,39 @@ pub(super) async fn prepare(
     }
 }
 
-/// The action's target. An action that waits also waits for a list whose rows
+/// [`SETTLED`]'s two answers. For a pointer, which needs the target's place on
+/// the page next, the way there is looked up meanwhile.
+async fn settled(page: &Page, node: &Node, pointer: bool) -> Result<(Value, Value)> {
+    let route = async {
+        if pointer {
+            node.find_route(page).await;
+        }
+    };
+    let (settled, ()) = futures_util::future::join(node.call_by_press(&SETTLED), route).await;
+    Ok(serde_json::from_value(settled?)?)
+}
+
+/// The action's target, with its properties read as it is found. An action that waits also waits for a list whose rows
 /// are animating to settle on one match.
 async fn look_up(
     page: &Page,
+    action: &Action,
     target: &LocatorSpec,
     waits: bool,
     dispatch: &Dispatch,
 ) -> Result<Option<Node>> {
+    let look = match action {
+        Action::Focus { .. } | Action::ScrollIntoView { .. } => Look::state(),
+        // These may press the label that covers their control.
+        Action::Click { .. } | Action::Fill { .. } | Action::Type { .. } => {
+            Look::before_input(Press::Label)
+        }
+        _ => Look::before_input(Press::Target),
+    };
     if !waits {
-        return resolve(page, target).await;
+        return resolve(page, target, Some(&look)).await;
     }
-    resolve_settled(page, target, || {
+    resolve_settled(page, target, &look, || {
         dispatch.note("preparation: target matches several elements, one animating");
     })
     .await
@@ -378,11 +405,8 @@ const LEAVE_WAIT: Duration = Duration::from_millis(500);
 /// until it commits or stops, and the next look at the page waits for that.
 /// Also false [`LEAVE_WAIT`] after `since`, the first time this was true.
 async fn leaves(page: &Page, dispatch: &Dispatch, since: &mut Option<Instant>) -> bool {
-    let session = page.session();
-    let leaving = session
-        .transport()
-        .is_leaving(session.session_id().as_str(), page.target_id().as_str())
-        && since.get_or_insert_with(Instant::now).elapsed() < LEAVE_WAIT;
+    let leaving =
+        page.is_leaving() && since.get_or_insert_with(Instant::now).elapsed() < LEAVE_WAIT;
     if leaving {
         pause_for(dispatch, "preparation: waiting for the page to navigate").await;
     }
@@ -420,20 +444,20 @@ pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: 
     }
 }
 
-/// The node's properties, with its label taken into account: a click, fill or
-/// typing may press the label that covers its control, and a click on a hidden
-/// checkbox or radio button turns `node` into the visible part of its label.
+/// The node's properties as [`look_up`] asked for them. A click on a hidden
+/// checkbox or radio button turns `node` into the visible part of its label. A
+/// pointer on a slider's hidden input goes to its thumb.
 async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
-    if matches!(action, Action::Focus { .. } | Action::ScrollIntoView { .. }) {
-        return node.properties().await;
-    }
-    let click = matches!(action, Action::Click { .. });
-    if click || matches!(action, Action::Fill { .. } | Action::Type { .. }) {
-        node.accept_label();
-    }
-    let props = node.properties_before_input().await?;
-    if click
-        && matches!(props["type"].as_str(), Some("checkbox" | "radio"))
+    let props = node.look().await?;
+    let stands_in = match props["type"].as_str() {
+        Some("checkbox" | "radio") => matches!(action, Action::Click { .. }),
+        Some("range") => matches!(
+            action,
+            Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. }
+        ),
+        _ => false,
+    };
+    if stands_in
         && props["disabled"] != true
         && (props["receives"] != true || props["byLabel"] == true)
         && node.stand_in().await?
@@ -479,6 +503,13 @@ fn blocker(stable: &Value, pointer: bool, current: &Value) -> Option<(&'static s
     Some(("preparation: target moving", "target moving".to_owned()))
 }
 
+fn refuse_unsupported(action: &Action, props: &Value) -> Result<()> {
+    match unsupported_text_input(action, props) {
+        Some(why) => Err(Error::coded(ErrorCode::UnsupportedInput, why)),
+        None => Ok(()),
+    }
+}
+
 /// Why a fill or `type_text` can never work on this control, which no wait
 /// changes: a `<select>`, a checkbox or a non-text `<input>`.
 fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str> {
@@ -508,6 +539,25 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
 /// `Action::default_pace`.
 fn mode(input_mode: Option<crate::InputMode>) -> crate::InputMode {
     input_mode.unwrap_or(crate::InputMode::Sequential)
+}
+
+/// Whether `action` types into a grid's cell: a click selects the cell, and
+/// the first key opens its editor.
+fn is_cell(action: &Action, props: &Value) -> bool {
+    matches!(action, Action::Type { .. }) && props["cell"] == true
+}
+
+/// Whether `action` starts with the pointer on its target. A human fill or
+/// typing clicks its field, so it prepares like a click. A native control (a
+/// slider, a date) is set by script, with no pointer.
+fn needs_pointer(action: &Action, props: &Value) -> bool {
+    match action {
+        Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. } => true,
+        Action::Fill { .. } | Action::Type { .. } => {
+            is_cell(action, props) || (is_human(action) && props["fillMode"] != "native")
+        }
+        _ => false,
+    }
 }
 
 /// Whether `action` moves at a person's pace.
@@ -635,8 +685,13 @@ async fn follow(
     dispatch: &Dispatch,
     press: bool,
 ) -> Result<Option<(f64, f64)>> {
-    for _ in 0..FOLLOWS {
-        let centre = shown_point(page, node, press, dispatch).await?;
+    for attempt in 0..FOLLOWS {
+        let local = if press && attempt == 0 {
+            approach_point(node).await?
+        } else {
+            frame_point(node, press).await?
+        };
+        let centre = shown_point(page, node, local, press, dispatch).await?;
         // An offset is the same in the target's own frame.
         let from = input.pointer().map(|(x, y)| (x - centre.0, y - centre.1));
         let (aim, before) =
@@ -707,11 +762,13 @@ async fn unmoved(
     let Some(local) = before["x"].as_f64().zip(before["y"].as_f64()) else {
         return Ok(false);
     };
-    let on_page = match &node.frame_id {
-        Some(frame) => page.map_frame_point(frame, local, true).await?,
-        None => local,
+    let (on_page, now) = match read_together(node, local, require_enabled).await? {
+        Some(read) => read,
+        None => (
+            node.on_page(page, local).await?,
+            frame_point(node, require_enabled).await?,
+        ),
     };
-    let now = frame_point(node, require_enabled).await?;
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= DRIFT;
     Ok(near(local, now) && near(centre, on_page))
 }
@@ -814,9 +871,79 @@ async fn has_scroll_room(page: &Page, down: bool) -> bool {
 /// reach, before `scrollIntoView` jumps there: the jump comes either way.
 const FAR_WHEEL_NOTCHES: std::ops::RangeInclusive<u32> = 4..=6;
 
+/// Times the pointer gets out of the way of a field on one scroll before the
+/// rest is left to `scrollIntoView`.
+const MAX_DETOURS: u8 = 3;
+
+/// Where the target is, and where to turn the wheel towards it for a pointer
+/// at the given point; see `wheel_place.js`.
+const WHEEL_LOOK: &str = concat!(
+    "function(x,y){",
+    include_str!("wheel_place.js"),
+    "const {top,height}=this.getBoundingClientRect();",
+    "return {top,height,place:wheelPlace(this,x,y,top+height/2>innerHeight/2)}}"
+);
+
+/// [`WHEEL_LOOK`] without a target: `down` or not, whatever scrolls there.
+const WHEEL_PLACE: &str = concat!(
+    "function(x,y,down){",
+    include_str!("wheel_place.js"),
+    "return wheelPlace(null,x,y,down)}"
+);
+
+/// Where the wheel does no harm.
+#[derive(serde::Deserialize)]
+#[serde(from = "WheelAnswer")]
+pub(crate) enum WheelPlace {
+    /// Where the pointer is.
+    Here,
+    /// At this point, to which the pointer has to go first.
+    At((f64, f64)),
+    /// Nowhere in the viewport.
+    Nowhere,
+}
+
+/// The answer of `wheel_place.js`: null, a point or false.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum WheelAnswer {
+    Point((f64, f64)),
+    Found(Option<bool>),
+}
+
+impl From<WheelAnswer> for WheelPlace {
+    fn from(answer: WheelAnswer) -> Self {
+        match answer {
+            WheelAnswer::Point(at) => Self::At(at),
+            WheelAnswer::Found(None) => Self::Here,
+            WheelAnswer::Found(Some(_)) => Self::Nowhere,
+        }
+    }
+}
+
+/// Where to turn the wheel for a pointer at `(x, y)` when no target tells.
+pub(crate) async fn wheel_place(
+    session: &crate::cdp::Session,
+    (x, y): (f64, f64),
+    down: bool,
+) -> Result<WheelPlace> {
+    let args = [json!(x), json!(y), json!(down)];
+    let place = super::call_in_top_world(session, WHEEL_PLACE, &args).await?;
+    Ok(serde_json::from_value(place)?)
+}
+
+/// What [`WHEEL_LOOK`] returns.
+#[derive(serde::Deserialize)]
+struct WheelLook {
+    top: f64,
+    height: f64,
+    place: WheelPlace,
+}
+
 /// Bring a top-frame target into view with wheel notches at the pointer, as
 /// a person scrolls, instead of a script scroll that fires `scroll` events
-/// with no wheel input. Stops when the target is in the middle of the
+/// with no wheel input. The pointer first leaves a field whose value the wheel
+/// would change. Stops when the target is in the middle of the
 /// viewport, when a notch moves nothing (the pointer is over another
 /// scroller, or the page cannot scroll further) or after
 /// [`MAX_WHEEL_NOTCHES`] ([`FAR_WHEEL_NOTCHES`] if those would leave the target
@@ -838,7 +965,7 @@ async fn wheel_into_view(
         .ok();
     let (width, height) = crate::stealth::human::profile::viewport_size(metrics.as_ref());
     let notch = input.wheel_notch();
-    let origin = match input.pointer() {
+    let mut origin = match input.pointer() {
         Some((x, y)) if x >= 0.0 && y >= 0.0 && x < width && y < height => (x, y),
         _ => {
             let x = width * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
@@ -852,14 +979,29 @@ async fn wheel_into_view(
     let mut turned = 0;
     let mut unmoved = 0;
     let mut turned_at = Instant::now();
+    let mut detours = 0;
     while turned < notches {
-        let rect = &node.properties().await?["rect"];
-        let (Some(top), Some(rect_height)) = (rect[1].as_f64(), rect[3].as_f64()) else {
-            return Ok(());
-        };
+        let look = node
+            .call(WHEEL_LOOK, vec![json!(origin.0), json!(origin.1)])
+            .await?;
+        let WheelLook {
+            top,
+            height: rect_height,
+            place,
+        } = serde_json::from_value(look)?;
         let offset = top + rect_height / 2.0 - height / 2.0;
         if offset.abs() <= height / 4.0 {
             return Ok(());
+        }
+        match place {
+            WheelPlace::Here => {}
+            WheelPlace::At((x, y)) if detours < MAX_DETOURS => {
+                detours += 1;
+                input.human_move(dispatch, x, y, None, false, None).await?;
+                origin = (x, y);
+                continue;
+            }
+            _ => return Ok(()),
         }
         if last.is_some_and(|previous| (previous - top).abs() < 1.0) {
             // A slow page draws the last notch late; one that cannot scroll
@@ -909,9 +1051,22 @@ async fn aim(node: &Node, from: Option<(f64, f64)>) -> Result<Aim> {
     node.aim(fraction(), fraction(), from).await
 }
 
-/// The target's centre in its own frame's viewport.
+/// The target's centre in its own frame's viewport now.
 async fn frame_point(node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
-    let props = node.properties().await?;
+    point_in(&node.call_by_press(PROPERTIES).await?, require_enabled)
+}
+
+/// Where to move the pointer for a press: the target's centre as
+/// [`prepare`] saw it. Only for a press that looks again once it is there.
+async fn approach_point(node: &Node) -> Result<(f64, f64)> {
+    match &node.prepared {
+        Some(props) => point_in(props, true),
+        None => frame_point(node, true).await,
+    }
+}
+
+/// The target's centre in its own frame's viewport, if `props` let it take input.
+fn point_in(props: &Value, require_enabled: bool) -> Result<(f64, f64)> {
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
         return Err(actionability_changed("target no longer receives input"));
     }
@@ -924,17 +1079,43 @@ async fn frame_point(node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
 /// The viewport point of the target's centre, where non-human input goes.
 pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
     let local = frame_point(node, require_enabled).await?;
-    match &node.frame_id {
-        Some(frame) => page.map_frame_point(frame, local, true).await,
-        None => Ok(local),
+    node.on_page(page, local).await
+}
+
+/// `local` on the page, and the target's centre in its frame, both read in the
+/// one round trip before a press. `None` where that is not possible: outside an
+/// iframe there is one thing to read, and each further iframe on the way
+/// takes a round trip, after which the centre would be out of date.
+async fn read_together(
+    node: &Node,
+    local: (f64, f64),
+    require_enabled: bool,
+) -> Result<Option<((f64, f64), (f64, f64))>> {
+    let Some(route) = node.single_route() else {
+        return Ok(None);
+    };
+    let read = futures_util::future::join(route.map(local), frame_point(node, require_enabled));
+    match read.await {
+        (Err(error), _) if error.raised_by_chrome() => Ok(None),
+        (on_page, now) => Ok(Some((on_page?, now?))),
     }
+}
+
+/// Whether the target still takes a press where it did: at `local` in its own
+/// frame, and at `centre` on the page.
+async fn stayed(page: &Page, node: &Node, local: (f64, f64), centre: (f64, f64)) -> Result<bool> {
+    Ok(match read_together(node, local, true).await? {
+        Some((on_page, now)) => same_point(local, now) && same_point(centre, on_page),
+        None => same_point(centre, point(page, node, true).await?),
+    })
 }
 
 /// How long the documents around a cross-site frame get to follow a scroll
 /// that started inside it.
 const OUTER_SCROLL_WAIT: Duration = Duration::from_secs(1);
 
-/// [`point`], bringing the target's frame into view first where needed.
+/// The viewport point of `local`, the target's centre in its own frame,
+/// bringing that frame into view first where needed.
 ///
 /// `properties.js` sees only the frame's own viewport, so a target in an
 /// iframe that is below the fold, scrolled out of its container or under a
@@ -944,15 +1125,12 @@ const OUTER_SCROLL_WAIT: Duration = Duration::from_secs(1);
 async fn shown_point(
     page: &Page,
     node: &Node,
+    local: (f64, f64),
     require_enabled: bool,
     dispatch: &Dispatch,
 ) -> Result<(f64, f64)> {
     let hidden = |error: &Error| error.code() == ErrorCode::ActionabilityChanged;
-    let local = frame_point(node, require_enabled).await?;
-    let Some(frame) = &node.frame_id else {
-        return Ok(local);
-    };
-    match page.map_frame_point(frame, local, true).await {
+    match node.on_page(page, local).await {
         Err(error) if hidden(&error) => {}
         mapped => return mapped,
     }
@@ -1029,19 +1207,6 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
         ) => document_gone(error),
         _ => false,
     }
-}
-
-/// Inserted text is lost without an editable focus, so reporting that as success
-/// would be false. A focused frame may hold the editable element, so it is allowed.
-async fn require_editable_focus(page: &Page) -> Result<()> {
-    // In the isolated world, so a page never sees eoka read its focus.
-    const FOCUS: &str = concat!("() => ", include_str!("editable_focus.js"));
-    if crate::action::call_in_top_world(page.session(), FOCUS, &[]).await? != Value::Bool(true) {
-        return Err(Error::input_state(
-            "No editable element has focus; focus one, or type into a locator",
-        ));
-    }
-    Ok(())
 }
 
 /// Checked before every typed character, so it reads only what it needs:
@@ -1124,6 +1289,66 @@ async fn type_into(
     Ok(boxes.followed())
 }
 
+/// Moves the pointer to the target and returns the point to press.
+async fn aim_press(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    human: bool,
+) -> Result<(f64, f64)> {
+    if human {
+        return follow(page, node, input, dispatch, true)
+            .await?
+            .ok_or_else(moved);
+    }
+    let local = approach_point(node).await?;
+    let (x, y) = shown_point(page, node, local, true, dispatch).await?;
+    input.move_to(dispatch, x, y).await?;
+    reach(page, node, input, dispatch, x, y).await?;
+    if !stayed(page, node, local, (x, y)).await? {
+        return Err(moved());
+    }
+    Ok((x, y))
+}
+
+/// Click a grid's cell, unless it has the focus, and type to it. The text
+/// replaces what the cell holds, as it does for a person.
+async fn type_into_cell(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+    mode: crate::InputMode,
+) -> Result<()> {
+    if mode == crate::InputMode::Bulk {
+        return Err(super::typed_focus::keys_only());
+    }
+    let replaced = |error| document_replaced(error, "during input");
+    if node.call(CELL_FOCUSED, vec![json!(false)]).await? != true {
+        let human = mode == crate::InputMode::Human;
+        let (x, y) = aim_press(page, node, input, dispatch, human).await?;
+        input.click(dispatch, x, y, 1, human).await?;
+        // A cell that takes no focus would leave the text to another field.
+        let until = Instant::now() + FOCUS_WAIT;
+        while node
+            .call(CELL_FOCUSED, vec![json!(true)])
+            .await
+            .map_err(replaced)?
+            != true
+        {
+            if Instant::now() >= until {
+                return Err(Error::input_state(
+                    "The grid cell did not take the focus when it was clicked, so nothing was typed",
+                ));
+            }
+            pause().await;
+        }
+    }
+    super::typed_focus::type_text(page, input, dispatch, text, mode).await
+}
+
 #[expect(clippy::too_many_lines, reason = "one match over every action kind")]
 pub(super) async fn perform(
     page: &Page,
@@ -1148,7 +1373,8 @@ pub(super) async fn perform(
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let node = required()?;
-            let mut start = shown_point(page, node, true, dispatch).await?;
+            let local = frame_point(node, true).await?;
+            let mut start = shown_point(page, node, local, true, dispatch).await?;
             if node.out_of_process(page) {
                 input.move_to(dispatch, start.0, start.1).await?;
                 reach(page, node, input, dispatch, start.0, start.1).await?;
@@ -1186,19 +1412,7 @@ pub(super) async fn perform(
             if human && *clicks != ClickCount::Double {
                 return Box::pin(human_click(page, node, input, dispatch)).await;
             }
-            let (x, y) = if human {
-                follow(page, node, input, dispatch, true)
-                    .await?
-                    .ok_or_else(moved)?
-            } else {
-                let (x, y) = shown_point(page, node, true, dispatch).await?;
-                input.move_to(dispatch, x, y).await?;
-                reach(page, node, input, dispatch, x, y).await?;
-                if !same_point((x, y), point(page, node, true).await?) {
-                    return Err(moved());
-                }
-                (x, y)
-            };
+            let (x, y) = aim_press(page, node, input, dispatch, human).await?;
             input.click(dispatch, x, y, 1, human).await?;
             if *clicks == ClickCount::Double {
                 input.click(dispatch, x, y, 2, human).await?;
@@ -1215,6 +1429,11 @@ pub(super) async fn perform(
         } => {
             let node = required()?;
             let mode = mode(*input_mode);
+            let prepared = node.prepared.as_ref();
+            if prepared.is_some_and(|props| is_cell(action, props)) {
+                type_into_cell(page, node, input, dispatch, text, mode).await?;
+                return Ok(Verification::Explicit);
+            }
             let human = mode == crate::InputMode::Human;
             focus_to_append(page, node, input, dispatch, human).await?;
             type_into(page, node, input, dispatch, text, mode, Tab::Key).await?;
@@ -1225,12 +1444,7 @@ pub(super) async fn perform(
             text,
             input_mode,
         } => {
-            require_editable_focus(page).await?;
-            input
-                .text(dispatch, text, mode(*input_mode), Tab::Key, || async {
-                    Ok(())
-                })
-                .await?;
+            super::typed_focus::type_text(page, input, dispatch, text, mode(*input_mode)).await?;
             Ok(Verification::Explicit)
         }
         Action::Select { values, by, .. } => {
@@ -1271,9 +1485,20 @@ pub(super) async fn perform(
                     .await?
                     .ok_or_else(moved)?
             } else {
-                shown_point(page, node, false, dispatch).await?
+                let local = frame_point(node, false).await?;
+                shown_point(page, node, local, false, dispatch).await?
             };
             input.hover(dispatch, x, y).await?;
+            // The page around a cross-site iframe that has just loaded may get
+            // the move (see `reach`). A failed look is the verification's.
+            let until = Instant::now() + REACH_WAIT;
+            while node.out_of_process(page)
+                && matches!(node.pointer_arrived().await, Ok(false))
+                && Instant::now() < until
+            {
+                pause().await;
+                input.hover(dispatch, x, y).await?;
+            }
             Ok(property(Evidence::Hovered, json!(true)))
         }
         Action::ScrollIntoView { .. } => {
@@ -1392,8 +1617,21 @@ async fn select_values(
             values
         }
     };
-    let valid = node.call(SELECT_VALID, vec![json!(values)]).await?;
-    if valid != true {
+    // Read together. What they are read for comes after the first is checked.
+    let way = async {
+        match values.as_slice() {
+            // macOS has a native menu for a popup, which dispatched keys never reach.
+            [value] if !cfg!(target_os = "macos") => Way::find(node, value).await,
+            _ => Ok(None),
+        }
+    };
+    let (valid, props, way) = Box::pin(futures_util::future::join3(
+        node.call(SELECT_VALID, vec![json!(values)]),
+        node.properties(),
+        way,
+    ))
+    .await;
+    if valid? != true {
         if let [value] = values.as_slice() {
             return Err(no_option(node, value, by, 0).await);
         }
@@ -1401,14 +1639,16 @@ async fn select_values(
     }
     dispatch.note_blocker(None);
     let expected = normalized_values(&values);
-    let mut existing: Vec<String> =
-        serde_json::from_value(node.properties().await?["selected"].clone())?;
+    let props = props?;
+    let mut existing: Vec<String> = serde_json::from_value(props["selected"].clone())?;
     existing.sort();
     if existing == expected {
         return Ok(Verification::Noop);
     }
-    let picked = match values.as_slice() {
-        [value] => pick_from_popup(page, node, input, dispatch, value).await?,
+    let picked = match (values.as_slice(), way?) {
+        ([value], Some(way)) => {
+            pick_from_popup(page, node, input, dispatch, (value, way, &props)).await?
+        }
         _ => false,
     };
     if !picked && mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await? != true
@@ -1502,35 +1742,27 @@ async fn uncover(
 /// Pick `value` in a drop-down as a person does: click it open, arrow to the
 /// option (or, far down, type to it: see [`Route`]) and press Enter, so the
 /// page gets one trusted `input` and `change`. A script assignment fires
-/// untrusted ones (`isTrusted` false), which no person's choice produces. Returns false, having sent nothing, where the
-/// popup cannot be driven: lists and multiple selects (no popup), a select
-/// with no enabled current option, an option that is not rendered, and macOS,
-/// whose popup is a native menu that dispatched keys never reach. The same
-/// goes for a drop-down in a hidden tab, which gets no input, or under another
-/// element, such as a styled stand-in, which would get the click. Returns
-/// false too if the popup did not open or reach the option, or Enter committed
-/// another option; the caller then assigns it.
+/// untrusted ones (`isTrusted` false), which no person's choice produces.
+/// Returns false, having sent nothing, where the popup cannot be driven: in a
+/// hidden tab, which gets no input, or under another element, such as a styled
+/// stand-in, which would get the click. Returns false too if the popup did not open or reach the option, or Enter committed
+/// another option; the caller then assigns it. So it does where there is no
+/// `way`: lists and multiple selects (no popup), a select with no enabled
+/// current option, and an option that is not rendered.
 async fn pick_from_popup(
     page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
-    value: &str,
+    (value, way, props): (&str, Way, &Value),
 ) -> Result<bool> {
-    if cfg!(target_os = "macos") {
-        return Ok(false);
-    }
-    let (way, props) =
-        futures_util::future::try_join(Way::find(node, value), node.properties()).await?;
-    let Some(way) = way else {
-        return Ok(false);
-    };
     if props["receives"] != true && !uncover(page, node, input, dispatch).await? {
         return Ok(false);
     }
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
-    let (x, y) = shown_point(page, node, true, dispatch).await?;
+    let local = frame_point(node, true).await?;
+    let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
     input.click(dispatch, x, y, 1, false).await?;
     if !is_open(node).await? {
@@ -1566,6 +1798,15 @@ fn native_format(kind: &str) -> &'static str {
     }
 }
 
+/// Whether the control with these properties holds what a fill is to leave.
+async fn holds(node: &Node, props: &Value, expected: &Value) -> Result<bool> {
+    if props["editor"] == true {
+        // Lines "a" and "b" have the `textContent` "ab", but are not "ab".
+        return node.editor_shows(props, expected).await;
+    }
+    Ok(props["value"] == *expected)
+}
+
 async fn fill(
     page: &Page,
     node: &Node,
@@ -1574,17 +1815,23 @@ async fn fill(
     value: &str,
     input_mode: Option<crate::InputMode>,
 ) -> Result<Verification> {
-    let props = node.properties().await?;
+    let mut props = match &node.prepared {
+        Some(props) => props.clone(),
+        None => node.properties().await?,
+    };
     // A key press per character takes 800 lines past the default deadline.
     let mode = if input_mode.is_none() && props["type"] == "textarea" && many_lines(value) {
         crate::InputMode::Bulk
     } else {
         mode(input_mode)
     };
+    let mut step = Value::Null;
     let expected = if props["fillMode"] == "native" {
-        let normalized = node
-            .call(include_str!("normalize_fill.js"), vec![json!(value)])
-            .await?;
+        let mut normalized = node.normalized(value).await?;
+        if normalized.is_object() {
+            step = normalized;
+            normalized = step["value"].take();
+        }
         if normalized.is_null() {
             let kind = props["type"].as_str().unwrap_or_default();
             return Err(Error::coded(
@@ -1600,18 +1847,18 @@ async fn fill(
         // Text controls store line breaks as "\n"; typing "\r\n" would insert two.
         json!(crate::util::line_feeds(value))
     };
-    let filled = if props["editor"] == true {
-        // Lines "a" and "b" have the `textContent` "ab", but are not "ab".
-        node.editor_shows(&props, &expected).await?
-    } else {
-        props["value"] == expected
-    };
-    if filled {
-        return Ok(Verification::Noop);
+    if holds(node, &props, &expected).await? {
+        // The page may have changed it since.
+        props = node.properties().await?;
+        if holds(node, &props, &expected).await? {
+            return Ok(Verification::Noop);
+        }
     }
     let mut boxes = false;
     if props["fillMode"] == "native" {
-        mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
+        if !step_to(page, node, input, dispatch, &step).await? {
+            mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
+        }
     } else {
         if mode == crate::InputMode::Human {
             click_to_focus(page, node, input, dispatch, false).await?;
@@ -1625,7 +1872,16 @@ async fn fill(
         let cleared = value.is_empty()
             && props["input"] == true
             && clear(page, node, input, dispatch, &props["value"]).await?;
-        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r', '\t']) {
+        let lines = match input_mode {
+            _ if props["editor"] != true => false,
+            None => value.contains(['\n', '\r', '\t']),
+            // Typed code would be indented twice; a person pastes it.
+            Some(crate::InputMode::Human) => {
+                value.contains(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true
+            }
+            Some(_) => false,
+        };
+        if lines {
             fill_lines(page, node, input, dispatch, value).await?;
         } else if !cleared {
             boxes = type_into(page, node, input, dispatch, value, mode, Tab::Text).await?;
@@ -1643,6 +1899,32 @@ async fn fill(
         field: Evidence::Value,
         expected,
     })
+}
+
+/// Set a slider to the value `step` is near and press the key from there; see
+/// `normalize_fill.js`. False, with no key pressed, if there is no such step or
+/// the slider does not take the focus or that value.
+async fn step_to(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    step: &Value,
+) -> Result<bool> {
+    let Some(key) = step["key"].as_str() else {
+        return Ok(false);
+    };
+    let focused = take_focus(node, dispatch, false, true).await?;
+    if !kept_focus(page, node, focused).await? {
+        return Ok(false);
+    }
+    mutation(node, dispatch, SET_VALUE, vec![step["near"].clone()], false).await?;
+    let near = node.properties().await?;
+    if near["value"] != step["near"] || !kept_focus(page, node, near["focused"].clone()).await? {
+        return Ok(false);
+    }
+    input.key(dispatch, key).await?;
+    Ok(true)
 }
 
 /// Press Delete on the selected content of an `<input>`, as a person does:
@@ -1664,6 +1946,12 @@ async fn clear(
 /// Whether Enter in this editor indents the next line, as in `CodeMirror`.
 const INDENTS: &str = "function(){return this.classList.contains('cm-content')}";
 
+/// Whether this editor takes line breaks inserted with the text better than an
+/// Enter per line. Trix misplaces what comes within a frame of its Enter; at a
+/// person's pace nothing does.
+const TAKES_LINES: &str =
+    "function(){return this.classList.contains('cm-content')||this.localName==='trix-editor'}";
+
 /// Fills an editor whose old content is selected with text of several lines
 /// at machine speed. A key per character takes seconds for 200 lines.
 async fn fill_lines(
@@ -1674,18 +1962,18 @@ async fn fill_lines(
     text: &str,
 ) -> Result<()> {
     // Code brings its own indentation. CodeMirror takes text as it is, but
-    // drops a line break at its start.
-    if !text.starts_with(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true {
-        type_into(
-            page,
-            node,
-            input,
-            dispatch,
-            text,
-            crate::InputMode::Bulk,
-            Tab::Text,
-        )
-        .await?;
+    // drops line breaks at its start, where Enter has nothing to indent.
+    if node.call(TAKES_LINES, vec![]).await? == true {
+        let text = crate::util::line_feeds(text);
+        let code = text.trim_start_matches('\n');
+        for _ in code.len()..text.len() {
+            require_focused_editable(page, node).await?;
+            input.key(dispatch, "Enter").await?;
+        }
+        if !code.is_empty() {
+            let bulk = crate::InputMode::Bulk;
+            type_into(page, node, input, dispatch, code, bulk, Tab::Text).await?;
+        }
         return Ok(());
     }
     input
@@ -1828,12 +2116,12 @@ async fn give_up(page: &Page, target: &LocatorSpec, grace: Duration) -> Result<O
     }
     Ok(Some(Error::coded(
         ErrorCode::TargetUnavailable,
-        missing_message(target, grace, &miss.similar),
+        missing_message(target, grace, &miss),
     )))
 }
 
 /// "`target` matched nothing after 5s; similar: …".
-fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) -> String {
+fn missing_message(target: &LocatorSpec, grace: Duration, miss: &Miss) -> String {
     let waited = grace.as_millis();
     let waited = if waited % 1000 == 0 {
         format!("{}s", waited / 1000)
@@ -1847,9 +2135,12 @@ fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) ->
             message.push_str(text);
         }
     }
-    if !similar.is_empty() {
+    if miss.choice {
+        message.push_str("; it is a choice of a drop-down: select it there");
+    }
+    if !miss.similar.is_empty() {
         message.push_str("; similar: ");
-        message.push_str(&similar.join(", "));
+        message.push_str(&miss.similar.join(", "));
     }
     message
 }
@@ -1957,22 +2248,44 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_upload_files, missing_message, normalized_values, retryable_preparation};
+    use super::{
+        inspect_upload_files, missing_message, normalized_values, retryable_preparation, Miss,
+    };
     use crate::{Action, Error, ErrorCode, LocatorQuery, LocatorSpec};
     use serde_json::json;
 
     #[test]
     fn missing_message_names_the_locator_and_similar_ones() {
         let spec: LocatorSpec = "placeholder:Search".parse().unwrap();
-        let similar = ["placeholder:Search products".to_owned()];
+        let miss = |similar: &[&str], choice| Miss {
+            loaded: true,
+            similar: similar.iter().map(ToString::to_string).collect(),
+            choice,
+        };
         assert_eq!(
-            missing_message(&spec, std::time::Duration::from_secs(5), &similar),
+            missing_message(
+                &spec,
+                std::time::Duration::from_secs(5),
+                &miss(&["placeholder:Search products"], false)
+            ),
             "placeholder:Search matched nothing after 5s; similar: placeholder:Search products"
         );
         let spec = LocatorSpec::text("#go");
         assert_eq!(
-            missing_message(&spec, std::time::Duration::from_millis(1500), &[]),
+            missing_message(
+                &spec,
+                std::time::Duration::from_millis(1500),
+                &miss(&[], false)
+            ),
             "text:#go matched nothing after 1500ms; for a CSS selector write css:#go"
+        );
+        assert_eq!(
+            missing_message(
+                &LocatorSpec::text("Rome"),
+                std::time::Duration::from_secs(5),
+                &miss(&[], true)
+            ),
+            "text:Rome matched nothing after 5s; it is a choice of a drop-down: select it there"
         );
     }
 

@@ -75,6 +75,12 @@ All notable changes to this project will be documented in this file.
   each frame after their first use there. Over a 1 Mbit/s link with 40 ms round
   trips `exists()` takes 0.1 s instead of 0.19, and a search through a page with
   100 iframes 2.3 s instead of 11.7.
+- Ordinary steps take fewer round trips to Chrome, which shows on a remote one.
+  With 150 ms per round trip `exists()`, `state()` and a wait that is already
+  met take one instead of two (0.16 s instead of 0.32), a click 9 instead of 13
+  (1.3 s instead of 1.9), a click in an iframe about half (1.9 s instead of
+  3.8), and `goto` 4 instead of 6. What is checked right before a press, and
+  when, has not changed.
 - Selecting many options of a multiple `<select>` at once looks them all up in
   one call. All 5,000 options of a list take 0.1 s instead of 4 by value and 18
   by label.
@@ -90,6 +96,24 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A `text:` locator inside another one (`page.locator("#results").locator("text:Seed 7")`)
+  finds text that a link or button elsewhere on the page shows too. It matched
+  nothing, and `Expectation::hidden` on it came true while the text was visible.
+- Filling several lines into Trix (Rails Action Text) at machine speed no longer
+  doubles line breaks and fails with `value_mismatch`.
+- `type_text` on a cell of a spreadsheet such as AG Grid or Handsontable clicks
+  the cell and types into it. It waited for the cell to become a text field until
+  the deadline and failed.
+- A wait or call on a page whose JavaScript dialog is open fails with
+  `dialog_open` and names the dialog ("leave page?" included) instead of
+  `unresponsive`; a wait with a shorter timeout names it too.
+- Input into a cross-site iframe that the page replaces meanwhile fails with
+  `target_stale`. It reported `target_closed`, as if the tab were gone.
+- `Element::bounding_box` and `center` of an element in an iframe that has since
+  moved to another site fail with `target_stale`. They could report the box of an
+  element of the page around the iframe.
+- A hover in a cross-site iframe that has just loaded moves the pointer again until
+  Chrome sends it there, as clicks do. The move could be lost and the hover fail.
 - WebSocket and server-sent messages that a page receives no longer hold calls
   up on the connection to a distant Chrome (one that takes 20ms or more to
   answer). eoka never read them, but a page with a live video, dashboard or price
@@ -156,6 +180,12 @@ All notable changes to this project will be documented in this file.
   the page replaces while the button is down, as a live list does, no longer
   reports success. Chrome makes no click event then. The action fails with
   `target_stale`, or its expectation decides. eoka does not click again.
+- In `Mode::Stealth`, a scroll to the next target no longer changes the number
+  just filled in. The wheel turned over the focused number field, and Chrome
+  took a notch as a step: a quantity of 30 was sent as 29. The pointer now
+  leaves such a field first, also for `Human::scroll`. A press on a narrow
+  number field no longer lands on its arrows, which made a fill of 30 end as
+  130.
 - When two eoka programs drive one page, a lookup right after a navigation no
   longer fails now and then with "Cannot find context with specified id".
   Chrome gives both the same isolated world, where each now uses its own names.
@@ -242,10 +272,20 @@ All notable changes to this project will be documented in this file.
   shows its placeholder or an empty template, `(___) ___-____`, counts as empty.
 - A fill that the page reformats is verified after 100 ms without another
   change instead of 750.
+- `press_key`, `keyboard().press` and `Human::press_key` press the modifiers of a
+  combination first and release them last. `Control+s` sent only the `s`, marked
+  with Ctrl, so pages that follow which keys are down (Directus, `VueUse`'s
+  `useMagicKeys`) ignored it while eoka reported success. A modifier the caller
+  holds is left alone. The keys go out together, so a combination takes a round
+  trip less than before.
 - A code filled or typed into the first of four or more one-character boxes goes
   on in the box the page moves the focus to, if that is the next one and empty.
   It stopped after one character. A focus that moves anywhere else still stops
   the typing with `actionability_changed`.
+- `Action::insert_text` types over the selected cell of a spreadsheet (AG Grid,
+  Handsontable), whose first key opens the editor. It was refused with "No
+  editable element has focus". It fails if that key opens no editor and changes
+  nothing, and before any key if the cell says that it is read-only.
 - An action or expectation no longer fails at once with `ambiguous_target` while
   a list item animates out beside the item that replaces it, as in Vue and
   Svelte lists. While an animation that will end runs on one of several matches
@@ -254,6 +294,17 @@ All notable changes to this project will be documented in this file.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
+- Text locators no longer match the choices of a drop-down that it does not
+  draw. `text:Rome` was visible while Rome was only a choice of a closed
+  `<select>`, and a click on it pressed the middle of the drop-down. The chosen
+  one still matches. The options of a list box match themselves, so
+  `click("text:tag 151")` selects that tag, not the one in the middle of the
+  list. To wait for a choice to load, use `Expectation::text_contains` on the
+  `<select>`.
+- Clicks and hovers reach a label in an SVG drawing that leaves the pointer to
+  the shape it is written on, such as a node's name in Node-RED. They ran into
+  the deadline as "covered by rect". Only a shape in the label's own group and
+  painted below it counts.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
@@ -266,14 +317,27 @@ All notable changes to this project will be documented in this file.
   breaks; it now also reads the editor line by line, as does
   `Expectation::value`. A fill of "ab" no longer counts as already done when
   the editor holds "a" and "b" on two lines.
+- Filling a CodeMirror editor, such as a JupyterLab cell, with code of several
+  lines works at a person's pace too. Enter indents the next line there, so
+  typed code came out indented twice and the fill failed after about 10 s. It
+  now goes in at once, as `Mode::Plain` does and as a person pastes it. Code
+  that starts with a blank line works in both modes.
 - `Expectation::network_idle` holds again after going back or forward to a page
   that Chrome kept: such a page sends no load events, so the wait ran into its
   deadline. Requests the page was left with still count. `replaceState`,
   `pushState` and fragment changes no longer restart the quiet period, so pages
   that update their URL all the time become idle too.
+- Filling "7" into a part of a date or time field that then shows "07", as in
+  React Aria and Streamlit, no longer fails with `value_mismatch`. An editable
+  `spinbutton` is checked by its `aria-valuenow`.
 - A click with `Expectation::DownloadStarted` accepts a download that starts in
   an iframe or new tab the page opens for it. The file arrived, but the click
   failed at its deadline.
+- Sliders that hide their `<input type=range>` in the thumb they draw, as React
+  Aria and Streamlit do, can be set. A `fill` said Ok but the page, which uses a
+  value only after a key or a drag, never got it; it now goes next to the value
+  and takes the last step with an arrow key. Clicks, hovers and drags go to the
+  thumb instead of running into the deadline.
 - `goto` and `Expectation::DocumentReady` no longer fail at the deadline on a
   page that calls `document.open()` and never closes the document. It counts as
   ready half a second after nothing it could still be waiting for is left.

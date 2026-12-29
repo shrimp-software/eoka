@@ -1,7 +1,7 @@
 use super::held::HeldKeyId;
 use super::{
-    char_key_events, held_key_from_combo, key_event, mouse_event, release_held, type_char,
-    typed_key, HeldInputState, MouseButton, MouseEventType, Session, Sink,
+    after_press, char_key_events, held_key_from_combo, key_event, mouse_event, press_combo,
+    release_held, type_char, typed_key, HeldInputState, MouseButton, MouseEventType, Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
@@ -339,19 +339,7 @@ impl ActionInput {
         if human {
             profile::click_hold().await;
         }
-        match self.release_left(dispatch, (x, y), count).await {
-            // The press landed and the page's session ended before Chrome
-            // answered the release: the click closed its own window (a
-            // `window.close()` handler). Verification decides what it did.
-            Err(error)
-                if crate::error::classify::cdp_failure(&error)
-                    == Some(crate::error::classify::CdpFailure::SessionGone) =>
-            {
-                tracing::debug!("click release raced its window closing: {error}");
-                Ok(())
-            }
-            result => result,
-        }
+        after_press(self.release_left(dispatch, (x, y), count).await)
     }
 
     /// Select everything in the focused field from the keyboard, as a person
@@ -439,25 +427,10 @@ impl ActionInput {
         released
     }
 
+    /// Press and release a key or combination at machine speed.
     pub(crate) async fn key(&mut self, dispatch: &Dispatch, key: &str) -> Result<()> {
-        let (id, held) = held_key_from_combo(key);
-        let modifiers = self
-            .state
-            .reserve_key_down(id.clone(), held.clone())
-            .map_err(crate::Error::input_state)?
-            | held.combo_modifiers;
-        self.send_key(
-            dispatch,
-            key_event(&held, crate::cdp::KeyEventType::KeyDown, modifiers),
-        )
-        .await?;
-        self.send_key(
-            dispatch,
-            key_event(&held, crate::cdp::KeyEventType::KeyUp, modifiers),
-        )
-        .await?;
-        self.state.forget_key(&id);
-        Ok(())
+        let sink = Sink::Tracked(dispatch);
+        press_combo(&self.session, &mut self.state, sink, key, None).await
     }
 
     /// Pick the option an open `<select>` popup is on. Only the press is sent:
@@ -889,6 +862,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Presses `combo` with the commands answered or not, and returns them.
+    async fn pressed(combo: &str, answered: bool) -> (ActionInput, Vec<(Value, Instant)>) {
+        let (mut input, mut peer) = input().await;
+        let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+        let mut seen = Vec::new();
+        let served = async {
+            if answered {
+                return serve(&mut peer, &mut seen, usize::MAX).await;
+            }
+            while let Some(Ok(message)) = peer.next().await {
+                let command = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                seen.push((command, Instant::now()));
+                if seen.len() == 6 {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            result = input.key(&dispatch, combo) => result.unwrap(),
+            () = served => assert!(!answered, "connection closed"),
+        }
+        (input, seen)
+    }
+
+    #[tokio::test]
+    async fn a_combination_presses_its_modifiers_first_and_waits_for_no_answer() {
+        let expected = [
+            "keyDown Control ControlLeft 2",
+            "keyDown Shift ShiftLeft 10",
+            "keyDown S KeyS 10",
+            "keyUp S KeyS 10",
+            "keyUp Shift ShiftLeft 2",
+            "keyUp Control ControlLeft null",
+        ];
+        let (input, seen) = pressed("Ctrl+Shift+s", true).await;
+        assert_eq!(keys(&seen), expected);
+        assert!(seen.iter().all(|(event, _)| {
+            let event = &event["params"];
+            event["text"].is_null()
+                && event["location"] == [Value::Null, json!(1)][usize::from(event["key"] != "S")]
+        }));
+        assert!(!input.has_held_input());
+
+        // Without one answer, as behind a dialog, all of it is sent, and
+        // cleanup still knows the keys, to release them after the dialog.
+        let (input, seen) = pressed("Ctrl+Shift+s", false).await;
+        assert_eq!(keys(&seen), expected);
+        assert!(input.has_held_input());
+
+        let first_of = async |combo| {
+            let (input, seen) = pressed(combo, true).await;
+            assert!(!input.has_held_input());
+            (keys(&seen)[0].clone(), seen.len())
+        };
+        // A modifier alone is one key. The order is the caller's.
+        assert_eq!(
+            first_of("Ctrl").await,
+            ("keyDown Control ControlLeft 2".into(), 2)
+        );
+        assert_eq!(
+            first_of("Enter").await,
+            ("keyDown Enter Enter null".into(), 2)
+        );
+        assert_eq!(
+            first_of("Alt+Ctrl+a").await,
+            ("keyDown Alt AltLeft 1".into(), 6)
+        );
     }
 
     // A move without the button ends pointer capture; asking costs a round

@@ -1,5 +1,26 @@
-// Shared by properties.js, aim.js and stand_in.js; see `Node::script`.
+// Shared by properties.js, aim.js, stand_in.js and tucked_in.js; see `Node::script`.
 const otherControl = 'a,button,input,select,textarea,summary,iframe,audio,video,[contenteditable],[role="button"],[role="link"]';
+// The box of a number field without the arrows at its end, which change the
+// number when pressed, and the box around its middle that keeps clear of them,
+// if there is one, for when something covers the start. Any other box is itself.
+function withoutArrows(target, box) {
+    if (target.localName !== 'input' || target.type !== 'number') return [box];
+    const style = getComputedStyle(target), rtl = style.direction === 'rtl';
+    const flat = style.writingMode === 'horizontal-tb';
+    const { left, right, top, bottom } = box;
+    const size = flat ? box.width : box.height, css = (flat ? target.offsetWidth : target.offsetHeight) || size;
+    // Chrome makes the arrows 15 pixels wide and tells no script where, or
+    // whether, it draws them. A tiny field still has its first pixels.
+    const taken = 18 + parseFloat(style.paddingInlineEnd) + parseFloat(style.borderInlineEndWidth);
+    const free = Math.max(Math.min(4, css), css - taken) * size / css;
+    const part = (from, to) => {
+        // Where the text runs to the left or upwards, it starts at the far edge.
+        const back = style.writingMode === 'sideways-lr' ? !rtl : rtl;
+        const [a, b] = back ? [size - to, size - from] : [from, to];
+        return flat ? { left: left + a, right: left + b, top, bottom } : { left, right, top: top + a, bottom: top + b };
+    };
+    return [part(0, free), free > size / 2 + 2 && part(size - free, free)];
+}
 function spot(target, by, visible) {
     // Where to press `target`: the middle of its visible box, or of a smaller
     // box if that misses (a link that wraps has one per line, and the middle of
@@ -22,6 +43,7 @@ function spot(target, by, visible) {
             if (el === target) return 'target';
             if (by === 'part' && el.matches(otherControl)) return null;
         }
+        if (writtenOn(target, hit)) return 'target';
         // Pressing the label of a drop-down or slider only focuses it.
         if (by !== 'label' || target.localName === 'select' || target.type === 'range') return null;
         for (let el = hit; el; el = up(el)) {
@@ -61,7 +83,9 @@ function spot(target, by, visible) {
         const x = (left + right) / 2, y = (top + bottom) / 2;
         return { x, y, halfWidth: (right - left) / 2, halfHeight: (bottom - top) / 2, at, up, ...at(x, y) };
     };
-    const middle = probe(target.getBoundingClientRect());
+    const [clear, centred] = withoutArrows(target, target.getBoundingClientRect());
+    let middle = probe(clear);
+    if (!middle.taker && centred && visible) middle = probe(centred);
     if (middle.taker || !visible) return middle;
     let boxes = Array.from(target.getClientRects());
     if (by === 'part') {

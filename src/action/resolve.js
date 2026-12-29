@@ -262,8 +262,18 @@ function(query, pick, scope, ...closed) {
             }
         }
         const similar = Array.from(ranked).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([locator]) => locator);
-        return { loaded: document.readyState === 'complete', similar };
+        // A label around the drop-down would look similar for that choice alone.
+        const choice = query.kind === 'text' && deepAll('select')
+            .some(select => squash(select.textContent).toLowerCase().includes(needle));
+        return { loaded: document.readyState === 'complete', similar: choice ? [] : similar, choice };
     }
+    // A scoped query keeps the scope's descendants, across shadow roots.
+    const inside = el => {
+        for (let node = el.parentNode || el.host; node; node = node.parentNode || node.host) {
+            if (node === scope) return true;
+        }
+        return false;
+    };
     let wider = null;
     let all = (() => {
         switch (query.kind) {
@@ -282,20 +292,13 @@ function(query, pick, scope, ...closed) {
                     .filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
                         .some(name => squash(name) && same(name, query.text, query.exact)));
             case 'text': {
-                const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains');
+                const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains', scope ? inside : undefined);
                 wider = text.wider;
                 return text.usual;
             }
             default: throw new Error('Unsupported locator');
         }
     })();
-    // A scoped query keeps the scope's descendants, across shadow roots.
-    const inside = el => {
-        for (let node = el.parentNode || el.host; node; node = node.parentNode || node.host) {
-            if (node === scope) return true;
-        }
-        return false;
-    };
     const scoped = found => scope ? found.filter(inside) : found;
     all = scoped(all);
     // A control that no one can use now answers only when no other does.

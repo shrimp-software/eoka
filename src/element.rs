@@ -126,7 +126,11 @@ impl Element {
         self.live()?;
         let id = self.backend_node_id;
         self.still_live(match &self.frame_id {
-            Some(frame) => self.page.box_model_in_frame(frame, id).await,
+            Some(frame) => {
+                // Chrome resolves a node only in its own frame.
+                let own = self.call_on_element("function(){return true}", &[]);
+                self.page.box_model_in_frame(frame, id, own).await
+            }
             None => self.page.session.box_model(id).await,
         })
     }

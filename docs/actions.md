@@ -252,6 +252,13 @@ only joins the texts of its cells is none. An action waits half a second for a
 usual element with the text before it takes such a match. Text of a `<select>`,
 `<textarea>`, `<script>`, `<style>` or `<noscript>` never matches this way.
 
+A drop-down draws only its chosen option, so the others match no text locator
+until it opens one that the page draws itself. Pick them with `select_by_label`,
+and wait for one to load with
+`Expectation::text_contains("css:#state", "California")`: the text of the
+`<select>` itself holds all its options. The options of a list box (`multiple`,
+or a `size` over 1) are drawn, so `text:` finds and clicks the option itself.
+
 Exact text needs a `LocatorSpec` built with
 `LocatorQuery::Text { text, matching: TextMatch::Exact }` (through
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
@@ -314,7 +321,12 @@ lines. A control's own `<label>` does not count as covering it for a click,
 fill or typing. A click on a checkbox or radio button that the page hides to
 draw its own goes to the visible part of its label, never to a link or another
 control in that label. With no such part to press, it waits like any hidden
-target.
+target. A click, hover or drag on a slider whose `<input type=range>` the page
+hides inside the thumb it draws, as React Aria does, goes to the thumb. A `fill`
+sets such a slider to the value next to the wanted one and takes the last step
+with an arrow key, because the page uses a value only after a key or a drag.
+A label in an SVG drawing that lets the pointer through is pressed on the
+shape it is written on, if that is in the label's own `<g>`.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
@@ -436,8 +448,9 @@ finishes. Give long text a larger deadline to keep a person's pace, for example
 In `Mode::Plain`, a `fill` of a rich-text or code editor with text of several
 lines inserts each line at once and presses Enter between them, so the editor
 gets its paragraphs without a key per character. `CodeMirror`, whose Enter
-indents, gets the whole text at once. An explicit `InputMode::Sequential`
-still presses every key.
+indents, gets the whole text at once, also at a person's pace, since a person
+pastes code. Trix gets it at once too, but not at a person's pace. An explicit
+`InputMode::Sequential` still presses every key.
 
 `type_text` adds to what the field holds: it puts the caret behind the text
 first, at a person's pace with the End key. The caret stays where it is in a
@@ -445,6 +458,13 @@ field that already has the focus, and where the page puts it when the field
 gets the focus. A page that selects the field's text then has it replaced, as it
 does for a person. In an input mask such as `(555) 1__-____` the text goes into
 the first blank.
+
+In a spreadsheet such as AG Grid or Handsontable, `type_text` on a cell clicks
+it first, unless it has the focus; `Action::insert_text` types to the cell that
+is selected. The first key opens the cell's editor and replaces what the
+cell held, and a tab or line break goes on to the next cell. If the first key
+opens no editor and changes nothing, or the cell says that it is read-only, the
+action fails with `input_state`.
 
 A tab in `type_text` presses the Tab key, which moves on to the next field. In a
 `fill` it is text and goes into the field.
@@ -506,9 +526,10 @@ Everything else fails with `value_mismatch` once the value has settled: a cut
 value, a missing, added or moved digit, a lost sign, a changed decimal point
 (`1.5` and `15`), a space or hyphen dropped from ordinary text. Passwords,
 `<textarea>`s and contenteditable editors must hold exactly the requested text,
-and so must a field checked with `Expectation::value`.
+and so must a field checked with `Expectation::value`. The parts of a segmented
+date field (an editable `spinbutton`) go by their number: 7 may show as `07`.
 
-In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. If the target moves while the pointer is on its way, the pointer goes after it; a field that never stops is focused without a click. To an entry of a menu that opens on hover, it steers inside the menu, around a corner if need be, because the submenu closes once the pointer is over the next item. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. The one move it follows is that of a code's boxes: in a row of four or more alike that take one character each (no passwords), from the box just filled to the empty one after it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; a document that a script reopened with `document.open()` and never closes also counts, half a second after the last script, style sheet or fetch it waited for. Application completion requires its own expectation.
+In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), after moving the pointer off a focused number field, whose value the wheel would change, and every pointer event lands on whole CSS pixels. If the target moves while the pointer is on its way, the pointer goes after it; a field that never stops is focused without a click. To an entry of a menu that opens on hover, it steers inside the menu, around a corner if need be, because the submenu closes once the pointer is over the next item. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. The one move it follows is that of a code's boxes: in a row of four or more alike that take one character each (no passwords), from the box just filled to the empty one after it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; a document that a script reopened with `document.open()` and never closes also counts, half a second after the last script, style sheet or fetch it waited for. Application completion requires its own expectation.
 
 ## Waiting
 
@@ -610,6 +631,12 @@ strings or composed text, use `type_text`. An unknown key name (`"Entr"`, or
 two non-modifier keys such as `"Ctrl+A+B"`) fails with `invalid_argument`
 before anything is sent. `ControlOrMeta` is Cmd on macOS and Ctrl elsewhere.
 
+A combination presses its modifiers first and releases them last, so the page
+also gets a keydown and a keyup for each of them. A page that acts on a modifier
+alone, such as a menu that opens on Alt or a search that opens on Shift twice,
+sees them as it does from a person. `keyboard().press` leaves a modifier that
+`down` holds as it is.
+
 ```rust
 page.act(Action::press_key("Enter")).await?;
 page.act(Action::press_key("ControlOrMeta+A")).await?;  // select all; +C copies, +V pastes
@@ -643,6 +670,8 @@ back, so a carousel moves the way of the drag. A gesture that needs speed at the
 release (a flick) takes `page.mouse()`.
 `Human::drag_by(x, y, dx)` drags with human-like motion, overshoot and settling.
 `Human::drag_horizontal_by(x, y, dx)` keeps Y fixed and X monotonic.
+`Human::scroll(delta_y)` turns the wheel at the pointer. If that is on a focused
+number field, whose value Chrome would change, the pointer first moves beside it.
 Drags preserve other held buttons and reject an already-held left button.
 Retain the helper across cancellation to confirm release before further input:
 

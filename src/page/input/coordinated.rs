@@ -1,6 +1,6 @@
 //! CDP mouse and key dispatch through the held-input coordinator.
 
-use super::held::{held_key_from_combo, typed_key, HeldInputState, HeldKey};
+use super::held::{combo_modifier, held_key_from_combo, typed_key, HeldInputState, HeldKey};
 use super::MouseButton;
 use crate::cdp::{MouseEventType, Session};
 use crate::error::Result;
@@ -278,6 +278,114 @@ pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<(
     result
 }
 
+/// The answer to input that followed a press which landed. If the page's session
+/// ended before Chrome answered, the press closed its own window (a
+/// `window.close()` handler), which is no failure. Verification decides what it
+/// did.
+pub(super) fn after_press(answer: Result<()>) -> Result<()> {
+    use crate::error::classify::{cdp_failure, CdpFailure};
+    match answer {
+        Err(error) if cdp_failure(&error) == Some(CdpFailure::SessionGone) => {
+            tracing::debug!("input raced its window closing: {error}");
+            Ok(())
+        }
+        answer => answer,
+    }
+}
+
+/// Press and release a key or combination while other input may be held,
+/// at a person's pace with `hold`; see [`press_combo`].
+pub(crate) async fn coordinated_key_press(
+    session: &Session,
+    combo: &str,
+    hold: Option<std::time::Duration>,
+) -> Result<()> {
+    let mut state = held_input(session).await;
+    press_combo(session, &mut state, Sink::Direct, combo, hold).await
+}
+
+/// Press and release `combo` as a keyboard does. Its modifiers go down first,
+/// in the order `combo` names them, and come up last: many shortcut handlers
+/// follow the keys that are down and ignore `ctrlKey`. One the caller holds
+/// already is neither pressed nor released.
+///
+/// `hold` is how long the key stays down at a person's pace, which also waits
+/// around the modifiers. With `None`, a combination goes out at once: it costs
+/// no round trip more than a key alone, and its releases reach Chrome even if
+/// the key opens a dialog, leaves the page or is the last thing this process
+/// does. All keys stay reserved in `state` until every answer is in, so after a
+/// cancelled press cleanup releases them, some for a second time: Chrome drops
+/// keys that arrive while a dialog is open.
+pub(super) async fn press_combo(
+    session: &Session,
+    state: &mut HeldInputState,
+    sink: Sink<'_>,
+    combo: &str,
+    hold: Option<std::time::Duration>,
+) -> Result<()> {
+    use crate::cdp::KeyEventType::{KeyDown, KeyUp};
+    use crate::stealth::human::profile;
+    let mut down = state.active_key_modifiers();
+    let (id, key) = held_key_from_combo(combo);
+    state
+        .reserve_key_down(id.clone(), key.clone())
+        .map_err(crate::Error::input_state)?;
+    let mut ids = vec![id];
+    let (mut events, mut releases) = (Vec::new(), Vec::new());
+    for name in combo.split('+') {
+        let (id, modifier) = combo_modifier(name);
+        let bit = modifier.modifier_bit & !key.modifier_bit;
+        if bit & !down == 0 {
+            continue;
+        }
+        state
+            .reserve_key_down(id.clone(), modifier.clone())
+            .map_err(crate::Error::input_state)?;
+        ids.push(id);
+        down |= bit;
+        events.push(key_event(&modifier, KeyDown, down));
+        releases.push(key_event(&modifier, KeyUp, down));
+    }
+    let modifiers = events.len();
+    down |= key.combo_modifiers | key.modifier_bit;
+    events.push(key_event(&key, KeyDown, down));
+    events.push(key_event(&key, KeyUp, down));
+    events.extend(releases.into_iter().rev());
+
+    let result = if modifiers > 0 && hold.is_none() {
+        sink.send_keys(session, events).await
+    } else {
+        let last = events.len() - 1;
+        async {
+            for (sent, event) in events.into_iter().enumerate() {
+                let answer = sink
+                    .send(session, "Input.dispatchKeyEvent", event, false)
+                    .await;
+                if sent > modifiers {
+                    after_press(answer)?;
+                } else {
+                    answer?;
+                }
+                match hold {
+                    Some(_) if sent < modifiers => profile::shift_lead().await,
+                    Some(hold) if sent == modifiers => tokio::time::sleep(hold).await,
+                    Some(_) if sent < last => profile::shift_trail().await,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        .await
+    };
+    // An action releases on its own what a failed press may have left down.
+    if result.is_ok() || matches!(sink, Sink::Direct) {
+        for id in &ids {
+            state.forget_key(id);
+        }
+    }
+    result
+}
+
 /// Type one character as a trusted keydown/keyup pair with the held
 /// modifiers, holding the input lock so other input cannot interleave.
 /// The key stays down for `hold`.
@@ -504,7 +612,47 @@ impl Sink<'_> {
     }
 }
 
-/// Release every held key, end an HTML drag, then release every held button.
+impl Sink<'_> {
+    /// Send the key events of one press in one go, in order, without waiting for
+    /// each answer.
+    async fn send_keys(
+        self,
+        session: &Session,
+        events: Vec<crate::cdp::InputDispatchKeyEventFull>,
+    ) -> Result<()> {
+        const METHOD: &str = "Input.dispatchKeyEvent";
+        // Each send queues its command the first time it is polled, and
+        // `join_all` polls them in order.
+        let answers = match self {
+            Sink::Direct => {
+                let sends = events
+                    .into_iter()
+                    .map(|event| self.send(session, METHOD, event, false));
+                futures_util::future::join_all(sends).await
+            }
+            Sink::Tracked(dispatch) => {
+                // An observer may take its time over one of them, or refuse it.
+                for _ in &events {
+                    dispatch.announce(false).await?;
+                }
+                let events = events
+                    .into_iter()
+                    .map(serde_json::to_value)
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let sends = events.into_iter().map(|event| async {
+                    let answer = dispatch.send_announced(session, METHOD, event, false);
+                    answer.await.map(drop)
+                });
+                futures_util::future::join_all(sends).await
+            }
+        };
+        let mut answers = answers.into_iter();
+        answers.next().unwrap_or(Ok(()))?;
+        answers.try_for_each(after_press)
+    }
+}
+
+/// Release every held key, modifiers last, end an HTML drag, then release every held button.
 /// With `keep_going`, a failed release is kept for a later retry and the rest
 /// still go out; the first error is returned at the end. Without it the first
 /// error stops.
@@ -515,7 +663,13 @@ pub(super) async fn release_held(
     keep_going: bool,
 ) -> Result<()> {
     let mut first_error = None;
-    for id in state.keys.keys().cloned().collect::<Vec<_>>() {
+    let mut keys = state
+        .keys
+        .iter()
+        .map(|(id, key)| (key.modifier_bit, id.clone()))
+        .collect::<Vec<_>>();
+    keys.sort_by_key(|(modifier, _)| *modifier);
+    for (_, id) in keys {
         let Ok((key, modifiers)) = state.key_up_event(&id) else {
             continue;
         };

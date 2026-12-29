@@ -197,6 +197,36 @@ async fn an_iframe_that_navigates_or_changes_process_is_followed() {
     }
 }
 
+// Regression: the iframe's old node id named a node of the page around it, whose
+// box was reported.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn the_box_of_an_element_that_went_with_its_iframes_process_is_no_other_nodes() {
+    let fixture = fixture(&["b.test"]).await;
+    for browser in browsers().await {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let id = frame(&page, "b.test", "/form").await;
+        // Every low id names a node of the page that has a box.
+        page.eval(
+            "for (let i = 0; i < 300; i++) document.body.append(document.createElement('p'), 'x')",
+        )
+        .discard()
+        .await
+        .unwrap();
+        page.eval::<usize>("document.querySelectorAll('*').length")
+            .await
+            .unwrap();
+        page.locator("p").all().await.unwrap();
+        let go = page.locator("#go").in_frame(id.clone());
+        let go = go.element().await.unwrap();
+        assert!(go.bounding_box().await.unwrap().is_some());
+        show(&page, &fixture, "a.test").await;
+        let error = go.bounding_box().await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+        browser.close().await.unwrap();
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn reads_racing_an_iframe_navigation_see_one_of_its_documents_or_fail() {
@@ -766,4 +796,47 @@ async fn a_press_chrome_keeps_from_an_iframe_is_refused() {
         }
     }
     browser.close().await.unwrap();
+}
+
+// Regression: the session that went with the iframe read as a closed tab.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() {
+    let server = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        Response::html(&match request.target.as_str() {
+            "/" => format!(
+                "<iframe src='http://b.test:{port}/form'></iframe><script>onmessage = () => {{
+                 const next = document.createElement('iframe');
+                 next.src = 'http://b.test:{port}/next';
+                 document.querySelector('iframe').replaceWith(next); }}</script>"
+            ),
+            "/kept" => format!("<iframe src='http://b.test:{port}/next'></iframe>"),
+            "/form" => {
+                "<input oninput=\"value.length === 4 && parent.postMessage(1, '*')\">".to_owned()
+            }
+            _ => "<input>".to_owned(),
+        })
+    })
+    .await;
+    let url = format!("http://a.test:{}/", server.port());
+    let text = "abcdefgh".repeat(8);
+    for browser in browsers().await {
+        let page = browser.new_page(&url).await.unwrap();
+        let error = page.locator("input").fill(&text).human().await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+        assert!(!error.is_retryable());
+
+        let page = browser.new_page(&format!("{url}kept")).await.unwrap();
+        let field = page.locator("input");
+        let close = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            browser.close_tab(page.target_id()).await.unwrap();
+        };
+        let typing = std::future::IntoFuture::into_future(field.fill(&text).human());
+        let (error, ()) = futures_util::future::join(typing, close).await;
+        let error = error.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetClosed, "{error}");
+        browser.close().await.unwrap();
+    }
 }

@@ -166,3 +166,46 @@ async fn a_navigation_stopped_by_beforeunload_fails_with_the_dialog_open() {
         .unwrap();
     assert!(page.url().await.unwrap().ends_with("?next"));
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local dialog fixture"]
+async fn a_page_with_unsaved_changes_asks_by_name() {
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(if request.target == "/next" {
+            "<p id=out>next</p>"
+        } else {
+            "<input oninput='onbeforeunload = (e) => e.preventDefault()'>
+             <a href='/next'>Leave</a>
+             <button onclick=\"location = '/next'\">Go</button>
+             <button onclick=\"setTimeout(() => location = '/next', 1000)\">Later</button>"
+        })
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for target in ["role:link:Leave", "role:button:Go"] {
+        page.goto(&server.url).await.unwrap();
+        page.locator("input").fill("abc").await.unwrap();
+        let receipt = page.locator(target).click().await.unwrap();
+        assert_eq!(receipt.dialog, Some(DialogKind::BeforeUnload), "{target}");
+        page.handle_dialog(DialogResponse::Accept).await.unwrap();
+        page.wait_until(Expectation::text("#out", "next"))
+            .await
+            .unwrap();
+    }
+
+    // One that opens later is named by what then waits for the page.
+    page.goto(&server.url).await.unwrap();
+    page.locator("input").fill("abc").await.unwrap();
+    let receipt = page.locator("role:button:Later").click().await.unwrap();
+    assert_eq!(receipt.dialog, None);
+    let next = || Expectation::text("#out", "next");
+    let short = page.wait_until(next()).timeout(Duration::from_secs(3));
+    let error = short.await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Timeout, "{error}");
+    assert!(error.to_string().contains("beforeunload"), "{error}");
+    let error = page.wait_until(next()).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::DialogOpen, "{error}");
+    page.handle_dialog(DialogResponse::Accept).await.unwrap();
+    page.wait_until(next()).await.unwrap();
+}
