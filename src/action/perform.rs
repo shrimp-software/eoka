@@ -1489,6 +1489,16 @@ pub(super) async fn perform(
                 shown_point(page, node, local, false, dispatch).await?
             };
             input.hover(dispatch, x, y).await?;
+            // The page around a cross-site iframe that has just loaded may get
+            // the move (see `reach`). A failed look is the verification's.
+            let until = Instant::now() + REACH_WAIT;
+            while node.out_of_process(page)
+                && matches!(node.pointer_arrived().await, Ok(false))
+                && Instant::now() < until
+            {
+                pause().await;
+                input.hover(dispatch, x, y).await?;
+            }
             Ok(property(Evidence::Hovered, json!(true)))
         }
         Action::ScrollIntoView { .. } => {

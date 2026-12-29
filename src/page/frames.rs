@@ -13,7 +13,7 @@ use super::{FrameInfo, FrameSession, Page, PointCheck};
 use crate::cdp::types::BoxModel;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Empty, Frame, FrameTree, RuntimeEvaluateResult, Session};
-use crate::error::classify::{frame_discovery_raced, frame_left_session};
+use crate::error::classify::{self, frame_discovery_raced, frame_left_session};
 use crate::error::{Error, ErrorCode, Result};
 use crate::util::LockExt;
 use crate::FrameId;
@@ -928,10 +928,15 @@ impl Page {
     /// its session shows: the page for a frame in the page's process, otherwise
     /// the out-of-process frame that `frame_id` is or is inside of. The box is
     /// mapped out of that one.
+    ///
+    /// An iframe that moves into the page's process takes none of its nodes
+    /// along, and there the id may name a node of the page around it. So `own`,
+    /// which fails unless the node is the frame's, is asked too.
     pub(crate) async fn box_model_in_frame(
         &self,
         frame_id: &str,
         backend_node_id: i64,
+        own: impl Future<Output = Result<Value>>,
     ) -> Result<BoxModel> {
         let page = self.session.session_id();
         let measure = |mut path: Vec<PathFrame>| async move {
@@ -939,8 +944,14 @@ impl Page {
                 return Err(Error::cdp_msg("Empty frame path"));
             };
             let session = frame.session()?;
-            let mut model = session.box_model(backend_node_id).await?;
-            if session.session_id() != page {
+            let in_page = session.session_id() == page;
+            let mut model = match session.box_model(backend_node_id).await {
+                Err(error) if classify::is(&error, classify::CdpFailure::NotRendered) => {
+                    return Ok((Err(error), in_page));
+                }
+                model => model?,
+            };
+            if !in_page {
                 let corners: Vec<(f64, f64)> = model
                     .content
                     .chunks_exact(2)
@@ -954,9 +965,13 @@ impl Page {
                 let mapped = map_points(&route, &corners, Some(EDGE_SLACK), false).await?;
                 model.content = mapped.into_iter().flat_map(|(x, y)| [x, y]).collect();
             }
-            Ok(model)
+            Ok((Ok(model), in_page))
         };
-        self.on_frame_path(frame_id, measure).await
+        let (model, in_page) = self.on_frame_path(frame_id, measure).await?;
+        if in_page {
+            own.await?;
+        }
+        model
     }
 
     /// Runs `read` on the way from the frame `id` up to the main frame. The
