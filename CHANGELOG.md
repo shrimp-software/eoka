@@ -391,6 +391,11 @@ All notable changes to this project will be documented in this file.
   scripts, at most 5 s and never into the last 3 s before the action's deadline
   (three quarters of a deadline under 4 s). `goto` and reads are as fast as before, and so is
   input to a page whose scripts have run.
+- The first click on a new page is no longer lost, and reported as done, where
+  Chrome's graphics process is slow to start, as in the first window on a busy
+  machine. Chrome drops a press that comes before the page's first paint, so the
+  first input to a document now waits for that too. With graphics held up for
+  2.5 s, 20 of 80 first clicks were lost before and none of 80 now.
 - Role locators find a control by the name Chrome's accessibility tree gives it.
   `role:button:Search` on `<button><img alt="Search"></button>` ran into the
   deadline; so did image links, icons with an `aria-label` and text that a style

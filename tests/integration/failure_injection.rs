@@ -864,3 +864,72 @@ async fn a_slow_server_is_waited_for_until_the_callers_deadline() {
     .await;
     browser.close().await.unwrap();
 }
+
+/// The parent of process `pid`.
+#[cfg(target_os = "linux")]
+fn parent(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(") ")?.1.split(' ').nth(1)?.parse().ok()
+}
+
+/// The graphics process of the Chrome whose browser process is `browser`.
+#[cfg(target_os = "linux")]
+async fn graphics_pid(browser: i32) -> i32 {
+    let find = || {
+        let entries = std::fs::read_dir("/proc").unwrap().flatten();
+        let mut pids = entries.filter_map(|e| e.file_name().to_string_lossy().parse::<i32>().ok());
+        pids.find(|&pid| {
+            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            // Chrome starts it itself or through its zygotes.
+            String::from_utf8_lossy(&line).contains("--type=gpu-process")
+                && std::iter::successors(Some(pid), |&pid| parent(pid)).any(|up| up == browser)
+        })
+    };
+    for _ in 0..200 {
+        if let Some(pid) = find() {
+            return pid;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("Chrome started no graphics process");
+}
+
+#[cfg(target_os = "linux")]
+fn signal(pid: i32, signal: &str) -> bool {
+    let kill = std::process::Command::new("kill")
+        .args([signal, &pid.to_string()])
+        .status();
+    kill.is_ok_and(|status| status.success())
+}
+
+// Regression: Chrome drops a press that comes before the page's first paint.
+// Where the graphics process was slow to start, as in the first headed window
+// of a busy machine, one first click in four was lost, and reported as sent.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires headed Chrome and DISPLAY"]
+async fn a_first_click_waits_for_a_slow_first_paint() {
+    let server = support::HttpFixture::html(
+        r#"<button onclick="out.textContent = 'clicked'">Go</button><p id="out">pending</p>"#,
+    )
+    .await;
+    for round in 0..4 {
+        let browser = support::launch(|c| c.launch.headless = false).await;
+        let graphics = graphics_pid(browser_pid()).await;
+        assert!(signal(graphics, "-STOP"));
+        let resume = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            signal(graphics, "-CONT")
+        });
+        let page = browser.new_page(&server.url).await.unwrap();
+        let clicked = page
+            .locator("role:button:Go")
+            .click()
+            .expect(eoka::Expectation::text("#out", "clicked"))
+            .timeout(Duration::from_secs(12))
+            .await;
+        assert!(resume.await.unwrap());
+        clicked.unwrap_or_else(|error| panic!("round {round}: {error:?}"));
+        browser.close().await.unwrap();
+    }
+}
