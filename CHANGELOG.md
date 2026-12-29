@@ -70,6 +70,11 @@ All notable changes to this project will be documented in this file.
   it uses the session eoka already holds on the iframe; otherwise it attaches
   to that iframe and its ancestors only. With 40 iframes, `text()` takes 1.5 ms
   instead of 12 and `bounding_box()` 1.5 ms instead of 55.
+- A repeated look at a page (`exists`, a wait, a click, an expectation) sends
+  about 1 KB to Chrome instead of 43. eoka's scripts stay in its isolated world of
+  each frame after their first use there. Over a 1 Mbit/s link with 40 ms round
+  trips `exists()` takes 0.1 s instead of 0.19, and a search through a page with
+  100 iframes 2.3 s instead of 11.7.
 - Selecting many options of a multiple `<select>` at once looks them all up in
   one call. All 5,000 options of a list take 0.1 s instead of 4 by value and 18
   by label.
@@ -147,6 +152,9 @@ All notable changes to this project will be documented in this file.
   the page replaces while the button is down, as a live list does, no longer
   reports success. Chrome makes no click event then. The action fails with
   `target_stale`, or its expectation decides. eoka does not click again.
+- When two eoka programs drive one page, a lookup right after a navigation no
+  longer fails now and then with "Cannot find context with specified id".
+  Chrome gives both the same isolated world, where each now uses its own names.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.

@@ -8,6 +8,8 @@ use crate::keyboard::{key_for_modifiers, key_text};
 
 /// Keeps the moves of the held left button mouse moves, see the script.
 pub(crate) const MOUSE_DRAG: &str = include_str!("mouse_drag.js");
+/// [`MOUSE_DRAG`] in the top document, from a point.
+const MOUSE_DRAG_AT: &str = concat!("(x,y)=>(", include_str!("mouse_drag.js"), ")(document,x,y)");
 
 /// The held button a move names, as a real mouse's does. A move without one
 /// ends the page's pointer capture and neither slides a range input nor
@@ -28,12 +30,15 @@ async fn named_button(session: &Session, state: &mut HeldInputState) -> Option<M
     let named = if let Some(named) = state.left_named {
         named
     } else {
-        let script = format!("(x,y)=>({MOUSE_DRAG})(document,x,y)");
         let args = [x.round().into(), y.round().into()];
         let session_id = session.session_id().as_str();
         // A dialog blocks the page's scripts until it is answered.
         let dialog = pin!(session.transport().dialog_opened(session_id));
-        let answer = pin!(crate::action::call_in_top_world(session, &script, &args));
+        let answer = pin!(crate::action::call_in_top_world(
+            session,
+            MOUSE_DRAG_AT,
+            &args
+        ));
         match select(dialog, answer).await {
             Either::Left(_) => false,
             Either::Right((answer, _)) => answer.is_ok_and(|named| named == true),

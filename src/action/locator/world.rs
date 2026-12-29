@@ -1,5 +1,8 @@
 use super::*;
 
+mod kept;
+pub(super) use kept::{mark, Kept};
+
 pub(super) const AMBIGUOUS: &str = "eoka: ambiguous locator";
 pub(super) const WORLD_MISMATCH: &str = "eoka: stale isolated world";
 /// Returns an observer whose `seen` turns true on the first trusted
@@ -7,25 +10,26 @@ pub(super) const WORLD_MISMATCH: &str = "eoka: stale isolated world";
 /// removes it. It listens at the target's root node: outside a shadow root an event names
 /// the shadow host instead of the target.
 pub(super) const ARM_HOVER: &str = "function(){const target=this;const state={seen:false};const doc=this.getRootNode();const handler=e=>{if(e.isTrusted && e.composedPath().some(n=>n===target || (n.localName==='label' && n.control===target))){state.seen=true;state.dispose()}};globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}";
-/// Throws `stale` unless the world's token is `token`; otherwise reports
+/// Throws `stale` unless the world holds `token` as [`mark`]; otherwise reports
 /// whether the node is connected, in this world's document, or in another
 /// frame's document.
-pub(super) const CHECK_WORLD: &str = "function(token,stale){if(globalThis.__eoka_world!==token){throw new Error(stale)}const view=this.ownerDocument.defaultView;return {connected:this.isConnected===true,own:this.ownerDocument===document,framed:view!==null&&view!==window}}";
+pub(super) const CHECK_WORLD: &str = "function(mark,token,stale){if(globalThis[mark]!==token){throw new Error(stale)}const view=this.ownerDocument.defaultView;return {connected:this.isConnected===true,own:this.ownerDocument===document,framed:view!==null&&view!==window}}";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct World {
     pub(super) context: i64,
     pub(super) token: u64,
     /// Created by this lookup rather than taken from the cache.
     pub(super) fresh: bool,
+    pub(super) kept: Kept,
 }
 
 /// Whether `world` still exists and is eoka's: its token answers.
-pub(super) async fn world_answers(session: &Session, world: World) -> bool {
+pub(super) async fn world_answers(session: &Session, world: &World) -> bool {
     session
         .send::<_, Value>(
             "Runtime.evaluate",
-            &json!({"expression":"globalThis.__eoka_world","contextId":world.context,"returnByValue":true}),
+            &json!({"expression":format!("globalThis.{}", mark()),"contextId":world.context,"returnByValue":true}),
         )
         .await
         .is_ok_and(|reply| reply["result"]["value"].as_u64() == Some(world.token))
@@ -48,7 +52,7 @@ pub(super) async fn isolated_world(session: &Session, frame_id: &str) -> Result<
         session.session_id().as_str().to_owned(),
         frame_id.to_owned(),
     );
-    if let Some(world) = worlds().get(&key).copied() {
+    if let Some(world) = worlds().get(&key).cloned() {
         return Ok(world);
     }
     let context = session.create_isolated_world(frame_id).await?;
@@ -58,7 +62,7 @@ pub(super) async fn isolated_world(session: &Session, frame_id: &str) -> Result<
         .send(
             "Runtime.evaluate",
             &json!({
-                "expression":format!("globalThis.__eoka_world??={token}"),
+                "expression":format!("globalThis.{}??={token}", mark()),
                 "contextId":context,"returnByValue":true,
             }),
         )
@@ -68,12 +72,13 @@ pub(super) async fn isolated_world(session: &Session, frame_id: &str) -> Result<
         context,
         token,
         fresh: false,
+        kept: Kept::default(),
     };
     let mut cache = worlds();
     if cache.len() >= 512 {
         cache.clear();
     }
-    cache.insert(key, world);
+    cache.insert(key, world.clone());
     Ok(World {
         fresh: true,
         ..world
