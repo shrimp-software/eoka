@@ -756,6 +756,7 @@ impl Page {
             )
             .await?
             || self.is_leaving()
+            || self.navigation_pending()
         {
             // Counted from an answer of the page, so that a busy one gets
             // the grace too.
