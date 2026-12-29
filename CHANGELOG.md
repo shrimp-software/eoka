@@ -327,6 +327,11 @@ All notable changes to this project will be documented in this file.
 - `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
   themselves finds the one with the text, not the `<div>`, whose middle a click
   pressed.
+- `text:` no longer matches text that is hidden in a box showing none, such as a
+  spinner's box over content that is still to come. `click("text:Save")` pressed
+  the middle of that box and reported Ok, and a wait for the text to go ran into
+  its deadline. A control, a label or an icon to press is still found by the name
+  hidden in it, and an SVG icon by its `<title>`.
 - An `<area>` of an image map can be clicked, hovered and scrolled to, and
   `role:link` finds it by its `alt`. It never counted as visible before, so
   every action on it ran into its deadline.

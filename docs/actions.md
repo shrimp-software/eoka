@@ -264,6 +264,11 @@ the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
 `Locator::count` and `all` see the same list.
 
+An element that shows no text at all is matched by the text hidden in it only if
+it is a control, a `<label>` or has a pointer cursor, as an icon to press has, or
+if the text is the `<title>` of an SVG icon. The box of a spinner over hidden
+content does not match the text of that content.
+
 Custom elements, `<article>` and `<section>` are not among the usual text
 elements (below), so the innermost match can be a `<div>` around a list of them.
 The match is then the item that shows the text, one with a sibling of the same

@@ -130,6 +130,16 @@ function(seed, count, reference, current) {
             }
             return list;
         },
+        // A spinner or an icon beside content that is not shown.
+        loading: depth => {
+            const box = make(pick(['div', 'div', 'span', 'section', 'x-item']));
+            if (chance(0.2)) box.style.cursor = 'pointer';
+            const late = fill(make('div'), depth);
+            late.style.cssText = pick(['display:none', 'visibility:hidden']);
+            box.append(make('i'), late);
+            if (chance(0.3)) box.append(SPECIAL.svg(0));
+            return box;
+        },
         generated: depth => {
             const el = fill(make(pick(['span', 'button'])), depth);
             el.className = 'generated';
@@ -138,7 +148,7 @@ function(seed, count, reference, current) {
     };
     const PLAIN = ['div', 'div', 'span', 'span', 'p', 'a', 'b', 'em', 'h2', 'li', 'label', 'section', 'pre', 'time', 'br', 'wbr', 'x-plain'];
     const node = depth => {
-        const kind = pick([...PLAIN, ...Object.keys(SPECIAL), 'items', 'items']);
+        const kind = pick([...PLAIN, ...Object.keys(SPECIAL), 'items', 'items', 'loading']);
         if (SPECIAL[kind]) return SPECIAL[kind](depth);
         return kind === 'br' || kind === 'wbr' ? make(kind) : fill(dress(make(kind)), depth);
     };

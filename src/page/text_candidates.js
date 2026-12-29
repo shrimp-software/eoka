@@ -51,6 +51,13 @@ function(text, mode, inScope = () => true) {
         ? key(s).includes(needleKey)
         : spaced.test(s.normalize('NFC').toLowerCase());
     const matches = raw => mode === 'exact' ? raw === needle : raw.toLowerCase().includes(needle);
+    // Whether `el`, whose `innerText` is empty, holds the text only out of sight:
+    // a spinner's box over content that is not shown yet. Not an icon that the
+    // text names, in the <title> of its drawing or, for one to press, hidden in it.
+    const onlyHolds = el => !!el.textContent && !matches(squash(drawn(el)))
+        && !(isControl(el) || el.localName === 'label' || getComputedStyle(el).cursor === 'pointer')
+        && !Array.from(el.querySelectorAll('svg title')).some(title =>
+            matches(squash(title.textContent)) && rendered(title.parentElement));
     // The choices of a drop-down are not drawn until it opens, but for the
     // chosen one, yet `innerText` around it holds them all. Those of a list box
     // are drawn, and are candidates themselves.
@@ -150,7 +157,7 @@ function(text, mode, inScope = () => true) {
         const inner = el.innerText;
         const raw = read(el, inner);
         if (matches(raw)) {
-            if (!rendered(el)) continue;
+            if (!rendered(el) || (!inner && onlyHolds(el))) continue;
             found.push(el);
             texts.set(el, raw);
             for (let up = parentOf(el); up && !holders.has(up); up = parentOf(up)) holders.add(up);
@@ -248,7 +255,7 @@ function(text, mode, inScope = () => true) {
         };
         for (const part of Array.from(el.querySelectorAll('*')).reverse()) {
             if (!listed(part) || around.has(part) || !letters(part.textContent).includes(needleLetters)
-                || !rendered(part) || !matches(read(part))) continue;
+                || !rendered(part) || !matches(read(part)) || (!part.innerText && onlyHolds(part))) continue;
             for (let up = part.parentElement; up !== el && !around.has(up); up = up.parentElement) around.add(up);
             const own = itemOf(part);
             const item = own && !covered(own) ? own : el;

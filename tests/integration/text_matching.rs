@@ -55,6 +55,52 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
     browser.close().await.unwrap();
 }
 
+/// A spinner without words over content that is not shown yet. Its box used to
+/// match the hidden text: a click pressed the spinner, and a wait for the text to
+/// go never ended.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn hidden_text_in_a_box_that_shows_none_does_not_match() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><div id=box><div id=loader style='height:200px;background:silver'></div>\
+             <main id=late hidden><h1 id=title>Welcome back</h1><button id=save>Save</button></main></div>\
+             <div id=data><script type=application/json>\"Quarterly\"</script><i>&bull;</i></div>\
+             <div><script type=application/json>\"Yearly\"</script></div>\
+             <span id=icon><svg width=9 height=9><title>Passed</title></svg></span>\
+             <span id=close style=cursor:pointer><i style=display:none>Dismiss</i></span>\
+             <label id=toggle><input type=checkbox><i style=display:none>Dark mode</i></label>\
+             <p id=out></p><script>onclick = e => out.textContent += e.target.id + ' '</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Save", vec![]),
+        ("Welcome back", vec![]),
+        ("Quarterly", vec![]),
+        ("Yearly", vec![]),
+        // What an icon is called, though it is not drawn as text.
+        ("Passed", vec!["icon"]),
+        ("Dismiss", vec!["close"]),
+        ("Dark mode", vec!["toggle"]),
+    ] {
+        assert_eq!(ids(&page, text).await, found, "{text}");
+    }
+    page.wait_until(Expectation::hidden("text:Welcome back"))
+        .await
+        .unwrap();
+    page.eval("late.hidden = false; loader.remove()")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("text:Save").click().await.unwrap();
+    page.wait_until(Expectation::text("#out", "save"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
 /// Text split by an element that is not rendered, and text only its
 /// `textContent` has.
 #[tokio::test]

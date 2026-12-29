@@ -20,7 +20,15 @@ function(text, mode) {
         gone.forEach((option, i) => { option.textContent = texts[i]; });
         return left;
     };
-    const matches = el => holdsNeedle(textOf(el));
+    // An element that draws no text is matched by all it holds, hidden or not, only
+    // if that names it: it is something to press, or a drawing in it has that title.
+    // (This reference used to match any such element, so that a spinner's box
+    // stood for the content hidden in it.)
+    const named = el => isControl(el) || el.localName === 'label' || getComputedStyle(el).cursor === 'pointer'
+        || Array.from(el.querySelectorAll('title')).some(title => title.ownerSVGElement
+            && title.parentElement.checkVisibility({ visibilityProperty: true }) && holdsNeedle(squash(title.textContent)));
+    const matches = el => holdsNeedle(textOf(el))
+        && (!!el.innerText || !el.textContent || named(el) || holdsNeedle(squash(drawn(el))));
     const CONTROL = 'a,button,input[type="submit"],input[type="button"],[role="button"],[onclick]';
     const isControl = el => el.matches(CONTROL) && el.localName !== 'body' && el.localName !== 'html';
     const STATIC = 'label,span,div,p,h1,h2,h3,h4,h5,h6,li,td,th,dt,dd,legend,summary,caption,figcaption,b,strong,em,i,small,mark,code';
@@ -31,7 +39,8 @@ function(text, mode) {
     const component = el => slotted(el) && (isControl(el) || el.localName === 'label')
         && !hostsOf(el).some(host => host.matches(CONTROL + ',' + STATIC));
     const textOf = el => component(el) ? squash(drawn(el))
-        : shown(el, el => squash(el.innerText || el.textContent || el.value || ''), holdsNeedle);
+        // The `value` of a <button> is not shown for want of drawn choices in it.
+        : shown(el, el => squash(el.innerText || el.textContent), holdsNeedle) || (el.innerText || el.textContent ? '' : squash(String(el.value || '')));
     const found = deepAll(CONTROL + ',' + STATIC + ',option').filter(el => isControl(el) || el.matches(STATIC) || el.closest('select'))
         .filter(el => matches(el) && el.checkVisibility({ visibilityProperty: true }));
     const holders = new Set();
