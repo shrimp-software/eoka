@@ -449,7 +449,8 @@ impl Look {
     }
 }
 
-const PROPERTIES: &str = with_helpers!("properties.js");
+/// [`Node::properties`].
+pub(super) const PROPERTIES: &str = with_helpers!("properties.js");
 
 /// The same question about the top document alone.
 const SCRIPTS_PENDING: &str = concat!(
@@ -470,6 +471,9 @@ pub(super) struct Node {
     kept: Kept,
     /// Whether only the wider search found it; see [`Reach`].
     pub unusual: bool,
+    /// The properties that made it ready for the action. They are older than
+    /// the action's own reads: nothing may be pressed on their word alone.
+    pub prepared: Option<Value>,
     look: Option<Look>,
     /// What `look` read as the node was found.
     looked: Option<Value>,
@@ -500,6 +504,7 @@ impl Node {
             press: Press::Target,
             kept: Kept::default(),
             unusual: false,
+            prepared: None,
             look: None,
             looked: None,
             hover_observer: None,
@@ -642,8 +647,13 @@ impl Node {
         self.read(BEFORE_INPUT).await
     }
 
+    /// Calls `script` with what counts as a hit, as `properties.js` takes it.
+    pub(super) async fn call_by_press(&self, script: &'static str) -> Result<Value> {
+        self.call(script, vec![json!(self.press.name())]).await
+    }
+
     async fn read(&self, script: &'static str) -> Result<Value> {
-        let mut properties = self.call(script, vec![json!(self.press.name())]).await?;
+        let mut properties = self.call_by_press(script).await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
         }
@@ -1026,9 +1036,13 @@ where
 
 /// Creates the world [`call_in_top_world`] uses, ahead of the first call.
 pub(crate) async fn open_top_world(session: &crate::cdp::Session) -> Result<()> {
-    call_in_top_world(session, "() => null", &[])
-        .await
-        .map(drop)
+    let frame_id = session.target_id().as_str();
+    let mut world = isolated_world(session, frame_id).await?;
+    if world.fresh {
+        claim_world(session, &mut world).await?;
+        remember_world(session, frame_id, world);
+    }
+    Ok(())
 }
 
 /// Calls `function` once with JSON `args` in the top frame's isolated world
@@ -1343,7 +1357,11 @@ async fn pinned_object(
                 // for this attempt, or one whose token still answers, is
                 // live: the node is elsewhere.
                 Err(error) if classify::node_left_document(&error) => {
-                    return if world_answers(&session, &world).await || world.fresh {
+                    if world.fresh {
+                        drop(claim_world(&session, &mut world.clone()).await);
+                        return Ok(Attempt::Done(Pinned::Elsewhere));
+                    }
+                    return if world_answers(&session, &world).await {
                         Ok(Attempt::Done(Pinned::Elsewhere))
                     } else {
                         Ok(Attempt::Stale(Some(error)))

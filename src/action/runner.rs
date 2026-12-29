@@ -361,8 +361,9 @@ impl Page {
     /// loads a new one; a page target's main frame id is its target id.
     async fn main_frame(&self, action: &Action) -> Result<MainFrame> {
         // Chrome answers nothing renderer-side while a navigation is pending,
-        // and a new navigation replaces it.
-        if action.is_navigation() && self.navigation_pending() {
+        // and a new navigation replaces it. The loader matters to a
+        // navigation only, and finding a target asks the page soon enough.
+        if action.target().is_some() || (action.is_navigation() && self.navigation_pending()) {
             return Ok(MainFrame {
                 id: self.target_id().as_str().to_owned(),
                 loader: None,

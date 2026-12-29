@@ -51,26 +51,32 @@ pub(super) struct World {
     pub(super) kept: Kept,
 }
 
-/// Whether `world` still exists and is eoka's: its token answers. A world
-/// created for this attempt gets its token here.
+/// Whether `world` still exists and is eoka's: its token answers.
 pub(super) async fn world_answers(session: &Session, world: &World) -> bool {
-    let (mark, token) = (mark(), world.token);
-    let expression = if world.fresh {
-        format!("globalThis.{mark}??={token}")
-    } else {
-        format!("globalThis.{mark}")
-    };
-    let answers = session
+    session
         .send::<_, Value>(
             "Runtime.evaluate",
-            &json!({"expression":expression,"contextId":world.context,"returnByValue":true}),
+            &json!({"expression":format!("globalThis.{}", mark()),"contextId":world.context,"returnByValue":true}),
         )
         .await
-        .is_ok_and(|reply| reply["result"]["value"].as_u64() == Some(token));
-    if answers {
-        world.kept.note_claim();
-    }
-    answers
+        .is_ok_and(|reply| reply["result"]["value"].as_u64() == Some(world.token))
+}
+
+/// Leaves a new world's token there, for a world whose first call is not to
+/// come at once or did not get as far as that.
+pub(super) async fn claim_world(session: &Session, world: &mut World) -> Result<()> {
+    let set: Value = session
+        .send(
+            "Runtime.evaluate",
+            &json!({
+                "expression":format!("globalThis.{}??={}", mark(), world.token),
+                "contextId":world.context,"returnByValue":true,
+            }),
+        )
+        .await?;
+    world.token = set["result"]["value"].as_u64().unwrap_or(world.token);
+    world.kept.note_claim();
+    Ok(())
 }
 
 /// Cached worlds keyed by (session id, frame id).

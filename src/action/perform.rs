@@ -1,7 +1,9 @@
 use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Look, Node, Press},
+    locator::{
+        is_pinned, resolve, resolve_settled, scripts_pending, Look, Node, Press, PROPERTIES,
+    },
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -53,6 +55,13 @@ const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('
 /// whole action deadline on a visible tab), or `"hidden"` at once in a tab
 /// that is hidden or becomes so, which renders no frames.
 const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
+/// What [`STABLE_BOX`] finds, and the target's properties right after it.
+static SETTLED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "async function(by){{const stable=await ({STABLE_BOX}).call(this);\
+         return [stable,stable==='hidden'?null:({PROPERTIES}).call(this,by)]}}"
+    )
+});
 /// For each entry of `v`, the enabled options matching it by value (with
 /// `byValue`), else by exact trimmed label: how many, and the value of the
 /// first. Null when there is none.
@@ -240,7 +249,7 @@ pub(super) async fn prepare(
             continue;
         };
         missing = None;
-        let props = pressable(&mut node, action).await?;
+        let mut props = pressable(&mut node, action).await?;
         let upload = matches!(action, Action::Upload { .. });
         let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
@@ -283,7 +292,7 @@ pub(super) async fn prepare(
                 .note("preparation: waiting for an animation frame (a hidden tab renders none)");
             // One frame apart: animations advance before rAF callbacks, so a moving
             // target reports a different box in the next frame's callback.
-            let stable = node.call(STABLE_BOX, vec![]).await?;
+            let (stable, current) = settled(&node).await?;
             if stable == "hidden" {
                 // A tab another tab hid (a popup opened in front of it) draws
                 // nothing until shown; switch to it, as a user would.
@@ -296,7 +305,6 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
-            let current = node.properties().await?;
             let blocker = blocker(&stable, pointer, &current);
             dispatch.note_blocker(blocker.as_ref().map(|(_, why)| why.clone()));
             if let Some((note, _)) = blocker {
@@ -307,7 +315,9 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
+            props = current;
         }
+        node.prepared = Some(props);
         if leaves(page, dispatch, &mut leaving).await {
             continue;
         }
@@ -315,6 +325,11 @@ pub(super) async fn prepare(
         *turn = held;
         return Ok(Some(node));
     }
+}
+
+/// [`SETTLED`]'s two answers.
+async fn settled(node: &Node) -> Result<(Value, Value)> {
+    Ok(serde_json::from_value(node.call_by_press(&SETTLED).await?)?)
 }
 
 /// The action's target, with its properties read as it is found. An action that waits also waits for a list whose rows
@@ -636,8 +651,13 @@ async fn follow(
     dispatch: &Dispatch,
     press: bool,
 ) -> Result<Option<(f64, f64)>> {
-    for _ in 0..FOLLOWS {
-        let centre = shown_point(page, node, press, dispatch).await?;
+    for attempt in 0..FOLLOWS {
+        let local = if press && attempt == 0 {
+            approach_point(node).await?
+        } else {
+            frame_point(node, press).await?
+        };
+        let centre = shown_point(page, node, local, press, dispatch).await?;
         // An offset is the same in the target's own frame.
         let from = input.pointer().map(|(x, y)| (x - centre.0, y - centre.1));
         let (aim, before) =
@@ -892,9 +912,22 @@ pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
     Ok(rect[2].as_f64().zip(rect[3].as_f64()))
 }
 
-/// The target's centre in its own frame's viewport.
+/// The target's centre in its own frame's viewport now.
 async fn frame_point(node: &Node, require_enabled: bool) -> Result<(f64, f64)> {
-    let props = node.properties().await?;
+    point_in(&node.call_by_press(PROPERTIES).await?, require_enabled)
+}
+
+/// Where to move the pointer for a press: the target's centre as
+/// [`prepare`] saw it. Only for a press that looks again once it is there.
+async fn approach_point(node: &Node) -> Result<(f64, f64)> {
+    match &node.prepared {
+        Some(props) => point_in(props, true),
+        None => frame_point(node, true).await,
+    }
+}
+
+/// The target's centre in its own frame's viewport, if `props` let it take input.
+fn point_in(props: &Value, require_enabled: bool) -> Result<(f64, f64)> {
     if props["receives"] != true || (require_enabled && props["disabled"] == true) {
         return Err(actionability_changed("target no longer receives input"));
     }
@@ -917,7 +950,8 @@ pub(super) async fn point(page: &Page, node: &Node, require_enabled: bool) -> Re
 /// that started inside it.
 const OUTER_SCROLL_WAIT: Duration = Duration::from_secs(1);
 
-/// [`point`], bringing the target's frame into view first where needed.
+/// The viewport point of `local`, the target's centre in its own frame,
+/// bringing that frame into view first where needed.
 ///
 /// `properties.js` sees only the frame's own viewport, so a target in an
 /// iframe that is below the fold, scrolled out of its container or under a
@@ -927,11 +961,11 @@ const OUTER_SCROLL_WAIT: Duration = Duration::from_secs(1);
 async fn shown_point(
     page: &Page,
     node: &Node,
+    local: (f64, f64),
     require_enabled: bool,
     dispatch: &Dispatch,
 ) -> Result<(f64, f64)> {
     let hidden = |error: &Error| error.code() == ErrorCode::ActionabilityChanged;
-    let local = frame_point(node, require_enabled).await?;
     let Some(frame) = &node.frame_id else {
         return Ok(local);
     };
@@ -1131,11 +1165,12 @@ pub(super) async fn perform(
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let node = required()?;
-            let (mut start, missized) = Box::pin(futures_util::future::try_join(
-                shown_point(page, node, true, dispatch),
-                missized(page, node),
-            ))
-            .await?;
+            let shown = async {
+                let local = frame_point(node, true).await?;
+                shown_point(page, node, local, true, dispatch).await
+            };
+            let (mut start, missized) =
+                Box::pin(futures_util::future::try_join(shown, missized(page, node))).await?;
             if missized {
                 let size = target_size(node).await?;
                 input
@@ -1181,7 +1216,8 @@ pub(super) async fn perform(
                     .await?
                     .ok_or_else(moved)?
             } else {
-                let (x, y) = shown_point(page, node, true, dispatch).await?;
+                let local = approach_point(node).await?;
+                let (x, y) = shown_point(page, node, local, true, dispatch).await?;
                 input.move_to(dispatch, x, y).await?;
                 reach(page, node, input, dispatch, x, y).await?;
                 if !same_point((x, y), point(page, node, true).await?) {
@@ -1261,7 +1297,8 @@ pub(super) async fn perform(
                     .await?
                     .ok_or_else(moved)?
             } else {
-                shown_point(page, node, false, dispatch).await?
+                let local = frame_point(node, false).await?;
+                shown_point(page, node, local, false, dispatch).await?
             };
             input.hover(dispatch, x, y).await?;
             Ok(property(Evidence::Hovered, json!(true)))
@@ -1382,8 +1419,21 @@ async fn select_values(
             values
         }
     };
-    let valid = node.call(SELECT_VALID, vec![json!(values)]).await?;
-    if valid != true {
+    // Read together. What they are read for comes after the first is checked.
+    let way = async {
+        match values.as_slice() {
+            // macOS has a native menu for a popup, which dispatched keys never reach.
+            [value] if !cfg!(target_os = "macos") => Way::find(node, value).await,
+            _ => Ok(None),
+        }
+    };
+    let (valid, props, way) = Box::pin(futures_util::future::join3(
+        node.call(SELECT_VALID, vec![json!(values)]),
+        node.properties(),
+        way,
+    ))
+    .await;
+    if valid? != true {
         if let [value] = values.as_slice() {
             return Err(no_option(node, value, by, 0).await);
         }
@@ -1391,14 +1441,16 @@ async fn select_values(
     }
     dispatch.note_blocker(None);
     let expected = normalized_values(&values);
-    let mut existing: Vec<String> =
-        serde_json::from_value(node.properties().await?["selected"].clone())?;
+    let props = props?;
+    let mut existing: Vec<String> = serde_json::from_value(props["selected"].clone())?;
     existing.sort();
     if existing == expected {
         return Ok(Verification::Noop);
     }
-    let picked = match values.as_slice() {
-        [value] => pick_from_popup(page, node, input, dispatch, value).await?,
+    let picked = match (values.as_slice(), way?) {
+        ([value], Some(way)) => {
+            pick_from_popup(page, node, input, dispatch, (value, way, &props)).await?
+        }
         _ => false,
     };
     if !picked && mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await? != true
@@ -1492,35 +1544,27 @@ async fn uncover(
 /// Pick `value` in a drop-down as a person does: click it open, arrow to the
 /// option (or, far down, type to it: see [`Route`]) and press Enter, so the
 /// page gets one trusted `input` and `change`. A script assignment fires
-/// untrusted ones (`isTrusted` false), which no person's choice produces. Returns false, having sent nothing, where the
-/// popup cannot be driven: lists and multiple selects (no popup), a select
-/// with no enabled current option, an option that is not rendered, and macOS,
-/// whose popup is a native menu that dispatched keys never reach. The same
-/// goes for a drop-down in a hidden tab, which gets no input, or under another
-/// element, such as a styled stand-in, which would get the click. Returns
-/// false too if the popup did not open or reach the option, or Enter committed
-/// another option; the caller then assigns it.
+/// untrusted ones (`isTrusted` false), which no person's choice produces.
+/// Returns false, having sent nothing, where the popup cannot be driven: in a
+/// hidden tab, which gets no input, or under another element, such as a styled
+/// stand-in, which would get the click. Returns false too if the popup did not open or reach the option, or Enter committed
+/// another option; the caller then assigns it. So it does where there is no
+/// `way`: lists and multiple selects (no popup), a select with no enabled
+/// current option, and an option that is not rendered.
 async fn pick_from_popup(
     page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
-    value: &str,
+    (value, way, props): (&str, Way, &Value),
 ) -> Result<bool> {
-    if cfg!(target_os = "macos") {
-        return Ok(false);
-    }
-    let (way, props) =
-        futures_util::future::try_join(Way::find(node, value), node.properties()).await?;
-    let Some(way) = way else {
-        return Ok(false);
-    };
     if props["receives"] != true && !uncover(page, node, input, dispatch).await? {
         return Ok(false);
     }
     let steps = way.steps;
     let route = Route::new(node, value, way).await;
-    let (x, y) = shown_point(page, node, true, dispatch).await?;
+    let local = frame_point(node, true).await?;
+    let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
     input.click(dispatch, x, y, 1, false).await?;
     if !is_open(node).await? {
@@ -1556,6 +1600,15 @@ fn native_format(kind: &str) -> &'static str {
     }
 }
 
+/// Whether the control with these properties holds what a fill is to leave.
+async fn holds(node: &Node, props: &Value, expected: &Value) -> Result<bool> {
+    if props["editor"] == true {
+        // Lines "a" and "b" have the `textContent` "ab", but are not "ab".
+        return node.editor_shows(props, expected).await;
+    }
+    Ok(props["value"] == *expected)
+}
+
 async fn fill(
     page: &Page,
     node: &Node,
@@ -1564,7 +1617,10 @@ async fn fill(
     value: &str,
     input_mode: Option<crate::InputMode>,
 ) -> Result<Verification> {
-    let props = node.properties().await?;
+    let mut props = match &node.prepared {
+        Some(props) => props.clone(),
+        None => node.properties().await?,
+    };
     // A key press per character takes 800 lines past the default deadline.
     let mode = if input_mode.is_none() && props["type"] == "textarea" && many_lines(value) {
         crate::InputMode::Bulk
@@ -1590,14 +1646,12 @@ async fn fill(
         // Text controls store line breaks as "\n"; typing "\r\n" would insert two.
         json!(crate::util::line_feeds(value))
     };
-    let filled = if props["editor"] == true {
-        // Lines "a" and "b" have the `textContent` "ab", but are not "ab".
-        node.editor_shows(&props, &expected).await?
-    } else {
-        props["value"] == expected
-    };
-    if filled {
-        return Ok(Verification::Noop);
+    if holds(node, &props, &expected).await? {
+        // The page may have changed it since.
+        props = node.properties().await?;
+        if holds(node, &props, &expected).await? {
+            return Ok(Verification::Noop);
+        }
     }
     let mut boxes = false;
     if props["fillMode"] == "native" {
