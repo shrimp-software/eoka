@@ -238,6 +238,12 @@ All notable changes to this project will be documented in this file.
   shows its placeholder or an empty template, `(___) ___-____`, counts as empty.
 - A fill that the page reformats is verified after 100 ms without another
   change instead of 750.
+- `press_key`, `keyboard().press` and `Human::press_key` press the modifiers of a
+  combination first and release them last. `Control+s` sent only the `s`, marked
+  with Ctrl, so pages that follow which keys are down (Directus, `VueUse`'s
+  `useMagicKeys`) ignored it while eoka reported success. A modifier the caller
+  holds is left alone. The keys go out together, so a combination takes a round
+  trip less than before.
 - A code filled or typed into the first of four or more one-character boxes goes
   on in the box the page moves the focus to, if that is the next one and empty.
   It stopped after one character. A focus that moves anywhere else still stops

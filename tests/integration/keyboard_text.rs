@@ -75,7 +75,19 @@ async fn printable_keys_emit_native_text_once() {
             .expect(value("#field", expected))
             .await
             .unwrap();
-        let events: Vec<Value> = page.eval("events").no_await().await.unwrap();
+        let mut events: Vec<Value> = page.eval("events").no_await().await.unwrap();
+        // A combination presses its modifier too, around the key.
+        if key.starts_with("Shift+") {
+            for (event, kind) in [
+                (events.remove(0), "keydown"),
+                (events.pop().unwrap(), "keyup"),
+            ] {
+                assert_eq!(
+                    (&event["key"], &event["type"]),
+                    (&"Shift".into(), &kind.into())
+                );
+            }
+        }
         assert_eq!(
             events
                 .iter()

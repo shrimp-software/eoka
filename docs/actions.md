@@ -610,6 +610,12 @@ strings or composed text, use `type_text`. An unknown key name (`"Entr"`, or
 two non-modifier keys such as `"Ctrl+A+B"`) fails with `invalid_argument`
 before anything is sent. `ControlOrMeta` is Cmd on macOS and Ctrl elsewhere.
 
+A combination presses its modifiers first and releases them last, so the page
+also gets a keydown and a keyup for each of them. A page that acts on a modifier
+alone, such as a menu that opens on Alt or a search that opens on Shift twice,
+sees them as it does from a person. `keyboard().press` leaves a modifier that
+`down` holds as it is.
+
 ```rust
 page.act(Action::press_key("Enter")).await?;
 page.act(Action::press_key("ControlOrMeta+A")).await?;  // select all; +C copies, +V pastes

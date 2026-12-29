@@ -72,6 +72,7 @@ mod role_names;
 mod runtime_launch;
 mod shadow_click;
 mod shared_chrome;
+mod shortcuts;
 mod socket_messages;
 mod stealth;
 mod temporary_headers;

@@ -103,6 +103,17 @@ pub(super) fn held_key_from_combo(combo: &str) -> (HeldKeyId, HeldKey) {
     (id, held_key)
 }
 
+/// The record of a modifier that a combination presses itself, kept apart from
+/// the same key held by the caller.
+pub(super) fn combo_modifier(name: &str) -> (HeldKeyId, HeldKey) {
+    let (_, held_key) = held_key_from_combo(name);
+    let id = HeldKeyId {
+        modifiers: 0,
+        key: format!("combo:{}", held_key.key),
+    };
+    (id, held_key)
+}
+
 /// The held-key record of a typed character, so a cancelled keystroke is
 /// released by cleanup like any held key.
 pub(super) fn typed_key(down: &crate::cdp::InputDispatchKeyEventFull) -> (HeldKeyId, HeldKey) {
