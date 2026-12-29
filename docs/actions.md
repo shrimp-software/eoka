@@ -314,7 +314,8 @@ lines. A control's own `<label>` does not count as covering it for a click,
 fill or typing. A click on a checkbox or radio button that the page hides to
 draw its own goes to the visible part of its label, never to a link or another
 control in that label. With no such part to press, it waits like any hidden
-target.
+target. A label in an SVG drawing that lets the pointer through is pressed on the
+shape it is written on, if that is in the label's own `<g>`.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM

@@ -260,6 +260,10 @@ All notable changes to this project will be documented in this file.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
+- Clicks and hovers reach a label in an SVG drawing that leaves the pointer to
+  the shape it is written on, such as a node's name in Node-RED. They ran into
+  the deadline as "covered by rect". Only a shape in the label's own group and
+  painted below it counts.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
