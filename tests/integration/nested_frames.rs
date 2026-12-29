@@ -372,13 +372,14 @@ const PAINT: &str =
 ///
 /// Chrome's hit test knows of what the page changed a frame or more later, and
 /// a frame of another process may run its handler after the press returns. So
-/// this moves the pointer until the frame hears of it, and then waits.
+/// this moves the pointer until the frame hears of it near (60, 60), where `at`
+/// is once Chrome knows of the change, and then waits.
 async fn press_inner(page: &Page, frame_id: &FrameId, at: (f64, f64)) -> [f64; 2] {
     let read = |script: &'static str| async move {
         let read = page.eval::<Option<String>>(script);
         read.frame(Frame::Id(frame_id.clone())).await.unwrap()
     };
-    read("delete document.body.dataset.clicked; delete document.body.dataset.moved; onmousemove = () => document.body.dataset.moved = 1; null").await;
+    read("delete document.body.dataset.clicked; delete document.body.dataset.moved; onmousemove = (e) => { if (Math.hypot(e.clientX - 60, e.clientY - 60) < 3) document.body.dataset.moved = 1 }; null").await;
     let pressed = async {
         while read("document.body.dataset.moved ?? null").await.is_none() {
             page.mouse().move_to(at.0, at.1).await.unwrap();
