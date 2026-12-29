@@ -136,6 +136,10 @@ All notable changes to this project will be documented in this file.
   deadline, or fails with `action_failed`, on a slow computer although the page
   arrived. A check that was under way when Chrome gave the page a new process
   counted as a closed tab.
+- Actions and waits go on until the caller's deadline while a navigation waits
+  for its server. They failed with `unresponsive` after 10s, so a sign-in with a
+  few slow redirects never worked. A deadline that passes meanwhile names the
+  URL. A page that hangs, and `eval` and other plain reads, still fail after 10s.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.

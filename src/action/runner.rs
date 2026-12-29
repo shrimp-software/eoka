@@ -219,7 +219,7 @@ impl Page {
             self.watch_dialogs(execution, &dispatch),
         )
         .await
-        .unwrap_or_else(|_| Ok(Err(deadline_error(&dispatch, &seen, target.as_deref()))));
+        .unwrap_or_else(|_| Ok(Err(self.timed_out(&dispatch, &seen, target.as_deref()))));
         let result = result.unwrap_or_else(|dialog| {
             left_open(&mut receipt, &action, &options, &dispatch, &dialog)
         });
@@ -350,7 +350,7 @@ impl Page {
         // Before the caller listens to events: Chrome first announces the
         // tabs that are open already as if they were new.
         self.session().transport().ensure_target_discovery().await?;
-        let frames = self.frames().await?;
+        let frames = self.past_navigation(|| self.frames()).await?;
         Ok(frames
             .into_iter()
             .map(|f| f.info.id.into_string())
@@ -368,7 +368,10 @@ impl Page {
                 loader: None,
             });
         }
-        match self.session().get_frame_tree().await {
+        match self
+            .past_navigation(|| self.session().get_frame_tree())
+            .await
+        {
             Ok(tree) => Ok(MainFrame {
                 id: tree.frame.id,
                 loader: tree.frame.loader_id,
@@ -386,13 +389,54 @@ impl Page {
     /// Whether a navigation of the main frame has started and has neither
     /// committed nor stopped.
     fn navigation_pending(&self) -> bool {
-        self.session()
-            .transport()
-            .pending_navigation(
-                self.session().session_id().as_str(),
-                Some(self.target_id().as_str()),
-            )
-            .is_some()
+        self.pending_url().is_some()
+    }
+
+    /// Where that navigation goes.
+    fn pending_url(&self) -> Option<String> {
+        self.session().transport().pending_navigation(
+            self.session().session_id().as_str(),
+            Some(self.target_id().as_str()),
+        )
+    }
+
+    /// What a deadline message adds about that navigation, which keeps the page
+    /// from answering.
+    fn still_navigating(&self) -> String {
+        self.pending_url().map_or_else(String::new, |url| {
+            format!("; the page's navigation to {url} still waits for the server")
+        })
+    }
+
+    /// The timeout error for an action that ran out of time.
+    fn timed_out(&self, dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Error {
+        Error::timeout(deadline_message(dispatch, seen, target) + &self.still_navigating())
+    }
+
+    /// Whether a look at the page that began in `document` got no answer only
+    /// because Chrome held it for a navigation that waits for its server. The
+    /// navigation may have committed since.
+    pub(super) fn held_by_navigation(&self, error: &Error, document: u64) -> bool {
+        error.code() == ErrorCode::Unresponsive
+            && (self.navigation_pending() || self.document() != document)
+    }
+
+    /// Repeats `look`, which only reads, while a navigation keeps Chrome from
+    /// answering it. The caller's deadline bounds it.
+    async fn past_navigation<T, F>(&self, look: impl Fn() -> F) -> Result<T>
+    where
+        F: std::future::Future<Output = Result<T>>,
+    {
+        loop {
+            let document = self.document();
+            match look().await {
+                Err(error) if self.held_by_navigation(&error, document) => {
+                    tracing::debug!("a navigation held the page's answer: {error}");
+                    perform::pause().await;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Prepares the target and performs the action. `wait_for_target` is how
@@ -412,6 +456,7 @@ impl Page {
         // When to give up on an option the drop-down lacks; see `overdue`.
         let mut no_option = None;
         loop {
+            let started_in = self.document();
             let attempt = async {
                 let mut turn = None;
                 let mut node = perform::prepare(
@@ -473,9 +518,10 @@ impl Page {
                     return Ok((node, verification));
                 }
                 Err(error)
-                    if wait_for_target.is_some()
-                        && dispatch.state() == DispatchState::NotSent
-                        && perform::retryable_preparation(action, &error) =>
+                    if dispatch.state() == DispatchState::NotSent
+                        && ((wait_for_target.is_some()
+                            && perform::retryable_preparation(action, &error))
+                            || self.held_by_navigation(&error, started_in)) =>
                 {
                     perform::pause().await;
                 }
@@ -509,14 +555,22 @@ impl Page {
         let evidence = match verification {
             Verification::Properties { field, expected } => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                if verify_properties(self, action, node, field.as_str(), expected).await? {
+                let verified = self
+                    .past_navigation(|| {
+                        verify_properties(self, action, node, field.as_str(), &expected)
+                    })
+                    .await?;
+                if verified {
                     effect = Some(ClickEffect::ValueChange);
                 }
                 Some(field)
             }
             Verification::Boxes { expected } => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                if verify_boxes(action, node, &expected).await? {
+                let verified = self
+                    .past_navigation(|| verify_boxes(action, node, &expected))
+                    .await?;
+                if verified {
                     effect = Some(ClickEffect::ValueChange);
                 }
                 Some(Evidence::Value)
@@ -853,7 +907,8 @@ impl Page {
     /// runs again inside the action's deadline instead of failing.
     async fn check_before_dispatch(&self, expect: &Expectation) -> Result<bool> {
         loop {
-            match self.observe_expectation(expect, Instant::now()).await {
+            let look = || self.observe_expectation(expect, Instant::now());
+            match self.past_navigation(look).await {
                 Err(error) if changing_document(&error) => {
                     tracing::debug!(
                         "pre-dispatch expectation check raced a document change: {error}"
@@ -871,7 +926,7 @@ impl Page {
     /// document may satisfy it.
     async fn settled(&self, expect: &Expectation, seen: &Seen, since: Instant) -> Result<bool> {
         match self
-            .observe_expectation(expect, since)
+            .past_navigation(|| self.observe_expectation(expect, since))
             .await
             .map(|observed| {
                 let holds = observed.holds;
@@ -919,18 +974,24 @@ impl Page {
             Duration::from_millis(timeout_ms),
             "Page expectation was not satisfied".into(),
             || async {
-                let observed = self.observe_expectation(expectation, since).await?;
+                let observed = self
+                    .past_navigation(|| self.observe_expectation(expectation, since))
+                    .await?;
                 let holds = observed.holds;
                 *seen.lock_unpoisoned() = observed.seen;
                 Ok(holds.then_some(()))
             },
         )
         .await
-        .map_err(|error| match seen.lock_unpoisoned().take() {
-            Some(seen) if error.code() == ErrorCode::Timeout => Error::timeout(format!(
-                "Page expectation was not satisfied; last seen: {seen}"
-            )),
-            _ => error,
+        .map_err(|error| {
+            if error.code() != ErrorCode::Timeout {
+                return error;
+            }
+            let mut message = error.message().to_owned();
+            if let Some(seen) = seen.lock_unpoisoned().take() {
+                message = format!("{message}; last seen: {seen}");
+            }
+            Error::timeout(message + &self.still_navigating())
         })
     }
 }
@@ -954,9 +1015,9 @@ fn describe_target(target: &LocatorSpec) -> String {
     }
 }
 
-/// The timeout error for an action that ran out of time, naming the phase,
+/// The message for an action that ran out of time, naming the phase,
 /// the target it was waiting for, or the last value verification saw.
-fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Error {
+fn deadline_message(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> String {
     let context = dispatch.context();
     let seen = seen.lock_unpoisoned().take();
     let mut message = match (target, seen) {
@@ -996,7 +1057,7 @@ fn deadline_error(dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Err
             message = format!("{message}; {why}");
         }
     }
-    Error::timeout(message)
+    message
 }
 
 /// The main frame before dispatch, which a navigation's commit replaces.
@@ -1016,7 +1077,7 @@ async fn verify_properties(
     action: &Action,
     node: &Node,
     field: &str,
-    expected: Value,
+    expected: &Value,
 ) -> Result<bool> {
     let mut settled: Option<(Value, tokio::time::Instant)> = None;
     loop {
@@ -1028,22 +1089,22 @@ async fn verify_properties(
             ));
         }
         let actual = node.settled_property(page, &properties, field).await?;
-        if actual == expected {
+        if actual == *expected {
             return Ok(false);
         }
         if field == "value" {
-            if node.editor_agrees(&properties, &expected).await? {
+            if node.editor_agrees(&properties, expected).await? {
                 return Ok(false);
             }
             match &settled {
                 Some((value, since)) if *value == actual => {
                     if since.elapsed() >= FORMAT_SETTLE
-                        && in_page_format(node, &properties, &expected, &actual).await?
+                        && in_page_format(node, &properties, expected, &actual).await?
                     {
                         return Ok(true);
                     }
                     if since.elapsed() >= VALUE_SETTLE {
-                        return Err(value_mismatch(action, &expected, &actual));
+                        return Err(value_mismatch(action, expected, &actual));
                     }
                 }
                 _ => settled = Some((actual, Instant::now())),
@@ -1434,9 +1495,8 @@ mod tests {
         // The next look clears why the target was waited for.
         dispatch.note_blocker(None);
         dispatch.note("input dispatch");
-        let error = deadline_error(&dispatch, &Seen::default(), Some("css:#s"));
-        assert_eq!(error.code(), ErrorCode::Timeout);
-        assert!(error.to_string().contains("options: Red, Blue"), "{error}");
+        let error = deadline_message(&dispatch, &Seen::default(), Some("css:#s"));
+        assert!(error.contains("options: Red, Blue"), "{error}");
     }
 
     #[test]

@@ -462,7 +462,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:287
+docs/browser.md:288
 
 ```rust,no_run
 #![allow(unused)]
@@ -480,7 +480,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:318
+docs/browser.md:319
 
 ```rust,no_run
 #![allow(unused)]
@@ -680,7 +680,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:52
+docs/pages.md:53
 
 ```rust,no_run
 #![allow(unused)]
@@ -698,7 +698,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:63
+docs/pages.md:64
 
 ```rust,no_run
 #![allow(unused)]
@@ -728,7 +728,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:134
+docs/pages.md:135
 
 ```rust,no_run
 #![allow(unused)]
@@ -747,7 +747,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:153
+docs/pages.md:154
 
 ```rust,no_run
 #![allow(unused)]
@@ -762,7 +762,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:184
+docs/pages.md:185
 
 ```rust,no_run
 #![allow(unused)]
@@ -784,7 +784,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:216
+docs/pages.md:217
 
 ```rust,no_run
 #![allow(unused)]

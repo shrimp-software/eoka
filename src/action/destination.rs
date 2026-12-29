@@ -201,6 +201,7 @@ async fn observe(
             }
         }
     };
+    let document = page.document();
     let observation = std::pin::pin!(page.observe_expectation(expect, since));
     let destroyed = std::pin::pin!(destroyed);
     let result = select(observation, destroyed).await;
@@ -218,7 +219,11 @@ async fn observe(
             }
             // A new document's process replaced the page's under the check, or
             // the tab closed: that has its own event.
-            Err(error) if is_navigation_race(&error) => Ok(Observation::Pending),
+            Err(error)
+                if is_navigation_race(&error) || page.held_by_navigation(&error, document) =>
+            {
+                Ok(Observation::Pending)
+            }
             Err(error) => lifecycle_error(&error).ok_or(error),
         },
         Either::Right((result, _)) => result,
