@@ -51,7 +51,8 @@ async fn test_press_key() {
 async fn human_pointer_moves_arrive_faster_than_frames() {
     // `getCoalescedEvents` needs a secure context: a localhost page, not data:.
     let fixture = crate::support::HttpFixture::html(
-        "<div id=far style='position:absolute;left:700px;top:500px;width:40px;height:40px'></div>\
+        "<div id=near style='position:absolute;left:0;top:0;width:20px;height:20px'></div>\
+             <div id=far style='position:absolute;left:700px;top:500px;width:40px;height:40px'></div>\
              <script>window.moves=[];addEventListener('pointermove',e=>{for(const c of e.getCoalescedEvents())moves.push(c.timeStamp)})</script>",
     )
     .await;
@@ -63,6 +64,13 @@ async fn human_pointer_moves_arrive_faster_than_frames() {
         .await
         .expect("Failed to create page");
 
+    // The first path of a page starts at a random point, perhaps close to its
+    // end, where few moves are left to count.
+    page.locator("#near")
+        .hover()
+        .await
+        .expect("Failed to hover");
+    page.eval("moves.length = 0").discard().await.unwrap();
     page.locator("#far")
         .hover()
         .human()
