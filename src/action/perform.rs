@@ -1994,12 +1994,20 @@ async fn pick_from_popup(
     dispatch: &Dispatch,
     (value, way, props): (&str, Way, &Value),
 ) -> Result<Picked> {
-    if props["receives"] != true && !uncover(page, node, input, dispatch).await? {
+    let covered = props["receives"] != true;
+    if covered && !uncover(page, node, input, dispatch).await? {
         return Ok(Picked::NotTried);
     }
     let steps = way.steps;
+    // `props` came with the way, so they still tell where the drop-down is,
+    // unless a trip to the page has gone by since.
+    let current = !covered && way.route.is_none();
     let route = Route::new(node, value, way).await;
-    let local = frame_point(node, true).await?;
+    let local = if current {
+        point_in(props, true)?
+    } else {
+        frame_point(node, true).await?
+    };
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
     let document = page.document();
@@ -2020,10 +2028,7 @@ async fn pick_from_popup(
     let there = if let Some(route) = route {
         route.follow(input, dispatch).await?
     } else {
-        let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
-        for _ in 0..steps.unsigned_abs() {
-            input.key(dispatch, key).await?;
-        }
+        input.popup_keys(dispatch, None, "", steps).await?;
         true
     };
     if there {

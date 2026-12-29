@@ -831,6 +831,37 @@ mod tests {
         );
     }
 
+    // A page that draws all the time answers once a frame.
+    #[tokio::test]
+    async fn the_events_of_a_character_wait_for_no_answer() {
+        let (mut input, mut peer) = input().await;
+        let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+        let sent = async {
+            let mut sent = Vec::new();
+            while sent.len() < 4 {
+                sent.push((next_command(&mut peer).await, Instant::now()));
+            }
+            sent
+        };
+        let ready = || async { Ok(()) };
+        let sent = tokio::select! {
+            _ = input.text(&dispatch, "Ab", InputMode::Sequential, Tab::Key, ready) => {
+                panic!("no event was answered")
+            }
+            sent = sent => sent,
+        };
+        assert_eq!(
+            keys(&sent),
+            [
+                "keyDown Shift ShiftLeft 8",
+                "keyDown A KeyA 8",
+                "keyUp A KeyA 8",
+                "keyUp Shift ShiftLeft null",
+            ]
+        );
+        assert!(input.has_held_input());
+    }
+
     #[tokio::test]
     async fn a_persons_pace_waits_around_shift_and_sends_the_same_events() {
         let human = typed("A!", InputMode::Human, true).await;
