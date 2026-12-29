@@ -132,6 +132,10 @@ All notable changes to this project will be documented in this file.
 - A `fill` or `select` with an expectation no longer fails with `target_stale`
   when its input makes the page leave, as a code box that submits its form
   by itself does. The expectation then decides. Without one it still fails.
+- A click with an expectation that leads to another site no longer runs into its
+  deadline, or fails with `action_failed`, on a slow computer although the page
+  arrived. A check that was under way when Chrome gave the page a new process
+  counted as a closed tab.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.

@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     cdp::transport::CdpEvent,
-    error::classify::{document_gone, target_left},
+    error::classify::{document_gone, is_navigation_race, target_left},
     page::ActionInput,
     util::LockExt,
     Error, ErrorCode, LocatorSpec, Page, Result,
@@ -854,7 +854,7 @@ impl Page {
     async fn check_before_dispatch(&self, expect: &Expectation) -> Result<bool> {
         loop {
             match self.observe_expectation(expect, Instant::now()).await {
-                Err(error) if document_gone(&error) => {
+                Err(error) if changing_document(&error) => {
                     tracing::debug!(
                         "pre-dispatch expectation check raced a document change: {error}"
                     );
@@ -878,7 +878,7 @@ impl Page {
                 *seen.lock_unpoisoned() = observed.seen;
                 holds
             }) {
-            Err(error) if document_gone(&error) => {
+            Err(error) if changing_document(&error) => {
                 tracing::debug!("expectation check raced a document change: {error}");
                 Ok(false)
             }
@@ -936,6 +936,12 @@ impl Page {
 }
 
 type Events = broadcast::Receiver<Arc<CdpEvent>>;
+
+/// Whether a check failed only because the page's document, or the process it
+/// ran in, was replaced meanwhile. A tab that closed fails the next one too.
+fn changing_document(error: &Error) -> bool {
+    document_gone(error) || is_navigation_race(error)
+}
 
 /// How a deadline message names the target, with a hint when a text query
 /// looks like a CSS selector.
