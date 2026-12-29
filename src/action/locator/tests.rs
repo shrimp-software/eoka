@@ -355,7 +355,7 @@ async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
         .new_page("data:text/html,<p>a</p><p>b</p>")
         .await
         .unwrap();
-    let node = query(&page, &LocatorSpec::css("p"), Pick::All)
+    let node = query(&page, &LocatorSpec::css("p"), Pick::All, None)
         .await
         .unwrap()
         .unwrap();
@@ -614,7 +614,7 @@ async fn a_miss_searches_child_frames_together_and_the_first_in_tree_order_wins(
     let (page, mut chrome) = FramedPeer::start(20).await;
     let searched = page.clone();
     let search = tokio::spawn(async move {
-        query(&searched, &LocatorSpec::css("p"), Pick::Strict)
+        query(&searched, &LocatorSpec::css("p"), Pick::Strict, None)
             .await
             .map(|node| node.map(|node| node.object.clone()))
     });

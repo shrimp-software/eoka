@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{resolve_settled, Node},
+    locator::{resolve_settled, Look, Node},
     perform::{self, Verification},
     reformat::{emptied, reformatted},
     *,
@@ -874,13 +874,13 @@ impl Page {
                 false,
             ),
         };
-        let Some(node) = resolve_settled(self, target, || {}).await? else {
+        let Some(mut node) = resolve_settled(self, target, &Look::state(), || {}).await? else {
             return Ok(Observed::new(
                 matches!(expect, Expectation::Hidden { .. }),
                 format!("{target} was not found"),
             ));
         };
-        let properties = node.properties().await?;
+        let properties = node.look().await?;
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
             return Ok(Observed::new(false, format!("{target} was not visible")));
         }

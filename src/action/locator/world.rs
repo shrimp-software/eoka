@@ -13,14 +13,25 @@ pub(super) const WORLD_MISMATCH: &str = "eoka: stale isolated world";
 pub(super) const ARM_HOVER: &str = "function(){const target=this;const state={seen:false};const doc=this.getRootNode();const handler=e=>{if(e.isTrusted && e.composedPath().some(n=>n===target || (n.localName==='label' && n.control===target))){state.seen=true;state.dispose()}};globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;const timer=setTimeout(()=>state.dispose(),30000);state.dispose=()=>{clearTimeout(timer);doc.removeEventListener('mousemove',handler,true);doc.removeEventListener('mouseover',handler,true)};doc.addEventListener('mousemove',handler,true);doc.addEventListener('mouseover',handler,true);return state}";
 /// Throws [`WORLD_MISMATCH`] unless the world holds its first argument as
 /// [`mark`]; otherwise reports whether the node is connected, in this world's
-/// document, or in another frame's document.
-pub(super) fn check_world(kept: &Kept) -> String {
+/// document, or in another frame's document. For a node of this document
+/// (still in it, if `connected`), `looked` is an array of what `look` returns
+/// for the other arguments.
+pub(super) fn check_world(kept: &Kept, look: Option<&'static str>, connected: bool) -> String {
+    let look = look.map_or_else(String::new, |look| {
+        format!(
+            "if(state.own&&(state.connected||{}))\
+             state.looked=[{}.apply(this,args)];",
+            !connected,
+            kept.expression(look)
+        )
+    });
     format!(
-        "function(token){{{claim}\
+        "function(token,...args){{{claim}\
          if(globalThis.{mark}!==token)throw new Error('{WORLD_MISMATCH}');\
          const view=this.ownerDocument.defaultView;\
-         return {{connected:this.isConnected===true,own:this.ownerDocument===document,\
-         framed:view!==null&&view!==window}}}}",
+         const state={{connected:this.isConnected===true,own:this.ownerDocument===document,\
+         framed:view!==null&&view!==window}};\
+         {look}return state}}",
         claim = kept.claim(),
         mark = mark()
     )

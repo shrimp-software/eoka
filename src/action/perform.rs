@@ -1,7 +1,7 @@
 use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
-    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Node},
+    locator::{is_pinned, resolve, resolve_settled, scripts_pending, Look, Node, Press},
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
 };
@@ -217,7 +217,7 @@ pub(super) async fn prepare(
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
         let mut held = turn.take();
-        let resolved = look_up(page, target, wait.is_some(), dispatch).await?;
+        let resolved = look_up(page, action, target, wait.is_some(), dispatch).await?;
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
@@ -317,18 +317,27 @@ pub(super) async fn prepare(
     }
 }
 
-/// The action's target. An action that waits also waits for a list whose rows
+/// The action's target, with its properties read as it is found. An action that waits also waits for a list whose rows
 /// are animating to settle on one match.
 async fn look_up(
     page: &Page,
+    action: &Action,
     target: &LocatorSpec,
     waits: bool,
     dispatch: &Dispatch,
 ) -> Result<Option<Node>> {
+    let look = match action {
+        Action::Focus { .. } | Action::ScrollIntoView { .. } => Look::state(),
+        // These may press the label that covers their control.
+        Action::Click { .. } | Action::Fill { .. } | Action::Type { .. } => {
+            Look::before_input(Press::Label)
+        }
+        _ => Look::before_input(Press::Target),
+    };
     if !waits {
-        return resolve(page, target).await;
+        return resolve(page, target, Some(&look)).await;
     }
-    resolve_settled(page, target, || {
+    resolve_settled(page, target, &look, || {
         dispatch.note("preparation: target matches several elements, one animating");
     })
     .await
@@ -420,19 +429,11 @@ pub(super) fn overdue(missing: &mut Option<(Instant, u64)>, page: &Page, grace: 
     }
 }
 
-/// The node's properties, with its label taken into account: a click, fill or
-/// typing may press the label that covers its control, and a click on a hidden
+/// The node's properties as [`look_up`] asked for them. A click on a hidden
 /// checkbox or radio button turns `node` into the visible part of its label.
 async fn pressable(node: &mut Node, action: &Action) -> Result<Value> {
-    if matches!(action, Action::Focus { .. } | Action::ScrollIntoView { .. }) {
-        return node.properties().await;
-    }
-    let click = matches!(action, Action::Click { .. });
-    if click || matches!(action, Action::Fill { .. } | Action::Type { .. }) {
-        node.accept_label();
-    }
-    let props = node.properties_before_input().await?;
-    if click
+    let props = node.look().await?;
+    if matches!(action, Action::Click { .. })
         && matches!(props["type"].as_str(), Some("checkbox" | "radio"))
         && props["disabled"] != true
         && (props["receives"] != true || props["byLabel"] == true)

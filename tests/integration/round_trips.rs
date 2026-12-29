@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use eoka::{Browser, Page};
+use eoka::{Browser, Expectation, Page};
 
 use crate::compression::tunnel;
 use crate::support::{self, HttpFixture};
@@ -71,4 +71,48 @@ async fn a_navigation_does_not_ask_the_old_document() {
     let trips = distant.trips(async || page.goto(&fixture.url).await).await;
     assert!(trips <= 5, "{trips} round trips");
     distant.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_look_finds_and_reads_in_one_round_trip() {
+    let fixture = HttpFixture::html("<p id=there>Text</p><input value=x>").await;
+    for mode in [
+        eoka::Mode::Plain,
+        eoka::Mode::Stealth(eoka::Stealth::default()),
+    ] {
+        let distant = Distant::start(mode).await;
+        let page = open(&distant, &fixture).await;
+        let there = page.locator("#there");
+        let visible = Expectation::visible("#there");
+        let element = there.element().await.unwrap();
+        let steps = [
+            (
+                "exists",
+                distant.trips(async || there.exists().await).await,
+                1,
+            ),
+            (
+                "state",
+                distant.trips(async || there.state().await).await,
+                1,
+            ),
+            (
+                "wait",
+                distant
+                    .trips(async || page.wait_until(visible.clone()).await)
+                    .await,
+                1,
+            ),
+            (
+                "text",
+                distant.trips(async || element.text().await).await,
+                2,
+            ),
+        ];
+        for (step, trips, most) in steps {
+            assert!(trips <= most, "{step}: {trips} round trips");
+        }
+        distant.close().await;
+    }
 }

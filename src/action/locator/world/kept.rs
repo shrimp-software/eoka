@@ -64,13 +64,40 @@ impl Kept {
     /// argument is the world's token and the rest `function`'s. It throws
     /// [`WORLD_MISMATCH`], leaving nothing behind, in any other world.
     pub(in crate::action) fn checked(&self, function: &'static str) -> String {
+        self.checked_then(function, "return found")
+    }
+
+    /// [`Self::checked`], which holds what `function` returns for the one call
+    /// of [`Self::on_held`] that names the same `key`.
+    pub(in crate::action) fn checked_and_held(&self, function: &'static str, key: &str) -> String {
+        let hold = format!("globalThis.{}_held=['{key}',found];return found", mark());
+        self.checked_then(function, &hold)
+    }
+
+    fn checked_then(&self, function: &'static str, then: &str) -> String {
         let function = self.expression(function);
         format!(
             "function(token,...args){{{claim}\
              const run=globalThis.{mark}===token&&{function};\
              if(!run)throw new Error('{WORLD_MISMATCH}');\
-             return run(...args)}}",
+             const found=run(...args);{then}}}",
             claim = self.claim(),
+            mark = mark()
+        )
+    }
+
+    /// The declaration of a call by context id that runs `function` on the node
+    /// held under `key`, and returns its result in an array: null if there is
+    /// none, as when another lookup came between. The arguments are the world's
+    /// token and `function`'s.
+    pub(in crate::action) fn on_held(&self, function: &'static str, key: &str) -> String {
+        format!(
+            "function(token,...args){{\
+             const [key,node]=globalThis.{mark}===token&&globalThis.{mark}_held||[];\
+             if(key!=='{key}')return null;\
+             delete globalThis.{mark}_held;\
+             return node?.nodeType?[{function}.apply(node,args)]:null}}",
+            function = self.expression(function),
             mark = mark()
         )
     }
@@ -86,7 +113,7 @@ impl Kept {
 
     /// `function` by name if the world has it, else its source, which leaves
     /// it there.
-    fn expression(&self, function: &'static str) -> String {
+    pub(super) fn expression(&self, function: &'static str) -> String {
         if function.len() < WORTH_KEEPING {
             return format!("({function})");
         }
