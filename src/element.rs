@@ -172,7 +172,7 @@ impl Element {
     /// Calls `function` with this element as `this` in eoka's isolated
     /// world, returning the result by value. The remote object is released
     /// afterwards so repeated calls don't pin nodes.
-    async fn call_on_element(&self, function: &str, args: &[Value]) -> Result<Value> {
+    async fn call_on_element(&self, function: &'static str, args: &[Value]) -> Result<Value> {
         self.live()?;
         self.still_live(
             crate::action::call_on(&self.page, &self.action_target(), function, args.to_vec())
@@ -181,13 +181,13 @@ impl Element {
     }
 
     /// Call a function on the element, returning a String (empty on null/non-string)
-    async fn eval_str(&self, function: &str, args: &[Value]) -> Result<String> {
+    async fn eval_str(&self, function: &'static str, args: &[Value]) -> Result<String> {
         let value = self.call_on_element(function, args).await?;
         Ok(value.as_str().unwrap_or("").to_string())
     }
 
     /// Call a function on the element, returning a bool (false on null/non-boolean)
-    async fn eval_bool(&self, function: &str) -> Result<bool> {
+    async fn eval_bool(&self, function: &'static str) -> Result<bool> {
         let value = self.call_on_element(function, &[]).await?;
         Ok(value.as_bool().unwrap_or(false))
     }

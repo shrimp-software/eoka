@@ -1784,3 +1784,65 @@ async fn a_document_left_open_counts_as_ready_once_it_waits_for_nothing() {
         .unwrap();
     browser.close().await.unwrap();
 }
+
+/// Two levels of a menu that CSS alone opens: a submenu closes as soon as the
+/// pointer is over the next item. Counts the times it was over another one.
+const HOVER_MENU: &str = "<!doctype html><style>
+    body{margin:20px}ul{display:none;position:absolute;margin:0;padding:0;list-style:none;width:150px;background:#eee}
+    li{position:relative;height:30px;padding:0 8px;box-sizing:border-box}
+    #menu{position:relative;width:120px;height:30px}#menu>ul{left:0;top:100%}li>ul{left:100%;top:0}
+    #menu:hover>ul,li:hover>ul{display:block}</style>
+    <div id=menu>Menu<ul id=items></ul></div><p id=picked></p><script>
+    window.others=0;
+    for(const item of ['one','two','three','four','five','six']){
+        const li=document.createElement('li');li.id=item;li.append(item);
+        const ul=document.createElement('ul');
+        for(let i=1;i<6;i++){const entry=document.createElement('li');entry.id=item+i;entry.append(item+' '+i);ul.append(entry)}
+        li.append(ul);items.append(li);
+        li.onmouseenter=()=>{if(item!=='one')others++};
+    }
+    menu.onclick=e=>{picked.textContent=e.target.id};</script>";
+
+// Regression: the curved path of a click cut across the items under the open
+// one, whose submenu closed, and the click waited for its target until the
+// deadline.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_click_steers_to_a_submenu_entry_without_leaving_the_menu() {
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(match request.target.as_str() {
+            "/menu" => HOVER_MENU,
+            "/framed" => {
+                "<!doctype html><p>above</p><iframe src='/menu' style='margin:30px;width:500px;height:400px'></iframe>"
+            }
+            _ => "",
+        })
+    })
+    .await;
+    let browser = support::browser().await;
+    for path in ["menu", "framed"] {
+        let page = browser.new_blank_page().await.unwrap();
+        for _ in 0..3 {
+            page.goto(format!("{}{path}", server.url)).await.unwrap();
+            page.locator("#menu").hover().await.unwrap();
+            page.locator("#one").hover().await.unwrap();
+            let window = if path == "menu" {
+                "window"
+            } else {
+                "frames[0]"
+            };
+            page.eval(&format!("{window}.others=0"))
+                .discard()
+                .await
+                .unwrap();
+            page.locator("#one5")
+                .click()
+                .expect(Expectation::text("#picked", "one5"))
+                .await
+                .unwrap();
+            let others: u32 = page.eval(&format!("{window}.others")).await.unwrap();
+            assert_eq!(others, 0, "{path}: the pointer was over another item");
+        }
+    }
+    browser.close().await.unwrap();
+}

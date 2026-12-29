@@ -8,6 +8,8 @@ use crate::keyboard::{key_for_modifiers, key_text};
 
 /// Keeps the moves of the held left button mouse moves, see the script.
 pub(crate) const MOUSE_DRAG: &str = include_str!("mouse_drag.js");
+/// [`MOUSE_DRAG`] in the top document, from a point.
+const MOUSE_DRAG_AT: &str = concat!("(x,y)=>(", include_str!("mouse_drag.js"), ")(document,x,y)");
 
 /// The held button a move names, as a real mouse's does. A move without one
 /// ends the page's pointer capture and neither slides a range input nor
@@ -28,12 +30,15 @@ async fn named_button(session: &Session, state: &mut HeldInputState) -> Option<M
     let named = if let Some(named) = state.left_named {
         named
     } else {
-        let script = format!("(x,y)=>({MOUSE_DRAG})(document,x,y)");
         let args = [x.round().into(), y.round().into()];
         let session_id = session.session_id().as_str();
         // A dialog blocks the page's scripts until it is answered.
         let dialog = pin!(session.transport().dialog_opened(session_id));
-        let answer = pin!(crate::action::call_in_top_world(session, &script, &args));
+        let answer = pin!(crate::action::call_in_top_world(
+            session,
+            MOUSE_DRAG_AT,
+            &args
+        ));
         match select(dialog, answer).await {
             Either::Left(_) => false,
             Either::Right((answer, _)) => answer.is_ok_and(|named| named == true),
@@ -43,6 +48,23 @@ async fn named_button(session: &Session, state: &mut HeldInputState) -> Option<M
     named.then_some(Left)
 }
 
+/// The tab's held input, without what a document it has left was holding.
+async fn held_input(session: &Session) -> tokio::sync::MutexGuard<'_, HeldInputState> {
+    let mut state = session.held_input().lock().await;
+    leave_documents(session, &mut state);
+    state
+}
+
+pub(super) fn leave_documents(session: &Session, state: &mut HeldInputState) {
+    state.leave_documents(|id| session.transport().document_epoch(id));
+}
+
+/// The document `session` shows now.
+fn document(session: &Session) -> super::held::Document {
+    let id = session.session_id().as_str();
+    (id.to_owned(), session.transport().document_epoch(id))
+}
+
 pub(crate) async fn held_mouse_move(
     session: &Session,
     state: &mut HeldInputState,
@@ -50,16 +72,9 @@ pub(crate) async fn held_mouse_move(
     y: f64,
 ) -> Result<()> {
     let button = named_button(session, state).await;
-    dispatch_coordinated_mouse_event(
-        session,
-        MouseEventType::MouseMoved,
-        x,
-        y,
-        button,
-        None,
-        state.mouse_button_mask(),
-    )
-    .await?;
+    let buttons = state.mouse_button_mask();
+    let event = mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons);
+    dispatch_held_mouse_event(session, state, event).await?;
     state.pointer = Some((x, y));
     for position in state.mouse_buttons.values_mut() {
         *position = (x, y);
@@ -85,11 +100,12 @@ pub(crate) async fn paced_moves(
     use futures_util::stream::{FuturesOrdered, StreamExt};
     let button = named_button(session, state).await;
     let buttons = state.mouse_button_mask();
+    let modifiers = state.active_key_modifiers();
     let send = |(x, y): (f64, f64)| async move {
         sink.send(
             session,
             "Input.dispatchMouseEvent",
-            mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons),
+            mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons).holding(modifiers),
             true,
         )
         .await
@@ -152,19 +168,16 @@ pub(crate) async fn held_mouse_down(
     let buttons = state
         .reserve_mouse_down(button, (x, y))
         .map_err(crate::Error::input_state)?;
-    let result = dispatch_coordinated_mouse_event(
-        session,
-        MouseEventType::MousePressed,
-        x,
-        y,
-        Some(button),
-        Some(1),
-        buttons,
-    )
-    .await;
-    match result {
-        Ok(()) => state.pointer = Some((x, y)),
-        Err(_) => state.forget_mouse_button(button),
+    let now = std::time::Instant::now();
+    let count = state.count_press(button, (x, y), document(session), now);
+    let pressed = MouseEventType::MousePressed;
+    let event = mouse_event(pressed, x, y, Some(button), Some(count), buttons);
+    let result = dispatch_held_mouse_event(session, state, event).await;
+    if result.is_ok() {
+        state.pointer = Some((x, y));
+    } else {
+        state.forget_mouse_button(button);
+        state.end_click_row();
     }
     result
 }
@@ -179,16 +192,10 @@ pub(crate) async fn held_mouse_up(
     let buttons = state
         .mouse_up_mask(button)
         .map_err(crate::Error::input_state)?;
-    let result = dispatch_coordinated_mouse_event(
-        session,
-        MouseEventType::MouseReleased,
-        x,
-        y,
-        Some(button),
-        Some(1),
-        buttons,
-    )
-    .await;
+    let released = MouseEventType::MouseReleased;
+    let count = Some(state.release_count(button));
+    let event = mouse_event(released, x, y, Some(button), count, buttons);
+    let result = dispatch_held_mouse_event(session, state, event).await;
     state.forget_mouse_button(button);
     if result.is_ok() {
         state.pointer = Some((x, y));
@@ -197,7 +204,7 @@ pub(crate) async fn held_mouse_up(
 }
 
 pub(crate) async fn coordinated_mouse_move(session: &Session, x: f64, y: f64) -> Result<()> {
-    held_mouse_move(session, &mut *session.held_input().lock().await, x, y).await
+    held_mouse_move(session, &mut *held_input(session).await, x, y).await
 }
 
 pub(crate) async fn coordinated_mouse_down(
@@ -206,14 +213,7 @@ pub(crate) async fn coordinated_mouse_down(
     y: f64,
     button: MouseButton,
 ) -> Result<()> {
-    held_mouse_down(
-        session,
-        &mut *session.held_input().lock().await,
-        x,
-        y,
-        button,
-    )
-    .await
+    held_mouse_down(session, &mut *held_input(session).await, x, y, button).await
 }
 
 pub(crate) async fn coordinated_mouse_up(
@@ -222,14 +222,7 @@ pub(crate) async fn coordinated_mouse_up(
     y: f64,
     button: MouseButton,
 ) -> Result<()> {
-    held_mouse_up(
-        session,
-        &mut *session.held_input().lock().await,
-        x,
-        y,
-        button,
-    )
-    .await
+    held_mouse_up(session, &mut *held_input(session).await, x, y, button).await
 }
 
 pub(crate) async fn coordinated_mouse_wheel(
@@ -239,21 +232,20 @@ pub(crate) async fn coordinated_mouse_wheel(
     delta_x: f64,
     delta_y: f64,
 ) -> Result<()> {
-    let mut state = session.held_input().lock().await;
+    let mut state = held_input(session).await;
     let buttons = state.mouse_button_mask();
     let mut event = mouse_event(MouseEventType::MouseWheel, x, y, None, None, buttons);
     event.delta_x = Some(delta_x);
     event.delta_y = Some(delta_y);
-    Sink::Direct
-        .send(session, "Input.dispatchMouseEvent", event, false)
-        .await?;
+    dispatch_held_mouse_event(session, &state, event).await?;
     state.pointer = Some((x, y));
     Ok(())
 }
 
 pub(crate) async fn coordinated_key_down(session: &Session, key: &str) -> Result<()> {
-    let (id, held_key) = held_key_from_combo(key);
-    let mut state = session.held_input().lock().await;
+    let (id, mut held_key) = held_key_from_combo(key);
+    held_key.document = Some(document(session));
+    let mut state = held_input(session).await;
     let modifiers = state
         .reserve_key_down(id.clone(), held_key.clone())
         .map_err(crate::Error::input_state)?
@@ -273,7 +265,7 @@ pub(crate) async fn coordinated_key_down(session: &Session, key: &str) -> Result
 
 pub(crate) async fn coordinated_key_up(session: &Session, key: &str) -> Result<()> {
     let (id, _) = held_key_from_combo(key);
-    let mut state = session.held_input().lock().await;
+    let mut state = held_input(session).await;
     let (held_key, modifiers) = state.key_up_event(&id).map_err(crate::Error::input_state)?;
     let result = dispatch_coordinated_key_event(
         session,
@@ -294,7 +286,7 @@ pub(crate) async fn coordinated_type_char(
     ch: char,
     hold: std::time::Duration,
 ) -> Result<()> {
-    let mut state = session.held_input().lock().await;
+    let mut state = held_input(session).await;
     type_char(session, &mut state, Sink::Direct, ch, Some(hold)).await
 }
 
@@ -608,21 +600,27 @@ pub(super) fn mouse_event(
         click_count,
         buttons: Some(buttons),
         force: Some(if buttons == 0 { 0.0 } else { 0.5 }),
+        modifiers: None,
         delta_x: None,
         delta_y: None,
     }
 }
 
-async fn dispatch_coordinated_mouse_event(
+impl crate::cdp::InputDispatchMouseEvent {
+    /// The event as it is while the keys of `modifiers` are held. Only raw
+    /// input can meet one: an action does not start while a key is held.
+    fn holding(mut self, modifiers: i32) -> Self {
+        self.modifiers = (modifiers != 0).then_some(modifiers);
+        self
+    }
+}
+
+async fn dispatch_held_mouse_event(
     session: &Session,
-    event_type: MouseEventType,
-    x: f64,
-    y: f64,
-    button: Option<MouseButton>,
-    click_count: Option<i32>,
-    buttons: i32,
+    state: &HeldInputState,
+    event: crate::cdp::InputDispatchMouseEvent,
 ) -> Result<()> {
-    let event = mouse_event(event_type, x, y, button, click_count, buttons);
+    let event = event.holding(state.active_key_modifiers());
     Sink::Direct
         .send(session, "Input.dispatchMouseEvent", event, false)
         .await

@@ -2,7 +2,9 @@ function() {
     // The visible piece of its label to press for a checkbox or radio button
     // that the page hides and draws itself, or null: this one can be seen, or
     // no label can. An invisible one that has a size may lie on top of its
-    // drawing and take the press itself, which shows once it is in view.
+    // drawing and take the press itself, which shows once it is in view. For a
+    // slider, the thumb that its input is tucked away in.
+    if (this.type === 'range') return tuckedIn(this);
     const shown = { visibilityProperty: true, opacityProperty: true };
     const box = this.getBoundingClientRect();
     const inView = box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;

@@ -136,6 +136,9 @@ changing it:
   via CDP only when the open search misses. A role query that misses goes on to
   the full accessible names (`src/action/exposed_names.js`). Arguments reach
   page scripts as JSON, never spliced into source.
+- A script of 256 bytes or more travels once per world and is then called by
+  name (`src/action/locator/world/kept.rs`); a new world gets it again. Chrome
+  gives every client of a page the same world, so names in it start with `mark()`.
 - Waiting has one entry, `Page::wait_until(Expectation)`; waits and action
   expectations share one poll loop (`src/page/wait.rs`). There is no sleep
   helper.

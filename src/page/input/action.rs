@@ -5,7 +5,9 @@ use super::{
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
-use crate::stealth::human::profile::{self, HumanSpeed};
+use crate::stealth::human::profile::{self, HumanSpeed, Steering};
+use futures_util::future::{select, Either};
+use std::future::Future;
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
@@ -28,6 +30,10 @@ const SHORTCUT: &str = if cfg!(target_os = "macos") {
 } else {
     "Control"
 };
+
+/// How long after the release a [`ActionInput::click_watched`] waits for its
+/// watch, which can miss the release on a busy page.
+const WATCH_WAIT: Duration = Duration::from_millis(250);
 
 /// What becomes of a tab in typed text.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,7 +192,8 @@ impl ActionInput {
     /// Follow the human profile's path from the real pointer. An untouched
     /// page has no pointer, and then the path comes in from a random point
     /// in the viewport, as `Human::move_to` does.
-    /// With `stop_short` the last point is left for the caller to send.
+    /// With `stop_short` the last point is left for the caller to send. A
+    /// `route` replaces the usual wide curve.
     pub(crate) async fn human_move(
         &mut self,
         dispatch: &Dispatch,
@@ -194,6 +201,7 @@ impl ActionInput {
         y: f64,
         target: Option<(f64, f64)>,
         stop_short: bool,
+        route: Option<Steering>,
     ) -> Result<()> {
         // A read, not input: sent directly, outside the action's dispatch record.
         let metrics = self
@@ -203,7 +211,10 @@ impl ActionInput {
             .ok();
         let viewport = profile::viewport_size(metrics.as_ref());
         let start = profile::approach_start(self.state.pointer, viewport);
-        let mut path = HUMAN_SPEED.motion(start, (x, y), target, Some(viewport));
+        let mut path = match route {
+            Some(route) => HUMAN_SPEED.steer(start, &route, (x, y), target),
+            None => HUMAN_SPEED.motion(start, (x, y), target, Some(viewport)),
+        };
         if stop_short {
             // The caller's own move ends the path; no point before it may
             // land in its pixel, or that move would have zero movement.
@@ -235,6 +246,8 @@ impl ActionInput {
             .state
             .reserve_mouse_down(MouseButton::Left, (x, y))
             .map_err(crate::Error::input_state)?;
+        // An action says itself which click of a row this is.
+        self.state.end_click_row();
         self.send_mouse(
             dispatch,
             mouse_event(
@@ -288,6 +301,40 @@ impl ActionInput {
         human: bool,
     ) -> Result<()> {
         self.press_left(dispatch, (x, y), count).await?;
+        self.finish_click(dispatch, (x, y), count, human).await
+    }
+
+    /// One click at a person's pace, and what `watch` answers, unless that
+    /// takes over [`WATCH_WAIT`] from the release.
+    pub(crate) async fn click_watched<T>(
+        &mut self,
+        dispatch: &Dispatch,
+        at: (f64, f64),
+        watch: impl Future<Output = T>,
+    ) -> Result<Option<T>> {
+        self.press_left(dispatch, at, 1).await?;
+        let finish = std::pin::pin!(self.finish_click(dispatch, at, 1, true));
+        let watch = std::pin::pin!(watch);
+        match select(finish, watch).await {
+            Either::Left((finished, watch)) => {
+                finished?;
+                Ok(tokio::time::timeout(WATCH_WAIT, watch).await.ok())
+            }
+            Either::Right((seen, finish)) => {
+                finish.await?;
+                Ok(Some(seen))
+            }
+        }
+    }
+
+    /// Holds the button and releases it.
+    async fn finish_click(
+        &mut self,
+        dispatch: &Dispatch,
+        (x, y): (f64, f64),
+        count: i32,
+        human: bool,
+    ) -> Result<()> {
         self.state.pointer = Some((x, y));
         if human {
             profile::click_hold().await;

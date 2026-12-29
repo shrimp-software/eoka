@@ -19,7 +19,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:62
+docs/actions.md:67
 
 ```rust,no_run
 #![allow(unused)]
@@ -35,7 +35,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:83
+docs/actions.md:88
 
 ```rust,no_run
 #![allow(unused)]
@@ -55,7 +55,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:146
+docs/actions.md:151
 
 ```rust,no_run
 #![allow(unused)]
@@ -81,7 +81,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:169
+docs/actions.md:174
 
 ```rust,no_run
 #![allow(unused)]
@@ -99,7 +99,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:332
+docs/actions.md:347
 
 ```rust,no_run
 #![allow(unused)]
@@ -142,7 +142,22 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:377
+docs/actions.md:386
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.keyboard().down("ControlOrMeta").await?;
+page.mouse().click(120.0, 80.0).await?;
+page.keyboard().up("ControlOrMeta").await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:407
 
 ```rust,no_run
 #![allow(unused)]
@@ -160,7 +175,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:394
+docs/actions.md:424
 
 ```rust,no_run
 #![allow(unused)]
@@ -179,7 +194,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:457
+docs/actions.md:487
 
 ```rust,no_run
 #![allow(unused)]
@@ -195,7 +210,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:501
+docs/actions.md:532
 
 ```rust,no_run
 #![allow(unused)]
@@ -227,7 +242,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:560
+docs/actions.md:591
 
 ```rust,no_run
 #![allow(unused)]
@@ -254,7 +269,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:593
+docs/actions.md:624
 
 ```rust,no_run
 #![allow(unused)]
@@ -283,7 +298,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:629
+docs/actions.md:660
 
 ```rust,no_run
 #![allow(unused)]
@@ -302,7 +317,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:668
+docs/actions.md:699
 
 ```rust,no_run
 #![allow(unused)]
@@ -462,7 +477,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:287
+docs/browser.md:288
 
 ```rust,no_run
 #![allow(unused)]
@@ -480,7 +495,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/browser.md:318
+docs/browser.md:319
 
 ```rust,no_run
 #![allow(unused)]
@@ -680,7 +695,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:52
+docs/pages.md:53
 
 ```rust,no_run
 #![allow(unused)]
@@ -698,7 +713,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:63
+docs/pages.md:64
 
 ```rust,no_run
 #![allow(unused)]
@@ -728,7 +743,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:134
+docs/pages.md:135
 
 ```rust,no_run
 #![allow(unused)]
@@ -747,7 +762,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:153
+docs/pages.md:154
 
 ```rust,no_run
 #![allow(unused)]
@@ -762,7 +777,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:184
+docs/pages.md:185
 
 ```rust,no_run
 #![allow(unused)]
@@ -784,7 +799,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:216
+docs/pages.md:217
 
 ```rust,no_run
 #![allow(unused)]

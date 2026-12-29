@@ -1,6 +1,10 @@
 //! Where a press lands on targets whose middle does not take it: links that
 //! wrap, controls under or behind their own label, custom elements.
 
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 use crate::support::{self, HttpFixture, Response};
@@ -243,4 +247,84 @@ async fn a_native_control_is_filled_under_what_is_drawn_over_it() {
         }
         browser.close().await.unwrap();
     }
+}
+
+/// Changes the page after the press and before the release.
+struct WhileHeld {
+    page: Page,
+    script: &'static str,
+    sent: AtomicUsize,
+}
+
+impl eoka::DispatchObserver for WhileHeld {
+    fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        let input = phase == eoka::DispatchPhase::Input;
+        let release = input && self.sent.fetch_add(1, Ordering::SeqCst) == 1;
+        Box::pin(async move {
+            if release {
+                self.page.eval::<()>(self.script).discard().await.unwrap();
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A person holds the button for a moment, in which a live list may be built
+/// anew: the release then hits another element, and Chrome makes no click.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_click_whose_target_is_replaced_before_the_release_is_no_success() {
+    let server = HttpFixture::html(
+        "<ul id=list></ul><p id=msg></p><script>
+            var clicks = 0, presses = 0;
+            function build() { list.innerHTML = '<li><button class=row>Row</button></li>'; }
+            onclick = () => { clicks++; };
+            onmousedown = () => { presses++; if (location.hash) build(); };
+            onmouseup = () => { msg.textContent = 'Released'; };
+            build();
+        </script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let click = async |hash: &str, script, expect: Option<Expectation>| {
+        let page = browser
+            .new_page(&format!("{}{hash}", server.url))
+            .await
+            .unwrap();
+        let mut options = eoka::ActionOptions::default();
+        options.expect = expect;
+        options.observer = Some(Arc::new(WhileHeld {
+            page: page.clone(),
+            script,
+            sent: AtomicUsize::new(0),
+        }));
+        let clicked = page.locator("button").click().options(options).await;
+        let counts = page.eval::<String>("`${presses} ${clicks}`").await.unwrap();
+        (clicked, counts)
+    };
+
+    let (clicked, counts) = click("", "build()", None).await;
+    assert_eq!(counts, "1 0");
+    let error = clicked.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+    assert!(!error.is_retryable());
+
+    // What the caller expects decides, if anything.
+    let released = Expectation::text("#msg", "Released");
+    let (clicked, counts) = click("", "build()", Some(released)).await;
+    assert_eq!(counts, "1 0");
+    clicked.unwrap();
+
+    // Nothing is lost where the press itself did it, where the target goes for
+    // good, as a menu's entry does, or where only its surroundings change.
+    for (hash, script, counts) in [
+        ("#press", "", "1 0"),
+        ("", "list.innerHTML = ''", "1 0"),
+        ("", "list.append('Row 2')", "1 1"),
+    ] {
+        let (clicked, counted) = click(hash, script, None).await;
+        clicked.unwrap_or_else(|error| panic!("{hash} {script}: {error}"));
+        assert_eq!(counted, counts, "{hash} {script}");
+    }
+    browser.close().await.unwrap();
 }

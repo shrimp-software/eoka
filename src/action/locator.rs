@@ -400,6 +400,7 @@ macro_rules! with_helpers {
             "function(...args){",
             include_str!("spot.js"),
             include_str!("focus.js"),
+            include_str!("tucked_in.js"),
             "return (",
             include_str!($file),
             ").apply(this,args)}"
@@ -432,6 +433,8 @@ pub(super) struct Node {
     /// Keeps an out-of-process frame's session attached while the node lives.
     frame: Option<Arc<AttachedFrame>>,
     press: Press,
+    /// The functions kept by the world that holds `object`.
+    kept: Kept,
     /// Whether only the wider search found it; see [`Reach`].
     pub unusual: bool,
     hover_observer: Option<String>,
@@ -459,6 +462,7 @@ impl Node {
             group: format!("eoka-action-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
             frame,
             press: Press::Target,
+            kept: Kept::default(),
             unusual: false,
             hover_observer: None,
             effect_probe: None,
@@ -466,19 +470,31 @@ impl Node {
         }
     }
 
-    pub(super) fn call_params(&self, body: &str, args: Vec<Value>) -> Value {
+    /// The parameters of a `Runtime.callFunctionOn` of `body` on the node.
+    /// Report its reply with [`Self::called`].
+    pub(super) fn call_params(&self, body: &'static str, args: Vec<Value>) -> Value {
+        self.params(&self.kept.method(body), args)
+    }
+
+    /// Chrome answered a call of `body`: from now on the world keeps it.
+    pub(super) fn called(&self, body: &'static str) {
+        self.kept.note(body);
+    }
+
+    fn params(&self, declaration: &str, args: Vec<Value>) -> Value {
         json!({
-            "objectId":self.object, "functionDeclaration":body,
+            "objectId":self.object, "functionDeclaration":declaration,
             "arguments":args.into_iter().map(|value| json!({"value":value})).collect::<Vec<_>>(),
             "returnByValue":true, "awaitPromise":true,
         })
     }
 
-    pub(super) async fn call(&self, body: &str, args: Vec<Value>) -> Result<Value> {
+    pub(super) async fn call(&self, body: &'static str, args: Vec<Value>) -> Result<Value> {
         let result: Value = self
             .session
             .send("Runtime.callFunctionOn", &self.call_params(body, args))
             .await?;
+        self.called(body);
         call_value(&result)
     }
 
@@ -509,6 +525,13 @@ impl Node {
         Ok(texts.is_some_and(|(shown, text)| agrees(&shown, &text)))
     }
 
+    /// Whether this is an editable number, such as the day of a date in parts,
+    /// that stands at `wanted`: "7" may show as "07", or as a month's name.
+    pub(super) async fn counts_as(&self, wanted: &Value) -> Result<bool> {
+        const COUNTS: &str = "function(wanted){const now=this.getAttribute('role')==='spinbutton'&&this.getAttribute('aria-valuenow');return !!now&&/^\\d+$/.test(wanted)&&Number(now)===Number(wanted)}";
+        Ok(self.call(COUNTS, vec![wanted.clone()]).await? == true)
+    }
+
     /// What a contenteditable editor shows, and `text` spelled the same way.
     async fn editor_text(
         &self,
@@ -531,6 +554,15 @@ impl Node {
             // Without a frame, the page itself is an iframe's target.
             _ => Ok(*focused != false),
         }
+    }
+
+    /// Whether the page replaces the node between the next press and its
+    /// release, which then makes no click. Answers at the release.
+    pub(super) async fn click_lost(&self) -> Result<bool> {
+        let mut params = self.call_params(include_str!("click_lost.js"), vec![]);
+        params["awaitPromise"] = json!(true);
+        let result = self.session.send("Runtime.callFunctionOn", &params).await?;
+        Ok(call_value(&result)? == true)
     }
 
     /// `focus.js` answers for an editable node, `false` for any other.
@@ -561,7 +593,7 @@ impl Node {
         self.read(BEFORE_INPUT).await
     }
 
-    async fn read(&self, script: &str) -> Result<Value> {
+    async fn read(&self, script: &'static str) -> Result<Value> {
         let mut properties = self.call(script, vec![json!(self.press.name())]).await?;
         if self.hover_observer.is_some() {
             properties["hovered"] = json!(self.pointer_arrived().await?);
@@ -571,7 +603,7 @@ impl Node {
 
     /// Runs `script` on the node and returns the id of the object it returns,
     /// kept in the node's object group.
-    async fn arm(&self, script: &str) -> Result<Option<String>> {
+    async fn arm(&self, script: &'static str) -> Result<Option<String>> {
         let armed = self.call_at(&self.object, script, vec![]).await?;
         Ok(armed["objectId"].as_str().map(Into::into))
     }
@@ -581,10 +613,18 @@ impl Node {
     pub(super) async fn call_at(
         &self,
         object: &str,
-        script: &str,
+        script: &'static str,
         args: Vec<Value>,
     ) -> Result<Value> {
-        let mut params = self.call_params(script, args);
+        let returned = self.returned(object, self.call_params(script, args)).await;
+        if returned.is_ok() {
+            self.called(script);
+        }
+        returned
+    }
+
+    /// Sends `params` for `object` and returns what the call returns.
+    async fn returned(&self, object: &str, mut params: Value) -> Result<Value> {
         params["objectId"] = json!(object);
         params["objectGroup"] = json!(self.group);
         params["returnByValue"] = json!(false);
@@ -599,7 +639,8 @@ impl Node {
     }
 
     /// For a checkbox or radio button that the page hides: makes this node the
-    /// visible piece of its label, which a person clicks instead. False,
+    /// visible piece of its label, which a person clicks instead. For a slider,
+    /// the thumb that its input is tucked away in. False,
     /// changing nothing, if there is none or the control itself shows.
     pub(super) async fn stand_in(&mut self) -> Result<bool> {
         let Some(part) = self.arm(with_helpers!("stand_in.js")).await? else {
@@ -610,17 +651,39 @@ impl Node {
         Ok(true)
     }
 
-    /// The offset `aim.js` gives for these fractions of the target's half-size.
-    pub(super) async fn aim(&self, fx: f64, fy: f64) -> Result<Value> {
-        let args = vec![json!(self.press.name()), json!(fx), json!(fy)];
-        self.call(with_helpers!("aim.js"), args).await
+    /// The value the field holds once `value` is assigned, or null if it cannot;
+    /// with a key to press for some sliders. See `normalize_fill.js`.
+    pub(super) async fn normalized(&self, value: &str) -> Result<Value> {
+        self.call(with_helpers!("normalize_fill.js"), vec![json!(value)])
+            .await
+    }
+
+    /// What `aim.js` gives for these fractions of the target's half-size and
+    /// a pointer that is `from` away from the target's point.
+    pub(super) async fn aim(
+        &self,
+        fx: f64,
+        fy: f64,
+        from: Option<(f64, f64)>,
+    ) -> Result<super::perform::Aim> {
+        const AIM: &str = concat!(
+            "function(...args){",
+            include_str!("hover_route.js"),
+            "return (",
+            with_helpers!("aim.js"),
+            ").apply(this,args)}"
+        );
+        let args = vec![json!(self.press.name()), json!(fx), json!(fy), json!(from)];
+        Ok(serde_json::from_value(self.call(AIM, args).await?)?)
     }
 
     /// Starts recording what the page does in this node's document once
     /// trusted input arrives; see [`super::effects`].
     pub(super) async fn arm_effects(&mut self) -> Result<()> {
         self.effects_armed = Some(tokio::time::Instant::now());
-        self.effect_probe = self.arm(super::effects::ARM).await?;
+        let params = self.params(super::effects::ARM, vec![]);
+        let probe = self.returned(&self.object, params).await?;
+        self.effect_probe = probe["objectId"].as_str().map(Into::into);
         Ok(())
     }
 
@@ -707,7 +770,7 @@ pub(crate) async fn is_visible(page: &Page, spec: &LocatorSpec) -> Result<bool> 
 pub(crate) async fn call_on(
     page: &Page,
     spec: &LocatorSpec,
-    body: &str,
+    body: &'static str,
     args: Vec<Value>,
 ) -> Result<Value> {
     let params = pinned(spec).ok_or_else(|| Error::cdp_msg("element reads need a pinned node"))?;
@@ -899,12 +962,13 @@ where
     let mut last = None;
     loop {
         let world = isolated_world(&node.session, frame_id).await?;
+        let fresh = world.fresh;
         match attempt(world).await? {
             Attempt::Done(value) => return Ok(value),
             Attempt::Stale(error) => {
                 forget_isolated_world(&node.session, frame_id);
                 last = error.or(last);
-                if world.fresh {
+                if fresh {
                     return Err(last.unwrap_or_else(classify::world_replaced));
                 }
             }
@@ -925,18 +989,16 @@ pub(crate) async fn open_top_world(session: &crate::cdp::Session) -> Result<()> 
 /// request it sends is never sent twice.
 pub(crate) async fn call_in_top_world(
     session: &Session,
-    function: &str,
+    function: &'static str,
     args: &[Value],
 ) -> Result<Value> {
     let node = Node::new(session.clone(), None, None);
     let frame_id = session.target_id().as_str();
-    let arguments: Vec<Value> = args.iter().map(|value| json!({ "value": value })).collect();
     let reply = in_world(&node, frame_id, |world| {
+        let mut arguments = vec![json!({ "value": world.token })];
+        arguments.extend(args.iter().map(|value| json!({ "value": value })));
         let params = json!({
-            "functionDeclaration": format!(
-                "function(...args){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return ({function})(...args)}}",
-                world.token
-            ),
+            "functionDeclaration": world.kept.checked(function),
             "arguments": arguments,
             "executionContextId": world.context,
             "returnByValue": true,
@@ -944,12 +1006,19 @@ pub(crate) async fn call_in_top_world(
         });
         let session = node.session.clone();
         async move {
-            match session.send::<_, Value>("Runtime.callFunctionOn", &params).await {
+            match session
+                .send::<_, Value>("Runtime.callFunctionOn", &params)
+                .await
+            {
                 Err(error) if classify::context_not_found(&error) => {
                     Ok(Attempt::Stale(Some(error)))
                 }
                 Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
-                result => result.map(Attempt::Done),
+                result => {
+                    let reply = result?;
+                    world.kept.note(function);
+                    Ok(Attempt::Done(reply))
+                }
             }
         }
     })
@@ -1124,16 +1193,17 @@ async fn pinned_node(
     connected: bool,
 ) -> Result<Node> {
     let found = match pinned_object(&node, &frame_id, params, connected).await? {
-        Pinned::Here(object) => Some((object, None)),
+        Pinned::Here(object, kept) => Some((object, kept, None)),
         Pinned::Frame(frame) => match pinned_object(&node, &frame, params, connected).await? {
-            Pinned::Here(object) => Some((object, Some(frame))),
+            Pinned::Here(object, kept) => Some((object, kept, Some(frame))),
             Pinned::Frame(_) | Pinned::Elsewhere => None,
         },
         Pinned::Elsewhere if top => child_frame_object(&node, params, connected).await?,
         Pinned::Elsewhere => None,
     };
-    let (object, frame) = found.ok_or_else(stale)?;
+    let (object, kept, frame) = found.ok_or_else(stale)?;
     node.object = object;
+    node.kept = kept;
     if frame.is_some() {
         node.frame_id = frame;
     }
@@ -1142,8 +1212,8 @@ async fn pinned_node(
 
 /// Where a pinned node resolved from one frame's isolated world.
 enum Pinned {
-    /// In this frame: the node's object.
-    Here(String),
+    /// In this frame: the node's object, and what its world keeps.
+    Here(String, Kept),
     /// In a child frame's document, reached through this one (same origin).
     Frame(String),
     /// Not reachable from this frame: another frame's or a replaced document.
@@ -1151,12 +1221,13 @@ enum Pinned {
 }
 
 /// Searches the session's child frames, in tree order, for the one whose
-/// isolated world resolves the pinned node; returns its object and frame.
+/// isolated world resolves the pinned node; returns its object, what that
+/// world keeps, and the frame.
 async fn child_frame_object(
     node: &Node,
     params: &Value,
     connected: bool,
-) -> Result<Option<(String, Option<String>)>> {
+) -> Result<Option<(String, Kept, Option<String>)>> {
     fn collect(tree: &crate::cdp::FrameTree, frames: &mut Vec<String>) {
         for child in &tree.child_frames {
             frames.push(child.frame.id.clone());
@@ -1167,7 +1238,7 @@ async fn child_frame_object(
     collect(&node.session.get_frame_tree().await?, &mut frames);
     for frame in frames {
         match pinned_object(node, &frame, params, connected).await {
-            Ok(Pinned::Here(object)) => return Ok(Some((object, Some(frame)))),
+            Ok(Pinned::Here(object, kept)) => return Ok(Some((object, kept, Some(frame)))),
             Ok(Pinned::Frame(_) | Pinned::Elsewhere) => {}
             // A frame this session cannot reach, such as one that just went
             // away or lives in another process.
@@ -1203,7 +1274,7 @@ async fn pinned_object(
                 // for this attempt, or one whose token still answers, is
                 // live: the node is elsewhere.
                 Err(error) if classify::node_left_document(&error) => {
-                    return if world.fresh || world_answers(&session, world).await {
+                    return if world.fresh || world_answers(&session, &world).await {
                         Ok(Attempt::Done(Pinned::Elsewhere))
                     } else {
                         Ok(Attempt::Stale(Some(error)))
@@ -1230,7 +1301,7 @@ async fn pinned_object(
                     &json!({
                         "objectId":object,"returnByValue":true,
                         "functionDeclaration":CHECK_WORLD,
-                        "arguments":[{"value":world.token},{"value":WORLD_MISMATCH}],
+                        "arguments":[{"value":mark()},{"value":world.token},{"value":WORLD_MISMATCH}],
                     }),
                 )
                 .await;
@@ -1258,7 +1329,7 @@ async fn pinned_object(
             if connected && state["connected"] != true {
                 return Err(stale());
             }
-            Ok(Attempt::Done(Pinned::Here(object)))
+            Ok(Attempt::Done(Pinned::Here(object, world.kept)))
         }
     })
     .await
@@ -1520,7 +1591,7 @@ async fn query_frame(
         Pick::Index(index) => json!({ "index": index }),
     };
     for closed in [false, true] {
-        let Some(result) = in_world(&node, &frame_id, |world| {
+        let Some((result, kept)) = in_world(&node, &frame_id, |world| {
             run_query(&node, world, &query, &pick, scope, closed, false)
         })
         .await?
@@ -1558,6 +1629,7 @@ async fn query_frame(
         }
         if let Some(object) = result["result"]["objectId"].as_str() {
             node.object = object.into();
+            node.kept = kept;
             node.unusual = reach.wider;
             return Ok(Some(node));
         }
@@ -1568,6 +1640,7 @@ async fn query_frame(
 /// One `Runtime.callFunctionOn` of `resolve.js` in `world`. With `closed`,
 /// the document's closed shadow roots are resolved into the world first and
 /// passed in; `None` when it has none, so the query need not run again.
+/// Returns the reply and what the world keeps.
 async fn run_query(
     node: &Node,
     world: World,
@@ -1576,7 +1649,7 @@ async fn run_query(
     scope: Option<&str>,
     closed: bool,
     by_value: bool,
-) -> Result<Attempt<Option<Value>>> {
+) -> Result<Attempt<Option<(Value, Kept)>>> {
     static FUNCTION: OnceLock<String> = OnceLock::new();
     let function = FUNCTION.get_or_init(|| {
         include_str!("resolve.js")
@@ -1589,7 +1662,7 @@ async fn run_query(
             .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
     });
     let roots = if closed {
-        match closed_shadow_roots(node, world).await {
+        match closed_shadow_roots(node, &world).await {
             Ok(roots) if roots.is_empty() => return Ok(Attempt::Done(None)),
             Ok(roots) => roots,
             Err(error) if classify::is_stale_world(&error) => {
@@ -1604,13 +1677,15 @@ async fn run_query(
         || json!({ "value": null }),
         |object| json!({ "objectId": object }),
     );
-    let mut arguments = vec![json!({"value":query}), json!({"value":pick}), scope];
+    let mut arguments = vec![
+        json!({"value":world.token}),
+        json!({"value":query}),
+        json!({"value":pick}),
+        scope,
+    ];
     arguments.extend(roots.iter().map(|root| json!({"objectId":root})));
     let params = json!({
-        "functionDeclaration":format!(
-            "function(query,pick,scope,...closed){{if(globalThis.__eoka_world!=={}){{throw new Error('{WORLD_MISMATCH}')}}return ({function})(query,pick,scope,closed)}}",
-            world.token
-        ),
+        "functionDeclaration":world.kept.checked(function),
         "arguments":arguments,
         "executionContextId":world.context,
         "objectGroup":node.group,
@@ -1623,7 +1698,11 @@ async fn run_query(
     {
         Err(error) if classify::is_stale_world(&error) => Ok(Attempt::Stale(Some(error))),
         Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
-        result => result.map(|reply| Attempt::Done(Some(reply))),
+        result => {
+            let reply = result?;
+            world.kept.note(function);
+            Ok(Attempt::Done(Some((reply, world.kept))))
+        }
     }
 }
 
@@ -1634,6 +1713,9 @@ pub(super) struct Miss {
     /// Up to three one-line locators of the same kind whose text resembles
     /// the query's, best first.
     pub(super) similar: Vec<String>,
+    /// Whether the text looked for is a choice of a drop-down, which draws
+    /// only the chosen one.
+    pub(super) choice: bool,
 }
 
 /// Inspects the page after `spec` matched nothing: whether its document has
@@ -1648,6 +1730,7 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
         .await
     })
     .await?
+    .map(|(reply, _)| reply)
     .unwrap_or_default();
     let value = &reply["result"]["value"];
     // Suggestions from the whole page would point outside a scope.
@@ -1665,6 +1748,7 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
     Ok(Miss {
         // An unreadable state (a throwing page) must not keep the action waiting.
         loaded: value["loaded"].as_bool().unwrap_or(true),
+        choice: value["choice"] == true && spec.within.is_none(),
         similar,
     })
 }

@@ -94,3 +94,29 @@ async fn a_distant_chrome_sends_and_takes_far_fewer_bytes() {
     browser.disconnect().await.unwrap();
     owner.close().await.unwrap();
 }
+
+/// New rows push the end of an endless list away before a distant eoka could
+/// ask whether it is in view.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn the_end_of_an_endless_list_scrolls_into_view_from_afar() {
+    let fixture = HttpFixture::html(
+        "<div id=rows></div><p id=end>End</p><script>
+            const more = () => { for (let i = 0; i < 40; i++)
+                rows.append(Object.assign(document.createElement('p'), {textContent: 'Row'})); };
+            more();
+            new IntersectionObserver(([end]) => { if (end.isIntersecting) more(); }).observe(end);
+        </script>",
+    )
+    .await;
+    let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
+    let tunnel = tunnel(address.to_owned()).await;
+    tunnel.one_way.store(150, Ordering::Relaxed);
+    let browser = eoka::Browser::connect(tunnel.port).await.unwrap();
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let receipt = page.locator("#end").scroll_into_view().await.unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::InViewport));
+    browser.close().await.unwrap();
+    owner.close().await.unwrap();
+}

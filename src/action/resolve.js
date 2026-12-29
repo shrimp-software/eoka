@@ -1,4 +1,4 @@
-function(query, pick, scope, closed) {
+function(query, pick, scope, ...closed) {
     // Closed shadow roots, which this world cannot reach from their hosts,
     // come in from CDP; open roots are read from their hosts.
     const closedOf = new Map(closed.map(root => [root.host, root]));
@@ -262,7 +262,10 @@ function(query, pick, scope, closed) {
             }
         }
         const similar = Array.from(ranked).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([locator]) => locator);
-        return { loaded: document.readyState === 'complete', similar };
+        // A label around the drop-down would look similar for that choice alone.
+        const choice = query.kind === 'text' && deepAll('select')
+            .some(select => squash(select.textContent).toLowerCase().includes(needle));
+        return { loaded: document.readyState === 'complete', similar: choice ? [] : similar, choice };
     }
     let wider = null;
     let all = (() => {

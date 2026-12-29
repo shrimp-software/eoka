@@ -12,12 +12,13 @@ pub(crate) struct DragInput {
 
 impl DragInput {
     pub(crate) async fn acquire(session: &Session) -> Result<Self> {
-        let state = std::sync::Arc::clone(session.held_input())
+        let mut state = std::sync::Arc::clone(session.held_input())
             .lock_owned()
             .await;
         if state.mouse_buttons.contains_key(&MouseButton::Left) {
             return Err(crate::Error::input_state("mouse button is already held"));
         }
+        super::coordinated::leave_documents(session, &mut state);
         Ok(Self {
             session: session.clone(),
             state,
