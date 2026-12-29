@@ -209,3 +209,58 @@ async fn a_page_with_unsaved_changes_asks_by_name() {
     page.handle_dialog(DialogResponse::Accept).await.unwrap();
     page.wait_until(next()).await.unwrap();
 }
+
+const PRINTS: &str = r#"<button id="print" onclick="window.print(); out.textContent = 'printed'">Print</button>
+<button id="next" onclick="out.textContent = 'next'">Next</button>
+<p id="out">pending</p>"#;
+
+/// `window.print()` returns, the page goes on, and it can still be saved.
+async fn prints(page: &eoka::Page) {
+    page.wait_until(Expectation::visible("#out")).await.unwrap();
+    for (button, text) in [("#print", "printed"), ("#next", "next")] {
+        page.locator(button)
+            .click()
+            .expect(Expectation::text("#out", text))
+            .await
+            .unwrap();
+    }
+    let native: String = page.eval("print.toString()").await.unwrap();
+    assert_eq!(native, "function print() { [native code] }");
+    let pdf: serde_json::Value = page
+        .session()
+        .send("Page.printToPDF", &serde_json::json!({}))
+        .await
+        .unwrap();
+    // Base64 of `%PDF-`.
+    assert!(pdf["data"].as_str().unwrap().starts_with("JVBERi"));
+}
+
+async fn a_page_that_prints_goes_on(headless: bool) {
+    let server = support::HttpFixture::html(PRINTS).await;
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let browser = support::launch(|c| {
+            c.launch.headless = headless;
+            c.mode = mode;
+        })
+        .await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        prints(&page).await;
+        browser.close().await.unwrap();
+    }
+}
+
+// Regression: headless, the print never ended, so saving the page as a PDF
+// failed with "Page is already being printed".
+#[tokio::test]
+#[ignore = "requires Chrome; local dialog fixture"]
+async fn a_page_that_prints_goes_on_headless() {
+    a_page_that_prints_goes_on(true).await;
+}
+
+// Regression: headed, the print preview held the page until somebody answered
+// it: the click, or the next command, ran into its deadline.
+#[tokio::test]
+#[ignore = "requires headed Chrome and DISPLAY"]
+async fn a_page_that_prints_goes_on_in_a_headed_browser() {
+    a_page_that_prints_goes_on(false).await;
+}

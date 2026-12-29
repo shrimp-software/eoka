@@ -84,6 +84,13 @@ kept across launches with its fingerprint identity. `Profile::durable(dir)`
 uses Chrome's default profile; `profile: Some("Profile 1".into())` picks a
 named one.
 
+Printing is off in an ephemeral profile, for the page and for a person at the
+window: headed, `window.print()` would hold the page until somebody answers the
+print preview. `Page.printToPDF` (sent through `Session::send`) still works.
+eoka does not change the preferences of a durable profile, so there
+`window.print()` still opens the preview. To turn it off, close Chrome and set
+`"printing": {"enabled": false}` in the profile's `Preferences` file.
+
 ## Fonts
 
 Pages measure which fonts render, and whether emoji draw as boxes. A
