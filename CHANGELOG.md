@@ -264,6 +264,13 @@ All notable changes to this project will be documented in this file.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
+- Text locators no longer match the choices of a drop-down that it does not
+  draw. `text:Rome` was visible while Rome was only a choice of a closed
+  `<select>`, and a click on it pressed the middle of the drop-down. The chosen
+  one still matches. The options of a list box match themselves, so
+  `click("text:tag 151")` selects that tag, not the one in the middle of the
+  list. To wait for a choice to load, use `Expectation::text_contains` on the
+  `<select>`.
 - Reads started together in a document that has just loaded no longer fail with
   "Execution context was destroyed".
 - One image, frame or script that never finishes loading no longer makes every
@@ -276,14 +283,27 @@ All notable changes to this project will be documented in this file.
   breaks; it now also reads the editor line by line, as does
   `Expectation::value`. A fill of "ab" no longer counts as already done when
   the editor holds "a" and "b" on two lines.
+- Filling a CodeMirror editor, such as a JupyterLab cell, with code of several
+  lines works at a person's pace too. Enter indents the next line there, so
+  typed code came out indented twice and the fill failed after about 10 s. It
+  now goes in at once, as `Mode::Plain` does and as a person pastes it. Code
+  that starts with a blank line works in both modes.
 - `Expectation::network_idle` holds again after going back or forward to a page
   that Chrome kept: such a page sends no load events, so the wait ran into its
   deadline. Requests the page was left with still count. `replaceState`,
   `pushState` and fragment changes no longer restart the quiet period, so pages
   that update their URL all the time become idle too.
+- Filling "7" into a part of a date or time field that then shows "07", as in
+  React Aria and Streamlit, no longer fails with `value_mismatch`. An editable
+  `spinbutton` is checked by its `aria-valuenow`.
 - A click with `Expectation::DownloadStarted` accepts a download that starts in
   an iframe or new tab the page opens for it. The file arrived, but the click
   failed at its deadline.
+- Sliders that hide their `<input type=range>` in the thumb they draw, as React
+  Aria and Streamlit do, can be set. A `fill` said Ok but the page, which uses a
+  value only after a key or a drag, never got it; it now goes next to the value
+  and takes the last step with an arrow key. Clicks, hovers and drags go to the
+  thumb instead of running into the deadline.
 - `goto` and `Expectation::DocumentReady` no longer fail at the deadline on a
   page that calls `document.open()` and never closes the document. It counts as
   ready half a second after nothing it could still be waiting for is left.

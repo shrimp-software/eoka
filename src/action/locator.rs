@@ -403,6 +403,7 @@ macro_rules! with_helpers {
             "function(...args){",
             include_str!("spot.js"),
             include_str!("focus.js"),
+            include_str!("tucked_in.js"),
             "return (",
             include_str!($file),
             ").apply(this,args)}"
@@ -578,6 +579,13 @@ impl Node {
         Ok(texts.is_some_and(|(shown, text)| agrees(&shown, &text)))
     }
 
+    /// Whether this is an editable number, such as the day of a date in parts,
+    /// that stands at `wanted`: "7" may show as "07", or as a month's name.
+    pub(super) async fn counts_as(&self, wanted: &Value) -> Result<bool> {
+        const COUNTS: &str = "function(wanted){const now=this.getAttribute('role')==='spinbutton'&&this.getAttribute('aria-valuenow');return !!now&&/^\\d+$/.test(wanted)&&Number(now)===Number(wanted)}";
+        Ok(self.call(COUNTS, vec![wanted.clone()]).await? == true)
+    }
+
     /// What a contenteditable editor shows, and `text` spelled the same way.
     async fn editor_text(
         &self,
@@ -703,7 +711,8 @@ impl Node {
     }
 
     /// For a checkbox or radio button that the page hides: makes this node the
-    /// visible piece of its label, which a person clicks instead. False,
+    /// visible piece of its label, which a person clicks instead. For a slider,
+    /// the thumb that its input is tucked away in. False,
     /// changing nothing, if there is none or the control itself shows.
     pub(super) async fn stand_in(&mut self) -> Result<bool> {
         let Some(part) = self.arm(with_helpers!("stand_in.js")).await? else {
@@ -712,6 +721,13 @@ impl Node {
         self.object = part;
         self.press = Press::Part;
         Ok(true)
+    }
+
+    /// The value the field holds once `value` is assigned, or null if it cannot;
+    /// with a key to press for some sliders. See `normalize_fill.js`.
+    pub(super) async fn normalized(&self, value: &str) -> Result<Value> {
+        self.call(with_helpers!("normalize_fill.js"), vec![json!(value)])
+            .await
     }
 
     /// What `aim.js` gives for these fractions of the target's half-size and
@@ -1943,6 +1959,9 @@ pub(super) struct Miss {
     /// Up to three one-line locators of the same kind whose text resembles
     /// the query's, best first.
     pub(super) similar: Vec<String>,
+    /// Whether the text looked for is a choice of a drop-down, which draws
+    /// only the chosen one.
+    pub(super) choice: bool,
 }
 
 /// Inspects the page after `spec` matched nothing: whether its document has
@@ -1975,6 +1994,7 @@ pub(super) async fn miss(page: &Page, spec: &LocatorSpec) -> Result<Miss> {
     Ok(Miss {
         // An unreadable state (a throwing page) must not keep the action waiting.
         loaded: value["loaded"].as_bool().unwrap_or(true),
+        choice: value["choice"] == true && spec.within.is_none(),
         similar,
     })
 }

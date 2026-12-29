@@ -378,7 +378,7 @@ const CODE_EDITOR: &str = "<div id=e class=cm-content contenteditable style='whi
     e.onbeforeinput = event => {
         event.preventDefault();
         if (!getSelection().isCollapsed) text = '';
-        text += event.inputType === 'insertParagraph' ? '\\n    ' : event.data ?? '';
+        text += event.inputType === 'insertParagraph' ? '\\n' + (text ? '    ' : '') : event.data ?? '';
         if (window.spoil) text = text.replace('last', 'lost');
         draw();
     };</script>";
@@ -387,16 +387,89 @@ const CODE_EDITOR: &str = "<div id=e class=cm-content contenteditable style='whi
 #[ignore = "requires Chrome; local editor fixture"]
 async fn code_keeps_its_indentation_and_its_undrawn_lines_are_no_mismatch() {
     let server = HttpFixture::html(CODE_EDITOR).await;
-    let browser = plain_browser().await;
-    let page = browser.new_page(&server.url).await.unwrap();
     let long = format!("{}last", "if a:\n    b\n\n".repeat(20));
-    for code in ["if a:\n  b\nelse:\n  c", &long] {
-        page.locator("#e").fill(code).await.unwrap();
-        assert_eq!(page.eval::<String>("text").await.unwrap(), code);
+    for browser in [plain_browser().await, support::browser().await] {
+        let page = browser.new_page(&server.url).await.unwrap();
+        for code in ["if a:\n  b\nelse:\n  c", "\r\nif a:\r\n  b", &long] {
+            page.locator("#e").fill(code).await.unwrap();
+            let text = page.eval::<String>("text").await.unwrap();
+            assert_eq!(text, code.replace("\r\n", "\n"));
+        }
+        // What is drawn still has to agree.
+        page.eval::<bool>("window.spoil = true").await.unwrap();
+        let error = page.locator("#e").fill(&*long).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ValueMismatch);
+        browser.close().await.unwrap();
     }
-    // What is drawn still has to agree.
-    page.eval::<bool>("window.spoil = true").await.unwrap();
-    let error = page.locator("#e").fill(&*long).await.unwrap_err();
-    assert_eq!(error.code(), ErrorCode::ValueMismatch);
+}
+
+const TYPED: &str = "<div id=e contenteditable style='white-space:pre-wrap;min-height:40px'></div><textarea id=t></textarea>
+    <div id=c class=cm-content contenteditable style='min-height:20px'></div><script>
+    const pressed = [];
+    onkeydown = event => { if (!event.ctrlKey && !event.metaKey && event.key.length < 6 && event.key !== 'Meta') pressed.push(event.key); };</script>";
+
+/// Only an editor that indents by itself gets its lines at once.
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn a_person_still_types_lines_into_any_other_field() {
+    let server = HttpFixture::html(TYPED).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("#e").fill("a\n b").await.unwrap();
+    page.locator("#t").fill("a\n b").await.unwrap();
+    page.locator("#c").fill("ab").await.unwrap();
+    let keys: Vec<String> = page.eval("pressed").await.unwrap();
+    let lines = ["a", "Enter", " ", "b"];
+    let expected: Vec<_> = lines.iter().chain(&lines).chain(&["a", "b"]).collect();
+    assert_eq!(keys.iter().collect::<Vec<_>>(), expected);
     browser.close().await.unwrap();
+}
+
+/// Like a date field of React Aria: each part takes digits, starts anew on the
+/// next fill, and shows its number with leading zeros or, for `h`, on a clock
+/// of twelve hours. `stuck` ignores what is typed.
+const DATE_PARTS: &str = "<style>div{min-width:40px;min-height:20px}</style>
+    <div id=day role=spinbutton contenteditable aria-valuemax=31 aria-valuenow=12>12</div>
+    <div id=h role=spinbutton contenteditable aria-valuemax=23 aria-valuenow=20>8 PM</div>
+    <div id=stuck role=spinbutton contenteditable aria-valuemax=31 aria-valuenow=12>12</div>
+    <div id=none role=spinbutton contenteditable>--</div><script>
+    for (const part of document.querySelectorAll('div')) {
+        let typed = '';
+        part.onfocus = () => { typed = ''; };
+        part.onbeforeinput = event => {
+            event.preventDefault();
+            if (part.id === 'stuck' || part.id === 'none' || !/^\\d$/.test(event.data)) return;
+            typed = Number(typed + event.data) > part.ariaValueMax ? event.data : typed + event.data;
+            part.ariaValueNow = Number(typed);
+            part.textContent = part.id === 'h' ? `${Number(typed) % 12 || 12} AM` : typed.padStart(2, '0');
+        };
+    }</script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome; local editor fixture"]
+async fn a_date_part_counts_by_its_number_not_by_how_it_shows() {
+    let server = HttpFixture::html(DATE_PARTS).await;
+    for browser in [plain_browser().await, support::browser().await] {
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (part, value, shown) in [
+            ("#day", "7", "07"),
+            ("#day", "21", "21"),
+            ("#h", "5", "5 AM"),
+        ] {
+            page.locator(part).fill(value).await.unwrap();
+            let text = page.locator(part).element().await.unwrap().text().await;
+            assert_eq!(text.unwrap(), shown);
+        }
+        // Another number, no number, and one the page did not take still fail.
+        for (part, value) in [
+            ("#day", "45"),
+            ("#day", "x"),
+            ("#stuck", "7"),
+            ("#none", "7"),
+        ] {
+            let error = page.locator(part).fill(value).await.unwrap_err();
+            assert_eq!(error.code(), ErrorCode::ValueMismatch, "{part} {value}");
+        }
+        browser.close().await.unwrap();
+    }
 }
