@@ -161,6 +161,26 @@ async fn layout_metrics(
         .await
 }
 
+/// A screenshot of one pixel, in view, which makes Chrome draw the page: also
+/// one on a background tab, where animation-frame callbacks are suspended.
+async fn capture_a_pixel(transport: Arc<Transport>, session_id: &Arc<str>) -> Result<()> {
+    let layout = layout_metrics(&transport, session_id).await?;
+    let pixel = PageCaptureScreenshot {
+        format: None,
+        quality: None,
+        clip: Some(PageViewport {
+            x: layout.css_visual_viewport.page_x,
+            y: layout.css_visual_viewport.page_y,
+            width: 1.0,
+            height: 1.0,
+            scale: 1.0,
+        }),
+        capture_beyond_viewport: false,
+    };
+    complete_command(transport, session_id, "Page.captureScreenshot", &pixel).await?;
+    Ok(())
+}
+
 impl Session {
     async fn viewport_guard(&self) -> Result<tokio::sync::OwnedMutexGuard<ViewportState>> {
         tokio::time::timeout(
@@ -307,30 +327,23 @@ impl Session {
                 )
                 .await?;
                 // Native visual properties can lag the emulation-disable reply.
-                // A tiny native surface capture forces renderer work, including on
-                // background tabs where animation-frame callbacks are suspended.
                 viewport.metrics = None;
-                let transport = upgrade()?;
-                let layout = layout_metrics(&transport, &session_id).await?;
-                complete_command(
-                    transport,
-                    &session_id,
-                    "Page.captureScreenshot",
-                    &PageCaptureScreenshot {
-                        format: None,
-                        quality: None,
-                        clip: Some(PageViewport {
-                            x: layout.css_visual_viewport.page_x,
-                            y: layout.css_visual_viewport.page_y,
-                            width: 1.0,
-                            height: 1.0,
-                            scale: 1.0,
-                        }),
-                        capture_beyond_viewport: false,
-                    },
-                )
-                .await?;
+                capture_a_pixel(upgrade()?, &session_id).await?;
                 layout_metrics(&*upgrade()?, &session_id).await?;
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    /// Make Chrome draw the page anew, by a screenshot of one pixel.
+    pub(crate) async fn redraw(&self) -> Result<()> {
+        self.with_viewport(
+            "Redraw exceeded its deadline; native completion is pending",
+            "Redraw task",
+            |viewport, transport, session_id| async move {
+                capture_a_pixel(transport, &session_id).await?;
+                drop(viewport);
                 Ok(())
             },
         )

@@ -779,10 +779,18 @@ async fn unmoved(
 /// How long a press waits for pointer input to reach a cross-site frame.
 const REACH_WAIT: Duration = Duration::from_secs(2);
 
+/// How long it waits before it has Chrome draw the page anew, and how long
+/// that may take.
+const REDRAW_AFTER: Duration = Duration::from_millis(500);
+const REDRAW_WAIT: Duration = Duration::from_secs(1);
+
 /// A cross-site iframe draws in its own renderer, and for a moment after it
 /// loads, Chrome still routes input at its box to the parent page, which
 /// drops it. So before pressing into such a frame, wait until the pointer
 /// move has reached the target, moving to `(x, y)` again until one does.
+///
+/// After a nested iframe moved, Chrome sometimes routes its input that way for
+/// good, until something makes it draw the page anew.
 async fn reach(
     page: &Page,
     node: &Node,
@@ -794,7 +802,8 @@ async fn reach(
     if !node.out_of_process(page) {
         return Ok(());
     }
-    let until = Instant::now() + REACH_WAIT;
+    let started = Instant::now();
+    let until = started + REACH_WAIT;
     while !node.pointer_arrived().await? {
         if Instant::now() >= until {
             if Box::pin(missized(page, node)).await? {
@@ -808,6 +817,9 @@ async fn reach(
             ));
         }
         dispatch.note("preparation: pointer input has not reached the frame yet");
+        if started.elapsed() >= REDRAW_AFTER {
+            input.redraw_once(REDRAW_WAIT).await;
+        }
         pause().await;
         input.move_to(dispatch, x, y).await?;
     }
