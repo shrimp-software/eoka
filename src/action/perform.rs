@@ -8,18 +8,30 @@ use super::{
 use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
-    page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, MOUSE_DRAG},
+    page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, Tab, MOUSE_DRAG},
     Error, ErrorCode, Page, Result,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
 
-const FOCUS: &str = "function(){this.focus()}";
-/// Focus the element and report whether focus landed on it or, for a host
-/// that delegates focus, inside it. `focus()` is synchronous, so false means
-/// the element cannot take focus at all.
-const FOCUS_CHECKED: &str = "function(){this.focus();let focused=this.isConnected;for(let node=this,root=this.getRootNode();focused;node=root.host,root=node.getRootNode()){focused=root.activeElement===node;if(!(root instanceof ShadowRoot))break}return focused||!!(this.shadowRoot&&this.shadowRoot.activeElement)}";
+/// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
+/// means that the element did not take the focus.
+const TAKE_FOCUS: &str = concat!(
+    "function(select){",
+    include_str!("focus.js"),
+    "return (",
+    include_str!("take_focus.js"),
+    ").call(this,select)}"
+);
+/// Puts the caret behind the text of the field that `type_text` appends to.
+const APPEND: &str = concat!(
+    "function(step){",
+    include_str!("focus.js"),
+    "return ",
+    include_str!("append.js"),
+    "(this,step)}"
+);
 /// How often a drop-down scrolled into view is looked at before it counts as
 /// moving for good.
 const SETTLE_CHECKS: u8 = 20;
@@ -53,8 +65,6 @@ const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
 /// events. False, changing nothing, if the select lost one of them meanwhile.
 const SELECT_VALUES: &str = "function(v){const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true}";
-/// Focus the target and select all of its content, so typing replaces it.
-const SELECT_ALL: &str = "function(){this.focus();if(this.isContentEditable){const r=this.ownerDocument.createRange();r.selectNodeContents(this);const s=this.ownerDocument.getSelection();s.removeAllRanges();s.addRange(r)}else{this.select()}}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files. If so, notes
@@ -110,11 +120,42 @@ pub(super) async fn mutation(
     args: Vec<Value>,
     preparation: bool,
 ) -> Result<Value> {
-    let params = node.call_params(function, args);
+    call(
+        node,
+        dispatch,
+        node.call_params(function, args),
+        preparation,
+    )
+    .await
+}
+
+async fn call(node: &Node, dispatch: &Dispatch, params: Value, preparation: bool) -> Result<Value> {
     let result = dispatch
         .send(&node.session, "Runtime.callFunctionOn", params, preparation)
         .await?;
     super::locator::call_value(&result)
+}
+
+/// Focuses the node by script, with `select` selecting its content too, and
+/// returns what [`TAKE_FOCUS`] answers.
+///
+/// Chrome ignores a script's `focus()` in a sandboxed iframe, or one whose
+/// permissions policy says so, until the frame has the focus or a user gesture.
+/// Only a frame that ignored it gets the gesture, because the frame and the
+/// pages around it can see one in `navigator.userActivation`.
+async fn take_focus(
+    node: &Node,
+    dispatch: &Dispatch,
+    select: bool,
+    preparation: bool,
+) -> Result<Value> {
+    let mut params = node.call_params(TAKE_FOCUS, vec![json!(select)]);
+    let took = call(node, dispatch, params.clone(), preparation).await?;
+    if took == true || node.frame_id.is_none() {
+        return Ok(took);
+    }
+    params["userGesture"] = json!(true);
+    call(node, dispatch, params, preparation).await
 }
 
 /// With `document` (an element handle's), a target resolved after the page
@@ -144,6 +185,7 @@ pub(super) async fn prepare(
     let mut missing: Option<(Instant, u64)> = None;
     // The same for a target found only among unusual elements.
     let mut unusual: Option<(Instant, u64)> = None;
+    let mut leaving = None;
     let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
@@ -152,8 +194,9 @@ pub(super) async fn prepare(
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
         }
-        // The text is there, but in no element people press. A page that is
-        // still being built may be about to add the button of that name.
+        // The text is there, but in no element people press, or only an icon
+        // has the name. A page that is still being built may be about to add
+        // the button with that text.
         let unusual_only = wait.is_some() && resolved.as_ref().is_some_and(|node| node.unusual);
         if unusual_only && !overdue(&mut unusual, page, UNUSUAL_SETTLES) {
             dispatch.note("preparation: waiting for a control with this text");
@@ -198,8 +241,7 @@ pub(super) async fn prepare(
             continue;
         }
         if props["scriptsPending"] == true && Instant::now() < scripts_until {
-            dispatch.note(SCRIPTS_PENDING);
-            pause().await;
+            pause_for(dispatch, SCRIPTS_PENDING).await;
             continue;
         }
         if pointer || matches!(action, Action::ScrollIntoView { .. }) {
@@ -238,6 +280,9 @@ pub(super) async fn prepare(
                 pause().await;
                 continue;
             }
+        }
+        if leaves(page, dispatch, &mut leaving).await {
+            continue;
         }
         dispatch.note("input dispatch");
         *turn = held;
@@ -295,16 +340,42 @@ fn scripts_until(dispatch: &Dispatch) -> Instant {
     deadline - INPUT_RESERVE.min(left * 3 / 4)
 }
 
-/// [`prepare`]'s wait for the page's scripts, for input that goes to the
-/// focus and so has no target: a key press, or text.
+/// How long an action waits, in all, for navigations that its page asked for to start.
+const LEAVE_WAIT: Duration = Duration::from_millis(500);
+
+/// Whether the page is about to leave its document, as after a click that
+/// submits a form: input would go to the old page, and be lost with it. If so,
+/// it returns after a pause, for the caller to look again.
+///
+/// False once the navigation has started, because Chrome then answers nothing
+/// until it commits or stops, and the next look at the page waits for that.
+/// Also false [`LEAVE_WAIT`] after `since`, the first time this was true.
+async fn leaves(page: &Page, dispatch: &Dispatch, since: &mut Option<Instant>) -> bool {
+    let session = page.session();
+    let leaving = session
+        .transport()
+        .is_leaving(session.session_id().as_str(), page.target_id().as_str())
+        && since.get_or_insert_with(Instant::now).elapsed() < LEAVE_WAIT;
+    if leaving {
+        pause_for(dispatch, "preparation: waiting for the page to navigate").await;
+    }
+    leaving
+}
+
+/// [`prepare`]'s waits for the page's scripts and for a navigation to start,
+/// for input that goes to the focus and so has no target: a key press, or text.
 pub(super) async fn scripts_ran(page: &Page, action: &Action, dispatch: &Dispatch) {
     if action.target().is_some() || action.is_navigation() {
         return;
     }
     let until = scripts_until(dispatch);
-    while scripts_pending(page.session()).await && Instant::now() < until {
-        dispatch.note(SCRIPTS_PENDING);
-        pause().await;
+    let mut leaving = None;
+    loop {
+        if scripts_pending(page.session()).await && Instant::now() < until {
+            pause_for(dispatch, SCRIPTS_PENDING).await;
+        } else if !leaves(page, dispatch, &mut leaving).await {
+            return;
+        }
         dispatch.note("preparation");
     }
 }
@@ -427,24 +498,79 @@ fn is_human(action: &Action) -> bool {
 /// already has focus. A click that leaves focus elsewhere (a label that
 /// moves it, a handler that steals it) falls back to focusing it directly, and
 /// so does a field that keeps moving: a click might press something else.
+///
+/// With `append`, returns whether [`APPEND`] is to choose the caret's place:
+/// the field did not have the focus, and holds text.
 async fn click_to_focus(
     page: &Page,
     node: &Node,
     input: &mut ActionInput,
     dispatch: &Dispatch,
-) -> Result<()> {
-    let focused = &node.properties().await?["focused"];
-    if node.has_focus(page, focused).await? {
-        return Ok(());
+    append: bool,
+) -> Result<bool> {
+    let props = node.properties().await?;
+    if node.has_focus(page, &props["focused"]).await? {
+        return Ok(false);
+    }
+    let append = append && props["value"] != "";
+    if append {
+        node.call(APPEND, vec![json!("arm")]).await?;
     }
     if let Some((x, y)) = follow(page, node, input, dispatch, true).await? {
         input.click(dispatch, x, y, 1, true).await?;
     }
     let focused = &node.properties().await?["focused"];
     if !node.has_focus(page, focused).await? {
-        mutation(node, dispatch, FOCUS, vec![], true).await?;
+        take_focus(node, dispatch, false, true).await?;
     }
-    Ok(())
+    Ok(append)
+}
+
+/// Focus a field for text that goes behind what it holds. A field that has the
+/// focus keeps its caret, and so does one where the page places it, as input
+/// masks do.
+async fn focus_to_append(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    human: bool,
+) -> Result<()> {
+    if !human {
+        let mut params = node.call_params(APPEND, vec![json!("focus")]);
+        let mut key = call(node, dispatch, params.clone(), true).await?;
+        if node.frame_id.is_some() {
+            if key == "ignored" {
+                params["userGesture"] = json!(true);
+                key = call(node, dispatch, params, true).await?;
+            } else {
+                // The frame may name the field already and still lack the focus.
+                take_focus(node, dispatch, false, true).await?;
+            }
+        }
+        if key == "document" {
+            // Slate, for one, puts its own caret back once it learns of the focus.
+            pause().await;
+            require_focused_editable(page, node).await?;
+            input.end_key(dispatch, true, false).await?;
+        }
+        return Ok(());
+    }
+    if !click_to_focus(page, node, input, dispatch, true).await? {
+        return Ok(());
+    }
+    // The hand goes back to the keyboard. Masks place the caret in a timer.
+    crate::stealth::human::profile::after_click().await;
+    let replaced = |error| document_replaced(error, "during input");
+    let key = node.call(APPEND, vec![json!("choose")]).await;
+    let key = key.map_err(replaced)?;
+    if key.is_null() {
+        return Ok(());
+    }
+    require_focused_editable(page, node).await?;
+    input.end_key(dispatch, key == "document", true).await?;
+    let checked = node.call(APPEND, vec![json!("check")]).await;
+    checked.map(drop).map_err(replaced)
 }
 
 /// How long the pages around a frame get to learn that it has the focus.
@@ -904,12 +1030,15 @@ async fn type_into(
     dispatch: &Dispatch,
     text: &str,
     mode: crate::InputMode,
+    tab: Tab,
 ) -> Result<bool> {
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(page, node, text).await;
     }
     let boxes = Boxes::new(page, node, text);
-    input.text(dispatch, text, mode, || boxes.ready()).await?;
+    input
+        .text(dispatch, text, mode, tab, || boxes.ready())
+        .await?;
     Ok(boxes.followed())
 }
 
@@ -1012,12 +1141,10 @@ pub(super) async fn perform(
             input_mode,
         } => {
             let node = required()?;
-            if mode(*input_mode) == crate::InputMode::Human {
-                click_to_focus(page, node, input, dispatch).await?;
-            } else {
-                mutation(node, dispatch, FOCUS, vec![], true).await?;
-            }
-            type_into(page, node, input, dispatch, text, mode(*input_mode)).await?;
+            let mode = mode(*input_mode);
+            let human = mode == crate::InputMode::Human;
+            focus_to_append(page, node, input, dispatch, human).await?;
+            type_into(page, node, input, dispatch, text, mode, Tab::Key).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -1027,7 +1154,9 @@ pub(super) async fn perform(
         } => {
             require_editable_focus(page).await?;
             input
-                .text(dispatch, text, mode(*input_mode), || async { Ok(()) })
+                .text(dispatch, text, mode(*input_mode), Tab::Key, || async {
+                    Ok(())
+                })
                 .await?;
             Ok(Verification::Explicit)
         }
@@ -1049,22 +1178,9 @@ pub(super) async fn perform(
             input.key(dispatch, key).await?;
             Ok(Verification::Explicit)
         }
-        Action::Submit { .. } => {
-            let node = required()?;
-            mutation(node, dispatch, FOCUS, vec![], true).await?;
-            let properties = node.properties().await?;
-            let focused = properties["focused"].clone();
-            if properties["connected"] != true
-                || properties["disabled"] == true
-                || !kept_focus(page, node, focused).await?
-            {
-                return Err(actionability_changed("submit target did not retain focus"));
-            }
-            input.key(dispatch, "Enter").await?;
-            Ok(Verification::Explicit)
-        }
+        Action::Submit { .. } => submit(page, required()?, input, dispatch).await,
         Action::Focus { .. } => {
-            if mutation(required()?, dispatch, FOCUS_CHECKED, vec![], false).await? != true {
+            if take_focus(required()?, dispatch, false, false).await? == false {
                 return Err(Error::coded(
                     ErrorCode::UnsupportedInput,
                     "the target cannot take focus; focus a form control, link or element with a tabindex",
@@ -1138,6 +1254,34 @@ pub(super) async fn perform(
         }
         Action::History { delta } => navigate_history(page, dispatch, i64::from(*delta)).await,
     }
+}
+
+/// Whether no state of the page lets the element take the focus, as a form or
+/// a `<div>`, rather than, say, an inert field. A custom element may still learn to.
+const NEVER_FOCUSED: &str = "function(){return this.tabIndex<0&&!this.hasAttribute('tabindex')&&!this.isContentEditable&&!this.localName.includes('-')&&!this.shadowRoot}";
+
+/// Focus the node and press Enter.
+async fn submit(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<Verification> {
+    take_focus(node, dispatch, false, true).await?;
+    let properties = node.properties().await?;
+    let usable = properties["connected"] == true && properties["disabled"] != true;
+    if !usable || !kept_focus(page, node, properties["focused"].clone()).await? {
+        if usable && node.call(NEVER_FOCUSED, vec![]).await? == true {
+            return Err(Error::coded(
+                ErrorCode::UnsupportedInput,
+                "submit focuses its target and presses Enter, and the target cannot take focus; \
+                 submit a field of the form, or click its button",
+            ));
+        }
+        return Err(actionability_changed("submit target did not retain focus"));
+    }
+    input.key(dispatch, "Enter").await?;
+    Ok(Verification::Explicit)
 }
 
 /// Select the options `entries` name, matched as `by` says, and verify the
@@ -1395,21 +1539,21 @@ async fn fill(
         mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
     } else {
         if mode == crate::InputMode::Human {
-            click_to_focus(page, node, input, dispatch).await?;
+            click_to_focus(page, node, input, dispatch, false).await?;
             let empty = props["value"].as_str().is_some_and(str::is_empty);
             if !empty {
                 input.select_all(dispatch).await?;
             }
         } else {
-            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+            take_focus(node, dispatch, true, true).await?;
         }
         let cleared = value.is_empty()
             && props["input"] == true
             && clear(page, node, input, dispatch, &props["value"]).await?;
-        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r']) {
+        if input_mode.is_none() && props["editor"] == true && value.contains(['\n', '\r', '\t']) {
             fill_lines(page, node, input, dispatch, value).await?;
         } else if !cleared {
-            boxes = type_into(page, node, input, dispatch, value, mode).await?;
+            boxes = type_into(page, node, input, dispatch, value, mode, Tab::Text).await?;
         }
     }
     if value.is_empty() && props["editor"] == true {
@@ -1457,7 +1601,16 @@ async fn fill_lines(
     // Code brings its own indentation. CodeMirror takes text as it is, but
     // drops a line break at its start.
     if !text.starts_with(['\n', '\r']) && node.call(INDENTS, vec![]).await? == true {
-        type_into(page, node, input, dispatch, text, crate::InputMode::Bulk).await?;
+        type_into(
+            page,
+            node,
+            input,
+            dispatch,
+            text,
+            crate::InputMode::Bulk,
+            Tab::Text,
+        )
+        .await?;
         return Ok(());
     }
     input
@@ -1488,7 +1641,7 @@ async fn clear_editor(
         if mode == crate::InputMode::Human {
             input.select_all(dispatch).await?;
         } else {
-            mutation(node, dispatch, SELECT_ALL, vec![], true).await?;
+            take_focus(node, dispatch, true, true).await?;
         }
         pause().await;
         require_focused_editable(page, node).await?;
@@ -1628,6 +1781,11 @@ fn missing_message(target: &LocatorSpec, grace: Duration, similar: &[String]) ->
 
 pub(super) async fn pause() {
     tokio::time::sleep(PAUSE).await;
+}
+
+async fn pause_for(dispatch: &Dispatch, context: &'static str) {
+    dispatch.note(context);
+    pause().await;
 }
 
 /// A target whose document went away under the action (its own input

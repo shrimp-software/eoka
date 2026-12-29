@@ -24,6 +24,8 @@ function(query, pick, scope, closed) {
         walk(document);
         return out;
     };
+    let everyOne = null;
+    const everything = () => everyOne ??= deepAll('*');
     // The document and every shadow root in it, outer ones first.
     const allRoots = () => {
         const roots = [document];
@@ -88,11 +90,32 @@ function(query, pick, scope, closed) {
             return target ? textOf(target) : '';
         }).join(' '));
     };
+    // Made inert, by itself or by the modal dialog open in front of it: no one
+    // can use it, and it is not in the accessibility tree.
+    let modals = null;
+    const inert = el => {
+        modals ??= new Set(deepAll('dialog:modal'));
+        for (let node = el; node; node = shownIn(node)) {
+            if (node.inert || (node === el && getComputedStyle(node).interactivity === 'inert')) return true;
+            // Of two open at once, the one inside the other is in front.
+            if (modals.has(node)) return Array.from(modals).some(other => other !== node && node.contains(other));
+        }
+        return modals.size > 0;
+    };
+    // The element around `el` on the screen: for the light text of a shadow
+    // host, the <slot> that shows it.
+    const shownIn = el => {
+        const parent = el.parentElement;
+        if (!parent) return el.getRootNode().host;
+        if (el.assignedSlot) return el.assignedSlot;
+        const slots = closedOf.get(parent)?.querySelectorAll('slot') || [];
+        return Array.prototype.find.call(slots, slot => slot.assignedNodes().includes(el)) || parent;
+    };
     // `el.labels` walks the whole tree scope on first use per element (seconds
     // on a page with thousands of controls), so one pass maps each <label> to
     // its control instead.
     let labelled = null;
-    const labelsOf = el => {
+    const labelsFor = el => {
         if (!labelled) {
             labelled = new Map();
             for (const label of deepAll('label')) {
@@ -103,12 +126,11 @@ function(query, pick, scope, closed) {
                 else labelled.set(control, [label]);
             }
         }
-        return squash((labelled.get(el) || []).map(textOf).join(' '));
+        return labelled.get(el) || [];
     };
-    // The implicit ARIA role (HTML-AAM), or the first explicit token.
-    const roleOf = el => {
-        const explicit = (el.getAttribute('role') || '').trim().split(/\s+/)[0];
-        if (explicit) return explicit.toLowerCase();
+    const labelsOf = el => squash(labelsFor(el).map(textOf).join(' '));
+    // The implicit ARIA role (HTML-AAM).
+    const implicitRole = el => {
         const tag = el.localName;
         const within = selector => el.parentElement?.closest(selector);
         switch (tag) {
@@ -154,6 +176,8 @@ function(query, pick, scope, closed) {
             default: return null;
         }
     };
+    // The first explicit token, or the implicit role.
+    const roleOf = el => (el.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase() || implicitRole(el);
     const fromContent = new Set(['button', 'link', 'heading', 'cell', 'columnheader', 'rowheader', 'gridcell', 'row',
         'option', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'treeitem', 'tooltip']);
     // A simplified accessible name: labelledby, aria-label, <label>s, the
@@ -247,8 +271,9 @@ function(query, pick, scope, closed) {
             case 'placeholder': return deepAll('[placeholder]').filter(el => el.getAttribute('placeholder') === query.text);
             case 'role': {
                 const role = query.role.trim().toLowerCase();
-                const found = deepAll('*').filter(el => roleOf(el) === role && !hidden(el)
+                const found = everything().filter(el => roleOf(el) === role && !hidden(el)
                     && (query.name == null || same(nameOf(el, role), query.name, query.exact)));
+                wider = () => (EXPOSED_NAMES)(role, query.name, query.exact);
                 return query.name == null ? found : withoutInner(found);
             }
             case 'label':
@@ -273,12 +298,21 @@ function(query, pick, scope, closed) {
     };
     const scoped = found => scope ? found.filter(inside) : found;
     all = scoped(all);
-    // Text in any other element answers only when the usual ones have it
-    // nowhere, in no frame and no closed shadow root either. So a miss just
-    // says that there is some (`true`), and a second search (`query.wider`)
-    // returns it.
-    if (query.kind === 'text' && !all.length) {
+    // A control that no one can use now answers only when no other does.
+    let unusable = [];
+    if (query.kind === 'role') {
+        const usable = all.filter(el => !inert(el));
+        if (!usable.length) unusable = all;
+        all = usable;
+    }
+    // Text in any other element, and a control by all that its name is made
+    // of, answer only when the usual search finds nothing, in no frame and no
+    // closed shadow root either. So a miss just says that there is some
+    // (`true`), and a second search (`query.wider`) returns it.
+    if (wider && !all.length) {
         all = scoped(wider());
+        if (query.kind === 'role') all = all.filter(el => !inert(el));
+        if (!all.length) all = unusable;
         if (!query.wider) return all.length ? true : null;
     }
     // How the elements or their ancestors move: a list item on its way out

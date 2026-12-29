@@ -124,6 +124,34 @@ All notable changes to this project will be documented in this file.
 - `Action::insert_text` accepts a focused element with an `EditContext`, which
   Monaco 0.58 (VS Code's editor) uses, instead of failing with "No editable
   element has focus".
+- In `Mode::Plain`, fields in an iframe with a `sandbox` attribute can be
+  filled, typed into and focused; it ran into the deadline before. Chrome
+  ignores a script's `focus()` there without a user gesture, so eoka
+  repeats an ignored one with a gesture, which the page can see in
+  `navigator.userActivation`. Frames that take the focus get none.
+- A `fill` or `select` with an expectation no longer fails with `target_stale`
+  when its input makes the page leave, as a code box that submits its form
+  by itself does. The expectation then decides. Without one it still fails.
+- `submit()` on an element that cannot take focus, such as the `<form>` itself,
+  fails at once with `unsupported_input` and says what to use instead of running
+  into the deadline.
+- Input right after a click or key that submits a form goes to the next page.
+  Chrome starts to navigate some milliseconds after the submit, and until then a
+  `fill` in `Mode::Plain` went into the page about to go and was reported as
+  verified. An action now waits up to half a second for a navigation that the page has
+  asked for to start; without one it waits for nothing.
+- `type_text` into a field that already holds text adds to it, as documented.
+  The text went where the click fell, in the middle of a word, or with
+  `Mode::Plain` to the start, and the action reported success. A field that
+  already has the focus keeps its caret, and so does one whose page places it.
+- A `fill` with a tab in its text puts the tab into the field. It pressed the Tab
+  key, left the field after the first part and failed.
+- A `fill` no longer fails with `value_mismatch` when the field composes accents
+  (Unicode NFC) or shows `ß` as `SS`, or when Chrome takes the spaces off an email
+  address or writes its domain in ASCII. `receipt.effect` is `value_change`.
+- `Browser::disconnect` and `close` no longer leave a hidden tab in a Chrome that
+  answers slowly when a `Browser::fetch` was still opening it. The tab was set up
+  to the end first, and after 5s eoka left without closing it.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
@@ -222,6 +250,13 @@ All notable changes to this project will be documented in this file.
   scripts, at most 5 s and never into the last 3 s before the action's deadline
   (three quarters of a deadline under 4 s). `goto` and reads are as fast as before, and so is
   input to a page whose scripts have run.
+- Role locators find a control by the name Chrome's accessibility tree gives it.
+  `role:button:Search` on `<button><img alt="Search"></button>` ran into the
+  deadline; so did image links, icons with an `aria-label` and text that a style
+  sheet adds. What a role locator found before is still found, and comes first.
+  A control that is inert or behind an open modal dialog no longer makes the
+  one in front ambiguous, and a `role` that is none (`role="xyz"`) no longer
+  hides a button.
 - The error for a new page that does not answer names another possible cause:
   a suspended client of the same Chrome, which stops every other client's new
   pages.

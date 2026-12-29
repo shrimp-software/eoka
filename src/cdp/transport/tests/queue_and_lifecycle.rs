@@ -608,3 +608,67 @@ async fn the_reader_tracks_navigations_until_they_commit_or_stop() {
     .await;
     assert_eq!(transport.pending_navigation("page", None), None);
 }
+
+#[tokio::test]
+async fn a_page_is_leaving_from_its_request_until_the_navigation_starts_or_is_cancelled() {
+    let (transport, mut peer) = pending_test_peer().await;
+    let event =
+        |method: &str, params: Value| json!({"method":method,"sessionId":"page","params":params});
+    let asked = |frame: &str, disposition: &str| {
+        let params = json!({"frameId":frame,"reason":"formSubmissionPost","url":"http://a.test/",
+            "disposition":disposition});
+        event("Page.frameRequestedNavigation", params)
+    };
+    let of = |method: &str| event(method, json!({"frameId":"main"}));
+    let asked_at = || {
+        let sessions = transport.sessions.lock_unpoisoned();
+        sessions.requested_at("page", "main")
+    };
+
+    // Neither a frame of the page nor a new tab takes the page away.
+    let others = vec![asked("child", "currentTab"), asked("main", "newTab")];
+    settle(&transport, &mut peer, others).await;
+    assert_eq!(asked_at(), None);
+
+    for end in [
+        of("Page.frameStartedNavigating"),
+        of("Page.frameClearedScheduledNavigation"),
+        event("Page.frameNavigated", json!({"frame":{"id":"main"}})),
+        of("Page.frameDetached"),
+        event("Inspector.targetCrashed", json!({})),
+        json!({"method":"Target.detachedFromTarget","params":{"sessionId":"page"}}),
+    ] {
+        settle(&transport, &mut peer, vec![asked("main", "currentTab")]).await;
+        assert!(asked_at().is_some(), "before {end}");
+        settle(&transport, &mut peer, vec![end.clone()]).await;
+        assert_eq!(asked_at(), None, "after {end}");
+    }
+
+    // The load it replaces stops first, and its handler may push a state.
+    let first = vec![
+        asked("main", "currentTab"),
+        of("Page.frameStoppedLoading"),
+        of("Page.navigatedWithinDocument"),
+    ];
+    settle(&transport, &mut peer, first).await;
+    let first = asked_at().expect("still asked for");
+
+    // Nothing more is heard of it: it no longer counts after a while.
+    let expiry = async {
+        while transport.is_leaving("page", "main") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), expiry)
+        .await
+        .expect("the wait is bounded");
+
+    // A dialog that asks whether to leave held it: the time starts when it closes.
+    let dialog = json!({"url":"","message":"","type":"beforeunload","hasBrowserHandler":false});
+    let dialog = vec![
+        event("Page.javascriptDialogOpening", dialog),
+        event("Page.javascriptDialogClosed", json!({"result":true})),
+    ];
+    settle(&transport, &mut peer, dialog).await;
+    assert!(asked_at().expect("still asked for") > first);
+}

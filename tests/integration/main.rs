@@ -17,6 +17,7 @@
 mod support;
 
 mod actions;
+mod append_text;
 mod binary_post;
 mod canvas_consistency;
 mod cdp_lifecycle;
@@ -48,6 +49,7 @@ mod hit_target;
 mod html_drag;
 mod input;
 mod keyboard_text;
+mod leaving_forms;
 mod leaving_items;
 mod lifecycle;
 mod locators;
@@ -65,6 +67,7 @@ mod proxy_contexts;
 mod recording;
 mod reliability;
 mod request_capture;
+mod role_names;
 mod runtime_launch;
 mod shadow_click;
 mod shared_chrome;

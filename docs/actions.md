@@ -47,6 +47,10 @@ runs a serialized `Action` (from an agent's JSON, say) through the same
 builder, so `.expect(..)`, `.strict()`, `.human()` and `.options(..)` apply
 to it too.
 
+If the input makes the page leave, as a code box that submits its form after the
+last digit does, there is no value left to verify. Such a fill or select fails with
+`target_stale`, unless it has an expectation: then that alone decides.
+
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
 `effect` a plain click's `ClickEffect` (or `ValueChange` for a filled value
@@ -109,6 +113,8 @@ out, pace and input mode are a person's in `Mode::Stealth` and machine speed in
 `select` takes `by` (`value`, `label` or `value_or_label`); `type` without a
 `target` types into the focused control; `navigate` takes optional `referrer`
 and `headers`; `history` takes a `delta` (-1 back, 1 forward, 0 reload).
+`submit` focuses its target and presses Enter, so name a field of the form: the
+`<form>` itself takes no focus and fails with `unsupported_input`.
 The kinds and fields of eoka 0.26 and earlier (`back`, `reload`,
 `select_option`, `insert_text`, `navigate_with_headers`, `human`, `double`,
 ...) still deserialize.
@@ -208,6 +214,20 @@ cells, options, ...), `title`, then a textbox's placeholder. `name` and `Label`
 text match case-insensitively as substrings; set `matching: TextMatch::Exact`
 for a whole, case-sensitive match (`"exact": true` in JSON).
 
+When no control has the name that way, in no frame and no shadow root, a role
+locator goes by the full name in Chrome's accessibility tree: with the `alt` of
+an image inside, the `aria-label` of an icon, the value of an inner field and
+text that style sheets add, and without `aria-hidden` parts. So
+`role:button:Search` finds `<button><img alt="Search"></button>`, but never
+instead of a button that shows "Search". This search also passes over `role`
+values that Chrome ignores, such as `role="xyz"`, or `role="none"` on a button.
+An action waits half a second for a control of the first kind before it takes
+such a match.
+
+A control that is inert, by itself or because a modal dialog is open in front
+of it, matches only when no other control does. Pages inside iframes do not know
+of a dialog in the page around them.
+
 A text locator matches the innermost rendered element whose text matches,
 never an ancestor that only contains it and never an element that is not
 rendered (`display:none`, `visibility:hidden`), so a hidden duplicate does not
@@ -250,6 +270,16 @@ and leaves the action the last 3s before its deadline (three quarters of a
 deadline under 4s), so a script that never answers delays input but does not
 stop it. Code that starts later, such as a part of the page loaded on demand,
 needs its own condition.
+
+### Input to a page that is leaving
+
+Chrome starts a navigation some milliseconds after the page asks for it, by
+submitting a form or following a link, and until then the old page still takes
+input. So an action on a page that has just asked for one waits for it to start, up
+to 500ms, and then acts on the new page. If the page stays (the answer is a download or
+`204 No Content`, or the user stays at a "leave page?" dialog), the action goes on
+there. Navigations of child frames are not waited for. To be sure of the new page,
+give the click an expectation that only that page meets.
 
 ### A target that matches nothing
 
@@ -389,12 +419,32 @@ gets its paragraphs without a key per character. `CodeMirror`, whose Enter
 indents, gets the whole text at once. An explicit `InputMode::Sequential`
 still presses every key.
 
+`type_text` adds to what the field holds: it puts the caret behind the text
+first, at a person's pace with the End key. The caret stays where it is in a
+field that already has the focus, and where the page puts it when the field
+gets the focus. A page that selects the field's text then has it replaced, as it
+does for a person. In an input mask such as `(555) 1__-____` the text goes into
+the first blank.
+
+A tab in `type_text` presses the Tab key, which moves on to the next field. In a
+`fill` it is text and goes into the field.
+
 `fill` supports native `date`, `time`, `datetime-local`, `month` and `week`
 inputs, including clearing required fields, and `color` inputs, which take
 `#rrggbb`. It verifies the value as Chrome
 normalizes it and emits input and change events. An invalid native value fails
 with `invalid_input_value` before anything changes, and typing into a native
 date/time or color input fails with `unsupported_input`: use `fill` for those.
+
+### Fields in sandboxed iframes
+
+Chrome ignores a script's `focus()` in a sandboxed `<iframe>` until the frame
+has the focus or a user gesture. When that happens to a native-pace fill,
+typing, submit or focus, eoka focuses the field again with a user gesture. The
+frame and the pages around it can see it: `navigator.userActivation` becomes
+active, as after a click, though no pointer or key event came before it. The
+first key typed has the same effect. Other frames and the page itself get no
+such gesture. In `Mode::Stealth` a fill clicks its field, so it needs none.
 
 ### Fields that format their text
 
@@ -413,7 +463,10 @@ if receipt.effect == Some(ClickEffect::ValueChange) {
 
 Only these differences count as formatting:
 
-- The case of letters.
+- The case of letters, also where capitals are spelled otherwise (`ß` and `SS`).
+- Accents composed with their letters (Unicode NFC) or not.
+- In an email field, what Chrome itself does to an address: no spaces around it,
+  and a domain such as `příklad.cz` in ASCII (`xn--pklad-zsa96e.cz`).
 - Spaces, `-`, `(`, `)`, `/` and the points of a date or phone number, added
   between four or more digits.
 - The same separators left out or replaced, if the value has eight or more

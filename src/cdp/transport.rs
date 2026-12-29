@@ -53,7 +53,7 @@ pub use pending::CommandDispatch;
 use pending::{
     crash_session, fail_pending, fail_session_pending, survives_crash, target_crashed,
     CommandResponse, CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, Sessions,
-    WithdrawOnDrop, DISPATCH_CLAIMED, DISPATCH_SENT,
+    WithdrawOnDrop, DISPATCH_CLAIMED, DISPATCH_SENT, NAVIGATION_STARTS,
 };
 #[cfg(unix)]
 pub(crate) use process::chrome_version_output;
@@ -343,6 +343,15 @@ impl Transport {
         self.sessions
             .lock_unpoisoned()
             .pending_navigation(session, frame)
+    }
+
+    /// Whether the page asked to navigate `frame` a moment ago and Chrome has
+    /// neither started nor cancelled it. True for [`NAVIGATION_STARTS`] at most.
+    pub(crate) fn is_leaving(&self, session: &str, frame: &str) -> bool {
+        self.sessions
+            .lock_unpoisoned()
+            .requested_at(session, frame)
+            .is_some_and(|asked| asked.elapsed() < NAVIGATION_STARTS)
     }
 
     /// The JavaScript dialog open on `session`, if any.

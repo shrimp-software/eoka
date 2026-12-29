@@ -67,6 +67,11 @@ pub(crate) fn document_gone(error: &Error) -> bool {
     )
 }
 
+/// [`document_gone`], or the document went with its iframe or tab.
+pub(crate) fn target_left(error: &Error) -> bool {
+    document_gone(error) || is(error, CdpFailure::SessionGone)
+}
+
 fn cdp_message_contains(error: &Error, needles: &[&str]) -> bool {
     error.raised_by_chrome()
         && needles

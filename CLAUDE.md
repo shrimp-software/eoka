@@ -133,8 +133,9 @@ changing it:
   world per frame (`src/action/locator.rs`), never the page's main world.
   Text locators share `src/page/text_candidates.js`; queries
   (`src/action/resolve.js`) walk shadow roots in composed order, closed roots
-  via CDP only when the open search misses. Arguments reach page scripts as
-  JSON, never spliced into source.
+  via CDP only when the open search misses. A role query that misses goes on to
+  the full accessible names (`src/action/exposed_names.js`). Arguments reach
+  page scripts as JSON, never spliced into source.
 - Waiting has one entry, `Page::wait_until(Expectation)`; waits and action
   expectations share one poll loop (`src/page/wait.rs`). There is no sleep
   helper.

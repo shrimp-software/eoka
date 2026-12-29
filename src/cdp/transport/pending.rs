@@ -1,6 +1,7 @@
 //! Pending command registry, dispatch tokens and response routing.
 
 use super::*;
+use std::time::Instant;
 
 /// Dispatch states shared by [`CommandDispatch`] and queued writes.
 const DISPATCH_UNUSED: u8 = 0;
@@ -173,7 +174,14 @@ pub(super) struct SessionHealth {
     /// session and frame id, with their URL. Chrome holds a frame's
     /// renderer-side commands until its navigation commits or stops.
     navigations: HashMap<(Arc<str>, String), String>,
+    /// Navigations a page asked for that have not started, by session and
+    /// frame id, and when it asked.
+    requested: HashMap<(Arc<str>, String), Instant>,
 }
+
+/// How long after a page asked for a navigation it may start. It takes a few
+/// ms; Chrome's word that it started or was cancelled may be lost.
+pub(super) const NAVIGATION_STARTS: Duration = Duration::from_millis(500);
 
 pub(super) type Sessions = std::sync::Mutex<SessionHealth>;
 
@@ -183,6 +191,7 @@ impl SessionHealth {
         self.crashed.insert(Arc::from(session));
         self.dialog_closed(session);
         self.navigations.retain(|(owner, _), _| &**owner != session);
+        self.requested.retain(|(owner, _), _| &**owner != session);
     }
 
     pub(super) fn is_crashed(&self, session: &str) -> bool {
@@ -209,9 +218,32 @@ impl SessionHealth {
         self.documents.remove(session);
         self.dialog_closed(session);
         self.navigations.retain(|(owner, _), _| &**owner != session);
+        self.requested.retain(|(owner, _), _| &**owner != session);
+    }
+
+    /// The page asked Chrome to navigate `frame` to another document.
+    pub(super) fn navigation_requested(&mut self, session: &str, frame: &str) {
+        self.requested
+            .insert((Arc::from(session), frame.to_owned()), Instant::now());
+    }
+
+    /// What the page asked for started, was cancelled, or went with its document.
+    pub(super) fn request_ended(&mut self, session: &str, frame: &str) {
+        self.requested
+            .remove(&(Arc::from(session), frame.to_owned()));
+    }
+
+    /// When the page asked to navigate `frame`, if that has neither started nor
+    /// been cancelled.
+    pub(super) fn requested_at(&self, session: &str, frame: &str) -> Option<Instant> {
+        self.requested
+            .iter()
+            .find(|((owner, id), _)| &**owner == session && id == frame)
+            .map(|(_, asked)| *asked)
     }
 
     pub(super) fn navigation_started(&mut self, session: &str, frame: &str, url: &str) {
+        self.request_ended(session, frame);
         self.navigations
             .insert((Arc::from(session), frame.to_owned()), url.to_owned());
     }
@@ -248,6 +280,12 @@ impl SessionHealth {
 
     pub(super) fn dialog_closed(&mut self, session: &str) {
         if self.dialogs.remove(session).is_some() {
+            // A "leave page?" dialog held the navigation up until now.
+            for ((owner, _), asked) in &mut self.requested {
+                if &**owner == session {
+                    *asked = Instant::now();
+                }
+            }
             self.dialog_changes.send_modify(|n| *n = n.wrapping_add(1));
         }
     }

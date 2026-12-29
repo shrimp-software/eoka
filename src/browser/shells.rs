@@ -9,12 +9,12 @@ use crate::error::{ErrorCode, Result};
 use crate::fetch::{http_origin, FetchRequest, FetchResponse};
 use crate::page::{classify_navigation, NavigationStart, Page};
 use crate::util::LockExt;
-use futures_util::future::{join, join_all, try_join};
+use futures_util::future::{join, join_all, select, try_join, Either};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::{broadcast::error::RecvError, Semaphore};
+use tokio::sync::{broadcast::error::RecvError, watch, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -34,8 +34,10 @@ const ROUND: Duration = Duration::from_secs(180);
 /// Shells opened at the same time, per browser or context.
 const OPENING: usize = 16;
 
-/// How long [`Shells::close`] waits for shells still opening.
-const CLOSE_GRACE: Duration = Duration::from_secs(5);
+/// How long [`Shells::close`] waits for shells still opening. They stop at
+/// once, but Chrome has yet to name and close the tabs it was asked for: two
+/// round trips, and a busy machine takes seconds to open a round of tabs.
+const CLOSE_GRACE: Duration = Duration::from_secs(15);
 
 /// How long a request nobody waits for any more counts as running: `fetch.js`
 /// aborts it after 25s, and Chrome may run a hidden tab's timers late.
@@ -48,6 +50,8 @@ const ABANDONED: Duration = Duration::from_secs(30);
 pub(crate) struct Shells {
     tabs: Arc<Mutex<Tabs>>,
     slots: Arc<Semaphore>,
+    /// True once [`Shells::close`] ran: a shell that is opening stops.
+    closed: Arc<watch::Sender<bool>>,
 }
 
 impl Default for Shells {
@@ -55,6 +59,7 @@ impl Default for Shells {
         Self {
             tabs: Arc::default(),
             slots: Arc::new(Semaphore::new(OPENING)),
+            closed: Arc::new(watch::Sender::new(false)),
         }
     }
 }
@@ -75,8 +80,6 @@ struct Tabs {
     closing: HashSet<String>,
     /// Closes shells past [`KEPT`] when no request comes for a [`ROUND`].
     trimming: Option<Trimming>,
-    /// [`Shells::close`] ran: a shell that finishes opening now is not kept.
-    closed: bool,
 }
 
 impl Default for Tabs {
@@ -88,7 +91,6 @@ impl Default for Tabs {
             opening: HashMap::new(),
             closing: HashSet::new(),
             trimming: None,
-            closed: false,
         }
     }
 }
@@ -269,9 +271,10 @@ impl Shells {
         // nobody closes nor one half set up: the next request finds it ready.
         let (tabs, connection) = (Arc::clone(&self.tabs), connection.clone());
         let (setup, origin) = (setup.clone(), origin.to_owned());
+        let closed = self.closed.subscribe();
         let browser_context = browser_context.map(str::to_owned);
         let opened = tokio::spawn(async move {
-            let opened = open(&tabs, &connection, &setup, browser_context, origin).await;
+            let opened = open(&tabs, &connection, &setup, browser_context, origin, closed).await;
             drop((opening, slot));
             opened
         });
@@ -305,10 +308,9 @@ impl Shells {
         let ids = {
             let mut tabs = self.tabs.lock_unpoisoned();
             let ids = tabs.ids();
-            *tabs = Tabs {
-                closed: true,
-                ..Tabs::default()
-            };
+            *tabs = Tabs::default();
+            // Under the lock: a shell is either in `ids` or finds this set.
+            self.closed.send_replace(true);
             ids
         };
         let closing = join_all(ids.iter().map(|id| connection.close_target(id)));
@@ -330,21 +332,30 @@ async fn open(
     setup: &SessionSetup,
     browser_context: Option<String>,
     origin: String,
+    mut closed: watch::Receiver<bool>,
 ) -> Result<(Page, Arc<()>)> {
+    if *closed.borrow() {
+        return Err(shells_closed());
+    }
     // An inactive tab that never takes focus: nobody looks at it.
     let target_id = connection
         .create_target("about:blank", browser_context.as_deref(), false, true)
         .await?;
     let url = format!("{origin}/");
-    let served = async {
+    let serve = async {
         let session = connection.attach_to_target(&target_id).await?;
         serve_blank(&session, setup, &url).await?;
         Ok(Page::new(session, Arc::clone(&setup.config)))
-    }
-    .await;
+    };
+    let closing = closed.wait_for(|closed| *closed);
+    let served = match select(std::pin::pin!(serve), std::pin::pin!(closing)).await {
+        Either::Left((served, _)) => served,
+        // The tab only has to go: setting it up takes several round trips.
+        Either::Right(_) => Err(shells_closed()),
+    };
     let added = served.and_then(|page| {
         let mut tabs = tabs.lock_unpoisoned();
-        if tabs.closed {
+        if *closed.borrow() {
             return Err(shells_closed());
         }
         Ok((page.clone(), tabs.add(origin, page)))

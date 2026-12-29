@@ -656,3 +656,83 @@ async fn focus_on_an_element_that_cannot_take_focus_fails_at_once() {
     page.locator("#i").focus().await.unwrap();
     browser.close().await.unwrap();
 }
+
+// Chrome ignores a script's focus() in a sandboxed iframe until the frame has
+// the focus or a user gesture. Only such a frame gets a gesture: the page can
+// see one.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn fields_in_sandboxed_iframes_are_filled_and_typed_into() {
+    const FIELD: &str =
+        "<input id=i><script>window.used=()=>navigator.userActivation.hasBeenActive;\
+        onmessage=e=>e.source.postMessage(used(),'*')</script>";
+    let server = support::HttpFixture::start(|request| async move {
+        support::Response::html(&if request.target.starts_with("/field") {
+            FIELD.replace(
+                "id=i",
+                &format!(
+                    "id=i value='{}'",
+                    request
+                        .target
+                        .split_once('?')
+                        .map_or("", |(_, value)| value)
+                ),
+            )
+        } else {
+            let port = request.headers["host"].rsplit(':').next().unwrap();
+            let frame = |id: &str, sandbox: &str| {
+                format!(
+                    "<iframe id={id} {sandbox} height=60 src=http://b.test:{port}/field></iframe>"
+                )
+            };
+            let sandbox = "sandbox='allow-scripts allow-forms'";
+            format!(
+                "<input id=top>{}{}{}{}",
+                frame("card", sandbox),
+                frame("code", sandbox),
+                frame("held", sandbox).replace("/field", "/field?12"),
+                frame("open", "")
+            )
+        })
+    })
+    .await;
+    let browser = support::launch(|c| {
+        c.mode = eoka::Mode::Plain;
+        c.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+        ]);
+    })
+    .await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.goto(format!("http://a.test:{}/", server.port()))
+        .await
+        .unwrap();
+    let field = |frame: &str| page.locator(frame).locator("#i");
+
+    // A frame without a sandbox takes the focus, and no gesture is seen.
+    field("#open").focus().await.unwrap();
+    let activated: bool = page
+        .eval(
+            "new Promise(r=>{onmessage=e=>r(e.data||navigator.userActivation.hasBeenActive);\
+             document.querySelector('#open').contentWindow.postMessage(1,'*')})",
+        )
+        .await
+        .unwrap();
+    assert!(!activated);
+
+    field("#card").fill("4242").await.unwrap();
+    field("#code").type_text("12").await.unwrap();
+    page.locator("#top").focus().await.unwrap();
+    // Its document still names the field, but no longer has the focus.
+    field("#card").fill("5555").await.unwrap();
+    field("#code").type_text("34").await.unwrap();
+    page.locator("#top").focus().await.unwrap();
+    // One that never had the focus, with text of its own.
+    field("#held").type_text("56").await.unwrap();
+    for (frame, value) in [("#card", "5555"), ("#code", "1234"), ("#held", "1256")] {
+        let field = field(frame).element().await.unwrap();
+        assert_eq!(field.value().await.unwrap(), value, "{frame}");
+    }
+    browser.close().await.unwrap();
+}

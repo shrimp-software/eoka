@@ -301,7 +301,8 @@ impl Locator {
             target: self.spec.clone(),
         })
     }
-    /// Focus the target and press Enter.
+    /// Focus the target, a field of the form, and press Enter. An element that
+    /// can never take focus, such as the `<form>` itself, fails at once.
     pub fn submit(&self) -> ActionCall {
         self.call(Action::Submit {
             target: self.spec.clone(),
@@ -431,8 +432,7 @@ pub(super) struct Node {
     /// Keeps an out-of-process frame's session attached while the node lives.
     frame: Option<Arc<AttachedFrame>>,
     press: Press,
-    /// Whether a text query found it only among elements that hold none of a
-    /// page's usual text; see [`Reach`].
+    /// Whether only the wider search found it; see [`Reach`].
     pub unusual: bool,
     hover_observer: Option<String>,
     effect_probe: Option<String>,
@@ -1304,10 +1304,13 @@ pub(super) enum Pick {
     Index(usize),
 }
 
-/// Which elements a text query looks at. Controls and the usual text elements
-/// come first, in every frame and shadow root. Any other element (`<pre>`,
-/// `<section>`, a custom element, `<body>`) answers only when those hold the
-/// text nowhere, so it never takes the place of a match among them.
+/// How far a text or role query goes. For text, controls and the usual text
+/// elements come first, in every frame and shadow root. Any other element
+/// (`<pre>`, `<section>`, a custom element, `<body>`) answers only when those
+/// hold the text nowhere, so it never takes the place of a match among them.
+/// For a role, a name in the control's own text or label comes first, then one
+/// that takes the full computation (`exposed_names.js`), such as an icon's,
+/// and last a control that is inert.
 #[derive(Default)]
 struct Reach {
     wider: bool,
@@ -1326,8 +1329,8 @@ struct Reach {
 /// hand to the isolated world. Without a `frame_id` the page's other frames
 /// follow in tree order, same-process and out-of-process alike, and the
 /// first frame with a match answers alone: a strict query is ambiguous only
-/// within that frame. A text query that found nothing then looks in the
-/// elements it left out; see [`Reach`].
+/// within that frame. A text or role query that found nothing then looks
+/// further; see [`Reach`].
 pub(super) async fn query(page: &Page, spec: &LocatorSpec, pick: Pick) -> Result<Option<Node>> {
     super::types::validate_query(&spec.query)?;
     let reach = Reach::default();
@@ -1581,6 +1584,8 @@ async fn run_query(
                 "TEXT_CANDIDATES",
                 include_str!("../page/text_candidates.js"),
             )
+            .replace("EXPOSED_NAMES", include_str!("exposed_names.js"))
+            .replace("ARIA_ROLES", &json!(super::types::ARIA_ROLES).to_string())
             .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
     });
     let roots = if closed {
