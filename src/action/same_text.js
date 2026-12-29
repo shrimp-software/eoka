@@ -3,6 +3,9 @@ function(wanted, shown) {
     // with its accents composed, or as Chrome itself keeps an email address.
     // Or whether the page completed it, as a combo box does.
     if (wanted.normalize('NFC') === shown.normalize('NFC')) return true;
+    // Half-width katakana as full-width, and the other way round.
+    const wide = s => s.replace(/[\u3000\uFF01-\uFFEF]+/g, run => run.normalize('NFKC')).normalize('NFC');
+    if (wide(wanted) === wide(shown)) return true;
     // "Nor" may show as "Norway" while the rest is still selected, for the next
     // key to replace. Words only: 100 is not 10, USD not US, and one letter
     // says too little.

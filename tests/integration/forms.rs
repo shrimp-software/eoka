@@ -1207,6 +1207,96 @@ async fn a_redrawn_drop_down_with_another_option_is_no_proof() {
     }
 }
 
+// Each formatter reads its field as a number, shows that number in the notation
+// of a country and sends it: what the page took must be the amount filled.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_amount_shown_in_another_notation_counts_only_if_the_page_took_it() {
+    let (server, log) = logging(
+        "<meta charset=utf-8><input id=f><script>let point, show;\
+         f.onchange=()=>{let v=f.value.replace(/[٠-٩]/g,d=>d.charCodeAt(0)-1632).normalize('NFKC');\
+         v=v.replace(point===','?/[^\\d,-]/g:/[^\\d.-]/g,'').replace(',','.');f.value=show(+v);send(''+ +v)}</script>",
+    )
+    .await;
+    let format = |language: &str, options: &str| {
+        format!("new Intl.NumberFormat('{language}',{{{options}}}).format")
+    };
+    let euro = format("de-DE", "style:'currency',currency:'EUR'");
+    let french = format("fr-FR", "style:'currency',currency:'EUR'");
+    let real = format("pt-BR", "style:'currency',currency:'BRL'");
+    let krone = format("nb-NO", "style:'currency',currency:'NOK'");
+    let swiss = format("de-CH", "minimumFractionDigits:2");
+    let german = format("de-DE", "");
+    let english = format("en-US", "");
+    // What the page reads as its decimal mark, how it shows a number, what is
+    // filled, the number it takes, and whether that is the same amount.
+    let cases = [
+        (",", &euro, "1234,56", "1234.56", true),
+        (",", &euro, "-1234,5", "-1234.5", true),
+        (",", &euro, "1500", "1500", true),
+        (",", &french, "1234,56", "1234.56", true),
+        (",", &real, "1234,56", "1234.56", true),
+        (",", &krone, "-1234,56", "-1234.56", true),
+        (".", &swiss, "1234.5", "1234.5", true),
+        (",", &german, "1234,56", "1234.56", true),
+        (",", &german, "0,5", "0.5", true),
+        (",", &german, "١٢٣٤,٥", "1234.5", true),
+        (",", &german, "１２３４,５", "1234.5", true),
+        // Right, but "1.500" could be 1.5.
+        (",", &german, "1500", "1500", false),
+        // The page read another number.
+        (",", &euro, "1234.56", "123456", false),
+        (",", &german, "1.5", "15", false),
+        (".", &english, "1234,56", "123456", false),
+        (".", &english, "12345,67", "1234567", false),
+        (".", &german, "1.500", "1.5", false),
+        (",", &english, "1,500", "1.5", false),
+    ];
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (point, show, value, taken, same) in cases {
+            page.eval(&format!(
+                "{{point='{point}';show={show};f.value='';f.blur()}}"
+            ))
+            .discard()
+            .await
+            .unwrap();
+            // The page formats once the field is left.
+            page.eval("f.oninput=()=>f.dispatchEvent(new Event('change'))")
+                .discard()
+                .await
+                .unwrap();
+            let filled = page
+                .act(eoka::Action::Fill {
+                    target: "css:#f".into(),
+                    value: value.into(),
+                    input_mode: Some(eoka::InputMode::Bulk),
+                })
+                .await;
+            let shown: String = page.eval("f.value").await.unwrap();
+            match filled {
+                Ok(receipt) => {
+                    assert!(same, "{value} is not {shown}");
+                    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+                    let changed = (shown != value).then_some(eoka::ClickEffect::ValueChange);
+                    assert_eq!(receipt.effect, changed, "{value} as {shown}");
+                }
+                Err(error) => {
+                    assert!(!same, "{value} is {shown}: {error}");
+                    assert_eq!(error.code(), "value_mismatch");
+                }
+            }
+            assert_eq!(
+                received(&log, taken).await.last().unwrap(),
+                taken,
+                "{shown}"
+            );
+        }
+        browser.close().await.unwrap();
+    }
+}
+
 // Runs once more in a process without a locale, as in a bare container.
 #[tokio::test]
 #[ignore = "requires Chrome"]

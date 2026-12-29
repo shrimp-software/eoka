@@ -537,7 +537,10 @@ if receipt.effect == Some(ClickEffect::ValueChange) {
 
 Only these differences count as formatting:
 
-- The case of letters, also where capitals are spelled otherwise (`ß` and `SS`).
+- The case of letters, also where capitals are spelled otherwise (`ß` and `SS`,
+  Turkish `i` and `İ`; the latter not in a value with `@`).
+- Full-width letters, digits and spaces, half-width katakana, and the digits of
+  Arabic, Persian and Hindi as the ordinary ones, or the other way round.
 - Accents composed with their letters (Unicode NFC) or not.
 - In an email field, what Chrome itself does to an address: no spaces around it,
   and a domain such as `příklad.cz` in ASCII (`xn--pklad-zsa96e.cz`).
@@ -550,6 +553,12 @@ Only these differences count as formatting:
 - Spaces added to a code of letters and digits (`SW1A 1AA`, an IBAN).
 - A currency or percent sign put next to an amount, with `.00` or not:
   `2500.5` may become `$2,500.50`.
+- An amount in another country's notation, if every country reads both the same
+  way: `1234,56` may become `1.234,56 €`, `1 234,56`, `1’234.56` or `1234.56`,
+  and `0,5` may become `0,50`. One point or comma before three digits has two
+  readings, so `1500` shown as `1.500` fails, as do `1.500` and `1,5`: read the
+  field and decide. Two such marks (`1.500.000`) or decimals after them
+  (`1.500,00`) settle it.
 - In a telephone field (`type=tel` or `autocomplete=tel`), a country code put
   before a number of seven or more digits: `+1 (555) 123-4567`.
 - Words that the page completed, as a combo box does, while what it added is

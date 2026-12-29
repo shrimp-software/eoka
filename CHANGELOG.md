@@ -486,6 +486,12 @@ All notable changes to this project will be documented in this file.
   into its deadline without a reason. eoka now names a character set for Chrome
   (`C.UTF-8`) if no locale variable does; nothing else about the locale changes.
   Downloads with such names no longer report `download` as their suggested name.
+- `fill` accepts an amount that the page shows in another country's notation:
+  `1234,56` as `1.234,56 €`, `1 234,56` or `R$ 1.234,56`. The field was right, but
+  `fill` reported `value_mismatch`. Only amounts that read the same way
+  everywhere count, so `1500` shown as `1.500` still fails. The same goes for
+  full-width characters, half-width katakana, the digits of Arabic, Persian and
+  Hindi, and Turkish capitals.
 - Text in a closed `<details>`, or under `content-visibility: hidden`, counts as
   hidden for `Expectation::hidden`, `visible` and `enabled`, `is_visible` and
   `Locator::state`. It counted as visible, so a wait for it to go never ended.
