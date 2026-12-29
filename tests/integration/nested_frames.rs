@@ -368,6 +368,34 @@ async fn nested_frame_routing_ancestry_native_quads_and_stale_ids() {
 const PAINT: &str =
     "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))";
 
+/// Presses at `at`, inside the frame, and returns where its button got it.
+///
+/// Chrome's hit test knows of what the page changed a frame or more later, and
+/// a frame of another process may run its handler after the press returns. So
+/// this moves the pointer until the frame hears of it, and then waits.
+async fn press_inner(page: &Page, frame_id: &FrameId, at: (f64, f64)) -> [f64; 2] {
+    let read = |script: &'static str| async move {
+        let read = page.eval::<Option<String>>(script);
+        read.frame(Frame::Id(frame_id.clone())).await.unwrap()
+    };
+    read("delete document.body.dataset.clicked; delete document.body.dataset.moved; onmousemove = () => document.body.dataset.moved = 1; null").await;
+    let pressed = async {
+        while read("document.body.dataset.moved ?? null").await.is_none() {
+            page.mouse().move_to(at.0, at.1).await.unwrap();
+        }
+        page.mouse().click(at.0, at.1).await.unwrap();
+        loop {
+            if let Some(clicked) = read("document.body.dataset.clicked ?? null").await {
+                return serde_json::from_str(&clicked).unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), pressed)
+        .await
+        .expect("press reached inner button")
+}
+
 async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
     page.eval::<bool>(PAINT)
         .frame(Frame::Id(frame_id.clone()))
@@ -412,12 +440,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
             .unwrap(),
         (x, y)
     );
-    page.mouse().click(x, y).await.unwrap();
-    let clicked: [f64; 2] = page
-        .eval("JSON.parse(document.body.dataset.clicked)")
-        .frame(Frame::Id(frame_id.clone()))
-        .await
-        .expect("click reached inner button");
+    let clicked = press_inner(page, frame_id, (x, y)).await;
     assert!((clicked[0] - 60.0).abs() < 1.0);
     assert!((clicked[1] - 60.0).abs() < 1.0);
     let _: bool = page.eval("(() => { const e=document.querySelector('iframe'); e.style.transformOrigin='0 0'; e.style.transform='translate(15px,20px) scale(0.8)'; return true; })()").no_await().await.unwrap();
@@ -433,24 +456,7 @@ async fn assert_coordinates(page: &Page, frame_id: &FrameId) {
             .unwrap(),
         scaled
     );
-    page.eval::<bool>("(delete document.body.dataset.clicked, true)")
-        .frame(Frame::Id(frame_id.clone()))
-        .await
-        .unwrap();
-    page.eval::<bool>(PAINT)
-        .frame(Frame::Id(frame_id.clone()))
-        .await
-        .unwrap();
-    // The transform is the parent's: until the parent paints it, Chrome's
-    // hit test can still route the click by the old box (macOS CI missed the
-    // button once). The frame's own frames don't wait for the parent's.
-    page.eval::<bool>(PAINT).await.unwrap();
-    page.mouse().click(scaled.0, scaled.1).await.unwrap();
-    let clicked: [f64; 2] = page
-        .eval("JSON.parse(document.body.dataset.clicked)")
-        .frame(Frame::Id(frame_id.clone()))
-        .await
-        .expect("scaled click reached inner button");
+    let clicked = press_inner(page, frame_id, scaled).await;
     assert!((clicked[0] - 60.0).abs() <= 2.0 && (clicked[1] - 60.0).abs() <= 2.0);
     let _: bool = page
         .eval("(document.querySelector('iframe').style.transform='none', true)")
