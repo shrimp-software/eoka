@@ -294,6 +294,13 @@ All notable changes to this project will be documented in this file.
 - `Expectation::url` with a path (`/home`) no longer runs into the deadline. It
   is compared with the page's path and query, and with the fragment if it has
   one. Full URLs and `url_contains` match as before.
+- `text:` in a list of custom elements (`<x-item>`) finds the item, not the
+  `<div>` around the list, whose middle a click pressed: another item was chosen
+  and the receipt said Ok. A text that several items show is now ambiguous there,
+  as in any other list.
+- `role:option` no longer matches the options of a `<select>` that is not
+  rendered, which made those of the styled drop-down in its place (jQuery UI)
+  ambiguous.
 - Text locators no longer match the choices of a drop-down that it does not
   draw. `text:Rome` was visible while Rome was only a choice of a closed
   `<select>`, and a click on it pressed the middle of the drop-down. The chosen

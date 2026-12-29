@@ -32,7 +32,7 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
     let compare = include_str!("text_matching.js");
     let reference = resolver(include_str!("text_matching_reference.js"));
     let current = current();
-    let (mut matched, mut wider) = (0, 0);
+    let (mut matched, mut wider, mut items) = (0, 0, 0);
     for seed in 1..=20 {
         let result: Value = page
             .eval(&format!(
@@ -43,9 +43,14 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
         assert_eq!(result["different"], serde_json::json!([]), "seed {seed}");
         matched += result["matched"].as_u64().unwrap();
         wider += result["wider"].as_u64().unwrap();
+        items += result["items"].as_u64().unwrap();
     }
     assert!(matched > 2500, "only {matched} queries matched usual text");
     assert!(wider > 300, "only {wider} queries matched other elements");
+    assert!(
+        items > 300,
+        "only {items} queries matched an item of a list"
+    );
     browser.close().await.unwrap();
 }
 
@@ -133,6 +138,14 @@ async fn a_text_search_does_not_read_the_page_once_per_wrapper() {
                     search({{ kind: 'text', text, exact }}, null, null, []);
                     return Math.ceil(read / size);
                 }});
+                // Nor for each custom element around the items of a list.
+                document.body.innerHTML = '<div>' + '<x-wrap>'.repeat(30) + '<x-row><x-cell>Item</x-cell><x-cell>Open</x-cell></x-row>'.repeat(100) + '</x-wrap>'.repeat(30) + '</div>';
+                const list = document.body.innerText.length;
+                for (const text of ['Absent', 'Open']) {{
+                    read = 0;
+                    search({{ kind: 'text', text, exact: false }}, null, null);
+                    found.push(Math.ceil(read / list));
+                }}
                 // Outside the usual text elements a miss reads the page at most
                 // once, and not at all while a word of the text is nowhere.
                 document.body.innerHTML = '<main><section>' + '<x-row>Item <x-cell>Open</x-cell></x-row>'.repeat(100) + '</section></main>';
@@ -372,5 +385,148 @@ async fn choices_of_an_open_styled_drop_down_match_and_take_a_click() {
     page.wait_until(Expectation::selected("#s", ["Osaka"]))
         .await
         .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// Custom elements are no usual text elements. A list of them used to match as
+/// the `<div>` around it, so a click pressed whichever item was in the middle.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_text_in_a_list_of_custom_elements_is_its_item() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><style>x-item,x-row,x-panel{display:block}</style>\
+             <div id=list><x-item id=canada>Canada</x-item><x-item id=germany>Germany</x-item>\
+             <x-item id=east>East Timor</x-item><x-item id=west>West Timor</x-item></div>\
+             <div id=table><x-row id=r1><x-cell id=c1>Ann</x-cell><x-cell id=c2>Oslo</x-cell></x-row>\
+             <x-row id=r2><x-cell id=c3>Bob</x-cell><x-cell id=c4>Rome</x-cell></x-row></div>\
+             <div id=menu><x-item id=m1><x-icon>settings</x-icon><x-label>Settings</x-label></x-item>\
+             <x-item id=m2><x-label style=pointer-events:none>Log out</x-label></x-item></div>\
+             <div id=popup style=height:200px;width:300px><x-list><x-option id=only>Peru</x-option></x-list></div>\
+             <div id=slots><x-tab id=t1><template shadowrootmode=open><i><slot></slot></i></template>Bills</x-tab>\
+             <x-tab id=t2><template shadowrootmode=open><i><slot></slot></i></template>Notes</x-tab></div>\
+             <p id=out></p><script>onclick = e => out.textContent = e.target.id</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Germany", vec!["germany"]),
+        ("Timor", vec!["east", "west"]),
+        ("Rome", vec!["c4"]),
+        ("Settings", vec!["m1"]),
+        ("Log out", vec!["m2"]),
+        ("Peru", vec!["only"]),
+        ("Notes", vec!["t2"]),
+        // What no single item shows is still what is around them.
+        ("Canada Germany", vec!["list"]),
+    ] {
+        assert_eq!(ids(&page, text).await, found, "{text}");
+        let count = page.locator(LocatorSpec::text(text)).count().await;
+        assert_eq!(count.unwrap(), found.len(), "{text}");
+    }
+    for (text, id) in [
+        ("Germany", "germany"),
+        ("Bob", "c3"),
+        ("Peru", "only"),
+        ("Bills", "t1"),
+    ] {
+        page.locator(LocatorSpec::text(text)).click().await.unwrap();
+        page.wait_until(Expectation::text("#out", id))
+            .await
+            .unwrap();
+    }
+    page.locator(LocatorSpec::text("Canada").within("#list"))
+        .click()
+        .expect(Expectation::text("#out", "canada"))
+        .await
+        .unwrap();
+    let error = page.locator("text:Timor").state().await.err().unwrap();
+    assert_eq!(error.code(), eoka::ErrorCode::AmbiguousTarget);
+    browser.close().await.unwrap();
+}
+
+/// Where a usual element that holds custom ones is one thing, it stays the
+/// match: it takes the click, and what is read from it is the same.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_text_in_the_parts_of_one_thing_is_still_the_whole() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><style>x-list,x-text{display:block}</style>\
+             <button id=button><x-icon>search</x-icon><x-label>Search</x-label><x-label>all</x-label></button>\
+             <a id=link href=%23><div><x-icon>home</x-icon> Home</div></a>\
+             <div id=split><x-part>Total</x-part> <x-value>5 USD</x-value></div>\
+             <div id=card style=position:relative><x-title>Berlin</x-title><x-note>in Berlin</x-note>\
+             <a href=%23 aria-label=Go style=position:absolute;inset:0></a></div>\
+             <div id=own>Pick Lima <x-item>Lima</x-item><x-item>Quito</x-item></div>\
+             <div id=wrap><x-text>Alone</x-text></div>\
+             <div id=toasts style=height:20px><x-toast></x-toast><x-toast><template shadowrootmode=open>\
+             <i style=position:fixed;bottom:0><slot></slot></i></template>Stored</x-toast></div>\
+             <div id=mixed><x-item>Usual</x-item><x-item><span id=span>Usual text</span></x-item></div>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Search", "button"),
+        ("Home", "link"),
+        ("Total", "split"),
+        ("Total 5 USD", "split"),
+        ("Berlin", "card"),
+        ("Lima", "own"),
+        ("Alone", "wrap"),
+        ("Stored", "toasts"),
+        ("Usual", "span"),
+    ] {
+        assert_eq!(ids(&page, text).await, [found], "{text}");
+    }
+    page.wait_until(Expectation::visible("text:Stored"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// A styled drop-down hides the `<select>` it stands for, whose options have
+/// the same names as its own.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn options_of_a_hidden_select_have_no_role() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><select id=speed style=display:none><option>Slow<option>Fast</select>\
+             <ul role=listbox><li role=option id=slow>Slow<li role=option id=fast>Fast</ul>\
+             <select id=shown><option>Red<optgroup label=Cool><option id=blue>Blue</optgroup></select>\
+             <select id=tucked aria-hidden=true style='position:absolute;width:1px;height:1px;clip:rect(0,0,0,0)'>\
+             <option>Slow<option>Fast</select><input list=towns><datalist id=towns><option id=oslo>Oslo</datalist>\
+             <p id=out></p><script>fast.onclick = () => out.textContent = 'fast'</script>",
+        )
+        .await
+        .unwrap();
+    page.locator("role:option:Fast")
+        .click()
+        .expect(Expectation::text("#out", "fast"))
+        .await
+        .unwrap();
+    for (locator, id) in [("role:option:Blue", "blue"), ("role:option:Oslo", "oslo")] {
+        let found = page.locator(locator).element().await.unwrap();
+        let found = found.get_attribute("id").await.unwrap();
+        assert_eq!(found.as_deref(), Some(id), "{locator}");
+    }
+    assert_eq!(page.locator("role:option").count().await.unwrap(), 5);
+    assert_eq!(page.locator("role:group:Cool").count().await.unwrap(), 1);
+    page.locator("#tucked")
+        .select_by_label(["Fast"])
+        .await
+        .unwrap();
+    page.wait_until(Expectation::selected("#tucked", ["Fast"]))
+        .await
+        .unwrap();
+    page.eval("shown.style.visibility = 'hidden'")
+        .discard()
+        .await
+        .unwrap();
+    assert!(!page.locator("role:option:Blue").exists().await.unwrap());
     browser.close().await.unwrap();
 }

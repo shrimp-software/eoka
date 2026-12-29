@@ -112,6 +112,23 @@ function(seed, count, reference, current) {
             if (chance(0.6)) inside.append(fill(make('slot'), 0, 2));
             return fill(host, depth);
         },
+        // A list of custom elements, whose items may have parts of their own.
+        items: depth => {
+            const list = dress(make(pick(['div', 'x-list', 'section'])));
+            const part = tag => {
+                const el = dress(make(tag));
+                if (chance(0.15)) el.style.pointerEvents = 'none';
+                el.append(text());
+                return el;
+            };
+            for (let i = 0; i < 1 + below(4); i++) {
+                const item = part(chance(0.85) ? 'x-item' : 'x-title');
+                if (chance(0.5)) item.replaceChildren(part('x-icon'), part(pick(['x-icon', 'x-label'])));
+                if (chance(0.1)) item.append(node(depth - 1));
+                list.append(item);
+            }
+            return list;
+        },
         generated: depth => {
             const el = fill(make(pick(['span', 'button'])), depth);
             el.className = 'generated';
@@ -120,14 +137,14 @@ function(seed, count, reference, current) {
     };
     const PLAIN = ['div', 'div', 'span', 'span', 'p', 'a', 'b', 'em', 'h2', 'li', 'label', 'section', 'pre', 'time', 'br', 'wbr', 'x-plain'];
     const node = depth => {
-        const kind = pick([...PLAIN, ...Object.keys(SPECIAL)]);
+        const kind = pick([...PLAIN, ...Object.keys(SPECIAL), 'items', 'items']);
         if (SPECIAL[kind]) return SPECIAL[kind](depth);
         return kind === 'br' || kind === 'wbr' ? make(kind) : fill(dress(make(kind)), depth);
     };
     const everything = root => Array.from(root.querySelectorAll('*'))
         .flatMap(el => el.shadowRoot ? [el, ...everything(el.shadowRoot)] : [el]);
 
-    const result = { queries: 0, matched: 0, wider: 0, different: [] };
+    const result = { queries: 0, matched: 0, wider: 0, items: 0, different: [] };
     document.head.innerHTML = '<style>.generated::before{content:"Save "}</style>';
     for (let round = 0; round < count; round++) {
         closed.length = 0;
@@ -163,6 +180,7 @@ function(seed, count, reference, current) {
                     });
                     result.queries++;
                     if (want.length) result[wantWider ? 'wider' : 'matched']++;
+                    if (!wantWider && want.some(el => el.localName.startsWith('x-') && !el.matches('[onclick],[role="button"]'))) result.items++;
                     if ((wantWider || gotWider) && !plain) continue;
                     if (wantWider !== gotWider) result.different.push({ round, query, wantWider, gotWider, want: want.map(el => el.outerHTML), got: got.map(el => el.outerHTML), body: document.body.outerHTML });
                     if (want.length !== got.length || want.some((el, i) => el !== got[i])) {
