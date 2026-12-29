@@ -658,11 +658,28 @@ async fn a_hung_page_fails_unresponsive_and_other_tabs_keep_working() {
         .await
         .unwrap();
     let started = std::time::Instant::now();
-    let error = tokio::time::timeout(NEVER, hung.eval::<i64>("1 + 1").into_future())
-        .await
-        .expect("a hung page waited out the command deadline")
-        .unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Unresponsive, "{error:?}");
+    let (read, wait, click) = tokio::time::timeout(
+        NEVER,
+        futures_util::future::join3(
+            hung.eval::<i64>("1 + 1").into_future(),
+            hung.wait_until(eoka::Expectation::visible("#never"))
+                .timeout(NEVER * 2)
+                .into_future(),
+            hung.locator("#never")
+                .click()
+                .timeout(NEVER * 2)
+                .into_future(),
+        ),
+    )
+    .await
+    .expect("a hung page waited out the command deadline");
+    for error in [
+        read.unwrap_err(),
+        wait.unwrap_err(),
+        click.map(drop).unwrap_err(),
+    ] {
+        assert_eq!(error.code(), ErrorCode::Unresponsive, "{error:?}");
+    }
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "{:?}",
@@ -784,5 +801,66 @@ async fn a_page_short_of_processor_time_is_waited_for_and_a_stuck_one_beside_it_
     let error = answer.unwrap_err();
     assert_eq!(error.code(), ErrorCode::Unresponsive, "{error:?}");
     assert!(gave_up < Duration::from_secs(20), "{gave_up:?}");
+    browser.close().await.unwrap();
+}
+
+/// A server that takes longer than eoka gives a page that hangs: only the
+/// caller's deadline ends an action or a wait while the navigation is pending.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_slow_server_is_waited_for_until_the_callers_deadline() {
+    const SLOW: Duration = Duration::from_secs(12);
+    let fixture = HttpFixture::start(|request| async move {
+        match request.target.as_str() {
+            "/slow" => {
+                tokio::time::sleep(SLOW).await;
+                Response::html("<p id=msg>Done</p><button onclick=\"this.textContent='Pressed'\">Next</button>")
+            }
+            "/silent" => std::future::pending().await,
+            _ => Response::html("<a href=/slow>Go</a> <a id=silent href=/silent>Never</a>"),
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let done = || eoka::Expectation::text("#msg", "Done");
+    let expects = async {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let click = page.locator("text:Go").click().expect(done());
+        click.timeout(NEVER * 2).await.unwrap();
+    };
+    let next_action = async {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        page.locator("text:Go").click().await.unwrap();
+        let next = page.locator("role:button:Next").click();
+        next.expect(eoka::Expectation::text("button", "Pressed"))
+            .timeout(NEVER * 2)
+            .await
+            .unwrap();
+    };
+    let wait = async {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        page.locator("text:Go").click().await.unwrap();
+        page.wait_until(done()).timeout(NEVER * 2).await.unwrap();
+    };
+    let silent = async {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        let click = page.locator("#silent").click().expect(done());
+        let error = click.timeout(SLOW).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ActionTimeout, "{error}");
+        assert!(error.message().contains("/silent"), "{error}");
+        let error = page.wait_until(done()).timeout(SLOW).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Timeout, "{error}");
+        assert!(error.message().contains("/silent"), "{error}");
+        // The documented limit of a plain read.
+        let error = page.eval::<i64>("1").await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
+    };
+    Box::pin(futures_util::future::join4(
+        expects,
+        next_action,
+        wait,
+        silent,
+    ))
+    .await;
     browser.close().await.unwrap();
 }

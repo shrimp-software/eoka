@@ -70,6 +70,11 @@ All notable changes to this project will be documented in this file.
   it uses the session eoka already holds on the iframe; otherwise it attaches
   to that iframe and its ancestors only. With 40 iframes, `text()` takes 1.5 ms
   instead of 12 and `bounding_box()` 1.5 ms instead of 55.
+- A repeated look at a page (`exists`, a wait, a click, an expectation) sends
+  about 1 KB to Chrome instead of 43. eoka's scripts stay in its isolated world of
+  each frame after their first use there. Over a 1 Mbit/s link with 40 ms round
+  trips `exists()` takes 0.1 s instead of 0.19, and a search through a page with
+  100 iframes 2.3 s instead of 11.7.
 - Selecting many options of a multiple `<select>` at once looks them all up in
   one call. All 5,000 options of a list take 0.1 s instead of 4 by value and 18
   by label.
@@ -94,6 +99,10 @@ All notable changes to this project will be documented in this file.
   Chrome, version 156 or later, which leaves them out. It is no tab, and it
   closes with the tab it watches, with the connection, or after 5 minutes without
   word from eoka. A request capture on the page still receives them.
+- A drag in a cross-site iframe that has just loaded waits until Chrome sends
+  it the pointer, as a click does. It could press the page around the iframe.
+- A human-paced scroll waits for a busy page that has stopped for a moment,
+  instead of giving up the wheel for a jump.
 - Machine-speed typing (`InputMode::Sequential`, the default in `Mode::Plain`)
   no longer waits about 100 ms for each capital or shifted symbol. 424
   characters of prose take about 1 s instead of 10, and a fill of 1,300 no
@@ -132,6 +141,24 @@ All notable changes to this project will be documented in this file.
 - A `fill` or `select` with an expectation no longer fails with `target_stale`
   when its input makes the page leave, as a code box that submits its form
   by itself does. The expectation then decides. Without one it still fails.
+- A click with an expectation that leads to another site no longer runs into its
+  deadline, or fails with `action_failed`, on a slow computer although the page
+  arrived. A check that was under way when Chrome gave the page a new process
+  counted as a closed tab.
+- Actions and waits go on until the caller's deadline while a navigation waits
+  for its server. They failed with `unresponsive` after 10s, so a sign-in with a
+  few slow redirects never worked. A deadline that passes meanwhile names the
+  URL. A page that hangs, and `eval` and other plain reads, still fail after 10s.
+- `scroll_into_view` works on an element behind a list that keeps loading, in a
+  distant Chrome. New rows pushed the element away before eoka asked whether it
+  was in view, so the action ran into its deadline.
+- A click at a person's pace (the default in `Mode::Stealth`) on an element that
+  the page replaces while the button is down, as a live list does, no longer
+  reports success. Chrome makes no click event then. The action fails with
+  `target_stale`, or its expectation decides. eoka does not click again.
+- When two eoka programs drive one page, a lookup right after a navigation no
+  longer fails now and then with "Cannot find context with specified id".
+  Chrome gives both the same isolated world, where each now uses its own names.
 - `submit()` on an element that cannot take focus, such as the `<form>` itself,
   fails at once with `unsupported_input` and says what to use instead of running
   into the deadline.
@@ -154,6 +181,16 @@ All notable changes to this project will be documented in this file.
   to the end first, and after 5s eoka left without closing it.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
+- In `Mode::Stealth`, clicks and hovers reach the entries of submenus and mega
+  menus that open on hover, in iframes too. The curved path cut across the next
+  item, the submenu closed, and the click ran into its deadline, for a far entry
+  every time. The pointer now steers inside such a menu. Other paths are as
+  before.
+- Raw mouse input (`page.mouse()`, `Human`) carries the keys held with
+  `keyboard().down`, wheel and drags included. Shift+click arrived as a plain
+  click while eoka reported success. Two raw clicks within half a second at one
+  place now make a double click, and three a triple click, as a real mouse's do.
+  A key held on a page that the tab has left is no longer sent, with keys either.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
   indentation, and lines that CodeMirror does not draw because they are out of
   view no longer make the fill fail with `value_mismatch`.

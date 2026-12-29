@@ -169,7 +169,7 @@ impl Page {
     /// A string read from the top document in eoka's isolated world, so a
     /// page that wraps `document` getters never sees eoka read them (a
     /// main-world read shows up there with an `<anonymous>` caller).
-    async fn read_document(&self, function: &str) -> Result<String> {
+    async fn read_document(&self, function: &'static str) -> Result<String> {
         let value = crate::action::call_in_top_world(self.session(), function, &[]).await?;
         Ok(serde_json::from_value(value)?)
     }

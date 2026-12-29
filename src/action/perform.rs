@@ -11,8 +11,9 @@ use crate::{
     page::{classify_navigation, ActionInput, HeldMoves, NavigationStart, Tab, MOUSE_DRAG},
     Error, ErrorCode, Page, Result,
 };
+use futures_util::FutureExt;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 
 /// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
@@ -37,6 +38,10 @@ const APPEND: &str = concat!(
 const SETTLE_CHECKS: u8 = 20;
 const SCROLL_CENTER: &str =
     "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
+/// [`SCROLL_CENTER`], and whether that brought the target into view: a list that
+/// loads more once its end shows may move it away before another look.
+const SCROLL_AND_LOOK: &str =
+    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const rect=this.getBoundingClientRect();return rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth}";
 /// [`SCROLL_CENTER`] for a target in a frame. Chrome does not scroll the outer
 /// documents for an element that is, or is inside, a fixed one (a modal, a
 /// sticky pay button), so for those the frame's root is brought into view too.
@@ -80,6 +85,14 @@ const RECEIVED_FILES: &str =
 /// ancestor is marked draggable (links and images, draggable by default, do
 /// not count). If so, notes in eoka's own world how that drag ends.
 const ARM_DRAG: &str = "function(){for(let e=this;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).webkitUserDrag==='element'){globalThis.__eoka_drop=null;e.addEventListener('dragend',e=>{globalThis.__eoka_drop=e.dataTransfer.dropEffect},{capture:true,once:true});return true}}return false}";
+/// [`ARM_DRAG`], else [`MOUSE_DRAG`] from the middle of the target.
+static ARM_MOVES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "function(){{if(({ARM_DRAG}).call(this))return 'html';\
+         const r=this.getBoundingClientRect();\
+         return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
+    )
+});
 /// How the drag [`ARM_DRAG`] watched ended: `"none"` when nothing took the
 /// drop, null when it has not ended for the source's page.
 const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
@@ -101,6 +114,8 @@ pub(super) enum Verification {
     /// The action itself saw the result.
     Seen(Evidence),
     Noop,
+    /// The page replaced the target while the button was down.
+    ClickLost,
     /// Nothing was sent: the drop-down lacks a requested option, as `error`
     /// says, but may still get it. `loaded`: its document has finished loading.
     NoOption {
@@ -113,26 +128,38 @@ pub(super) enum Verification {
     },
 }
 
+pub(super) const CLICK_LOST: &str =
+    "the page replaced the target between the press and the release, so it got no click";
+
 pub(super) async fn mutation(
     node: &Node,
     dispatch: &Dispatch,
-    function: &str,
+    function: &'static str,
     args: Vec<Value>,
     preparation: bool,
 ) -> Result<Value> {
     call(
         node,
         dispatch,
+        function,
         node.call_params(function, args),
         preparation,
     )
     .await
 }
 
-async fn call(node: &Node, dispatch: &Dispatch, params: Value, preparation: bool) -> Result<Value> {
+/// Sends `params`, which [`Node::call_params`] made for `function`.
+async fn call(
+    node: &Node,
+    dispatch: &Dispatch,
+    function: &'static str,
+    params: Value,
+    preparation: bool,
+) -> Result<Value> {
     let result = dispatch
         .send(&node.session, "Runtime.callFunctionOn", params, preparation)
         .await?;
+    node.called(function);
     super::locator::call_value(&result)
 }
 
@@ -150,12 +177,12 @@ async fn take_focus(
     preparation: bool,
 ) -> Result<Value> {
     let mut params = node.call_params(TAKE_FOCUS, vec![json!(select)]);
-    let took = call(node, dispatch, params.clone(), preparation).await?;
+    let took = call(node, dispatch, TAKE_FOCUS, params.clone(), preparation).await?;
     if took == true || node.frame_id.is_none() {
         return Ok(took);
     }
     params["userGesture"] = json!(true);
-    call(node, dispatch, params, preparation).await
+    call(node, dispatch, TAKE_FOCUS, params, preparation).await
 }
 
 /// With `document` (an element handle's), a target resolved after the page
@@ -538,11 +565,11 @@ async fn focus_to_append(
 ) -> Result<()> {
     if !human {
         let mut params = node.call_params(APPEND, vec![json!("focus")]);
-        let mut key = call(node, dispatch, params.clone(), true).await?;
+        let mut key = call(node, dispatch, APPEND, params.clone(), true).await?;
         if node.frame_id.is_some() {
             if key == "ignored" {
                 params["userGesture"] = json!(true);
-                key = call(node, dispatch, params, true).await?;
+                key = call(node, dispatch, APPEND, params, true).await?;
             } else {
                 // The frame may name the field already and still lack the focus.
                 take_focus(node, dispatch, false, true).await?;
@@ -610,11 +637,16 @@ async fn follow(
 ) -> Result<Option<(f64, f64)>> {
     for _ in 0..FOLLOWS {
         let centre = shown_point(page, node, press, dispatch).await?;
-        let ((ox, oy), before) =
-            futures_util::future::try_join(aim_offset(node), node.properties()).await?;
-        let (x, y) = (centre.0 + ox, centre.1 + oy);
+        // An offset is the same in the target's own frame.
+        let from = input.pointer().map(|(x, y)| (x - centre.0, y - centre.1));
+        let (aim, before) =
+            futures_util::future::try_join(aim(node, from), node.properties()).await?;
+        let (x, y) = (centre.0 + aim.offset.0, centre.1 + aim.offset.1);
+        let route = aim.route.map(|route| route.shifted(centre));
         let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
-        input.human_move(dispatch, x, y, size, !press).await?;
+        input
+            .human_move(dispatch, x, y, size, !press, route)
+            .await?;
         if press {
             reach(page, node, input, dispatch, x, y).await?;
             crate::stealth::human::profile::pre_press().await;
@@ -631,8 +663,34 @@ async fn follow(
     Ok(None)
 }
 
+/// One click at a person's pace. The button is down for long enough that a page
+/// which keeps rebuilding its list can replace the target meanwhile.
+async fn human_click(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<Verification> {
+    // Sent now, so that it watches by the time of the press.
+    let mut lost = std::pin::pin!(node.click_lost());
+    let early = lost.as_mut().now_or_never();
+    let at = follow(page, node, input, dispatch, true)
+        .await?
+        .ok_or_else(moved)?;
+    if early.is_some() {
+        input.click(dispatch, at.0, at.1, 1, true).await?;
+        return Ok(Verification::Explicit);
+    }
+    let lost = input.click_watched(dispatch, at, lost).await?;
+    if !matches!(lost, Some(Ok(true))) {
+        return Ok(Verification::Explicit);
+    }
+    dispatch.note_blocker(Some(CLICK_LOST.to_owned()));
+    Ok(Verification::ClickLost)
+}
+
 /// How far, in pixels, a target may drift under the pointer on its way: a
-/// slowly sliding one never stands still. An [`aim_offset`] stays 20% of the
+/// slowly sliding one never stands still. An [`aim`] stays 20% of the
 /// target's size away from its edges, so the pointer is still on it.
 const DRIFT: f64 = 2.0;
 
@@ -732,6 +790,26 @@ const MAX_WHEEL_NOTCHES: u32 = 60;
 /// the page counts as unable to scroll to it.
 const MAX_UNMOVED_READS: u32 = 5;
 
+/// How long a page that did scroll, and has room to go on, may take to draw a
+/// notch: a busy machine can stand still for longer than a few reads.
+const SLOW_NOTCH_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether the top document has room to scroll down (or up).
+async fn has_scroll_room(page: &Page, down: bool) -> bool {
+    let metrics = page
+        .session()
+        .send::<_, Value>("Page.getLayoutMetrics", &json!({}))
+        .await
+        .unwrap_or_default();
+    let read = |part: &str, key: &str| metrics[part][key].as_f64().unwrap_or(0.0);
+    let top = read("cssLayoutViewport", "pageY");
+    if down {
+        top + read("cssLayoutViewport", "clientHeight") + 1.0 < read("cssContentSize", "height")
+    } else {
+        top > 1.0
+    }
+}
+
 /// Wheel notches turned towards a target that [`MAX_WHEEL_NOTCHES`] would not
 /// reach, before `scrollIntoView` jumps there: the jump comes either way.
 const FAR_WHEEL_NOTCHES: std::ops::RangeInclusive<u32> = 4..=6;
@@ -765,7 +843,7 @@ async fn wheel_into_view(
         _ => {
             let x = width * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
             let y = height * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
-            input.human_move(dispatch, x, y, None, false).await?;
+            input.human_move(dispatch, x, y, None, false, None).await?;
             (x, y)
         }
     };
@@ -773,6 +851,7 @@ async fn wheel_into_view(
     let mut notches = MAX_WHEEL_NOTCHES;
     let mut turned = 0;
     let mut unmoved = 0;
+    let mut turned_at = Instant::now();
     while turned < notches {
         let rect = &node.properties().await?["rect"];
         let (Some(top), Some(rect_height)) = (rect[1].as_f64(), rect[3].as_f64()) else {
@@ -785,7 +864,9 @@ async fn wheel_into_view(
         if last.is_some_and(|previous| (previous - top).abs() < 1.0) {
             // A slow page draws the last notch late; one that cannot scroll
             // never does.
-            if unmoved == MAX_UNMOVED_READS {
+            let slow = turned > 1 && turned_at.elapsed() < SLOW_NOTCH_WAIT;
+            if unmoved >= MAX_UNMOVED_READS && !(slow && has_scroll_room(page, offset > 0.0).await)
+            {
                 return Ok(());
             }
             unmoved += 1;
@@ -801,10 +882,19 @@ async fn wheel_into_view(
         input
             .wheel(dispatch, origin, (0.0, notch.copysign(offset)))
             .await?;
+        turned_at = Instant::now();
         crate::stealth::human::profile::wheel_gap().await;
         turned += 1;
     }
     Ok(())
+}
+
+/// Where a human move goes, as offsets from its target's centre.
+#[derive(serde::Deserialize)]
+pub(super) struct Aim {
+    offset: (f64, f64),
+    /// The way there, if the usual one would leave the menu the target is in.
+    route: Option<crate::stealth::human::profile::Steering>,
 }
 
 /// Where a human pointer aims inside its target, as a pixel offset from the
@@ -812,19 +902,11 @@ async fn wheel_into_view(
 /// box, so repeated clicks do not all land on one pixel. Chosen once per
 /// action, so the pre-press check still compares centres: a target that grows
 /// on hover keeps its centre. No offset when the aimed point would miss.
-pub(super) async fn aim_offset(node: &Node) -> Result<(f64, f64)> {
+///
+/// `from` is where the pointer is now, also as an offset from the centre.
+async fn aim(node: &Node, from: Option<(f64, f64)>) -> Result<Aim> {
     let fraction = || (fastrand::f64() + fastrand::f64() - 1.0) * 0.6;
-    let offset = node.aim(fraction(), fraction()).await?;
-    Ok(offset[0]
-        .as_f64()
-        .zip(offset[1].as_f64())
-        .unwrap_or((0.0, 0.0)))
-}
-
-/// The target's width and height, the size Fitts's law aims at.
-pub(super) async fn target_size(node: &Node) -> Result<Option<(f64, f64)>> {
-    let rect = &node.properties().await?["rect"];
-    Ok(rect[2].as_f64().zip(rect[3].as_f64()))
+    node.aim(fraction(), fraction(), from).await
 }
 
 /// The target's centre in its own frame's viewport.
@@ -953,8 +1035,8 @@ pub(super) fn retryable_preparation(action: &Action, error: &Error) -> bool {
 /// would be false. A focused frame may hold the editable element, so it is allowed.
 async fn require_editable_focus(page: &Page) -> Result<()> {
     // In the isolated world, so a page never sees eoka read its focus.
-    let focus = format!("() => {}", include_str!("editable_focus.js").trim());
-    if crate::action::call_in_top_world(page.session(), &focus, &[]).await? != Value::Bool(true) {
+    const FOCUS: &str = concat!("() => ", include_str!("editable_focus.js"));
+    if crate::action::call_in_top_world(page.session(), FOCUS, &[]).await? != Value::Bool(true) {
         return Err(Error::input_state(
             "No editable element has focus; focus one, or type into a locator",
         ));
@@ -1066,27 +1148,15 @@ pub(super) async fn perform(
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let node = required()?;
-            let (mut start, missized) = Box::pin(futures_util::future::try_join(
-                shown_point(page, node, true, dispatch),
-                missized(page, node),
-            ))
-            .await?;
-            if missized {
-                let size = target_size(node).await?;
-                input
-                    .human_move(dispatch, start.0, start.1, size, false)
-                    .await?;
+            let mut start = shown_point(page, node, true, dispatch).await?;
+            if node.out_of_process(page) {
+                input.move_to(dispatch, start.0, start.1).await?;
                 reach(page, node, input, dispatch, start.0, start.1).await?;
                 start = point(page, node, true).await?;
             }
             let html = input
                 .drag(dispatch, start, (*dx, *dy), || async {
-                    let arm = format!(
-                        "function(){{if(({ARM_DRAG}).call(this))return 'html';\
-                         const r=this.getBoundingClientRect();\
-                         return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
-                    );
-                    match node.call(&arm, vec![]).await {
+                    match node.call(&ARM_MOVES, vec![]).await {
                         Ok(moves) if moves == "html" => HeldMoves::HtmlDrag,
                         Ok(moves) if moves == true => HeldMoves::Named,
                         _ => HeldMoves::Unnamed,
@@ -1113,6 +1183,9 @@ pub(super) async fn perform(
         } => {
             let human = *pace == Some(Pace::Human);
             let node = required()?;
+            if human && *clicks != ClickCount::Double {
+                return Box::pin(human_click(page, node, input, dispatch)).await;
+            }
             let (x, y) = if human {
                 follow(page, node, input, dispatch, true)
                     .await?
@@ -1204,7 +1277,9 @@ pub(super) async fn perform(
             Ok(property(Evidence::Hovered, json!(true)))
         }
         Action::ScrollIntoView { .. } => {
-            mutation(required()?, dispatch, SCROLL_CENTER, vec![], false).await?;
+            if mutation(required()?, dispatch, SCROLL_AND_LOOK, vec![], false).await? == true {
+                return Ok(Verification::Seen(Evidence::InViewport));
+            }
             Ok(property(Evidence::InViewport, json!(true)))
         }
         Action::Navigate {

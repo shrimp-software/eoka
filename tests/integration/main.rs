@@ -66,6 +66,7 @@ mod proxy_contexts;
 #[cfg(feature = "recording")]
 mod recording;
 mod reliability;
+mod repeated_looks;
 mod request_capture;
 mod role_names;
 mod runtime_launch;

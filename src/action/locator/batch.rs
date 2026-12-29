@@ -84,6 +84,7 @@ pub(super) async fn batched_backend_ids(node: &Node) -> Result<Option<Vec<i64>>>
     params["returnByValue"] = json!(false);
     params["objectGroup"] = json!(node.group);
     let root: Value = node.session.send("Runtime.callFunctionOn", &params).await?;
+    node.called(plan_js);
     call_value(&root)?;
     let Some(root) = root["result"]["objectId"].as_str() else {
         return Ok(None);

@@ -329,3 +329,113 @@ async fn test_held_input_serializes_clone_masks_and_current_key_up_modifiers() {
 
     browser.close().await.expect("Failed to close browser");
 }
+
+/// Tells of each event as `type:shift:detail` in `log`.
+const TELLS: &str = "<!doctype html><body style='margin:0;height:3000px'><div id='target' style='width:300px;height:300px'></div><p id='wheeled' hidden>wheeled</p><script>log=[];addEventListener('wheel',()=>wheeled.hidden=false);for(const type of ['mousemove','mousedown','mouseup','click','dblclick','wheel'])addEventListener(type,e=>log.push(`${type}:${e.shiftKey?'S':''}:${e.type==='wheel'||e.type==='mousemove'?'':e.detail}`))</script><p id='ready'>ready</p>";
+
+async fn log(page: &Page) -> Vec<String> {
+    page.eval("log.splice(0)").await.unwrap()
+}
+
+// Regression: mouse events said that no key was down, so Shift+click was a
+// plain click, and eoka reported success.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn mouse_events_carry_the_keys_that_are_held() {
+    let fixture = support::HttpFixture::html(TELLS).await;
+    let (browser, page) = open(&fixture.url).await;
+    let other = browser.new_page("about:blank").await.unwrap();
+    other.goto(&fixture.url).await.unwrap();
+    let mouse = page.mouse();
+    page.keyboard().down("Shift").await.unwrap();
+    mouse.move_to(40.0, 40.0).await.unwrap();
+    mouse.click(40.0, 40.0).await.unwrap();
+    let human = Human::new(&page).with_speed(HumanSpeed::Fast);
+    human.drag_by(60.0, 60.0, 80.0).await.unwrap();
+    human.scroll(100.0).await.unwrap();
+    page.wait_until(eoka::Expectation::visible("#wheeled"))
+        .await
+        .unwrap();
+    let events = log(&page).await;
+    for kind in ["mousemove", "mousedown", "mouseup", "click", "wheel"] {
+        assert!(events.iter().any(|e| e.starts_with(kind)), "{events:?}");
+    }
+    assert!(events.iter().all(|e| e.contains(":S:")), "{events:?}");
+
+    // The key is down in one tab only.
+    other.mouse().move_to(40.0, 40.0).await.unwrap();
+    other.mouse().click(40.0, 40.0).await.unwrap();
+    let events = log(&other).await;
+    assert!(events.iter().any(|e| e == "click::1"), "{events:?}");
+    assert!(!events.iter().any(|e| e.contains('S')), "{events:?}");
+
+    // Released, it is gone from the events.
+    page.keyboard().up("Shift").await.unwrap();
+    mouse.click(200.0, 30.0).await.unwrap();
+    // A slow page may hear of the last notches of the scroll only now.
+    let mut events = log(&page).await;
+    events.retain(|e| !e.starts_with("wheel"));
+    assert!(events.iter().any(|e| e == "click::1"), "{events:?}");
+    assert!(!events.iter().any(|e| e.contains('S')), "{events:?}");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_new_document_does_not_get_the_keys_of_the_last_one() {
+    let fixture = support::HttpFixture::html(TELLS).await;
+    let (browser, page) = open(&fixture.url).await;
+    // Another session of the tab has seen fewer documents than the first.
+    let attached = browser.attach_page(page.target_id()).await.unwrap();
+    page.keyboard().down("Shift").await.unwrap();
+    attached.mouse().click(40.0, 40.0).await.unwrap();
+    let events = log(&page).await;
+    assert!(events.iter().any(|e| e == "click:S:1"), "{events:?}");
+
+    page.eval("ready.remove();location.reload()")
+        .discard()
+        .await
+        .unwrap();
+    page.wait_until(eoka::Expectation::visible("#ready"))
+        .await
+        .unwrap();
+    page.mouse().click(200.0, 40.0).await.unwrap();
+    let events = log(&page).await;
+    assert!(events.iter().any(|e| e == "click::1"), "{events:?}");
+
+    // It can be pressed again, and then released once.
+    page.keyboard().down("Shift").await.unwrap();
+    page.mouse().click(40.0, 200.0).await.unwrap();
+    let events = log(&page).await;
+    assert!(events.iter().any(|e| e == "click:S:1"), "{events:?}");
+    page.keyboard().up("Shift").await.unwrap();
+    assert!(page.keyboard().up("Shift").await.is_err());
+    browser.close().await.unwrap();
+}
+
+// Regression: every raw press said it was the first of its row.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn raw_clicks_in_quick_succession_make_a_double_click() {
+    let fixture = support::HttpFixture::html(TELLS).await;
+    let (browser, page) = open(&fixture.url).await;
+    let mut events = Vec::new();
+    // A slow machine may take longer over two clicks than a double click may.
+    for _ in 0..40 {
+        page.mouse().click(40.0, 40.0).await.unwrap();
+        page.mouse().click(40.0, 40.0).await.unwrap();
+        events = log(&page).await;
+        if events.iter().any(|e| e == "dblclick::2") {
+            break;
+        }
+    }
+    assert!(events.iter().any(|e| e == "dblclick::2"), "{events:?}");
+    // Elsewhere, and by an action, a new row begins.
+    page.mouse().click(200.0, 40.0).await.unwrap();
+    page.mouse().click(200.0, 200.0).await.unwrap();
+    page.locator("#target").click().await.unwrap();
+    let events = log(&page).await;
+    let clicks: Vec<_> = events.iter().filter(|e| e.contains("click")).collect();
+    assert_eq!(clicks, ["click::1"; 3], "{events:?}");
+    browser.close().await.unwrap();
+}

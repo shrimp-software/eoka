@@ -51,6 +51,11 @@ If the input makes the page leave, as a code box that submits its form after the
 last digit does, there is no value left to verify. Such a fill or select fails with
 `target_stale`, unless it has an expectation: then that alone decides.
 
+The same goes for a click at a person's pace whose target the page replaces with
+another like it while the button is down, as a list that is rebuilt twice a second
+may: the page got a press and a release, but no click event. eoka does not click
+again by itself.
+
 A receipt is typed: `action` is an `ActionKind`, `verification` the `Evidence`
 that proved completion (`Some` exactly when the outcome is `VerifiedComplete`),
 `effect` a plain click's `ClickEffect` (or `ValueChange` for a filled value
@@ -363,6 +368,21 @@ mouse.move_to(300.0, 100.0).await?;
 mouse.up(300.0, 100.0, eoka::MouseButton::Left).await?;
 ```
 
+Raw presses count up as a real mouse's do: two within half a second at one place
+make a double click, three a triple click. Mouse events carry the keys that
+`keyboard().down` holds in the same tab, so this is a Ctrl+click, or
+Cmd+click on macOS, where Ctrl+click opens the context menu:
+
+```rust
+page.keyboard().down("ControlOrMeta").await?;
+page.mouse().click(120.0, 80.0).await?;
+page.keyboard().up("ControlOrMeta").await?;
+```
+
+So do the wheel, `Human`'s moves, clicks and drags. A page that replaces the one
+the key was pressed on does not get it: press it again. Locator actions do not
+start while a key is held; they fail with `input_state`.
+
 ### Dialogs
 
 A JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) stops the
@@ -488,7 +508,7 @@ value, a missing, added or moved digit, a lost sign, a changed decimal point
 `<textarea>`s and contenteditable editors must hold exactly the requested text,
 and so must a field checked with `Expectation::value`.
 
-In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. If the target moves while the pointer is on its way, the pointer goes after it; a field that never stops is focused without a click. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. The one move it follows is that of a code's boxes: in a row of four or more alike that take one character each (no passwords), from the box just filled to the empty one after it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; a document that a script reopened with `document.open()` and never closes also counts, half a second after the last script, style sheet or fetch it waited for. Application completion requires its own expectation.
+In `Mode::Stealth` a click or hover with no `pace` moves like a person: a curved path at a mouse's speed, an aim point inside the target and human press timing, 0.3s to 1.5s more than a native click (the first click on a page travels furthest). `InputMode::Sequential` presses a key per character at machine speed (`keydown`, `keypress`, `input`, `keyup`), and `InputMode::Bulk` inserts the whole string at once. On Amazon, from a datacenter IP, a product click after a search typed at machine speed hit a bot checkpoint in 59 of 61 runs, and after human typing in 2 of 61; human clicks alone, a click into the field and the same time on the page did not help, and typing twice as fast as a person mostly failed. Human clicks, hovers, fills and typing scroll an off-screen top-frame target into view with mouse wheel notches (one more than 60 notches away gets a few, then a jump; a target in an iframe is scrolled to by script), and every pointer event lands on whole CSS pixels. If the target moves while the pointer is on its way, the pointer goes after it; a field that never stops is focused without a click. To an entry of a menu that opens on hover, it steers inside the menu, around a corner if need be, because the submenu closes once the pointer is over the next item. Each character checks the original input's focus and editability, stopping if the page moves focus or replaces it. The one move it follows is that of a code's boxes: in a row of four or more alike that take one character each (no passwords), from the box just filled to the empty one after it. Fill verification proves the element value, not application validation. When an expectation never holds, the timeout error ends with what the last check saw, such as `last seen: css:#flash text was "Invalid credentials"` or `last seen: the URL was https://example.com/login` (form values only by length), so a caller can correct course without another read. Use native focus/Tab blur and `Expectation::Enabled`, `Focused`, or `All` for form readiness. Navigation waits for commit and an interactive document within one deadline; a document that a script reopened with `document.open()` and never closes also counts, half a second after the last script, style sheet or fetch it waited for. Application completion requires its own expectation.
 
 ## Waiting
 
