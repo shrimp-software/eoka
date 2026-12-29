@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{shorthand, TextMatch};
+use crate::util::is_unseen;
 use crate::{BackendNodeId, FrameId, Result};
 
 /// A query evaluated afresh immediately before an action.
@@ -192,9 +193,7 @@ pub(crate) fn validate_query(query: &LocatorQuery) -> Result<()> {
             return Ok(())
         }
     };
-    let blank = text
-        .chars()
-        .all(|c| c.is_whitespace() || matches!(c, '\u{AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}'));
+    let blank = text.chars().all(|c| c.is_whitespace() || is_unseen(c));
     if blank {
         return Err(crate::Error::invalid_argument(format!(
             "a {kind} locator needs non-blank text; it would match every element"

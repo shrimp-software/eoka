@@ -338,6 +338,9 @@ All notable changes to this project will be documented in this file.
   labels show fails with `ambiguous_target`, as in HTML, so pick one with
   `.nth(i)`; `count()` and `all()` list each label. Waits, expectations, `state()`
   and searches inside such a match are as before, however many labels show it.
+- Text, label and role locators and `Expectation::text` ignore the invisible marks
+  that set the direction of Hebrew or Arabic text. A page that puts one next to a
+  number or a name hid the text from them.
 - An `<area>` of an image map can be clicked, hovered and scrolled to, and
   `role:link` finds it by its `alt`. It never counted as visible before, so
   every action on it ran into its deadline.

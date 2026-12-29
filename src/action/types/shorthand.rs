@@ -416,6 +416,7 @@ mod tests {
             "text:",
             "text:   ",
             "label:\u{200B}",
+            "text:\u{200F} \u{2069}",
             "placeholder: \u{AD} ",
         ] {
             let error = source.parse::<LocatorSpec>().unwrap_err();

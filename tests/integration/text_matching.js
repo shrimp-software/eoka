@@ -12,8 +12,8 @@ function(seed, count, reference, current) {
     const below = n => Math.floor(random() * n);
     const pick = list => list[below(list.length)];
     const WORDS = ['Save', 'save', 'Sign', 'In', 'Open', '7', 'now', 'Straße', 'STRASSE', 'ﬁn', 'ΟΔΟΣ', 'οδός', 'Ά',
-        'İstanbul', 'istanbul', 'ı', 'I', 'é', 'e\u0301', 'e', '\u0301', 'a', '日本', 'ｶﾞ', 'ぁ', '한', '\u1112', '\u1161', '•'];
-    const GAPS = ['', '', ' ', '  ', '\n', '\t', '\u00a0', '\u200b', '\u00ad', '\ufeff', '\u2060', '\u200d', '\u3000', ' \n '];
+        'İstanbul', 'istanbul', 'ı', 'I', 'é', 'e\u0301', 'e', '\u0301', 'a', '日本', 'ｶﾞ', 'ぁ', '한', '\u1112', '\u1161', '•', 'שלום', 'مرحبا'];
+    const GAPS = ['', '', ' ', '  ', '\n', '\t', '\u00a0', '\u200b', '\u00ad', '\ufeff', '\u2060', '\u200d', '\u200e', '\u200f', '\u2067', '\u2069', '\u3000', ' \n '];
     const text = () => Array.from({ length: 1 + below(3) }, () => pick(WORDS) + pick(GAPS)).join('');
     const STYLES = ['display:none', 'display:contents', 'display:inline-block', 'display:flex', 'display:block', 'display:inline',
         'display:table-cell', 'visibility:hidden', 'visibility:visible', 'visibility:collapse', 'text-transform:uppercase',

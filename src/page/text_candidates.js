@@ -19,11 +19,11 @@ function(text, mode, inScope = () => true) {
     //
     // Runs of whitespace, line breaks and no-break spaces included, read as
     // one space: "Sign&nbsp;In" and "Sign<br>In" both match "Sign In".
-    // Composed and decomposed accents compare equal, and soft hyphens and
-    // zero-width spaces are not text. Most text is printable ASCII with single
+    // Composed and decomposed accents compare equal, and soft hyphens, zero-width
+    // spaces and direction marks (`unseen`) are not text. Most text is printable ASCII with single
     // spaces already, which stays as it is.
     const squash = s => /^[!-~]+(?: [!-~]+)*$/.test(s) ? s
-        : s.normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+        : s.normalize('NFC').replace(unseen, '').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const read = (el, inner = el.innerText) => shownText(el, squash(String(inner || el.textContent || el.value || '')), inner);
     const texts = new Map();
@@ -47,7 +47,7 @@ function(text, mode, inScope = () => true) {
     const needleKey = key(needle);
     // The start is enough to look for, and a long pattern overflows RegExp.
     const start = Array.from(needle.toLowerCase().replace(/\s/g, '')).slice(0, 100);
-    const spaced = new RegExp(start.map(c => c.replace(/[\\^$.*+?()[\]{}|]/, '\\$&')).join('[\\s\\u00AD\\u200B\\u2060\\uFEFF]*'));
+    const spaced = new RegExp(start.map(c => c.replace(/[\\^$.*+?()[\]{}|]/, '\\$&')).join(`[\\s${UNSEEN}]*`));
     const mayHold = s => /[\p{M}\u03A3\u1160-\u11FF]/u.test(s)
         ? key(s).includes(needleKey)
         : spaced.test(s.normalize('NFC').toLowerCase());
@@ -341,7 +341,7 @@ function(text, mode, inScope = () => true) {
         // `text-transform` spells.) By word, since what is not rendered can
         // stand between them.
         const source = roots.length === 1 ? (document.documentElement?.textContent ?? '').normalize('NFC').toLowerCase() : '';
-        if (source && !/[\p{M}\u03C2\u03C3\u1160-\u11FF\u00AD\u200B\u2060\uFEFF]/u.test(source)
+        if (source && !new RegExp(`[\\p{M}\\u03C2\\u03C3\\u1160-\\u11FF${UNSEEN}]`, 'u').test(source)
             && !needle.toLowerCase().split(' ').every(word => source.includes(word))) return [];
         const holding = new Set();
         const seen = new Set(candidates);

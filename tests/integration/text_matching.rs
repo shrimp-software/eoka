@@ -14,6 +14,7 @@ fn resolver(matcher: &str) -> String {
             include_str!("../../src/action/exposed_names.js"),
         )
         .replace("DRAWN_BY;", include_str!("../../src/action/drawn_by.js"))
+        .replace("UNSEEN_TEXT;", include_str!("../../src/action/unseen.js"))
         .replace("ARIA_ROLES", "['button', 'row', 'treeitem']")
         .replace("AMBIGUOUS", "'ambiguous'")
 }
@@ -101,6 +102,28 @@ async fn hidden_text_in_a_box_that_shows_none_does_not_match() {
         .unwrap();
     page.locator("text:Save").click().await.unwrap();
     page.wait_until(Expectation::text("#out", "save"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// Marks that set the direction of Hebrew or Arabic are not seen, nor typed.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn direction_marks_do_not_hide_a_text() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html;charset=utf-8,<!doctype html><button id=order>%E2%81%A7הזמנה%E2%81%A9 %E2%80%8E7%E2%80%8E</button>\
+             <pre id=note>مرحبا%E2%80%8F 24</pre><label for=field>שם%E2%80%8F מלא</label><input id=field>",
+        )
+        .await
+        .unwrap();
+    assert_eq!(ids(&page, "הזמנה 7").await, ["order"]);
+    assert_eq!(ids(&page, "\u{200F}הזמנה\u{200F} 7").await, ["order"]);
+    assert_eq!(ids(&page, "مرحبا 24").await, ["note"]);
+    page.locator("label:שם מלא").fill("רות").await.unwrap();
+    page.wait_until(Expectation::text("#order", "הזמנה 7"))
         .await
         .unwrap();
     browser.close().await.unwrap();

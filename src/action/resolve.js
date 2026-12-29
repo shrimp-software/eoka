@@ -38,9 +38,9 @@ function(query, pick, scope, ...closed) {
         }
         return roots;
     };
-    // As text_candidates.js: one space per whitespace run, NFC, no
-    // soft hyphens or zero-width spaces.
-    const squash = s => (s || '').normalize('NFC').replace(/[\u00AD\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    UNSEEN_TEXT;
+    // As text_candidates.js: one space per whitespace run, NFC, nothing unseen.
+    const squash = s => (s || '').normalize('NFC').replace(unseen, '').replace(/\s+/g, ' ').trim();
     // `innerText` leaves out what a <slot> shows, the light text of the shadow
     // host, so an element that holds slots is read as it is drawn.
     const slotted = el => el.getRootNode() instanceof ShadowRoot && el.querySelector('slot') !== null;

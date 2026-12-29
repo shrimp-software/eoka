@@ -309,7 +309,8 @@ Exact text needs a `LocatorSpec` built with
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
 locators and `Expectation::text` read each run of whitespace (line breaks,
 `&nbsp;`) as one space, so `text:Sign In` matches `Sign&nbsp;In`. They ignore
-soft hyphens and zero-width spaces, and read page text in Unicode NFC, so
+soft hyphens, zero-width spaces and the marks that set the direction of Hebrew or
+Arabic, and read page text in Unicode NFC, so
 `text:Café` matches a page that writes `e` and a combining accent. Text,
 label and placeholder queries that are blank (`text:`) fail with
 `invalid_argument`, since they would match every element.

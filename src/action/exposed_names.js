@@ -37,7 +37,7 @@ function(role, name, exact) {
     // This only rules elements out; `same` decides.
     const fold = s => {
         if (/^[\x00-\x7F]*$/.test(s)) return s.toLowerCase();
-        return s.normalize('NFD').toLowerCase().replace(/[\p{M}\u00AD\u200B\u2060\uFEFF]/gu, '').replace(/ς/g, 'σ');
+        return s.normalize('NFD').toLowerCase().replace(/\p{M}/gu, '').replace(unseen, '').replace(/ς/g, 'σ');
     };
     const words = fold(squash(name)).split(' ').filter(Boolean);
     const strings = content => (content.match(/"(?:[^"\\]|\\.)*"/g) || [])

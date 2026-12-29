@@ -86,6 +86,24 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()>
     result
 }
 
+/// Whether no reader sees `c` in a text: a soft hyphen, a zero-width space or
+/// join, or a mark that sets the direction of Hebrew or Arabic beside other text.
+/// Same as `UNSEEN` in `action/unseen.js`.
+pub(crate) fn is_unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{61C}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 /// Lowercase hexadecimal, two digits per byte.
 #[cfg(any(feature = "patcher", feature = "cdp-proxy"))]
 pub(crate) fn hex(bytes: &[u8]) -> String {

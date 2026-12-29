@@ -22,7 +22,7 @@ use crate::{
     cdp::transport::CdpEvent,
     error::classify::{document_gone, is_navigation_race, target_left},
     page::ActionInput,
-    util::LockExt,
+    util::{is_unseen, LockExt},
     Error, ErrorCode, LocatorSpec, Page, Result,
 };
 
@@ -1698,11 +1698,10 @@ fn url_is(url: &str, wanted: &str) -> bool {
 }
 
 /// `text` trimmed, with each run of whitespace as one space and without the
-/// invisible characters text locators ignore (soft hyphen, zero-width space,
-/// word joiner, BOM). The page side reads text in NFC.
+/// invisible characters text locators ignore ([`is_unseen`]). The page side reads text in NFC.
 fn squash_whitespace(text: &str) -> String {
     text.split_whitespace()
-        .map(|word| word.replace(['\u{AD}', '\u{200B}', '\u{2060}', '\u{FEFF}'], ""))
+        .map(|word| word.replace(is_unseen, ""))
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -1773,6 +1772,10 @@ mod tests {
         );
         assert_eq!(squash_whitespace("Bestell\u{AD}ung\u{FEFF}"), "Bestellung");
         assert_eq!(squash_whitespace("a \u{2060} b"), "a b");
+        assert_eq!(
+            squash_whitespace("\u{200F}\u{2067}שלום\u{2069} 7"),
+            "שלום 7"
+        );
         // Joiners inside emoji sequences are text.
         assert_eq!(squash_whitespace("👨\u{200D}👩"), "👨\u{200D}👩");
     }

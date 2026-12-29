@@ -1921,6 +1921,7 @@ async fn run_query(
             )
             .replace("EXPOSED_NAMES", include_str!("exposed_names.js"))
             .replace("DRAWN_BY;", include_str!("drawn_by.js"))
+            .replace("UNSEEN_TEXT;", include_str!("unseen.js"))
             .replace("ARIA_ROLES", &json!(super::types::ARIA_ROLES).to_string())
             .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
     });
