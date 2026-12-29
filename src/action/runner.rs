@@ -387,6 +387,14 @@ impl Page {
         }
     }
 
+    /// Whether the page has asked to navigate and Chrome has not started yet.
+    pub(super) fn is_leaving(&self) -> bool {
+        let session = self.session();
+        session
+            .transport()
+            .is_leaving(session.session_id().as_str(), self.target_id().as_str())
+    }
+
     /// Whether a navigation of the main frame has started and has neither
     /// committed nor stopped.
     fn navigation_pending(&self) -> bool {
@@ -738,6 +746,8 @@ impl Page {
             }
         }
         let mut cut_off_since = None;
+        // A page that has asked for another by the time it is ready, as one
+        // that only redirects, is not the one to stop at.
         while !self
             .settled(
                 &Expectation::DocumentReady,
@@ -745,6 +755,7 @@ impl Page {
                 Instant::now(),
             )
             .await?
+            || self.is_leaving()
         {
             // Counted from an answer of the page, so that a busy one gets
             // the grace too.
