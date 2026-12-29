@@ -96,6 +96,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Raw mouse and key input (`page.mouse()`, `page.keyboard()`, `page.human()`)
+  right after a page load is no longer lost in a headed window whose first paint is
+  late. Chrome dropped it and acknowledged it, and so it did a `type_text` or key
+  press that ran out of time to wait for the paint. Launches now pass
+  `--allow-pre-commit-input`; a Chrome that eoka connects to needs it on its own
+  command line.
 - A shortcut or key that closes its own page is not reported as failed when Chrome
   ends the page before it answers the first key.
 - A `text:` locator inside another one (`page.locator("#results").locator("text:Seed 7")`)
