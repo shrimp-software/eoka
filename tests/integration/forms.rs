@@ -922,3 +922,38 @@ async fn a_refill_whose_old_text_the_page_kept_is_typed_once_more() {
     assert_eq!(page.eval::<u32>("typed").await.unwrap(), 2);
     browser.close().await.unwrap();
 }
+
+// A combo box completes the text and selects what it added. Only for words
+// that is what was asked for: a longer number or code is another value.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn words_that_the_page_completes_count_and_numbers_do_not() {
+    let (server, log) = logging(
+        "<input id=i><button onclick=send(i.value)>Save</button><script>\
+         const list=['Norway','Saint Lucia','100','USD','Order 7','ann@b.test','Male','Peru'];\
+         i.oninput=e=>{const typed=i.value,at=typed.length;if(!at||e.inputType.startsWith('delete'))return;\
+         const full=list.find(o=>o.toLowerCase().startsWith(typed.toLowerCase()));\
+         if(full&&full.length>at){i.value=full;i.setSelectionRange(full==='Peru'?full.length:at,full.length)}}</script>",
+    )
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let field = page.locator("#i");
+        for (typed, completed) in [("Nor", "Norway"), ("saint l", "Saint Lucia")] {
+            let receipt = field.fill(typed).await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+            assert_eq!(receipt.effect, Some(eoka::ClickEffect::ValueChange));
+            page.locator("button").click().await.unwrap();
+            assert_eq!(received(&log, completed).await, [completed]);
+        }
+        let exact = field.fill("Norway").await.unwrap();
+        assert_eq!(exact.effect, None);
+        for typed in ["10", "US", "Order", "ann", "M", "P"] {
+            let error = field.fill(typed).await.unwrap_err();
+            let mismatch = eoka::ErrorCode::ValueMismatch;
+            assert_eq!(error.code(), mismatch, "{typed}: {error}");
+        }
+        browser.close().await.unwrap();
+    }
+}

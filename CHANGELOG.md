@@ -151,6 +151,10 @@ All notable changes to this project will be documented in this file.
   the focus, as Ext JS does, no longer leaves the old text before the new one (1
   filled with 5 gave 15 and `value_mismatch`). If the field holds exactly both
   texts, the fill types over them, once.
+- A fill of a combo box that completes the text ("Nor" becomes "Norway", with
+  the rest selected) succeeds with the effect `value_change` instead of failing
+  with `value_mismatch`. Numbers, codes and single letters that the page
+  completes still fail.
 - The `keyup` of Shift, Control or Alt no longer reports its own key as still
   held (`shiftKey` was true), which no keyboard does in Chrome. The same goes for
   Meta, except on Linux, where Chrome does report it.
