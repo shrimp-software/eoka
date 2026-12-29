@@ -210,5 +210,19 @@ async fn a_shortcut_that_closes_its_page_is_no_failure() {
             .await
             .unwrap();
     }
+    // Keys for a page that is closed already do fail, once eoka knows it.
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    browser.close_tab(page.target_id()).await.unwrap();
+    let refused = async {
+        loop {
+            if let Err(error) = page.keyboard().press("Control+s").await {
+                break error;
+            }
+        }
+    };
+    let error = tokio::time::timeout(Duration::from_secs(10), refused)
+        .await
+        .unwrap();
+    assert_eq!(error.code(), eoka::ErrorCode::TargetClosed, "{error}");
     browser.close().await.unwrap();
 }

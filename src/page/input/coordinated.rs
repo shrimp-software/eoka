@@ -352,8 +352,11 @@ pub(super) async fn press_combo(
     events.push(key_event(&key, KeyUp, down));
     events.extend(releases.into_iter().rev());
 
+    // eoka forgets the documents of a session that ended. One that ends only now
+    // was closed while the keys were on their way.
+    let open = document(session).1 > 0;
     let result = if modifiers > 0 && hold.is_none() {
-        sink.send_keys(session, events).await
+        sink.send_keys(session, events, open).await
     } else {
         let last = events.len() - 1;
         async {
@@ -361,7 +364,7 @@ pub(super) async fn press_combo(
                 let answer = sink
                     .send(session, "Input.dispatchKeyEvent", event, false)
                     .await;
-                if sent > modifiers {
+                if sent > 0 || open {
                     after_press(answer)?;
                 } else {
                     answer?;
@@ -614,11 +617,13 @@ impl Sink<'_> {
 
 impl Sink<'_> {
     /// Send the key events of one press in one go, in order, without waiting for
-    /// each answer.
+    /// each answer. If the page is `open` as they go out, any of them may close
+    /// it, and then even the first may get no answer.
     async fn send_keys(
         self,
         session: &Session,
         events: Vec<crate::cdp::InputDispatchKeyEventFull>,
+        open: bool,
     ) -> Result<()> {
         const METHOD: &str = "Input.dispatchKeyEvent";
         // Each send queues its command the first time it is polled, and
@@ -647,7 +652,9 @@ impl Sink<'_> {
             }
         };
         let mut answers = answers.into_iter();
-        answers.next().unwrap_or(Ok(()))?;
+        if !open {
+            answers.next().unwrap_or(Ok(()))?;
+        }
         answers.try_for_each(after_press)
     }
 }
