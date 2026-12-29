@@ -122,3 +122,49 @@ async fn typing_to_a_cell_that_takes_no_text_is_no_success() {
     assert_eq!(keys(&page).await, 1);
     browser.close().await.unwrap();
 }
+
+// Regression: a cell was waited for as a read-only field until the deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn typing_into_a_cell_by_its_locator_selects_it_first() {
+    let fixture = HttpFixture::html(SHEET).await;
+    for mode in [Mode::Plain, Mode::Stealth(Stealth::default())] {
+        let browser = support::pinned(|config| config.mode = mode).await.unwrap();
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        // The text of another field stays as it is.
+        page.locator("#other").fill("kept").await.unwrap();
+        for (cell, text) in [("#a", "12"), ("#late", "567")] {
+            let call = page.locator(cell).type_text(format!("{text}\n"));
+            let typed = Expectation::text(cell, text);
+            call.expect(typed).await.unwrap();
+        }
+        // `#b` has the focus after the Tab, and gets no second click.
+        page.locator("#a").type_text("3\t").await.unwrap();
+        page.eval("document.querySelector('#b').onmousedown = () => { b.textContent = 'clicked' }")
+            .discard()
+            .await
+            .unwrap();
+        let done = Expectation::text("#b", "4");
+        page.locator("#b")
+            .type_text("4\n")
+            .expect(done)
+            .await
+            .unwrap();
+
+        // A cell that takes no focus: the text goes nowhere else.
+        page.eval("document.querySelector('#deaf').removeAttribute('tabindex')")
+            .discard()
+            .await
+            .unwrap();
+        page.locator("#other").focus().await.unwrap();
+        let before = keys(&page).await;
+        let error = page.locator("#deaf").type_text("9").await.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::InputState, "{error}");
+        assert!(!error.is_retryable());
+        assert_eq!(keys(&page).await, before);
+        page.wait_until(Expectation::value("#other", "kept"))
+            .await
+            .unwrap();
+        browser.close().await.unwrap();
+    }
+}

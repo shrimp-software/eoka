@@ -133,6 +133,29 @@ pub struct JavaScriptDialog {
 }
 
 impl JavaScriptDialog {
+    /// The error for this dialog while it is open; `opened` says whether the
+    /// failed action's own input opened it.
+    pub(crate) fn blocks(&self, opened: bool) -> crate::Error {
+        let kind = match self.kind {
+            DialogKind::Confirm => "confirm()",
+            DialogKind::Prompt => "prompt()",
+            DialogKind::BeforeUnload => "beforeunload",
+            DialogKind::Alert => "alert()",
+        };
+        let when = if opened {
+            "The action opened"
+        } else {
+            "The page has"
+        };
+        crate::Error::coded(
+            crate::ErrorCode::DialogOpen,
+            format!(
+                "{when} a JavaScript {kind} dialog, which blocks the page until it is answered: \
+                 answer it with Page::handle_dialog"
+            ),
+        )
+    }
+
     /// Read `Page.javascriptDialogOpening` parameters.
     pub(crate) fn from_event(params: &serde_json::Value) -> Self {
         let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();

@@ -137,6 +137,8 @@ pub(super) enum Verification {
     },
 }
 
+const CELL_FOCUSED: &str = include_str!("cell_focused.js");
+
 pub(super) const CLICK_LOST: &str =
     "the page replaced the target between the press and the release, so it got no click";
 
@@ -251,16 +253,12 @@ pub(super) async fn prepare(
         missing = None;
         let mut props = pressable(&mut node, action).await?;
         let upload = matches!(action, Action::Upload { .. });
-        let editable = matches!(action, Action::Fill { .. } | Action::Type { .. });
+        let cell = is_cell(action, &props);
+        let editable = !cell && matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
             refuse_unsupported(action, &props)?;
         }
-        // A human fill or typing clicks its field, so it prepares like a click.
-        // A native control (a slider, a date) is set by script, with no pointer.
-        let pointer = matches!(
-            action,
-            Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. }
-        ) || (is_human(action) && editable && props["fillMode"] != "native");
+        let pointer = needs_pointer(action, &props);
         if props["connected"] != true
             || (props["disabled"] == true
                 && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
@@ -541,6 +539,25 @@ fn unsupported_text_input(action: &Action, props: &Value) -> Option<&'static str
 /// `Action::default_pace`.
 fn mode(input_mode: Option<crate::InputMode>) -> crate::InputMode {
     input_mode.unwrap_or(crate::InputMode::Sequential)
+}
+
+/// Whether `action` types into a grid's cell: a click selects the cell, and
+/// the first key opens its editor.
+fn is_cell(action: &Action, props: &Value) -> bool {
+    matches!(action, Action::Type { .. }) && props["cell"] == true
+}
+
+/// Whether `action` starts with the pointer on its target. A human fill or
+/// typing clicks its field, so it prepares like a click. A native control (a
+/// slider, a date) is set by script, with no pointer.
+fn needs_pointer(action: &Action, props: &Value) -> bool {
+    match action {
+        Action::Click { .. } | Action::Hover { .. } | Action::Drag { .. } => true,
+        Action::Fill { .. } | Action::Type { .. } => {
+            is_cell(action, props) || (is_human(action) && props["fillMode"] != "native")
+        }
+        _ => false,
+    }
 }
 
 /// Whether `action` moves at a person's pace.
@@ -1272,6 +1289,66 @@ async fn type_into(
     Ok(boxes.followed())
 }
 
+/// Moves the pointer to the target and returns the point to press.
+async fn aim_press(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    human: bool,
+) -> Result<(f64, f64)> {
+    if human {
+        return follow(page, node, input, dispatch, true)
+            .await?
+            .ok_or_else(moved);
+    }
+    let local = approach_point(node).await?;
+    let (x, y) = shown_point(page, node, local, true, dispatch).await?;
+    input.move_to(dispatch, x, y).await?;
+    reach(page, node, input, dispatch, x, y).await?;
+    if !stayed(page, node, local, (x, y)).await? {
+        return Err(moved());
+    }
+    Ok((x, y))
+}
+
+/// Click a grid's cell, unless it has the focus, and type to it. The text
+/// replaces what the cell holds, as it does for a person.
+async fn type_into_cell(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+    mode: crate::InputMode,
+) -> Result<()> {
+    if mode == crate::InputMode::Bulk {
+        return Err(super::typed_focus::keys_only());
+    }
+    let replaced = |error| document_replaced(error, "during input");
+    if node.call(CELL_FOCUSED, vec![json!(false)]).await? != true {
+        let human = mode == crate::InputMode::Human;
+        let (x, y) = aim_press(page, node, input, dispatch, human).await?;
+        input.click(dispatch, x, y, 1, human).await?;
+        // A cell that takes no focus would leave the text to another field.
+        let until = Instant::now() + FOCUS_WAIT;
+        while node
+            .call(CELL_FOCUSED, vec![json!(true)])
+            .await
+            .map_err(replaced)?
+            != true
+        {
+            if Instant::now() >= until {
+                return Err(Error::input_state(
+                    "The grid cell did not take the focus when it was clicked, so nothing was typed",
+                ));
+            }
+            pause().await;
+        }
+    }
+    super::typed_focus::type_text(page, input, dispatch, text, mode).await
+}
+
 #[expect(clippy::too_many_lines, reason = "one match over every action kind")]
 pub(super) async fn perform(
     page: &Page,
@@ -1335,20 +1412,7 @@ pub(super) async fn perform(
             if human && *clicks != ClickCount::Double {
                 return Box::pin(human_click(page, node, input, dispatch)).await;
             }
-            let (x, y) = if human {
-                follow(page, node, input, dispatch, true)
-                    .await?
-                    .ok_or_else(moved)?
-            } else {
-                let local = approach_point(node).await?;
-                let (x, y) = shown_point(page, node, local, true, dispatch).await?;
-                input.move_to(dispatch, x, y).await?;
-                reach(page, node, input, dispatch, x, y).await?;
-                if !stayed(page, node, local, (x, y)).await? {
-                    return Err(moved());
-                }
-                (x, y)
-            };
+            let (x, y) = aim_press(page, node, input, dispatch, human).await?;
             input.click(dispatch, x, y, 1, human).await?;
             if *clicks == ClickCount::Double {
                 input.click(dispatch, x, y, 2, human).await?;
@@ -1365,6 +1429,11 @@ pub(super) async fn perform(
         } => {
             let node = required()?;
             let mode = mode(*input_mode);
+            let prepared = node.prepared.as_ref();
+            if prepared.is_some_and(|props| is_cell(action, props)) {
+                type_into_cell(page, node, input, dispatch, text, mode).await?;
+                return Ok(Verification::Explicit);
+            }
             let human = mode == crate::InputMode::Human;
             focus_to_append(page, node, input, dispatch, human).await?;
             type_into(page, node, input, dispatch, text, mode, Tab::Key).await?;

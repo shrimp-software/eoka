@@ -547,6 +547,9 @@ impl Transport {
                     if probe.as_mut().now_or_never().is_some() {
                         continue;
                     }
+                    if let Some(dialog) = self.dialog(session) {
+                        return Err(dialog.blocks(false));
+                    }
                     let elapsed = started.elapsed();
                     let message = match self.held_by_navigation(session) {
                         Some(held) => {

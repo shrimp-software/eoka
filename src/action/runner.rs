@@ -185,7 +185,7 @@ impl Page {
                 )
                 .await;
             (receipt.verification, receipt.effect) = match intrinsic {
-                Err(error) => left_by_input(error, &action, &options)?,
+                Err(error) => self.left_by_input(error, &action, &options).await?,
                 Ok(seen) => seen,
             };
             if let Some(Expectation::DownloadStarted) = &options.expect {
@@ -250,7 +250,7 @@ impl Page {
                 if dispatch.prepared() || dispatch.state() != DispatchState::NotSent {
                     Err(dialog)
                 } else {
-                    Ok(Err(dialog_open(&dialog, false)))
+                    Ok(Err(dialog.blocks(false)))
                 }
             }
         }
@@ -417,6 +417,48 @@ impl Page {
         })
     }
 
+    /// What it means that the target's document went away under an action that
+    /// has sent input. A cross-site iframe that the page replaced takes its
+    /// session with it, which reads like a closed tab unless the page is there.
+    async fn target_replaced(&self, error: Error, when: &str) -> Error {
+        let session_gone = error.code() == ErrorCode::TargetClosed;
+        // Chrome's browser process answers this, whatever the page does.
+        if session_gone
+            && self
+                .session()
+                .send::<_, Value>("Page.getNavigationHistory", &serde_json::json!({}))
+                .await
+                .is_ok()
+        {
+            return Error::coded(
+                ErrorCode::TargetStale,
+                format!("the target's frame was replaced {when}"),
+            );
+        }
+        perform::document_replaced(error, when)
+    }
+
+    /// What a failed look at the action's own result means. Input that made the
+    /// page leave, as in a code box that submits its form, left no result to read:
+    /// an expectation then decides alone, and without one the target is stale. The
+    /// same goes for a click on a target that the page replaced meanwhile.
+    async fn left_by_input(
+        &self,
+        error: Error,
+        action: &Action,
+        options: &ActionOptions,
+    ) -> Result<(Option<Evidence>, Option<ClickEffect>)> {
+        if action.target().is_none() {
+            return Err(error);
+        }
+        let click_lost =
+            matches!(action, Action::Click { .. }) && error.code() == ErrorCode::TargetStale;
+        if options.expect.is_some() && (click_lost || target_left(&error)) {
+            return Ok((None, None));
+        }
+        Err(self.target_replaced(error, "after dispatch").await)
+    }
+
     /// The timeout error for an action that ran out of time.
     fn timed_out(&self, dispatch: &Dispatch, seen: &Seen, target: Option<&str>) -> Error {
         Error::timeout(deadline_message(dispatch, seen, target) + &self.still_navigating())
@@ -540,7 +582,7 @@ impl Page {
                 Err(error)
                     if action.target().is_some() && dispatch.state() != DispatchState::NotSent =>
                 {
-                    return Err(perform::document_replaced(error, "during input"));
+                    return Err(self.target_replaced(error, "during input").await);
                 }
                 Err(error) => return Err(error),
             }
@@ -1007,6 +1049,9 @@ impl Page {
             if let Some(seen) = seen.lock_unpoisoned().take() {
                 message = format!("{message}; last seen: {seen}");
             }
+            if let Some(dialog) = self.dialog() {
+                message = format!("{message}; {}", dialog.blocks(false).message());
+            }
             Error::timeout(message + &self.still_navigating())
         })
     }
@@ -1130,26 +1175,6 @@ async fn verify_properties(
     }
 }
 
-/// What a failed look at the action's own result means. Input that made the
-/// page leave, as in a code box that submits its form, left no result to read:
-/// an expectation then decides alone, and without one the target is stale. The
-/// same goes for a click on a target that the page replaced meanwhile.
-fn left_by_input(
-    error: Error,
-    action: &Action,
-    options: &ActionOptions,
-) -> Result<(Option<Evidence>, Option<ClickEffect>)> {
-    if action.target().is_none() {
-        return Err(error);
-    }
-    let click_lost =
-        matches!(action, Action::Click { .. }) && error.code() == ErrorCode::TargetStale;
-    if options.expect.is_some() && (click_lost || target_left(&error)) {
-        return Ok((None, None));
-    }
-    Err(perform::document_replaced(error, "after dispatch"))
-}
-
 /// Whether a control shows the `expected` value in the page's own format.
 async fn in_page_format(
     node: &Node,
@@ -1271,31 +1296,8 @@ fn left_open(
         receipt.outcome = ActionOutcome::OutcomeUnknown;
         Ok(())
     } else {
-        Err(dialog_open(dialog, true))
+        Err(dialog.blocks(true))
     }
-}
-
-/// The error for a dialog that is open on the page; `opened` says whether
-/// this action's input opened it.
-fn dialog_open(dialog: &crate::JavaScriptDialog, opened: bool) -> Error {
-    let kind = match dialog.kind {
-        crate::DialogKind::Confirm => "confirm()",
-        crate::DialogKind::Prompt => "prompt()",
-        crate::DialogKind::BeforeUnload => "beforeunload",
-        _ => "alert()",
-    };
-    let when = if opened {
-        "The action opened"
-    } else {
-        "The page has"
-    };
-    Error::coded(
-        ErrorCode::DialogOpen,
-        format!(
-            "{when} a JavaScript {kind} dialog, which blocks the page until it is answered: \
-             answer it with Page::handle_dialog"
-        ),
-    )
 }
 
 /// Stamps the receipt with timing and dispatch state, and on failure wraps

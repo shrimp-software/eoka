@@ -767,3 +767,46 @@ async fn a_press_chrome_keeps_from_an_iframe_is_refused() {
     }
     browser.close().await.unwrap();
 }
+
+// Regression: the session that went with the iframe read as a closed tab.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() {
+    let server = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        Response::html(&match request.target.as_str() {
+            "/" => format!(
+                "<iframe src='http://b.test:{port}/form'></iframe><script>onmessage = () => {{
+                 const next = document.createElement('iframe');
+                 next.src = 'http://b.test:{port}/next';
+                 document.querySelector('iframe').replaceWith(next); }}</script>"
+            ),
+            "/kept" => format!("<iframe src='http://b.test:{port}/next'></iframe>"),
+            "/form" => {
+                "<input oninput=\"value.length === 4 && parent.postMessage(1, '*')\">".to_owned()
+            }
+            _ => "<input>".to_owned(),
+        })
+    })
+    .await;
+    let url = format!("http://a.test:{}/", server.port());
+    let text = "abcdefgh".repeat(8);
+    for browser in browsers().await {
+        let page = browser.new_page(&url).await.unwrap();
+        let error = page.locator("input").fill(&text).human().await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+        assert!(!error.is_retryable());
+
+        let page = browser.new_page(&format!("{url}kept")).await.unwrap();
+        let field = page.locator("input");
+        let close = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            browser.close_tab(page.target_id()).await.unwrap();
+        };
+        let typing = std::future::IntoFuture::into_future(field.fill(&text).human());
+        let (error, ()) = futures_util::future::join(typing, close).await;
+        let error = error.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TargetClosed, "{error}");
+        browser.close().await.unwrap();
+    }
+}
