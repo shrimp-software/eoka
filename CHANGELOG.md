@@ -149,6 +149,11 @@ All notable changes to this project will be documented in this file.
   longer fails with `target_stale` though the page took the choice, which a retry
   made twice. One that the page replaces as it is pressed, before anything is
   chosen, is looked up again, once; a choice that may have been made is not.
+- A `select` in a menu that resets itself in its own `change` handler
+  ("Actions...") no longer gives the page the choice twice and then fails with
+  `action_timeout`. It succeeds with the outcome `OutcomeUnknown`. No choice that
+  reached the page is made again. If the drop-down goes back to an option that is
+  a choice of its own, as after a refusal, the `select` still fails.
 - Refilling a field at machine speed on a page that moves the caret just after
   the focus, as Ext JS does, no longer leaves the old text before the new one (1
   filled with 5 gave 15 and `value_mismatch`). If the field holds exactly both

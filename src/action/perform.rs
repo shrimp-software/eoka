@@ -81,15 +81,28 @@ const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof H
 const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
 /// events. Changes nothing if the page has replaced the select (null) or taken
-/// one of the options out of it (false). Else whether `v` is still what is
-/// selected once the page has handled the events: "held", or true if not.
-const SELECT_VALUES: &str = "function(v){if(!this.isConnected)return null;const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));const held=new Set(Array.from(this.selectedOptions,o=>o.value));return held.size===wanted.size&&v.every(x=>held.has(x))?'held':true}";
-/// What the select holds once the page has handled its next `change` event; see
-/// `next_choice.js`.
-const NEXT_CHOICE: &str = include_str!("next_choice.js");
-/// What the select holds now. Ends [`NEXT_CHOICE`].
-const CHOICE: &str =
-    "function(){globalThis.__eoka_choice?.();return Array.from(this.selectedOptions,o=>o.value)}";
+/// one of the options out of it (false). Else the [`Choice`] once the page has
+/// handled the events.
+const SELECT_VALUES: &str = concat!(
+    "function(v){",
+    include_str!("choice.js"),
+    "if(!this.isConnected)return null;const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;globalThis.__eoka_choice?.stop(null);const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return choice(this,true)}"
+);
+/// The [`Choice`] once the page has handled the next `change` that picks the
+/// given value; see `next_choice.js`.
+const NEXT_CHOICE: &str = concat!(
+    "function(wanted){",
+    include_str!("choice.js"),
+    "return (",
+    include_str!("next_choice.js"),
+    ").call(this,wanted)}"
+);
+/// The [`Choice`] now. Ends [`NEXT_CHOICE`].
+const CHOICE: &str = concat!(
+    "function(){",
+    include_str!("choice.js"),
+    "const watch=globalThis.__eoka_choice;delete globalThis.__eoka_choice;watch?.stop(null);return choice(this,!!watch?.picked)}"
+);
 /// Whether the page still has the target.
 const CONNECTED: &str = "function(){return this.isConnected}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
@@ -119,6 +132,23 @@ static ARM_MOVES: LazyLock<String> = LazyLock::new(|| {
 /// drop, null when it has not ended for the source's page.
 const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
 
+/// What `choice.js` tells of a drop-down.
+#[derive(serde::Deserialize)]
+pub(super) struct Choice {
+    /// The page got the event for the wanted option.
+    picked: bool,
+    /// The values it holds.
+    pub(super) selected: Vec<String>,
+    /// It holds none, or an option that is none, such as "Actions...".
+    pub(super) prompt: bool,
+}
+
+/// Reads the [`Choice`] of a drop-down that holds another option than the page
+/// was given.
+pub(super) async fn choice_now(node: &Node) -> Result<Choice> {
+    Ok(serde_json::from_value(node.call(CHOICE, vec![]).await?)?)
+}
+
 pub(super) enum Verification {
     Properties {
         field: Evidence,
@@ -145,6 +175,12 @@ pub(super) enum Verification {
     Seen(Evidence),
     /// The drop-down held these values after the page had handled the choice.
     Chosen(Value),
+    /// The page got the choice of these values, and set the drop-down to
+    /// something else as it handled it. `prompt`: to no choice at all.
+    SetBack {
+        expected: Value,
+        prompt: bool,
+    },
     Noop,
     /// The page replaced the target while the button was down.
     ClickLost,
@@ -1704,15 +1740,13 @@ async fn select_values(
     };
     let expected = json!(expected);
     let untouched = match picked {
-        Picked::Chosen => return Ok(Verification::Chosen(expected)),
+        // Never assigned as well: the page would act on it twice.
+        Picked::Taken(choice) => return Ok(taken(dispatch, &choice, expected)),
         Picked::Gone => return Ok(Verification::StartOver(drop_down_replaced())),
         Picked::NotTried => true,
         Picked::Missed => false,
     };
     let assigned = mutation(node, dispatch, SELECT_VALUES, vec![json!(values)], false).await?;
-    if assigned == "held" {
-        return Ok(Verification::Chosen(expected));
-    }
     if assigned.is_null() {
         // The page may have taken a choice made by keys as it did so.
         return if untouched {
@@ -1721,13 +1755,26 @@ async fn select_values(
             Err(drop_down_replaced())
         };
     }
-    if assigned != true {
+    if assigned == false {
         return Err(options_unavailable());
     }
-    Ok(Verification::Properties {
-        field: Evidence::Selected,
+    let choice = serde_json::from_value(assigned)?;
+    Ok(taken(dispatch, &choice, expected))
+}
+
+/// What is left to verify once the page has handled the choice of `expected`.
+fn taken(dispatch: &Dispatch, choice: &Choice, expected: Value) -> Verification {
+    if json!(normalized_values(&choice.selected)) == expected {
+        return Verification::Chosen(expected);
+    }
+    // For the message, should the wait for `expected` run out.
+    dispatch.note_blocker(Some(
+        "the page got the choice once and set the drop-down back".to_owned(),
+    ));
+    Verification::SetBack {
         expected,
-    })
+        prompt: choice.prompt,
+    }
 }
 
 fn drop_down_replaced() -> Error {
@@ -1817,13 +1864,13 @@ async fn uncover(
 
 /// How far [`pick_from_popup`] got.
 enum Picked {
-    /// The control held the option after the page had handled the choice.
-    Chosen,
+    /// The page got the choice, and left the control like this.
+    Taken(Choice),
     /// No key was sent. The popup did not open, or cannot be driven.
     NotTried,
     /// No key was sent, and the page replaced the drop-down as it was pressed.
     Gone,
-    /// Keys were sent, but the control does not hold the option.
+    /// Keys were sent, but chose another option or none.
     Missed,
 }
 
@@ -1858,7 +1905,7 @@ async fn pick_from_popup(
     let pressed_here = page.document() == document && !node.in_child_frame(page);
     // Asked now, so that it listens by the time of the Enter: a page may leave
     // for the choice before the next question. `is_open` answers after it listens.
-    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, vec![]));
+    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, vec![json!(value)]));
     let refused = noted.as_mut().now_or_never();
     match is_open(node).await {
         Ok(true) => {}
@@ -1867,26 +1914,30 @@ async fn pick_from_popup(
         Err(error) if pressed_here && document_gone(&error) => return Ok(Picked::Gone),
         Err(error) => return Err(error),
     }
-    if let Some(route) = route {
-        if !route.follow(input, dispatch).await? {
-            return Ok(Picked::Missed);
-        }
+    let there = if let Some(route) = route {
+        route.follow(input, dispatch).await?
     } else {
         let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
         for _ in 0..steps.unsigned_abs() {
             input.key(dispatch, key).await?;
         }
+        true
+    };
+    if there {
+        input.popup_enter(dispatch).await?;
     }
-    input.popup_enter(dispatch).await?;
-    let selected = match node.call(CHOICE, vec![]).await {
+    // Asked without an Enter too: a popup that the page closes picks the option
+    // it is on.
+    let choice = match node.call(CHOICE, vec![]).await {
         Err(error) if refused.is_none() => match noted.await {
             Ok(choice) if !choice.is_null() => choice,
             _ => return Err(error),
         },
-        selected => selected?,
+        choice => choice?,
     };
-    Ok(if selected == json!([value]) {
-        Picked::Chosen
+    let choice: Choice = serde_json::from_value(choice)?;
+    Ok(if choice.picked || choice.selected == [value] {
+        Picked::Taken(choice)
     } else {
         Picked::Missed
     })

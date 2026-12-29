@@ -178,7 +178,7 @@ impl Page {
                     &action,
                     node.as_ref(),
                     verification,
-                    matches!(options.expect, Some(Expectation::DownloadStarted)),
+                    options.expect.as_ref(),
                     &mut events,
                     &main_frame,
                 )
@@ -606,14 +606,14 @@ impl Page {
 
     /// Waits for the action's intrinsic result and returns the receipt's
     /// evidence for it, if any, and `ValueChange` for a filled value that the
-    /// page reformatted. With `download_expected` (a
-    /// `DownloadStarted` expectation) a navigation is not awaited: the download is the evidence.
+    /// page reformatted. With a `DownloadStarted` expectation a navigation is not
+    /// awaited: the download is the evidence.
     async fn verify_intrinsic(
         &self,
         action: &Action,
         node: Option<&Node>,
         verification: Verification,
-        download_expected: bool,
+        expect: Option<&Expectation>,
         events: &mut Events,
         main_frame: &MainFrame,
     ) -> Result<(Option<Evidence>, Option<ClickEffect>)> {
@@ -642,7 +642,7 @@ impl Page {
                 Some(Evidence::Value)
             }
             Verification::Navigation { .. } | Verification::NavigationAborted { .. }
-                if download_expected =>
+                if matches!(expect, Some(Expectation::DownloadStarted)) =>
             {
                 None
             }
@@ -673,8 +673,13 @@ impl Page {
             }
             Verification::Chosen(expected) => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                self.verify_chosen(action, node, &expected).await?;
-                Some(Evidence::Selected)
+                self.verify_chosen(action, node, &expected, expect.is_some())
+                    .await?
+            }
+            Verification::SetBack { expected, prompt } => {
+                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
+                self.verify_set_back(action, node, &expected, prompt || expect.is_some())
+                    .await?
             }
             Verification::Explicit => None,
             Verification::ClickLost => {
@@ -733,28 +738,59 @@ impl Page {
     }
 
     /// Looks once more at a drop-down that held `expected` after the page had
-    /// handled the choice, for a page that takes it back a moment later. One
-    /// that submits the form or draws it anew for the choice has taken it:
-    /// then that first reading stands.
-    async fn verify_chosen(&self, action: &Action, node: &Node, expected: &Value) -> Result<()> {
+    /// handled the choice, for a page that takes it back a moment later; see
+    /// [`Self::verify_set_back`], whose `enough` is true too if an expectation
+    /// is there to decide. A page that submits the form or draws the list anew
+    /// for the choice has taken it: then that first reading stands.
+    async fn verify_chosen(
+        &self,
+        action: &Action,
+        node: &Node,
+        expected: &Value,
+        expects: bool,
+    ) -> Result<Option<Evidence>> {
+        let chosen = Ok(Some(Evidence::Selected));
         if self.is_leaving() || self.navigation_pending() {
-            return Ok(());
+            return chosen;
         }
         let document = self.document();
+        let gone = |error: &Error| target_left(error) || self.held_by_navigation(error, document);
         let properties = match node.properties().await {
-            Ok(properties) => properties,
-            Err(error) if target_left(&error) || self.held_by_navigation(&error, document) => {
-                return Ok(());
-            }
-            Err(error) => return Err(error),
+            Err(error) if gone(&error) => return chosen,
+            properties => properties?,
         };
         let selected = Evidence::Selected.as_str();
         if properties["connected"] != true || Node::property(&properties, selected) == *expected {
-            return Ok(());
+            return chosen;
         }
-        self.past_navigation(|| verify_properties(self, action, node, selected, expected))
+        let prompt = match perform::choice_now(node).await {
+            Err(error) if gone(&error) => return chosen,
+            choice => choice?.prompt,
+        };
+        self.verify_set_back(action, node, expected, prompt || expects)
             .await
-            .map(drop)
+    }
+
+    /// What it means that the page got the choice of `expected` and set the
+    /// drop-down to something else. Input never says that it was refused, so
+    /// the choice is not made again. With `enough`, because the drop-down holds
+    /// no choice now, as an "Actions..." menu does after each, or because an
+    /// expectation decides, that is all there is to see: no evidence. An option
+    /// that is a choice of its own looks like a refusal: only `expected` will do.
+    async fn verify_set_back(
+        &self,
+        action: &Action,
+        node: &Node,
+        expected: &Value,
+        enough: bool,
+    ) -> Result<Option<Evidence>> {
+        if enough {
+            return Ok(None);
+        }
+        let selected = Evidence::Selected.as_str();
+        self.past_navigation(|| verify_properties(self, action, node, selected, expected))
+            .await?;
+        Ok(Some(Evidence::Selected))
     }
 
     /// Watches a plain click's page for up to [`effects::WINDOW`], and never

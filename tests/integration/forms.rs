@@ -753,7 +753,8 @@ async fn logging(html: &'static str) -> (HttpFixture, Log) {
                 sent.lock().unwrap().push(text);
             }
             Response::html(&format!(
-                "<script>const send=text=>fetch('/log',{{method:'POST',body:text}})</script>{html}"
+                "<script>let queue=Promise.resolve();const send=text=>queue=queue.then(()=>\
+                 fetch('/log',{{method:'POST',body:text}}))</script>{html}"
             ))
         }
     })
@@ -993,6 +994,129 @@ async fn fields_of_a_form_that_is_drawn_anew_after_each_are_filled_once() {
             assert_eq!(error.code(), changed, "{error}");
             page.eval("send('end')").discard().await.unwrap();
             assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// Drop-downs that go back to `b`, their first option, for each choice. `make`
+/// adds one; what the page is given goes to the server.
+const MENUS: &str = "<style>#far{margin-top:4000px}.box{position:relative;display:inline-block}\
+     .over{position:absolute;inset:0;background:#eee}</style><p id=out></p><script>\
+     const make=(id,title,{on='change',more='',count=3,attrs='',late=null,over=''}={})=>{\
+     let options=`<option ${more}>${title}</option>`;\
+     for(let i=1;i<count;i++)options+=`<option value=v${i}>Item ${i}</option>`;\
+     document.write(`<div id=${id} class=box><select ${attrs}>${options}</select>${over}</div>`);\
+     const list=document.querySelector(`#${id} select`);\
+     list.addEventListener(on,()=>{const value=list.value;if(value===list.options[0].value)return;\
+     send(id+' '+value);out.textContent=id;list.selectedIndex=0;\
+     if(late)setTimeout(()=>{list.value=value},late)})};\
+     make('plain','Actions',{more:'value=0'});\
+     make('input','Choose',{on:'input'});\
+     make('long','Go to...',{count:60});\
+     make('disabled','X',{more:'disabled selected'});\
+     make('covered','-- none --',{over:'<div class=over></div>'});\
+     make('far','Select one');\
+     make('amount','1');\
+     make('later','1',{late:300});\
+     </script>";
+
+// The page acts on the choice as it gets it, so a second one would act twice.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_menu_that_goes_back_to_its_title_gets_a_choice_once() {
+    let (server, log) = logging(MENUS).await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for (id, value) in [
+            ("plain", "v2"),
+            ("input", "v2"),
+            ("long", "v45"),
+            ("disabled", "v1"),
+            ("covered", "v2"),
+            ("far", "v1"),
+        ] {
+            let menu = page.locator(format!("#{id} select").as_str());
+            let sent = format!("{id} {value}");
+            for _ in 0..2 {
+                let receipt = menu.select([value]).await;
+                let receipt = receipt.unwrap_or_else(|error| panic!("{id}: {error}"));
+                assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown, "{id}");
+                assert_eq!(receipt.verification, None, "{id}");
+                assert_eq!(receipt.dispatch, DispatchState::Acknowledged, "{id}");
+                page.eval("send('end')").discard().await.unwrap();
+                assert_eq!(received(&log, "end").await, [sent.as_str(), "end"]);
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// A quantity that goes back to 1 looks like a refusal, so it is no success, but
+// it is not asked for again either. An expectation decides instead, and so does
+// the page that shows the choice after all.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_choice_that_the_page_turns_down_is_made_once_and_no_success() {
+    let (server, log) = logging(MENUS).await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let amount = page.locator("#amount select");
+        let refused = amount.select(["v2"]).timeout(Duration::from_secs(8)).await;
+        let error = refused.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+        assert!(error.to_string().contains("got the choice once"), "{error}");
+        page.eval("send('end')").discard().await.unwrap();
+        assert_eq!(received(&log, "end").await, ["amount v2", "end"]);
+
+        page.eval("out.textContent=''").discard().await.unwrap();
+        let shown = eoka::Expectation::text("#out", "amount");
+        let receipt = amount.select(["v1"]).expect(shown).await.unwrap();
+        assert_eq!(receipt.verification, Some(eoka::Evidence::Text));
+        assert_eq!(received(&log, "amount v1").await, ["amount v1"]);
+
+        let later = page.locator("#later select").select(["v1"]).await.unwrap();
+        assert_eq!(later.verification, Some(eoka::Evidence::Selected));
+        assert_eq!(received(&log, "later v1").await, ["later v1"]);
+        browser.close().await.unwrap();
+    }
+}
+
+// Such a menu may submit its form too: the page is gone with the list back at
+// its title, but it had the choice before.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_menu_that_submits_its_form_and_goes_back_gets_a_choice_once() {
+    let log = Log::default();
+    let sent = log.clone();
+    let server = HttpFixture::start(move |request| {
+        let sent = sent.clone();
+        async move {
+            let choice = String::from_utf8_lossy(&request.body).into_owned();
+            if !choice.is_empty() {
+                sent.lock().unwrap().push(choice.clone());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Response::html(&format!(
+                "<form method=post><select name=do onchange=\"form.submit();selectedIndex=0\">\
+                 <option value=''>Actions<option value=pay>Pay</select></form><p id=out>{choice}</p>"
+            ))
+        }
+    })
+    .await;
+    for mode in modes() {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_blank_page().await.unwrap();
+        for _ in 0..8 {
+            page.goto(&server.url).await.unwrap();
+            let receipt = page.locator("select").select(["pay"]).await.unwrap();
+            assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown);
+            page.wait_until(eoka::Expectation::text("#out", "do=pay"))
+                .await
+                .unwrap();
+            assert_eq!(received(&log, "do=pay").await, ["do=pay"]);
         }
         browser.close().await.unwrap();
     }
