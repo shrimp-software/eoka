@@ -947,7 +947,9 @@ where
     loop {
         let world = isolated_world(&node.session, frame_id).await?;
         let fresh = world.fresh;
-        match attempt(world).await? {
+        let result = attempt(world.clone()).await;
+        remember_world(&node.session, frame_id, world);
+        match result? {
             Attempt::Done(value) => return Ok(value),
             Attempt::Stale(error) => {
                 forget_isolated_world(&node.session, frame_id);
@@ -962,7 +964,7 @@ where
 
 /// Creates the world [`call_in_top_world`] uses, ahead of the first call.
 pub(crate) async fn open_top_world(session: &crate::cdp::Session) -> Result<()> {
-    isolated_world(session, session.target_id().as_str())
+    call_in_top_world(session, "() => null", &[])
         .await
         .map(drop)
 }
@@ -1000,6 +1002,7 @@ pub(crate) async fn call_in_top_world(
                 Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
                 result => {
                     let reply = result?;
+                    world.kept.note_claim();
                     world.kept.note(function);
                     Ok(Attempt::Done(reply))
                 }
@@ -1258,7 +1261,7 @@ async fn pinned_object(
                 // for this attempt, or one whose token still answers, is
                 // live: the node is elsewhere.
                 Err(error) if classify::node_left_document(&error) => {
-                    return if world.fresh || world_answers(&session, &world).await {
+                    return if world_answers(&session, &world).await || world.fresh {
                         Ok(Attempt::Done(Pinned::Elsewhere))
                     } else {
                         Ok(Attempt::Stale(Some(error)))
@@ -1284,8 +1287,8 @@ async fn pinned_object(
                     "Runtime.callFunctionOn",
                     &json!({
                         "objectId":object,"returnByValue":true,
-                        "functionDeclaration":CHECK_WORLD,
-                        "arguments":[{"value":mark()},{"value":world.token},{"value":WORLD_MISMATCH}],
+                        "functionDeclaration":check_world(&world.kept),
+                        "arguments":[{"value":world.token}],
                     }),
                 )
                 .await;
@@ -1298,6 +1301,7 @@ async fn pinned_object(
                 Ok(reply) if world_mismatch(&reply) => return Ok(Attempt::Stale(None)),
                 reply => call_value(&reply?)?,
             };
+            world.kept.note_claim();
             if state["own"] != true {
                 if let Some(frame) = owner_frame(&session, &object, &group).await? {
                     return Ok(Attempt::Done(Pinned::Frame(frame)));
@@ -1684,6 +1688,7 @@ async fn run_query(
         Ok(reply) if world_mismatch(&reply) => Ok(Attempt::Stale(None)),
         result => {
             let reply = result?;
+            world.kept.note_claim();
             world.kept.note(function);
             Ok(Attempt::Done(Some((reply, world.kept))))
         }

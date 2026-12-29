@@ -67,11 +67,7 @@ pub(super) async fn closed_shadow_roots(node: &Node, world: &World) -> Result<Ve
     let Some(document) = document["result"]["objectId"].as_str() else {
         return Ok(Vec::new());
     };
-    let key = (
-        node.session.session_id().as_str().to_owned(),
-        world.context,
-        world.token,
-    );
+    let key = world.number;
     let cached = closed_scans()
         .get(&key)
         .filter(|scan| scan.reusable())
@@ -141,9 +137,8 @@ impl ClosedScan {
     }
 }
 
-/// The last closed-root scan of each world, keyed by (session id, world
-/// context, world token).
-pub(super) type ClosedScans = HashMap<(String, i64, u64), ClosedScan>;
+/// The last closed-root scan of each world, keyed by [`World::number`].
+pub(super) type ClosedScans = HashMap<u64, ClosedScan>;
 
 pub(super) fn closed_scans() -> MutexGuard<'static, ClosedScans> {
     static SCANS: OnceLock<Mutex<ClosedScans>> = OnceLock::new();

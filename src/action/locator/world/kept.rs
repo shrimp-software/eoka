@@ -7,7 +7,7 @@
 use crate::util::LockExt;
 use std::borrow::Cow;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 
@@ -16,14 +16,41 @@ use super::WORLD_MISMATCH;
 /// A shorter function is sent whole every time: its name saves little.
 const WORTH_KEEPING: usize = 256;
 
-/// The functions one world keeps: a bit for each number [`find`] gives.
+/// What one world keeps.
 ///
 /// This is tied to one [`World`](super::World) and dropped with it, so a world
 /// that replaces another starts empty and gets the sources again.
 #[derive(Clone, Default)]
-pub(in crate::action) struct Kept(Arc<AtomicU64>);
+pub(in crate::action) struct Kept(Arc<Contents>);
+
+#[derive(Default)]
+struct Contents {
+    /// The functions: a bit for each number [`find`] gives.
+    functions: AtomicU64,
+    /// Whether a call that holds the world's token there has answered.
+    claimed: AtomicBool,
+}
 
 impl Kept {
+    /// What a call into the world does before it checks the token, which it
+    /// has as `token`: the first one leaves it there.
+    pub(in crate::action) fn claim(&self) -> String {
+        if self.claimed() {
+            String::new()
+        } else {
+            format!("globalThis.{}??=token;", mark())
+        }
+    }
+
+    /// Chrome answered a call that began with [`Self::claim`].
+    pub(in crate::action) fn note_claim(&self) {
+        self.0.claimed.store(true, Ordering::Relaxed);
+    }
+
+    pub(in crate::action) fn claimed(&self) -> bool {
+        self.0.claimed.load(Ordering::Relaxed)
+    }
+
     /// The declaration of `function` for a call on an object of the world.
     pub(in crate::action) fn method(&self, function: &'static str) -> Cow<'static, str> {
         if function.len() < WORTH_KEEPING {
@@ -39,10 +66,11 @@ impl Kept {
     pub(in crate::action) fn checked(&self, function: &'static str) -> String {
         let function = self.expression(function);
         format!(
-            "function(token,...args){{\
+            "function(token,...args){{{claim}\
              const run=globalThis.{mark}===token&&{function};\
              if(!run)throw new Error('{WORLD_MISMATCH}');\
              return run(...args)}}",
+            claim = self.claim(),
             mark = mark()
         )
     }
@@ -50,7 +78,9 @@ impl Kept {
     /// Chrome answered a call of `function`, so the world has it.
     pub(in crate::action) fn note(&self, function: &'static str) {
         if function.len() >= WORTH_KEEPING {
-            self.0.fetch_or(bit(find(function).0), Ordering::Relaxed);
+            self.0
+                .functions
+                .fetch_or(bit(find(function).0), Ordering::Relaxed);
         }
     }
 
@@ -65,7 +95,7 @@ impl Kept {
             return format!("({source})");
         }
         let name = format!("globalThis.{}_{number}", mark());
-        if self.0.load(Ordering::Relaxed) & bit(number) == 0 {
+        if self.0.functions.load(Ordering::Relaxed) & bit(number) == 0 {
             format!("({name}??=({source}))")
         } else {
             name
@@ -139,6 +169,8 @@ mod tests {
         kept.note(LONG);
         let named = kept.method(LONG);
         assert!(named.len() < 100 && !named.contains("a * 2"), "{named}");
+        assert!(kept.checked(LONG).contains("??=token;"));
+        kept.note_claim();
         assert!(kept.checked(LONG).len() < 250);
         assert_eq!(other.method(LONG), first, "another world has nothing");
     }
