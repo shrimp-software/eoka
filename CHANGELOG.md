@@ -154,6 +154,11 @@ All notable changes to this project will be documented in this file.
   to the end first, and after 5s eoka left without closing it.
 - `fill("")` clears a Slate editor, and a blank line in one, or the placeholder
   of an empty one, no longer makes a fill fail with `value_mismatch`.
+- Raw mouse input (`page.mouse()`, `Human`) carries the keys held with
+  `keyboard().down`, wheel and drags included. Shift+click arrived as a plain
+  click while eoka reported success. Two raw clicks within half a second at one
+  place now make a double click, and three a triple click, as a real mouse's do.
+  A key held on a page that the tab has left is no longer sent, with keys either.
 - `fill` of code into CodeMirror with `Mode::Plain` keeps the code's own
   indentation, and lines that CodeMirror does not draw because they are out of
   view no longer make the fill fail with `value_mismatch`.

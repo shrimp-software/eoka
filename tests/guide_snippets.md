@@ -142,7 +142,22 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:377
+docs/actions.md:371
+
+```rust,no_run
+#![allow(unused)]
+use eoka::*;
+use std::time::Duration;
+async fn snippet(page: eoka::Page) -> std::result::Result<(), Box<dyn std::error::Error>> {
+page.keyboard().down("ControlOrMeta").await?;
+page.mouse().click(120.0, 80.0).await?;
+page.keyboard().up("ControlOrMeta").await?;
+Ok(())
+}
+fn main() {}
+```
+
+docs/actions.md:392
 
 ```rust,no_run
 #![allow(unused)]
@@ -160,7 +175,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:394
+docs/actions.md:409
 
 ```rust,no_run
 #![allow(unused)]
@@ -179,7 +194,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:457
+docs/actions.md:472
 
 ```rust,no_run
 #![allow(unused)]
@@ -195,7 +210,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:501
+docs/actions.md:516
 
 ```rust,no_run
 #![allow(unused)]
@@ -227,7 +242,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:560
+docs/actions.md:575
 
 ```rust,no_run
 #![allow(unused)]
@@ -254,7 +269,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:593
+docs/actions.md:608
 
 ```rust,no_run
 #![allow(unused)]
@@ -283,7 +298,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:629
+docs/actions.md:644
 
 ```rust,no_run
 #![allow(unused)]
@@ -302,7 +317,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:668
+docs/actions.md:683
 
 ```rust,no_run
 #![allow(unused)]

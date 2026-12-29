@@ -235,6 +235,8 @@ impl ActionInput {
             .state
             .reserve_mouse_down(MouseButton::Left, (x, y))
             .map_err(crate::Error::input_state)?;
+        // An action says itself which click of a row this is.
+        self.state.end_click_row();
         self.send_mouse(
             dispatch,
             mouse_event(

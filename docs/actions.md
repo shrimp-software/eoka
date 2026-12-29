@@ -363,6 +363,21 @@ mouse.move_to(300.0, 100.0).await?;
 mouse.up(300.0, 100.0, eoka::MouseButton::Left).await?;
 ```
 
+Raw presses count up as a real mouse's do: two within half a second at one place
+make a double click, three a triple click. Mouse events carry the keys that
+`keyboard().down` holds in the same tab, so this is a Ctrl+click, or
+Cmd+click on macOS, where Ctrl+click opens the context menu:
+
+```rust
+page.keyboard().down("ControlOrMeta").await?;
+page.mouse().click(120.0, 80.0).await?;
+page.keyboard().up("ControlOrMeta").await?;
+```
+
+So do the wheel, `Human`'s moves, clicks and drags. A page that replaces the one
+the key was pressed on does not get it: press it again. Locator actions do not
+start while a key is held; they fail with `input_state`.
+
 ### Dialogs
 
 A JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) stops the
