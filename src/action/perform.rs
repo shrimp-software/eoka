@@ -2031,14 +2031,13 @@ async fn fill(
         } else {
             take_focus(node, dispatch, true, true).await?;
         }
-        let cleared = if value.is_empty() && props["input"] == true {
-            match clear(page, node, input, dispatch, &props["value"]).await {
+        let mut cleared = false;
+        if value.is_empty() && props["input"] == true {
+            cleared = match clear(page, node, input, dispatch, &props["value"]).await {
                 Err(error) => return untyped(node, dispatch, error).await,
                 cleared => cleared?,
-            }
-        } else {
-            false
-        };
+            };
+        }
         let lines = match input_mode {
             _ if props["editor"] != true => false,
             None => value.contains(['\n', '\r', '\t']),

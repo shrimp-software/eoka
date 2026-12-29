@@ -277,8 +277,14 @@ fn only_checks_of_app_link_schemes_are_answered_for_xdg_settings() {
     assert_eq!(ask(app), (true, "yes\n".into()));
     assert_eq!(ask(mail), (false, String::new()));
 
-    // A link, as a script written here can be busy when another test forks.
-    std::os::unix::fs::symlink("/bin/echo", system.join("xdg-settings")).unwrap();
+    // Written by a shell: a file this process had open for writing is busy
+    // while another test forks.
+    let write = "printf '#!/bin/sh\necho \"$*\"\n' > \"$0\" && chmod 700 \"$0\"";
+    let written = Command::new("/bin/sh")
+        .args(["-c", write])
+        .arg(system.join("xdg-settings"))
+        .status();
+    assert!(written.unwrap().success());
     assert_eq!(ask(app), (true, "yes\n".into()));
     assert_eq!(ask(mail), (true, format!("{mail}\n")));
     assert_eq!(ask(browser), (true, format!("{browser}\n")));
