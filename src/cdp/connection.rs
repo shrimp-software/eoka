@@ -129,6 +129,9 @@ async fn target_is_gone(transport: &Weak<Transport>, target_id: &str) -> bool {
     )
 }
 
+/// How long a close waits for Chrome's storage process.
+const STORAGE_WAIT: Duration = Duration::from_secs(2);
+
 /// A CDP connection to Chrome
 #[derive(Clone)]
 pub struct Connection {
@@ -326,13 +329,58 @@ impl Connection {
         Ok(())
     }
 
-    pub(crate) async fn close(&self) -> Result<()> {
+    /// Close the browser. With a `durable` profile, what its pages stored is
+    /// on its way to the disk first.
+    pub(crate) async fn close(&self, durable: bool) -> Result<()> {
         let connection = self.clone();
-        owned_teardown(async move { connection.close_owned().await }).await
+        owned_teardown(async move { connection.close_owned(durable).await }).await
     }
 
-    async fn close_owned(&self) -> Result<()> {
+    /// Wait until Chrome's storage process has caught up, for at most
+    /// [`STORAGE_WAIT`]. Chrome does not wait for it when it exits, so a write
+    /// to `localStorage` that this process has not got to would be lost.
+    ///
+    /// The question is to clear the `localStorage` of an origin that cannot
+    /// exist: the process answers it, and nothing is deleted. Chrome takes it
+    /// only on a page's session.
+    async fn settle_storage(&self) {
+        let settled = tokio::time::timeout(STORAGE_WAIT, async {
+            for target in self.get_targets().await? {
+                if target.r#type != "page" {
+                    continue;
+                }
+                let asked = async {
+                    let session = self.transport.attach_to_target(&target.target_id).await?;
+                    let clear = serde_json::json!({
+                        "origin": "https://eoka.invalid", "storageTypes": "local_storage",
+                    });
+                    self.transport
+                        .send_to_session_str::<_, serde_json::Value>(
+                            &session,
+                            "Storage.clearDataForOrigin",
+                            &clear,
+                        )
+                        .await
+                };
+                match asked.await {
+                    Ok(_) => break,
+                    Err(error) => tracing::debug!("a tab did not reach the storage: {error}"),
+                }
+            }
+            Ok::<_, Error>(())
+        });
+        match settled.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!("could not wait for the storage: {error}"),
+            Err(_) => tracing::warn!("Chrome's storage process did not answer before the close"),
+        }
+    }
+
+    async fn close_owned(&self, durable: bool) -> Result<()> {
         let cleanup = self.cancel_recordings().await;
+        if durable {
+            self.settle_storage().await;
+        }
         if let Err(error) = self.send_void("Browser.close", &Empty {}).await {
             // Chrome may close the socket before acknowledging Browser.close.
             // Transport::close still terminates and reaps managed Chrome.

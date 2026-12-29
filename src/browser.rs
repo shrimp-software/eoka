@@ -1198,7 +1198,9 @@ impl Browser {
         if self.reused {
             self.disconnect().await
         } else {
-            self.connection.close().await
+            let profile = &self.setup.config.launch.profile;
+            let durable = profile.user_data_dir().is_some();
+            self.connection.close(durable).await
         }
     }
 

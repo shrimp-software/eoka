@@ -523,3 +523,58 @@ mod new_targets {
         connection.disconnect().await.unwrap();
     }
 }
+
+/// What a close asks Chrome, each question with the tab it is about.
+async fn asked_by_close(durable: bool, tabs: &[(&str, &str)]) -> Vec<String> {
+    let tabs: Vec<_> = tabs
+        .iter()
+        .map(|(id, kind)| json!({"targetId":id,"type":kind,"title":"","url":""}))
+        .collect();
+    let (connection, mut commands, _inject) =
+        mock(move |command| match command["method"].as_str().unwrap() {
+            "Target.getTargets" => Ok(json!({"targetInfos":tabs})),
+            "Storage.clearDataForOrigin" if command["sessionId"] == "session-refuses" => {
+                Err(json!({"code":-32603,"message":"Internal error"}))
+            }
+            _ => attach_answer(command),
+        })
+        .await;
+    while commands.try_recv().is_ok() {}
+    connection.close(durable).await.unwrap();
+    let mut asked = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if command["method"] == "Storage.clearDataForOrigin" {
+            let only_ours = json!({"origin":"https://eoka.invalid","storageTypes":"local_storage"});
+            assert_eq!(command["params"], only_ours);
+        }
+        let method = command["method"].as_str().unwrap();
+        let session = command["sessionId"].as_str().unwrap_or_default();
+        asked.push(format!("{method} {session}").trim_end().to_owned());
+    }
+    asked.retain(|asked| !asked.starts_with("Target.setDiscoverTargets"));
+    asked
+}
+
+#[tokio::test]
+async fn only_a_durable_profile_waits_for_the_storage_process_on_close() {
+    let tabs = [
+        ("frame", "iframe"),
+        ("refuses", "page"),
+        ("a", "page"),
+        ("b", "page"),
+    ];
+    assert_eq!(asked_by_close(false, &tabs).await, ["Browser.close"]);
+    assert_eq!(
+        asked_by_close(true, &tabs).await,
+        [
+            "Target.getTargets",
+            "Target.attachToTarget",
+            "Storage.clearDataForOrigin session-refuses",
+            "Target.attachToTarget",
+            "Storage.clearDataForOrigin session-a",
+            "Browser.close",
+        ]
+    );
+    let nothing_open = asked_by_close(true, &[]).await;
+    assert_eq!(nothing_open, ["Target.getTargets", "Browser.close"]);
+}
