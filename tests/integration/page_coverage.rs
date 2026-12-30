@@ -1895,3 +1895,58 @@ async fn an_expected_url_may_be_written_in_any_script() {
         .unwrap();
     browser.close().await.unwrap();
 }
+
+/// Regression: each read of a handle waited for two answers of the page, so on
+/// a page that draws all the time it took two frames.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn reading_an_element_takes_one_answer() {
+    const BUSY: &str = "window.frames_drawn = 0; (function draw() { \
+        const end = performance.now() + 40; while (performance.now() < end); \
+        frames_drawn++; requestAnimationFrame(draw) })()";
+    let server = support::HttpFixture::html(
+        "<!doctype html><p id=p>one</p><p id=gone>gone</p><iframe srcdoc='<p>in</p>'></iframe>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let text = page.locator("#p").element().await.unwrap();
+    let gone = page.locator("#gone").element().await.unwrap();
+    assert_eq!(text.text().await.unwrap(), "one");
+
+    // What the handle reads is the node, wherever it went.
+    page.eval("p.textContent = 'two'; window.kept = gone; gone.remove()")
+        .discard()
+        .await
+        .unwrap();
+    assert_eq!(text.text().await.unwrap(), "two");
+    assert_eq!(gone.text().await.unwrap(), "gone");
+    page.eval("document.querySelector('iframe').contentDocument.body.append(kept)")
+        .discard()
+        .await
+        .unwrap();
+    assert_eq!(gone.text().await.unwrap(), "gone");
+    // Other searches push it out of what eoka's world remembers.
+    for _ in 0..1100 {
+        page.locator("#p").element().await.unwrap();
+    }
+    assert_eq!(text.text().await.unwrap(), "two");
+
+    let text = page.locator("#p").element().await.unwrap();
+    page.eval(BUSY).discard().await.unwrap();
+    let before: u32 = page.eval("frames_drawn").await.unwrap();
+    for _ in 0..10 {
+        assert_eq!(text.text().await.unwrap(), "two");
+    }
+    let after: u32 = page.eval("frames_drawn").await.unwrap();
+    assert!(
+        after - before < 16,
+        "{} frames for 10 reads",
+        after - before
+    );
+
+    page.goto(&server.url).await.unwrap();
+    let error = text.text().await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::TargetStale);
+    browser.close().await.unwrap();
+}

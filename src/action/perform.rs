@@ -1673,14 +1673,14 @@ pub(super) async fn perform(
             }
             let guard = page.session().temporary_headers().await?;
             let result = async {
-                dispatch
-                    .send(
-                        page.session(),
-                        "Network.enable",
-                        serde_json::to_value(crate::cdp::NETWORK_ENABLE)?,
-                        true,
-                    )
-                    .await?;
+                {
+                    let network = page.session().network_use();
+                    let (enable, _turn) = network.for_headers().await;
+                    let enable = serde_json::to_value(enable)?;
+                    dispatch
+                        .send(page.session(), "Network.enable", enable, true)
+                        .await?;
+                }
                 dispatch
                     .send(
                         page.session(),

@@ -170,6 +170,11 @@ impl Filter {
         Ok(true)
     }
 
+    /// Whether the messages are, or are about to be, kept off the link.
+    pub(super) fn is_filtering(&self) -> bool {
+        matches!(*self.stage.lock_unpoisoned(), Stage::Filtering { .. })
+    }
+
     /// Ends filtering and closes the hidden page.
     pub(super) fn close(&self) {
         let stage = std::mem::replace(&mut *self.stage.lock_unpoisoned(), Stage::Off);
@@ -301,6 +306,9 @@ async fn start(state: Arc<IdleState>) {
             alone: false,
         };
     }
+    // The messages are too much for the link: nothing else may keep asking for
+    // them, and they are no longer counted here.
+    state.loaded(usize::MAX);
     // From here on both sessions are followed. An event the hidden page sent
     // earlier came from the monitor's own session too.
     let stopped = transport

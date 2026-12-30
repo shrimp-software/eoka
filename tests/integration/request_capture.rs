@@ -291,6 +291,130 @@ async fn stopping_a_capture_keeps_extra_headers() {
     browser.close().await.unwrap();
 }
 
+/// Loads `count` bodies of 256 KiB and returns the id of the last request, or
+/// `None` if the page's session no longer reports any.
+async fn load(page: &eoka::Page, count: usize) -> Option<eoka::RequestId> {
+    let mut events = page.session().transport().subscribe();
+    let script =
+        format!("(async()=>{{for(let i=0;i<{count};i++)await(await fetch('/big?'+i)).text()}})()");
+    page.eval(&script).discard().await.unwrap();
+    // Chrome reports a request before the script that waits for it ends.
+    let last = format!("/big?{}", count - 1);
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| event.method == "Network.requestWillBeSent")
+        .find(|event| {
+            let url = event.params["request"]["url"].as_str();
+            url.is_some_and(|url| url.ends_with(&last))
+        })
+        .map(|event| event.params["requestId"].as_str().unwrap().into())
+}
+
+async fn kept(page: &eoka::Page, request: &eoka::RequestId) -> bool {
+    let session = page.session();
+    let params = serde_json::json!({ "requestId": request });
+    session
+        .send::<_, serde_json::Value>("Network.getResponseBody", &params)
+        .await
+        .is_ok()
+}
+
+async fn big_fixture() -> support::HttpFixture {
+    support::HttpFixture::start(|request| async move {
+        let probe = request.headers.get("x-probe").cloned().unwrap_or_default();
+        match request.target.as_str() {
+            "/headers" => support::Response::html(&probe),
+            target if target.starts_with("/big") => support::Response::html(&"a".repeat(256 << 10)),
+            _ => support::Response::html(PAGE),
+        }
+    })
+    .await
+}
+
+const PROBE: &str = "fetch('/headers').then(r => r.text())";
+
+/// Loads until Chrome no longer keeps what the page loads.
+async fn bodies_end(page: &eoka::Page) {
+    for _ in 0..20 {
+        match load(page, 6).await {
+            Some(request) if kept(page, &request).await => {}
+            _ => return,
+        }
+    }
+    panic!("Chrome still keeps the page's bodies");
+}
+
+/// Regression: Chrome went on keeping every body, up to 200 MB a tab, and
+/// reporting every request and socket message, after a capture had ended.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_finished_capture_stops_costing() {
+    let server = big_fixture().await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let options = RequestCaptureOptions::default;
+    let first = page.capture_requests(options()).await.unwrap();
+    let second = page.capture_requests(options()).await.unwrap();
+    first.stop().await;
+    // Another capture still reads them.
+    let request = load(&page, 12).await.unwrap();
+    assert!(second.response_body(&request).await.is_ok());
+    drop(second);
+    bodies_end(&page).await;
+
+    assert!(
+        load(&page, 1).await.is_none(),
+        "requests are still reported"
+    );
+
+    // A new capture has all of it again.
+    let third = page.capture_requests(options()).await.unwrap();
+    let request = load(&page, 12).await.unwrap();
+    assert!(third.response_body(&request).await.is_ok());
+    assert!(third.get(&request).is_some());
+    browser.close().await.unwrap();
+}
+
+/// What else uses the Network domain keeps it: extra headers, whose bodies
+/// nobody reads, and a caller's own `Network.enable`.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_finished_capture_leaves_other_uses_alone() {
+    let server = big_fixture().await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let headers = || [("X-Probe".to_string(), "1".to_string())].into();
+    page.set_extra_headers(headers()).await.unwrap();
+    let request = load(&page, 1).await.unwrap();
+    assert!(!kept(&page, &request).await, "headers need no bodies");
+    let capture = page
+        .capture_requests(RequestCaptureOptions::default())
+        .await
+        .unwrap();
+    page.set_extra_headers(headers()).await.unwrap();
+    let request = load(&page, 1).await.unwrap();
+    assert!(capture.response_body(&request).await.is_ok());
+    capture.stop().await;
+    bodies_end(&page).await;
+    assert_eq!(page.eval::<String>(PROBE).await.unwrap(), "1");
+
+    // Unlike eoka's own: the caller wants whole POST bodies.
+    let _: serde_json::Value = page
+        .session()
+        .send("Network.enable", &serde_json::json!({}))
+        .await
+        .unwrap();
+    let capture = page
+        .capture_requests(RequestCaptureOptions::default())
+        .await
+        .unwrap();
+    capture.stop().await;
+    page.set_extra_headers(headers()).await.unwrap();
+    load(&page, 12).await;
+    let request = load(&page, 12).await.unwrap();
+    assert!(kept(&page, &request).await, "the caller's own bodies");
+    browser.close().await.unwrap();
+}
+
 /// Relay `DevTools` connections to `chrome`, counting the bytes Chrome sends.
 async fn counting_relay(chrome: String) -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

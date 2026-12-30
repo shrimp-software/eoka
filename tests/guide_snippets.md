@@ -628,7 +628,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:57
+docs/network.md:59
 
 ```rust,no_run
 #![allow(unused)]
@@ -643,7 +643,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:71
+docs/network.md:73
 
 ```rust,no_run
 #![allow(unused)]
@@ -659,7 +659,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:101
+docs/network.md:103
 
 ```rust,no_run
 #![allow(unused)]

@@ -1,8 +1,10 @@
 //! Network commands on a CDP session.
 
 use super::Session;
+use crate::cdp::network_use::{NetworkUse, AFTER_CAPTURE};
 use crate::cdp::types::*;
 use crate::Result;
+use std::sync::Arc;
 
 impl Session {
     /// Set extra HTTP headers sent with every request on this session.
@@ -85,10 +87,42 @@ impl Session {
         .await
     }
 
-    /// Enable network events (request/response capture)
+    /// Turns network events on for a capture, for as long as it keeps the hold.
     /// NOTE: This enables Network.enable which may be slightly detectable
-    pub(crate) async fn network_enable(&self) -> Result<()> {
-        self.send_void("Network.enable", &NETWORK_ENABLE).await
+    pub(crate) async fn capture_network(&self) -> Result<crate::cdp::NetworkHold> {
+        self.network_use()
+            .capture(&self.transport, self.session_id.as_str())
+            .await
+    }
+
+    pub(crate) fn network_use(&self) -> Arc<NetworkUse> {
+        self.transport.network_use(self.session_id.as_str())
+    }
+
+    /// A capture gave its hold up. If it was the last, what only captures need
+    /// is turned off, once the page has loaded a little more. Holds no strong
+    /// reference to the transport meanwhile.
+    pub(crate) async fn capture_ended(&self, hold: crate::cdp::NetworkHold) {
+        let network = hold.end();
+        if network.is_captured() {
+            return;
+        }
+        let transport = Arc::downgrade(&self.transport);
+        let session = self.session_id.clone();
+        let turn_down = move || {
+            crate::util::spawn_detached(async move {
+                let Some(transport) = transport.upgrade() else {
+                    return;
+                };
+                if let Err(error) = network.release(&transport, session.as_str()).await {
+                    tracing::debug!(%error, "Network stays on after a capture");
+                }
+            });
+        };
+        match self.monitor().await {
+            Some(monitor) => monitor.after_loading(AFTER_CAPTURE, Box::new(turn_down)),
+            None => turn_down(),
+        }
     }
 
     pub(crate) async fn get_response_body(&self, request_id: &str) -> Result<(String, bool)> {

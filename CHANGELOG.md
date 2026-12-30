@@ -10,9 +10,18 @@ All notable changes to this project will be documented in this file.
   `type_text` at machine speed take two answers of the page for each character
   instead of three, and `select` a third fewer. With 50 ms of work in each frame
   16 characters take 1.75 s instead of 2.7.
+- Reading an element that `Locator::element` returned (`text`, `value`,
+  `get_attribute`, `is_enabled` and the like) takes one answer of the page
+  instead of two.
 
 ### Fixed
 
+- A stopped or dropped `RequestCapture` no longer leaves Chrome keeping every
+  response body of the page (up to 200 MB a tab) and reporting every request and
+  socket message a second time. Both end once the page has loaded about 1 MiB
+  more; until then a later capture reads the earlier bodies as before. Extra
+  headers alone (`set_extra_headers`, a `goto` with `headers`) no longer make
+  Chrome keep bodies at all.
 - Raw mouse and key input (`page.mouse()`, `page.keyboard()`, `page.human()`)
   right after a page load is no longer lost in a headed window whose first paint is
   late. Chrome dropped it and acknowledged it, and so it did a `type_text` or key

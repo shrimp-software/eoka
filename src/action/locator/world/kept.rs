@@ -16,6 +16,9 @@ use super::WORLD_MISMATCH;
 /// A shorter function is sent whole every time: its name saves little.
 const WORTH_KEEPING: usize = 256;
 
+/// How many nodes a world remembers at most; the oldest go first.
+const REMEMBERED: usize = 1000;
+
 /// What one world keeps.
 ///
 /// This is tied to one [`World`](super::World) and dropped with it, so a world
@@ -72,6 +75,36 @@ impl Kept {
     pub(in crate::action) fn checked_and_held(&self, function: &'static str, key: &str) -> String {
         let hold = format!("globalThis.{}_held=['{key}',found];return found", mark());
         self.checked_then(function, &hold)
+    }
+
+    /// [`Self::checked`], which remembers a node that `function` returns under
+    /// `key` for [`Self::on_remembered`], without keeping it alive.
+    pub(in crate::action) fn checked_and_remembered(
+        &self,
+        function: &'static str,
+        key: &str,
+    ) -> String {
+        let remember = format!(
+            "if(found?.nodeType){{const nodes=globalThis.{mark}_nodes??=new Map();\
+             if(nodes.size>={REMEMBERED})nodes.delete(nodes.keys().next().value);\
+             nodes.set('{key}',new WeakRef(found))}}return found",
+            mark = mark()
+        );
+        self.checked_then(function, &remember)
+    }
+
+    /// The declaration of a call by context id that runs `function` on the node
+    /// remembered under `key` and returns its result in an array: null if this
+    /// is not eoka's world, or no longer has the node in its document. The
+    /// arguments are the world's token and `function`'s.
+    pub(in crate::action) fn on_remembered(&self, function: &'static str, key: &str) -> String {
+        format!(
+            "function(token,...args){{\
+             const node=globalThis.{mark}===token&&globalThis.{mark}_nodes?.get('{key}')?.deref();\
+             return node&&node.ownerDocument===document?[{function}.apply(node,args)]:null}}",
+            function = self.expression(function),
+            mark = mark()
+        )
     }
 
     fn checked_then(&self, function: &'static str, then: &str) -> String {
