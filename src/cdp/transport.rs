@@ -426,7 +426,7 @@ impl Transport {
 
     /// How long Chrome took to answer when connecting, if a network lies between
     /// here and a Chrome that eoka did not start.
-    pub(super) fn distance(&self) -> Option<Duration> {
+    pub(crate) fn distance(&self) -> Option<Duration> {
         self.link.as_ref()?.distance()
     }
 
