@@ -155,9 +155,25 @@ impl ActionInput {
     /// Gives the page a moment to do so, so that a fill finds the new field. It
     /// cannot type again once the page may have acted on the text.
     pub(crate) async fn let_redraw(&self) {
-        if let Some(acted) = self.state.acted {
-            tokio::time::sleep_until(acted + REDRAWS_SOON).await;
+        // In the page a timer goes off after the page's earlier ones, however
+        // busy the page is. Those of a hidden tab may take a second.
+        const WAIT: &str =
+            "function(ms){if(!document.hidden)return new Promise(done=>setTimeout(done,ms))}";
+        const AT_MOST: Duration = Duration::from_secs(1);
+        let Some(until) = self.state.acted.map(|acted| acted + REDRAWS_SOON) else {
+            return;
+        };
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return;
         }
+        // A distant page has had the time by when the fill reaches it.
+        if self.session.transport().distance().is_none() {
+            let ms = [serde_json::json!(REDRAWS_SOON.as_millis())];
+            let page = crate::action::call_in_top_world(&self.session, WAIT, &ms);
+            let _ = tokio::time::timeout(AT_MOST, page).await;
+        }
+        tokio::time::sleep_until(until).await;
     }
 
     /// Make Chrome draw the page anew within `limit`; only once per action.

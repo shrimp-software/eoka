@@ -767,18 +767,26 @@ async fn a_field_drawn_anew_for_the_change_before_is_filled_once() {
     let (server, log) = logging(
         "<select id=country><option>a<option>b</select><input id=town><div id=form></div>\
          <button onclick=\"send(document.querySelector('#zip').value)\">Save</button>\
-         <script>let after=0,back=false;const draw=()=>{form.innerHTML='<input id=zip>';\
-         form.firstChild.value='old'};draw();const later=()=>setTimeout(\
-         ()=>back?form.firstChild.value='old':draw(),after);\
+         <script>let after=0,back=false,busy=0;const draw=()=>{form.innerHTML='<input id=zip>';\
+         form.firstChild.value='old'};draw();const later=()=>{setTimeout(()=>{\
+         const end=performance.now()+busy;while(performance.now()<end);});setTimeout(\
+         ()=>back?form.firstChild.value='old':draw(),after)};\
          country.onchange=later;town.onchange=later</script>",
     )
     .await;
     for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
         let browser = support::launch(|c| c.mode = mode).await;
-        for (after, back) in [(0, false), (10, false), (0, true), (10, true)] {
+        // The last page is busy meanwhile, so its timer goes off late.
+        for (after, back, busy) in [
+            (0, false, 0),
+            (10, false, 0),
+            (0, true, 0),
+            (10, true, 0),
+            (10, false, 80),
+        ] {
             for change in ["#country", "#town"] {
                 let page = browser.new_page(&server.url).await.unwrap();
-                page.eval(&format!("draw(),after={after},back={back}"))
+                page.eval(&format!("draw(),after={after},back={back},busy={busy}"))
                     .discard()
                     .await
                     .unwrap();
@@ -788,11 +796,15 @@ async fn a_field_drawn_anew_for_the_change_before_is_filled_once() {
                     page.locator(change).fill("Bern").await.unwrap();
                 }
                 let filled = page.locator("#zip").fill("12345").await;
-                let receipt =
-                    filled.unwrap_or_else(|error| panic!("{change} {after} {back}: {error}"));
+                let receipt = filled
+                    .unwrap_or_else(|error| panic!("{change} {after} {back} {busy}: {error}"));
                 assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
                 page.locator("button").click().await.unwrap();
-                assert_eq!(received(&log, "12345").await, ["12345"], "{change} {after}");
+                assert_eq!(
+                    received(&log, "12345").await,
+                    ["12345"],
+                    "{change} {after} {busy}"
+                );
             }
         }
         browser.close().await.unwrap();

@@ -31,9 +31,12 @@ const TAKE_FOCUS: &str = concat!(
     include_str!("take_focus.js"),
     ").call(this,select)}"
 );
-/// [`TAKE_FOCUS`] with the content selected, and whether the page set a timer or
-/// asked for a frame meanwhile: Chrome numbers either in one sequence across
-/// all worlds.
+/// [`TAKE_FOCUS`] with the content selected. If the page set a timer or asked for
+/// a frame meanwhile (Chrome numbers either in one sequence across all worlds),
+/// it answers once the page has had [`REDRAWS_SOON`](crate::page::REDRAWS_SOON)
+/// to draw. A timer of ours waits for that, as it goes off after the page's
+/// earlier ones however busy the page is; in a hidden tab, or without the focus,
+/// it answers `scheduled` at once instead.
 const WATCH_FOCUS: &str = concat!(
     "function(){const next=()=>{const timer=setTimeout(()=>{});clearTimeout(timer);\
      globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;\
@@ -41,7 +44,9 @@ const WATCH_FOCUS: &str = concat!(
     include_str!("focus.js"),
     "const before=next();const took=(",
     include_str!("take_focus.js"),
-    ").call(this,true);return {took,scheduled:next()-before>2}}"
+    ").call(this,true);if(next()-before<=2)return {took};\
+     if(took!==true||this.ownerDocument.hidden)return {took,scheduled:true};\
+     return new Promise(done=>setTimeout(done,30,{took}))}"
 );
 /// Puts the caret behind the text of the field that `type_text` appends to.
 const APPEND: &str = concat!(
@@ -343,8 +348,8 @@ async fn take_focus(
     call(node, dispatch, TAKE_FOCUS, params, preparation).await
 }
 
-/// Focuses the node and selects its content, and tells whether the page set a
-/// timer or asked for a frame as the focus moved.
+/// Focuses the node and selects its content, and tells whether the page may
+/// still have to draw for that; see [`WATCH_FOCUS`].
 async fn take_focus_watching(node: &Node, dispatch: &Dispatch) -> Result<bool> {
     let watched = mutation(node, dispatch, WATCH_FOCUS, vec![], true).await?;
     if watched["took"] != true && node.frame_id.is_some() {
