@@ -319,6 +319,9 @@ async fn a_frame_of_another_site_keeps_its_mouse_moves() {
     page.wait_until(Expectation::visible(inside.clone()))
         .await
         .unwrap();
+    // Chrome sends input to a new frame of another site only once it has drawn
+    // it; raw input before that goes to the page around it. A hover makes sure.
+    page.locator(inside.clone()).hover().await.unwrap();
     // Its document is out of reach of coordinates: moves as before, no drag.
     // A locator knows the frame, so there the capture holds as well.
     for (locator, captured) in [(false, 0), (true, 1)] {
