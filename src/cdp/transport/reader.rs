@@ -58,6 +58,9 @@ impl Incoming {
                 }
             },
         };
+        if method == "Network.loadingFailed" {
+            eprintln!("PROBE {:?} {params}", std::time::SystemTime::now());
+        }
         Self::Event(CdpEvent {
             method,
             params,
