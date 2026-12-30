@@ -34,7 +34,14 @@ impl DragInput {
         &mut self,
         pacer: crate::stealth::human::profile::Pacer,
     ) -> Result<()> {
-        super::paced_moves(&self.session, &mut self.state, super::Sink::Direct, pacer).await
+        super::paced_moves(
+            &self.session,
+            &mut self.state,
+            super::Sink::Direct,
+            pacer,
+            false,
+        )
+        .await
     }
 
     pub(crate) async fn press(&mut self, x: f64, y: f64) -> Result<()> {

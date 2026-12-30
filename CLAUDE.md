@@ -143,7 +143,10 @@ changing it:
   expectations share one poll loop (`src/page/wait.rs`). There is no sleep
   helper.
 - Human input has one timing profile (`src/stealth/human/profile.rs`), and
-  every input event is built by `page/input/coordinated.rs`. `drag_by`'s path
+  every input event is built by `page/input/coordinated.rs`. Chrome answers a
+  pointer move only once the process of the frame under it has, never for an
+  iframe that hangs: send a row of moves through `Moves`, which does not wait
+  for one that a later move has passed. `drag_by`'s path
   shape is what the eoka-tools solvers depend on.
 - A hidden tab draws no frames and holds each pointer move for 5s, so an
   action shows its tab first and keeps the window's front until its input is

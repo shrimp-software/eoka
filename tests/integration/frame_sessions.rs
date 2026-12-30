@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use crate::support::{self, HttpFixture, Response};
 use eoka::cdp::CdpEvent;
-use eoka::{Browser, Element, ErrorCode, Expectation, Frame, FrameId, LocatorSpec, Page};
+use eoka::{
+    Browser, DispatchState, Element, ErrorCode, Expectation, Frame, FrameId, LocatorSpec, Page,
+};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
@@ -1039,4 +1041,108 @@ async fn an_iframe_that_changes_size_can_be_clicked_and_measured() {
         assert_eq!(text(&page, &id, "#n").await.unwrap(), "4");
         browser.close().await.unwrap();
     }
+}
+
+/// A page with a wide iframe between `#left` and `#right`, from x = 150 to
+/// 650. It notes the pointer events it gets
+/// itself, and in `#last` the last one with a button.
+const AROUND_AN_IFRAME: &str = "<!doctype html><body style='margin:0;height:600px'>\
+    <style>button{position:absolute;top:250px;width:60px;height:40px}\
+    iframe{position:absolute;left:150px;top:0;width:500px;height:600px;border:0}</style>\
+    <button id=left style='left:50px'>L</button><button id=right style='left:720px'>R</button>\
+    <script>var seen=[];for(const type of ['mousemove','mousedown','mouseup','click'])\
+    addEventListener(type,e=>{seen.push([type,e.clientX,e.target.id]);\
+    if(type!=='mousemove')last.textContent=type},true)</script><b id=last></b>\
+    <iframe src='http://b.test:PORT/form'></iframe>";
+
+/// Chrome answers no pointer move over an iframe that hangs. One that only
+/// passes over it still gets where it goes, and presses once.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn the_pointer_passes_an_iframe_that_hangs() {
+    let (asked, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (hangs, goes_on) = (Arc::clone(&asked), Arc::clone(&answer));
+    let fixture = HttpFixture::start(move |request| {
+        let (hangs, goes_on) = (Arc::clone(&hangs), Arc::clone(&goes_on));
+        async move {
+            let port = request.headers["host"].rsplit(':').next().unwrap();
+            Response::html(&match request.target.as_str() {
+                "/" => AROUND_AN_IFRAME.replace("PORT", port),
+                "/hang" => {
+                    hangs.notify_one();
+                    goes_on.notified().await;
+                    String::new()
+                }
+                _ => FORM.to_owned(),
+            })
+        }
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let url = format!("http://a.test:{}/", fixture.port());
+    let page = browser.new_page(&url).await.unwrap();
+    let stuck = frame(&page, "b.test", "/form").await;
+    // From here every way to `#right` and back crosses the iframe.
+    page.locator("#left").click().human().await.unwrap();
+    page.eval::<()>(
+        "setTimeout(() => {
+            const request = new XMLHttpRequest();
+            request.open('GET', '/hang', false);
+            request.send();
+        }, 0)",
+    )
+    .frame(Frame::Id(stuck.clone()))
+    .discard()
+    .await
+    .unwrap();
+    asked.notified().await;
+
+    // What the page got since the last look: the moves on the far side of the
+    // iframe, then the events with a button.
+    let seen = |right: bool| {
+        let read = format!(
+            "last.textContent='',seen.splice(0).filter(([type,x])=>type!=='mousemove'||(x>=650)==={right})\
+             .map(([type,,id])=>type==='mousemove'?type:type+' '+id)"
+        );
+        let page = page.clone();
+        async move {
+            let mut seen: Vec<String> = page.eval(&read).await.unwrap();
+            seen.dedup();
+            seen
+        }
+    };
+    seen(true).await;
+    let receipt = page.locator("#right").click().human().await.unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
+    page.wait_until(Expectation::text("#last", "click"))
+        .await
+        .unwrap();
+    let click = [
+        "mousemove",
+        "mousedown right",
+        "mouseup right",
+        "click right",
+    ];
+    assert_eq!(seen(true).await, click);
+
+    page.locator("#left").hover().human().await.unwrap();
+    assert_eq!(seen(false).await, ["mousemove"]);
+
+    // The moves of a drag over the iframe are part of the action: whether they
+    // arrived there is not known.
+    // The click after it goes to what holds both buttons.
+    let receipt = page.locator("#left").drag(670.0, 0.0).await.unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::MayHaveBeenSent);
+    page.wait_until(Expectation::text("#last", "click"))
+        .await
+        .unwrap();
+    let drag = ["mousedown left", "mousemove", "mouseup right", "click "];
+    assert_eq!(seen(true).await, drag);
+
+    // Input for the iframe itself is not reported as done.
+    let inside = page.locator("#go").in_frame(stuck);
+    let error = inside.click().human().await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
+    answer.notify_one();
+    browser.close().await.unwrap();
 }

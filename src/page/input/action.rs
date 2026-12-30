@@ -1,7 +1,8 @@
 use super::held::HeldKeyId;
 use super::{
     after_press, char_key_events, held_key_from_combo, key_event, mouse_event, press_combo,
-    release_held, type_char, typed_key, HeldInputState, MouseButton, MouseEventType, Session, Sink,
+    release_held, type_char, typed_key, HeldInputState, MouseButton, MouseEventType, Moves,
+    Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
@@ -53,6 +54,17 @@ pub(crate) enum HeldMoves {
     Named,
     /// Name no button: naming it might start a drag nobody asked for.
     Unnamed,
+}
+
+/// What an action does where a person's path has taken the pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathEnd {
+    /// It presses, once the pointer has arrived.
+    Press,
+    /// It makes the last move itself: the path stops one point short.
+    Move,
+    /// It turns the wheel.
+    Wheel,
 }
 
 /// Where a drag's pointer is after each step: slow, fast, then slow into the
@@ -208,15 +220,15 @@ impl ActionInput {
     /// Follow the human profile's path from the real pointer. An untouched
     /// page has no pointer, and then the path comes in from a random point
     /// in the viewport, as `Human::move_to` does.
-    /// With `stop_short` the last point is left for the caller to send. A
-    /// `route` replaces the usual wide curve.
+    /// `next` is what the caller does there. A `route` replaces the usual wide
+    /// curve.
     pub(crate) async fn human_move(
         &mut self,
         dispatch: &Dispatch,
         x: f64,
         y: f64,
         target: Option<(f64, f64)>,
-        stop_short: bool,
+        next: PathEnd,
         route: Option<Steering>,
     ) -> Result<()> {
         // A read, not input: sent directly, outside the action's dispatch record.
@@ -231,7 +243,7 @@ impl ActionInput {
             Some(route) => HUMAN_SPEED.steer(start, &route, (x, y), target),
             None => HUMAN_SPEED.motion(start, (x, y), target, Some(viewport)),
         };
-        if stop_short {
+        if next == PathEnd::Move {
             // The caller's own move ends the path; no point before it may
             // land in its pixel, or that move would have zero movement.
             path.pop();
@@ -248,6 +260,7 @@ impl ActionInput {
             &mut self.state,
             Sink::Tracked(dispatch),
             pacer,
+            next != PathEnd::Press,
         )
         .await
     }
@@ -620,20 +633,47 @@ impl ActionInput {
             self.pointer_to(dispatch, from.0, from.1, button, false)
                 .await?;
         }
-        let (end_x, end_y) = (x + dx, y + dy);
+        let end = (x + dx, y + dy);
+        self.drag_moves(dispatch, from, end, button).await?;
+        self.release_left(dispatch, end, 1).await?;
+        self.state.pointer = Some(end);
+        Ok(draggable)
+    }
+
+    /// The moves of a drag, each made once the last one is answered. If one
+    /// gets no answer for a while, the pointer is over a cross-site iframe that
+    /// hangs: the ones after it only keep the pace, until one is answered.
+    async fn drag_moves(
+        &mut self,
+        dispatch: &Dispatch,
+        from: (f64, f64),
+        end: (f64, f64),
+        button: Option<MouseButton>,
+    ) -> Result<()> {
+        let buttons = self.state.mouse_button_mask();
+        let mut moves = Moves::new(&self.session, Sink::Tracked(dispatch));
         let mut at = from;
-        for next in drag_path(from, (end_x, end_y)) {
+        for next in drag_path(from, end) {
+            let answered = !moves.is_waiting();
             // A mouse that stands still sends no move.
             if next != at {
                 at = next;
                 self.state.mouse_buttons.insert(MouseButton::Left, at);
-                self.pointer_to(dispatch, at.0, at.1, button, false).await?;
+                let moved = MouseEventType::MouseMoved;
+                let event = mouse_event(moved, at.0, at.1, button, None, buttons);
+                moves.send(at, event, false).await?;
+                if answered {
+                    moves.settle(&mut self.state).await?;
+                }
             }
-            tokio::time::sleep(DRAG_STEP_PAUSE).await;
+            let pause = tokio::time::Instant::now() + DRAG_STEP_PAUSE;
+            while let Ok(answer) =
+                tokio::time::timeout_at(pause, moves.answer(&mut self.state)).await
+            {
+                answer?;
+            }
         }
-        self.release_left(dispatch, (end_x, end_y), 1).await?;
-        self.state.pointer = Some((end_x, end_y));
-        Ok(draggable)
+        moves.settle(&mut self.state).await
     }
 
     /// The source page saw its HTML drag end, so cleanup need not end it.
@@ -682,6 +722,7 @@ fn strokes(text: &str) -> Vec<Stroke> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::coordinated::MOVE_PATIENCE;
     use super::*;
     use crate::cdp::test_peer::{self, next_command, send_json, Peer};
     use crate::cdp::Connection;
@@ -809,6 +850,85 @@ mod tests {
         tokio::time::resume();
         assert!(!input.has_held_input());
         seen
+    }
+
+    /// Answer every command but the moves over x = 150 to 650, where an iframe
+    /// hangs, and note the x of each move and press.
+    async fn serve_around_an_iframe(peer: &mut Peer, seen: &mut Vec<(String, f64)>) {
+        while let Some(Ok(message)) = peer.next().await {
+            let Ok(command) = serde_json::from_str::<Value>(message.to_text().unwrap()) else {
+                continue;
+            };
+            let event = &command["params"];
+            if let Some((x, kind)) = event["x"].as_f64().zip(event["type"].as_str()) {
+                seen.push((kind.to_owned(), x));
+                if (150.0..650.0).contains(&x) {
+                    continue;
+                }
+            }
+            send_json(peer, json!({"id":command["id"],"result":{}})).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_path_goes_on_past_moves_that_get_no_answer_but_not_past_its_end() {
+        let (mut input, mut peer) = input().await;
+        input.state.pointer = Some((80.0, 270.0));
+        let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+        let mut seen = Vec::new();
+        tokio::select! {
+            result = input.human_move(&dispatch, 750.0, 270.0, None, PathEnd::Press, None) => result.unwrap(),
+            () = serve_around_an_iframe(&mut peer, &mut seen) => panic!("connection closed"),
+        }
+        assert_eq!(seen.last().unwrap().1, 750.0, "{seen:?}");
+        assert_eq!(input.pointer(), Some((750.0, 270.0)));
+        let silent = |seen: &[(String, f64)]| {
+            let over = |x: &f64| (150.0..650.0).contains(x);
+            seen.iter().filter(|(_, x)| over(x)).count()
+        };
+        assert!(silent(&seen) > 1, "{seen:?}");
+
+        // A press waits for the pointer to arrive; a wheel turn need not.
+        let mut seen = Vec::new();
+        let limit = MOVE_PATIENCE + Duration::from_secs(1);
+        tokio::select! {
+            result = input.human_move(&dispatch, 400.0, 270.0, None, PathEnd::Press, None) => {
+                panic!("arrived without an answer: {result:?}")
+            }
+            () = serve_around_an_iframe(&mut peer, &mut seen) => panic!("connection closed"),
+            () = tokio::time::sleep(limit) => {}
+        }
+        tokio::select! {
+            result = input.human_move(&dispatch, 410.0, 270.0, None, PathEnd::Wheel, None) => result.unwrap(),
+            () = serve_around_an_iframe(&mut peer, &mut seen) => panic!("connection closed"),
+        }
+        assert_eq!(input.pointer(), Some((410.0, 270.0)));
+    }
+
+    #[tokio::test]
+    async fn a_drag_goes_on_past_moves_that_get_no_answer() {
+        let (mut input, mut peer) = input().await;
+        let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+        let mut seen = Vec::new();
+        let named = || async { HeldMoves::Named };
+        tokio::select! {
+            result = input.drag(&dispatch, (80.0, 270.0), (670.0, 0.0), named) => {
+                assert!(!result.unwrap());
+            }
+            () = serve_around_an_iframe(&mut peer, &mut seen) => panic!("connection closed"),
+        }
+        assert!(!input.has_held_input());
+        // Every step went out once and in order, between the press and the
+        // release, and only what got no answer is in doubt.
+        let kinds: Vec<_> = seen.iter().map(|(kind, _)| kind.as_str()).collect();
+        assert_eq!(kinds[..2], ["mouseMoved", "mousePressed"]);
+        assert_eq!(kinds[kinds.len() - 1], "mouseReleased");
+        assert_eq!(kinds.len(), DRAG_STEPS as usize + 3);
+        assert!(
+            seen.windows(2).all(|pair| pair[0].1 <= pair[1].1),
+            "{seen:?}"
+        );
+        assert_eq!(dispatch.state(), crate::DispatchState::MayHaveBeenSent);
     }
 
     // Each capital or shifted symbol waited about 100ms around Shift in every

@@ -1,5 +1,11 @@
 //! CDP mouse and key dispatch through the held-input coordinator.
 
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use futures_util::future::{select, BoxFuture, Either};
+use futures_util::stream::{FuturesUnordered, StreamExt};
+
 use super::held::{combo_modifier, held_key_from_combo, typed_key, HeldInputState, HeldKey};
 use super::MouseButton;
 use crate::cdp::{MouseEventType, Session};
@@ -18,7 +24,6 @@ const MOUSE_DRAG_AT: &str = concat!("(x,y)=>(", include_str!("mouse_drag.js"), "
 /// it is named only once [`MOUSE_DRAG`] prevents that. A press in a frame of
 /// another site is out of its reach, and those moves go without.
 async fn named_button(session: &Session, state: &mut HeldInputState) -> Option<MouseButton> {
-    use futures_util::future::{select, Either};
     use std::pin::pin;
     use MouseButton::{Back, Forward, Left, Middle, Right};
     let Some(&(x, y)) = state.mouse_buttons.get(&Left) else {
@@ -75,66 +80,158 @@ pub(crate) async fn held_mouse_move(
     let buttons = state.mouse_button_mask();
     let event = mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons);
     dispatch_held_mouse_event(session, state, event).await?;
-    state.pointer = Some((x, y));
-    for position in state.mouse_buttons.values_mut() {
-        *position = (x, y);
-    }
+    pointer_at(state, (x, y));
     Ok(())
 }
 
 /// Moves a path may have on the wire at once.
 const MOVES_IN_FLIGHT: usize = 8;
+/// How long a path waits for room among them: more than a frame. Then it goes
+/// on at that pace, as the page may be busy or its iframe may hang.
+const ROOM_WAIT: Duration = Duration::from_millis(25);
+/// How long a move that another event follows is waited for.
+pub(super) const MOVE_PATIENCE: Duration = Duration::from_secs(2);
+
+/// Pointer moves on their way. They go out in order on the one CDP socket, and
+/// Chrome takes them in order.
+///
+/// Chrome answers a move when the process of the frame under it has, so one
+/// over a cross-site iframe that hangs gets no answer, while later moves over
+/// the page around it do. Once a move is answered, nobody waits for the ones
+/// before it: the pointer has left whatever still holds them.
+pub(super) struct Moves<'a> {
+    session: &'a Session,
+    sink: Sink<'a>,
+    replies: FuturesUnordered<BoxFuture<'a, (usize, Result<()>)>>,
+    /// The points of the moves nobody has passed yet, oldest first.
+    waiting: VecDeque<(f64, f64)>,
+    /// How many moves came before those.
+    passed: usize,
+}
+
+impl<'a> Moves<'a> {
+    pub(super) fn new(session: &'a Session, sink: Sink<'a>) -> Self {
+        Self {
+            session,
+            sink,
+            replies: FuturesUnordered::new(),
+            waiting: VecDeque::new(),
+            passed: 0,
+        }
+    }
+
+    /// Queue the move to `point` that `event` makes; the next wait for an answer
+    /// writes it. `preparation` is [`Sink::send`]'s. An observer is asked now:
+    /// it may take its time, and no later move may pass this one.
+    pub(super) async fn send(
+        &mut self,
+        point: (f64, f64),
+        event: crate::cdp::InputDispatchMouseEvent,
+        preparation: bool,
+    ) -> Result<()> {
+        let (session, sink) = (self.session, self.sink);
+        if let Sink::Tracked(dispatch) = sink {
+            dispatch.announce(preparation).await?;
+        }
+        let index = self.passed + self.waiting.len();
+        self.waiting.push_back(point);
+        self.replies.push(Box::pin(async move {
+            let sent = sink.send_announced(session, "Input.dispatchMouseEvent", event, preparation);
+            (index, sent.await)
+        }));
+        Ok(())
+    }
+
+    /// Whether a move is on its way that no later one has passed.
+    pub(super) fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The next answer, which `state` then follows. Never resolves without a
+    /// move to wait for.
+    pub(super) async fn answer(&mut self, state: &mut HeldInputState) -> Result<()> {
+        while self.is_waiting() {
+            let Some((index, reply)) = self.replies.next().await else {
+                break;
+            };
+            if index < self.passed {
+                continue;
+            }
+            reply?;
+            let answered = self.waiting.drain(..=index - self.passed).next_back();
+            self.passed = index + 1;
+            if let Some(point) = answered {
+                pointer_at(state, point);
+            }
+            return Ok(());
+        }
+        std::future::pending().await
+    }
+
+    /// Wait up to `limit` until at most `most` moves are waiting.
+    async fn at_most(
+        &mut self,
+        state: &mut HeldInputState,
+        most: usize,
+        limit: Duration,
+    ) -> Result<()> {
+        let until = tokio::time::Instant::now() + limit;
+        while self.waiting.len() > most {
+            match tokio::time::timeout_at(until, self.answer(state)).await {
+                Ok(answer) => answer?,
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Wait up to [`MOVE_PATIENCE`] for the answer to the last move. Without it
+    /// the pointer is there all the same.
+    pub(super) async fn settle(&mut self, state: &mut HeldInputState) -> Result<()> {
+        self.at_most(state, 0, MOVE_PATIENCE).await?;
+        if let Some(&last) = self.waiting.back() {
+            pointer_at(state, last);
+        }
+        Ok(())
+    }
+}
+
+fn pointer_at(state: &mut HeldInputState, point: (f64, f64)) {
+    state.pointer = Some(point);
+    for position in state.mouse_buttons.values_mut() {
+        *position = point;
+    }
+}
 
 /// Send a paced pointer path without waiting for each move's reply. Chrome
 /// answers a move only once it has drawn a frame, so a move sent after the
 /// last one's reply goes out at 60 Hz and every `pointermove` carries one
 /// coalesced event; a real mouse reports about every 8ms, faster than frames.
-/// Moves go out in order on the one CDP socket. `state` follows each
-/// answered move, so a failure leaves the pointer where Chrome last put it.
+/// `state` follows each answered move, so a failure leaves the pointer where
+/// Chrome last put it. The last move has to be answered, unless `goes_on`: the
+/// caller then sends another event, whose answer counts.
 pub(crate) async fn paced_moves(
     session: &Session,
     state: &mut HeldInputState,
     sink: Sink<'_>,
     mut pacer: crate::stealth::human::profile::Pacer,
+    goes_on: bool,
 ) -> Result<()> {
-    use futures_util::stream::{FuturesOrdered, StreamExt};
     let button = named_button(session, state).await;
     let buttons = state.mouse_button_mask();
     let modifiers = state.active_key_modifiers();
-    let send = |(x, y): (f64, f64)| async move {
-        sink.send(
-            session,
-            "Input.dispatchMouseEvent",
-            mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons).holding(modifiers),
-            true,
-        )
-        .await
-        .map(|()| (x, y))
-    };
-    let mut in_flight = FuturesOrdered::new();
+    let mut moves = Moves::new(session, sink);
     // Moves are sent in whole pixels, so two path points can land on the
     // same pixel; a real mouse never reports a move without movement.
     let mut last_pixel = state.pointer.map(|(x, y)| (x.round(), y.round()));
-    let answered = |state: &mut HeldInputState, (x, y): (f64, f64)| {
-        state.pointer = Some((x, y));
-        for position in state.mouse_buttons.values_mut() {
-            *position = (x, y);
-        }
-    };
     loop {
         let next = {
             let mut pace = std::pin::pin!(pacer.next());
             loop {
-                if in_flight.is_empty() {
-                    break pace.await;
-                }
-                match futures_util::future::select(pace.as_mut(), in_flight.next()).await {
-                    futures_util::future::Either::Left((point, _)) => break point,
-                    futures_util::future::Either::Right((reply, _)) => {
-                        if let Some(reply) = reply {
-                            answered(state, reply?);
-                        }
-                    }
+                let answer = std::pin::pin!(moves.answer(state));
+                match select(pace.as_mut(), answer).await {
+                    Either::Left((point, _)) => break point,
+                    Either::Right((answer, _)) => answer?,
                 }
             }
         };
@@ -144,16 +241,17 @@ pub(crate) async fn paced_moves(
             continue;
         }
         last_pixel = Some(pixel);
-        while in_flight.len() >= MOVES_IN_FLIGHT {
-            if let Some(reply) = in_flight.next().await {
-                answered(state, reply?);
-            }
-        }
+        moves.at_most(state, MOVES_IN_FLIGHT - 1, ROOM_WAIT).await?;
         // The next pace polls it at once, so it is written at its due time.
-        in_flight.push_back(send(point));
+        let (x, y) = point;
+        let event = mouse_event(MouseEventType::MouseMoved, x, y, button, None, buttons);
+        moves.send(point, event.holding(modifiers), true).await?;
     }
-    while let Some(reply) = in_flight.next().await {
-        answered(state, reply?);
+    if goes_on {
+        moves.settle(state).await?;
+    }
+    while moves.is_waiting() && !goes_on {
+        moves.answer(state).await?;
     }
     Ok(())
 }
@@ -637,6 +735,21 @@ impl Sink<'_> {
         event: impl serde::Serialize,
         preparation: bool,
     ) -> Result<()> {
+        if let Sink::Tracked(dispatch) = self {
+            dispatch.announce(preparation).await?;
+        }
+        self.send_announced(session, method, event, preparation)
+            .await
+    }
+
+    /// [`Self::send`] for an event its observer has been asked about.
+    async fn send_announced(
+        self,
+        session: &Session,
+        method: &str,
+        event: impl serde::Serialize,
+        preparation: bool,
+    ) -> Result<()> {
         match self {
             Sink::Direct => session
                 .send::<_, serde_json::Value>(method, &event)
@@ -644,7 +757,7 @@ impl Sink<'_> {
                 .map(drop)
                 .map_err(crate::Error::input_may_have_landed),
             Sink::Tracked(dispatch) => dispatch
-                .send(session, method, serde_json::to_value(event)?, preparation)
+                .send_announced(session, method, serde_json::to_value(event)?, preparation)
                 .await
                 .map(drop),
         }

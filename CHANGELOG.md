@@ -54,6 +54,12 @@ All notable changes to this project will be documented in this file.
   One where a search has found something is given 10 s, and is not taken for empty
   after that: `exists`, `count`, `state` and `all` still fail with `unresponsive`
   when nothing matches elsewhere, and a wait for something to go goes on.
+- The pointer no longer gets stuck on a cross-site iframe that hangs or is busy.
+  Chrome does not answer a move over such an iframe, and a click or hover at human
+  pace, or a drag, whose way led across it waited for that answer until its
+  deadline. It now goes on: a click takes as long as without the iframe, a drag 2 s
+  more. The receipt of such a drag says `MayHaveBeenSent`, as the moves over the
+  iframe may be lost. A drag and drop of the page (HTML) still gets stuck there.
 - `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
   themselves finds the one with the text, not the `<div>`, whose middle a click
   pressed.
