@@ -45,8 +45,8 @@ jobs:
           open(p,'w').write(s)
           EOF
           git diff --stat
-          cargo test --test integration --all-features --locked --no-run
-          bin=$(ls -t target/debug/deps/integration-* | grep -v '\.' | head -1)
+          CARGO_TERM_COLOR=never cargo test --test integration --all-features --locked --no-run 2>&1 | tee build.txt
+          bin=$(sed -n 's/.*Executable.*(\(.*\))$/\1/p' build.txt); test -x "$bin"
           t=click_effects::a_tab_that_opens_does_not_hold_up_the_tab_that_acts
           end=$((SECONDS+900))
           work() { i=0; while [ $SECONDS -lt $end ]; do i=$((i+1)); "$bin" --ignored --exact $t --nocapture > "out.$1.$i" 2>&1 || true; done; }
