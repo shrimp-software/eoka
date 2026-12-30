@@ -146,38 +146,40 @@ async fn serve(pages: Vec<String>) -> HttpFixture {
     .await
 }
 
-async fn every_pattern(mode: Mode) {
+/// Every way to drag, at machine speed and as a person.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn every_drag_reaches_the_page() {
     let patterns = patterns();
     let pages = patterns.iter().map(|p| document(&p.body, p.script));
     let fixture = serve(pages.collect()).await;
-    let browser = support::launch(|c| c.mode = mode).await;
-    let page = browser.new_page("about:blank").await.unwrap();
     let mut failed = Vec::new();
-    for (index, pattern) in patterns.iter().enumerate() {
-        for way in [Way::Locator, Way::Mouse, Way::Human] {
-            page.goto(format!("{}{index}", fixture.url)).await.unwrap();
-            drag(&page, way).await;
-            let works = format!("{} && started===0", pattern.works);
-            if !holds(&page, &works).await {
-                let seen: String = page.eval("seen()").no_await().await.unwrap();
-                failed.push(format!("{} by {way:?}: {seen}", pattern.name));
+    for (mode, ways) in [
+        (Mode::Plain, &[Way::Locator, Way::Mouse][..]),
+        (Mode::default(), &[Way::Locator]),
+    ] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page("about:blank").await.unwrap();
+        for (index, pattern) in patterns.iter().enumerate() {
+            for &way in ways {
+                page.goto(format!("{}{index}", fixture.url)).await.unwrap();
+                // A navigation does not wait for frames, which are still blank
+                // when their page is interactive, and raw input goes in at once.
+                page.eval("new Promise(done=>document.readyState==='complete'?done():addEventListener('load',done))")
+                    .discard()
+                    .await
+                    .unwrap();
+                drag(&page, way).await;
+                let works = format!("{} && started===0", pattern.works);
+                if !holds(&page, &works).await {
+                    let seen: String = page.eval("seen()").no_await().await.unwrap();
+                    failed.push(format!("{} by {way:?}: {seen}", pattern.name));
+                }
             }
         }
+        browser.close().await.unwrap();
     }
-    browser.close().await.unwrap();
     assert!(failed.is_empty(), "{failed:#?}");
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn every_drag_reaches_the_page_in_stealth_mode() {
-    every_pattern(Mode::default()).await;
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn every_drag_reaches_the_page_in_plain_mode() {
-    every_pattern(Mode::Plain).await;
 }
 
 #[tokio::test]

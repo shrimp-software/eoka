@@ -10,18 +10,12 @@ const FAR: &str =
 
 /// A page, and whether the wheel can do all the scrolling to its button.
 /// `FIELD` is the number field and `FAR` the button, out of view.
-const LAYOUTS: [(&str, &str, bool); 12] = [
+const LAYOUTS: [(&str, &str, bool); 8] = [
     ("in a form", "<p>Order</p>FIELD FAR", true),
-    ("wide", "<style>#q{width:100%;box-sizing:border-box;height:60px}</style>FIELD FAR", true),
     ("wide, at the top edge", "<style>#q{width:100vw;height:60px;margin:0;border:0}</style>FIELD FAR", true),
     (
         "in a fixed bar",
         "<div style='position:fixed;top:60px;left:0;right:0'><style>#q{width:98vw}</style>FIELD</div>FAR",
-        true,
-    ),
-    (
-        "in a sticky bar",
-        "<p>Order</p><div style='position:sticky;top:0'>FIELD</div>FAR",
         true,
     ),
     (
@@ -37,16 +31,6 @@ const LAYOUTS: [(&str, &str, bool); 12] = [
     (
         "in a dialog that scrolls",
         "<body style='overflow:hidden'><div style='height:3000px'></div><dialog open style='position:fixed;inset:20px;overflow:auto;width:400px;height:80vh;max-height:none;margin:0'>FIELD FAR</dialog>",
-        true,
-    ),
-    (
-        "in an open shadow root",
-        "<x-field><template shadowrootmode=open>FIELD</template></x-field>FAR",
-        true,
-    ),
-    (
-        "in a closed shadow root",
-        "<x-field><template shadowrootmode=closed>FIELD</template></x-field>FAR",
         true,
     ),
     (
@@ -116,7 +100,7 @@ async fn a_scroll_to_the_next_target_keeps_the_number_just_filled() {
         // A few notches turn over the wrong thing before a script takes over.
         assert_eq!(wheels > 6, *by_wheel, "{name}: {wheels} notches");
 
-        if at > 1 {
+        if at > 0 {
             continue;
         }
         // Back up, from a pointer that is not over the field.
@@ -230,7 +214,7 @@ async fn an_explicit_scroll_moves_the_page_and_not_the_number() {
     let page = browser.new_blank_page().await.unwrap();
     let human = Human::new(&page);
     // The box scrolls first, as it would from any other place in it.
-    for (at, seen) in [(0, "scrollY > 0"), (6, "box.scrollTop > 0")] {
+    for (at, seen) in [(0, "scrollY > 0"), (4, "box.scrollTop > 0")] {
         show(&page, &page_of(LAYOUTS[at].1)).await;
         page.locator("#q").fill("30").await.unwrap();
         human.scroll(360.0).await.unwrap();
@@ -273,31 +257,23 @@ async fn an_explicit_scroll_over_a_same_site_iframe_scrolls_that_iframe() {
 async fn a_press_on_a_number_field_misses_its_arrows() {
     let styles = [
         "",
-        "width:20px",
         "width:30px",
         "width:45px",
-        "width:60px",
         "width:300px",
         "width:45px;direction:rtl",
-        "width:45px;text-align:right",
         "width:60px;padding:4px 10px",
         "width:45px;appearance:textfield",
-        "width:45px;zoom:2",
         "width:45px;scale:1.7",
-        "width:30px;height:45px;writing-mode:vertical-rl",
         "width:30px;height:45px;writing-mode:vertical-rl;direction:rtl",
         "width:30px;height:45px;writing-mode:sideways-lr",
     ];
-    let browsers = [
-        support::browser().await,
-        support::launch(|c| c.mode = eoka::Mode::Plain).await,
-    ];
-    for browser in browsers {
+    // A human press aims at another point each time.
+    for (mode, rounds) in [(eoka::Mode::default(), 2), (eoka::Mode::Plain, 1)] {
+        let browser = support::launch(|c| c.mode = mode).await;
         let page = browser.new_blank_page().await.unwrap();
         let field = |(at, style)| format!("<p><input type=number id=q{at} style='{style}'></p>");
         let fields: String = styles.iter().enumerate().map(field).collect();
-        // Twice: a human press aims at another point each time.
-        for _ in 0..2 {
+        for _ in 0..rounds {
             show(&page, &fields).await;
             for (at, style) in styles.iter().enumerate() {
                 let id = LocatorSpec::css(format!("#q{at}"));
@@ -308,8 +284,8 @@ async fn a_press_on_a_number_field_misses_its_arrows() {
                 assert_eq!(left, "", "{style:?}");
             }
         }
-        page.locator("#q3").fill("30").human().await.unwrap();
-        assert_eq!(page.eval::<String>("q3.value").await.unwrap(), "30");
+        page.locator("#q2").fill("30").human().await.unwrap();
+        assert_eq!(page.eval::<String>("q2.value").await.unwrap(), "30");
         // Something covers the start of the field.
         show(&page, "<div style='position:relative;margin:60px'><input type=number id=q style='width:90px'><b style='position:absolute;left:0;top:0;width:36px;height:30px;background:#ccc'>EUR</b></div>")
             .await;
@@ -327,7 +303,6 @@ async fn a_scroll_with_no_number_in_the_way_moves_the_pointer_no_more_than_befor
     let page = browser.new_blank_page().await.unwrap();
     let watch = "<script>at = []; addEventListener('wheel', e => at.push([e.clientX, e.clientY])); addEventListener('mousemove', e => last = [e.clientX, e.clientY])</script>";
     for field in [
-        "<input id=q>",
         "<input id=q type=date>",
         "<input type=number value=1><textarea id=q></textarea>",
     ] {

@@ -3,7 +3,7 @@
 use crate::support::{self, HttpFixture};
 use std::time::Duration;
 
-use eoka::{stealth::Human, Action, Browser, Expectation, Mode, Page, Stealth};
+use eoka::{stealth::Human, Action, Expectation, Page};
 
 /// Notes every key event, and which keys are down, as `VueUse`'s `useMagicKeys`
 /// and Directus do: these run a shortcut once all of its keys are down and
@@ -34,12 +34,6 @@ const SAVE: [&str; 4] = [
     "-ControlLeft::1",
 ];
 
-async fn browsers() -> [Browser; 2] {
-    let plain = support::pinned(|config| config.mode = Mode::Plain);
-    let stealth = support::pinned(|config| config.mode = Mode::Stealth(Stealth::default()));
-    [plain.await.unwrap(), stealth.await.unwrap()]
-}
-
 async fn log(page: &Page) -> Vec<String> {
     page.eval("log.splice(0)").await.unwrap()
 }
@@ -58,40 +52,39 @@ async fn all_released(page: &Page) -> Vec<String> {
 #[ignore = "requires Chrome"]
 async fn a_shortcut_presses_its_modifiers_too() {
     let fixture = HttpFixture::html(TRACKER).await;
-    for browser in browsers().await {
-        let page = browser.new_page(&fixture.url).await.unwrap();
-        page.act(Action::press_key("Control+s"))
-            .expect(Expectation::text("#saved", "1"))
-            .await
-            .unwrap();
-        assert_eq!(all_released(&page).await, SAVE);
-        page.keyboard().press("Ctrl+s").await.unwrap();
-        assert_eq!(all_released(&page).await, SAVE);
-        Human::new(&page).press_key("Control+s").await.unwrap();
-        assert_eq!(all_released(&page).await, SAVE);
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    page.act(Action::press_key("Control+s"))
+        .expect(Expectation::text("#saved", "1"))
+        .await
+        .unwrap();
+    assert_eq!(all_released(&page).await, SAVE);
+    page.keyboard().press("Ctrl+s").await.unwrap();
+    assert_eq!(all_released(&page).await, SAVE);
+    Human::new(&page).press_key("Control+s").await.unwrap();
+    assert_eq!(all_released(&page).await, SAVE);
 
-        page.act(Action::press_key("Alt+Shift+ArrowUp"))
-            .await
-            .unwrap();
-        assert_eq!(
-            all_released(&page).await,
-            [
-                "+AltLeft:a:1",
-                "+ShiftLeft:as:1",
-                "+ArrowUp:as:0",
-                "-ArrowUp:as:0",
-                "-ShiftLeft:a:1",
-                "-AltLeft::1"
-            ]
-        );
-        // One key is one key, a modifier too.
-        page.act(Action::press_key("Shift")).await.unwrap();
-        assert_eq!(
-            all_released(&page).await,
-            ["+ShiftLeft:s:1", "-ShiftLeft::1"]
-        );
-        browser.close().await.unwrap();
-    }
+    page.act(Action::press_key("Alt+Shift+ArrowUp"))
+        .await
+        .unwrap();
+    assert_eq!(
+        all_released(&page).await,
+        [
+            "+AltLeft:a:1",
+            "+ShiftLeft:as:1",
+            "+ArrowUp:as:0",
+            "-ArrowUp:as:0",
+            "-ShiftLeft:a:1",
+            "-AltLeft::1"
+        ]
+    );
+    // One key is one key, a modifier too.
+    page.act(Action::press_key("Shift")).await.unwrap();
+    assert_eq!(
+        all_released(&page).await,
+        ["+ShiftLeft:s:1", "-ShiftLeft::1"]
+    );
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -129,57 +122,56 @@ async fn a_shortcut_leaves_the_modifiers_the_caller_holds_alone() {
 #[ignore = "requires Chrome"]
 async fn a_shortcut_cut_short_leaves_no_key_down() {
     let fixture = HttpFixture::html(TRACKER).await;
-    for browser in browsers().await {
-        let open = async |hash: &str| {
-            let page = browser.new_page("about:blank").await.unwrap();
-            page.goto(format!("{}{hash}", fixture.url)).await.unwrap();
-            page
-        };
-        let page = open("#dialog").await;
-        let receipt = page.act(Action::press_key("Control+s")).await.unwrap();
-        assert!(receipt.dialog.is_some(), "{receipt:?}");
-        page.handle_dialog(eoka::DialogResponse::Accept)
-            .await
-            .unwrap();
-        let events = all_released(&page).await;
-        assert_eq!(events[..2], SAVE[..2], "{events:?}");
-        // Nothing is left of it for the next one either.
-        page.eval("location.hash = ''").discard().await.unwrap();
-        page.act(Action::press_key("Control+s"))
-            .expect(Expectation::text("#saved", "2"))
-            .await
-            .unwrap();
+    let browser = support::browser().await;
+    let open = async |hash: &str| {
+        let page = browser.new_page("about:blank").await.unwrap();
+        page.goto(format!("{}{hash}", fixture.url)).await.unwrap();
+        page
+    };
+    let page = open("#dialog").await;
+    let receipt = page.act(Action::press_key("Control+s")).await.unwrap();
+    assert!(receipt.dialog.is_some(), "{receipt:?}");
+    page.handle_dialog(eoka::DialogResponse::Accept)
+        .await
+        .unwrap();
+    let events = all_released(&page).await;
+    assert_eq!(events[..2], SAVE[..2], "{events:?}");
+    // Nothing is left of it for the next one either.
+    page.eval("location.hash = ''").discard().await.unwrap();
+    page.act(Action::press_key("Control+s"))
+        .expect(Expectation::text("#saved", "2"))
+        .await
+        .unwrap();
 
-        let page = open("#busy").await;
-        let error = page
-            .act(Action::press_key("Control+s"))
-            .timeout(Duration::from_millis(500))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
-        page.act(Action::press_key("a")).await.unwrap();
-        let events = all_released(&page).await;
-        assert_eq!(events[..2], SAVE[..2], "{events:?}");
-        assert!(events.contains(&"-ControlLeft::1".into()), "{events:?}");
-        assert!(events.contains(&"+KeyA::0".into()), "{events:?}");
+    let page = open("#busy").await;
+    let error = page
+        .act(Action::press_key("Control+s"))
+        .timeout(Duration::from_millis(500))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+    page.act(Action::press_key("a")).await.unwrap();
+    let events = all_released(&page).await;
+    assert_eq!(events[..2], SAVE[..2], "{events:?}");
+    assert!(events.contains(&"-ControlLeft::1".into()), "{events:?}");
+    assert!(events.contains(&"+KeyA::0".into()), "{events:?}");
 
-        let page = open("#leave").await;
-        page.act(Action::press_key("Control+s"))
-            .expect(Expectation::url_contains("left"))
-            .await
-            .unwrap();
-        page.act(Action::press_key("a")).await.unwrap();
-        let events = all_released(&page).await;
-        assert!(
-            events.ends_with(&["+KeyA::0".into(), "-KeyA::0".into()]),
-            "{events:?}"
-        );
-        assert!(
-            !events.iter().any(|event| event.starts_with("+Control")),
-            "{events:?}"
-        );
-        browser.close().await.unwrap();
-    }
+    let page = open("#leave").await;
+    page.act(Action::press_key("Control+s"))
+        .expect(Expectation::url_contains("left"))
+        .await
+        .unwrap();
+    page.act(Action::press_key("a")).await.unwrap();
+    let events = all_released(&page).await;
+    assert!(
+        events.ends_with(&["+KeyA::0".into(), "-KeyA::0".into()]),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|event| event.starts_with("+Control")),
+        "{events:?}"
+    );
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]

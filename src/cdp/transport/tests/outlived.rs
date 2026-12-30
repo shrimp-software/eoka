@@ -44,7 +44,8 @@ async fn browser(
             open.push(socket);
         }
     });
-    pause_time();
+    // These wait for minutes and send little, so larger steps will do.
+    pause_time(50);
     (transport.unwrap(), peer, asked)
 }
 
@@ -59,7 +60,7 @@ async fn call(transport: &Transport, params: &Value) {
 }
 
 /// Long enough for any verdict in these tests.
-const SECONDS: u64 = 400;
+const SECONDS: u64 = 250;
 
 #[tokio::test]
 async fn a_connection_the_browser_outlived_is_reported_as_lost() {

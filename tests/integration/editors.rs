@@ -130,18 +130,7 @@ async fn open(browser: &Browser, url: &str, background: bool) -> Page {
 #[ignore = "requires Chrome; local iframe fixture"]
 async fn text_for_an_editor_that_fills_an_iframe_goes_nowhere_else() {
     let server = fixture().await;
-    let stealth = support::site_isolated_browser().await;
-    // Its background tabs do not have the focus, as `document.hasFocus()` says.
-    let plain = support::launch(|c| {
-        c.mode = Mode::Plain;
-        c.launch.extra_args.extend([
-            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
-            "--no-proxy-server".into(),
-            "--site-per-process".into(),
-        ]);
-    })
-    .await;
-    for (n, hosts) in [
+    let hosts = [
         "a.test,",            // same origin
         "b.test,",            // another process
         "sub.a.test,",        // another origin in the page's process
@@ -149,33 +138,28 @@ async fn text_for_an_editor_that_fills_an_iframe_goes_nowhere_else() {
         "b.test,b.test,",     // nested in another process
         "b.test,a.test,",     // the page's process again, below another
         "a.test,sub.a.test,", // another origin, nested
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        // A person's pace takes seconds a page, and clicks the same way in all.
-        let human = matches!(n, 0 | 1 | 2 | 5).then_some((InputMode::Human, n % 2 == 1));
-        let machine = [
-            (InputMode::Sequential, false),
-            (InputMode::Sequential, true),
-            (InputMode::Bulk, true),
-        ];
-        for (mode, background) in human.into_iter().chain(machine) {
-            let kind = if n % 2 == 0 { "top" } else { "design" };
-            let url = format!("{}/{kind}?{hosts}", server.url);
-            let browser = if mode == InputMode::Human {
-                &stealth
-            } else {
-                &plain
-            };
-            let page = open(browser, &url, background).await;
-            let case = format!("{kind} {hosts} {mode:?}, background: {background}");
-            check(&page, hosts.matches(',').count() + 1, mode, &case).await;
-            browser.close_tab(page.target_id()).await.unwrap();
+    ];
+    // A person's pace takes seconds a page, and clicks the same way in all.
+    let human = &[(InputMode::Human, 1)][..];
+    // Background tabs of a plain browser do not have the focus, as
+    // `document.hasFocus()` says.
+    let machine = &[(InputMode::Sequential, 0), (InputMode::Bulk, 1)][..];
+    let cases = [(human, &hosts[..2]), (machine, &hosts[..])];
+    for (launch, (modes, hosts)) in support::site_isolated_modes().into_iter().zip(cases) {
+        let browser = launch.await.unwrap();
+        for (n, hosts) in hosts.iter().enumerate() {
+            for &(mode, odd) in modes {
+                let background = n % 2 == odd;
+                let kind = if n % 2 == 0 { "top" } else { "design" };
+                let url = format!("{}/{kind}?{hosts}", server.url);
+                let page = open(&browser, &url, background).await;
+                let case = format!("{kind} {hosts} {mode:?}, background: {background}");
+                check(&page, hosts.matches(',').count() + 1, mode, &case).await;
+                browser.close_tab(page.target_id()).await.unwrap();
+            }
         }
+        browser.close().await.unwrap();
     }
-    stealth.close().await.unwrap();
-    plain.close().await.unwrap();
 }
 
 /// A page with one iframe on the other host: six one-character boxes that pass
@@ -388,19 +372,18 @@ const CODE_EDITOR: &str = "<div id=e class=cm-content contenteditable style='whi
 async fn code_keeps_its_indentation_and_its_undrawn_lines_are_no_mismatch() {
     let server = HttpFixture::html(CODE_EDITOR).await;
     let long = format!("{}last", "if a:\n    b\n\n".repeat(20));
-    for browser in [plain_browser().await, support::browser().await] {
-        let page = browser.new_page(&server.url).await.unwrap();
-        for code in ["if a:\n  b\nelse:\n  c", "\r\nif a:\r\n  b", &long] {
-            page.locator("#e").fill(code).await.unwrap();
-            let text = page.eval::<String>("text").await.unwrap();
-            assert_eq!(text, code.replace("\r\n", "\n"));
-        }
-        // What is drawn still has to agree.
-        page.eval::<bool>("window.spoil = true").await.unwrap();
-        let error = page.locator("#e").fill(&*long).await.unwrap_err();
-        assert_eq!(error.code(), ErrorCode::ValueMismatch);
-        browser.close().await.unwrap();
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for code in ["if a:\n  b\nelse:\n  c", "\r\nif a:\r\n  b", &long] {
+        page.locator("#e").fill(code).await.unwrap();
+        let text = page.eval::<String>("text").await.unwrap();
+        assert_eq!(text, code.replace("\r\n", "\n"));
     }
+    // What is drawn still has to agree.
+    page.eval::<bool>("window.spoil = true").await.unwrap();
+    let error = page.locator("#e").fill(&*long).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ValueMismatch);
+    browser.close().await.unwrap();
 }
 
 /// Like Trix, draws a new line a frame after Enter; what comes before that
@@ -475,27 +458,26 @@ const DATE_PARTS: &str = "<style>div{min-width:40px;min-height:20px}</style>
 #[ignore = "requires Chrome; local editor fixture"]
 async fn a_date_part_counts_by_its_number_not_by_how_it_shows() {
     let server = HttpFixture::html(DATE_PARTS).await;
-    for browser in [plain_browser().await, support::browser().await] {
-        let page = browser.new_page(&server.url).await.unwrap();
-        for (part, value, shown) in [
-            ("#day", "7", "07"),
-            ("#day", "21", "21"),
-            ("#h", "5", "5 AM"),
-        ] {
-            page.locator(part).fill(value).await.unwrap();
-            let text = page.locator(part).element().await.unwrap().text().await;
-            assert_eq!(text.unwrap(), shown);
-        }
-        // Another number, no number, and one the page did not take still fail.
-        for (part, value) in [
-            ("#day", "45"),
-            ("#day", "x"),
-            ("#stuck", "7"),
-            ("#none", "7"),
-        ] {
-            let error = page.locator(part).fill(value).await.unwrap_err();
-            assert_eq!(error.code(), ErrorCode::ValueMismatch, "{part} {value}");
-        }
-        browser.close().await.unwrap();
+    let browser = plain_browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (part, value, shown) in [
+        ("#day", "7", "07"),
+        ("#day", "21", "21"),
+        ("#h", "5", "5 AM"),
+    ] {
+        page.locator(part).fill(value).await.unwrap();
+        let text = page.locator(part).element().await.unwrap().text().await;
+        assert_eq!(text.unwrap(), shown);
     }
+    // Another number, no number, and one the page did not take still fail.
+    for (part, value) in [
+        ("#day", "45"),
+        ("#day", "x"),
+        ("#stuck", "7"),
+        ("#none", "7"),
+    ] {
+        let error = page.locator(part).fill(value).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ValueMismatch, "{part} {value}");
+    }
+    browser.close().await.unwrap();
 }

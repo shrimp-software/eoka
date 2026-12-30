@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- A launched Chrome no longer keeps a hidden page for the address bar's AI Mode
+  box (`WebUIOmniboxAimPopup`): with one tab open it takes about 35 MB less
+  memory, with seven about 100 MB less.
+
 ## [0.27.3] - 2026-12-29
 
 ### Changed

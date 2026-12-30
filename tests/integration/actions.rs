@@ -49,35 +49,6 @@ async fn actions_wait_for_replacement_and_verify_one_click() {
 
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
-async fn fill_select_and_navigation_verify_intrinsic_results() {
-    let server=support::HttpFixture::html("<input id=name><select id=choice><option value=a>A</option><option value=b>B</option></select>").await;
-    let browser = support::browser().await;
-    let page = browser.new_blank_page().await.unwrap();
-    page.act(Action::navigate(&server.url))
-        .options(ActionOptions::default())
-        .strict()
-        .await
-        .unwrap();
-    page.locator("#name").fill("secret").strict().await.unwrap();
-    let receipt = page.locator("#name").fill("secret").strict().await.unwrap();
-    assert!(receipt.already_satisfied);
-    assert_eq!(receipt.dispatch, DispatchState::NotSent);
-    page.locator("#choice")
-        .select(["b"])
-        .strict()
-        .await
-        .unwrap();
-    assert_eq!(
-        page.eval::<String>("document.querySelector('#choice').value")
-            .await
-            .unwrap(),
-        "b"
-    );
-    browser.close().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome; local action fixture"]
 async fn goto_checks_its_expectation_on_the_new_document() {
     let server = support::HttpFixture::html("<h1>Item</h1>").await;
     let browser = support::browser().await;

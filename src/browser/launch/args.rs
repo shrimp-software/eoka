@@ -134,7 +134,8 @@ pub(super) fn accept_languages(
 
 /// Features every launch disables (see `stealth_args`).
 #[cfg(not(target_os = "macos"))]
-const DISABLED_FEATURES: &str = "AutomationControlled,RenderDocument,WebUIOmniboxPopup";
+const DISABLED_FEATURES: &str =
+    "AutomationControlled,RenderDocument,WebUIOmniboxPopup,WebUIOmniboxAimPopup";
 /// On macOS, branded Chrome also clones its app bundle (about 700 MB) into
 /// `/private/var/folders/.../X/com.google.Chrome.code_sign_clone/` at every
 /// launch, and only a normal quit deletes it: a killed Chrome, or one that
@@ -142,7 +143,7 @@ const DISABLED_FEATURES: &str = "AutomationControlled,RenderDocument,WebUIOmnibo
 /// `MacAppCodeSignClone` Chrome makes no copy (checked on Chrome 158).
 #[cfg(target_os = "macos")]
 const DISABLED_FEATURES: &str =
-    "AutomationControlled,RenderDocument,WebUIOmniboxPopup,MacAppCodeSignClone";
+    "AutomationControlled,RenderDocument,WebUIOmniboxPopup,WebUIOmniboxAimPopup,MacAppCodeSignClone";
 
 /// Chrome flags for a stealth launch with this config and fingerprint.
 pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) -> Vec<String> {
@@ -160,6 +161,7 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         // WebUIOmniboxPopup preloads the address bar's dropdown as a WebUI
         // renderer in every window, ~24 MiB per page eoka opens (each gets
         // its own window); without it the dropdown is drawn natively.
+        // WebUIOmniboxAimPopup does the same for the AI Mode box, ~35 MiB.
         format!("--disable-features={DISABLED_FEATURES}"),
         // CDPScreenshotNewSurface captures on a separate surface: faster, and the
         // page sees no viewport resize while it happens.

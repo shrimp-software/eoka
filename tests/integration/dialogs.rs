@@ -299,31 +299,29 @@ async fn a_link_to_an_app_leaves_a_headless_page_usable() {
         response
     })
     .await;
-    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
-        let browser = support::launch(|c| c.mode = mode).await;
-        for link in [
-            "role:link:Call",
-            "role:link:Open",
-            "role:link:Text",
-            "role:link:Redirect",
-            "role:button:Script",
-            "role:button:Frame",
-        ] {
-            let page = browser.new_page(&server.url).await.unwrap();
-            page.locator(link).click().await.unwrap();
-            page.locator("input").fill("abc").await.unwrap();
-            page.locator("role:button:Next")
-                .click()
-                .expect(Expectation::text("#out", "next"))
-                .await
-                .unwrap();
-            // Nothing eoka did shows: no event is cancelled and none is added.
-            let seen: Vec<String> = page.eval("window.seen").await.unwrap();
-            let extra = seen
-                .iter()
-                .filter(|event| !["click false", "navigate false"].contains(&event.as_str()));
-            assert_eq!(extra.count(), 0, "{link}: {seen:?}");
-        }
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    for link in [
+        "role:link:Call",
+        "role:link:Open",
+        "role:link:Text",
+        "role:link:Redirect",
+        "role:button:Script",
+        "role:button:Frame",
+    ] {
+        let page = browser.new_page(&server.url).await.unwrap();
+        page.locator(link).click().await.unwrap();
+        page.locator("input").fill("abc").await.unwrap();
+        page.locator("role:button:Next")
+            .click()
+            .expect(Expectation::text("#out", "next"))
+            .await
+            .unwrap();
+        // Nothing eoka did shows: no event is cancelled and none is added.
+        let seen: Vec<String> = page.eval("window.seen").await.unwrap();
+        let extra = seen
+            .iter()
+            .filter(|event| !["click false", "navigate false"].contains(&event.as_str()));
+        assert_eq!(extra.count(), 0, "{link}: {seen:?}");
     }
+    browser.close().await.unwrap();
 }

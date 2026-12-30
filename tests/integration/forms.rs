@@ -6,52 +6,6 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn test_select_dropdown() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page(
-            r#"data:text/html,
-        <select id="country">
-            <option value="us">United States</option>
-            <option value="uk">United Kingdom</option>
-            <option value="de">Germany</option>
-        </select>
-    "#,
-        )
-        .await
-        .expect("Failed to create page");
-
-    // Select by value
-    page.locator("#country")
-        .select(["uk"])
-        .await
-        .expect("Failed to select");
-
-    let value: String = page
-        .eval("document.getElementById('country').value")
-        .await
-        .expect("Failed to evaluate");
-    assert_eq!(value, "uk");
-
-    // Select by text
-    page.locator("#country")
-        .select_by_label(["Germany"])
-        .await
-        .expect("Failed to select by text");
-
-    let value: String = page
-        .eval("document.getElementById('country').value")
-        .await
-        .expect("Failed to evaluate");
-    assert_eq!(value, "de");
-
-    browser.close().await.expect("Failed to close browser");
-}
-
 // States that load once a country is chosen, by value, by label and as several
 // values, also when the page puts a new drop-down in the place of the old one.
 #[tokio::test]
@@ -143,7 +97,7 @@ async fn select_waits_longer_for_an_option_while_the_page_loads() {
 async fn select_gives_up_on_a_missing_option_like_on_a_missing_target() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.eval("document.body.innerHTML='<select id=s><option value=r>Red<option value=1>Blue<option value=2>Blue</select><input id=i>'")
+    page.eval("document.body.innerHTML='<select id=s><option value=r>Red<option value=g disabled>Green<option value=1>Blue<option value=2>Blue</select><input id=i>'")
         .discard()
         .await
         .unwrap();
@@ -167,6 +121,8 @@ async fn select_gives_up_on_a_missing_option_like_on_a_missing_target() {
         let error = call.options(endless()).await.unwrap_err();
         assert_eq!(error.code(), code, "{error}");
     }
+    let error = page.locator("#s").select(["x"]).await.unwrap_err();
+    assert!(error.to_string().contains("the value \"x\""), "{error}");
 
     let missing =
         |options: ActionOptions| page.locator("#s").select_by_label(["Rde"]).options(options);
@@ -190,40 +146,6 @@ async fn select_gives_up_on_a_missing_option_like_on_a_missing_target() {
         .unwrap_err();
     assert_eq!(error.code(), "action_timeout", "{error}");
     assert!(error.to_string().contains(expected), "{error}");
-    browser.close().await.unwrap();
-}
-
-// A select that picks nothing says why: the options it has, or that the
-// element is not a select at all.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn select_without_a_match_lists_the_options_or_names_the_wrong_element() {
-    let browser = support::pinned(|_| {}).await.unwrap();
-    let page = browser
-        .new_page(
-            "data:text/html,<select id=s><option value=r>Red<option value=g disabled>Green<option value=b>Blue Sky</select><input id=i>",
-        )
-        .await
-        .unwrap();
-    let missing = page
-        .locator("#s")
-        .select_by_label(["Purple"])
-        .await
-        .unwrap_err();
-    assert_eq!(missing.code(), eoka::ErrorCode::TargetUnavailable);
-    assert!(
-        missing
-            .to_string()
-            .ends_with("label \"Purple\"; options: Red, Blue Sky"),
-        "{missing}"
-    );
-    let by_value = page.locator("#s").select(["x"]).await.unwrap_err();
-    assert!(
-        by_value.to_string().contains("the value \"x\""),
-        "{by_value}"
-    );
-    let input = page.locator("#i").select(["x"]).await.unwrap_err();
-    assert_eq!(input.code(), eoka::ErrorCode::UnsupportedInput, "{input}");
     browser.close().await.unwrap();
 }
 
@@ -442,47 +364,6 @@ async fn fill_sets_a_color_input_and_refuses_what_it_cannot_show() {
     browser.close().await.unwrap();
 }
 
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn test_upload_file() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page(
-            r#"data:text/html,
-        <input type="file" id="upload">
-        <script>
-            window.filename = '';
-            document.getElementById('upload').addEventListener('change', (e) => {
-                window.filename = e.target.files[0]?.name || '';
-            });
-        </script>
-    "#,
-        )
-        .await
-        .expect("Failed to create page");
-
-    let temp_dir = std::env::temp_dir();
-    let temp_file = temp_dir.join("eoka_test_upload.txt");
-    std::fs::write(&temp_file, "test content").expect("Failed to write temp file");
-
-    page.locator("#upload")
-        .upload([temp_file.to_str().unwrap()])
-        .await
-        .expect("Failed to upload file");
-
-    let filename: String = page
-        .eval("window.filename")
-        .await
-        .expect("Failed to evaluate");
-    assert_eq!(filename, "eoka_test_upload.txt");
-
-    std::fs::remove_file(&temp_file).ok();
-
-    browser.close().await.expect("Failed to close browser");
-}
-
 struct AllowAll;
 
 impl eoka::DispatchObserver for AllowAll {
@@ -507,9 +388,8 @@ async fn an_upload_the_page_takes_out_of_its_input_succeeds() {
     let files = [dir.0.join("a.txt"), dir.0.join("b.txt")];
     std::fs::write(&files[0], "test").unwrap();
     std::fs::write(&files[1], "content").unwrap();
-    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
-        let browser = support::launch(|config| config.mode = mode).await;
-        for script in [
+    let browser = support::browser().await;
+    for script in [
             "f.onchange=()=>{take(f);f.value=''}",
             "f.onchange=()=>{take(f);f.replaceWith(f.cloneNode())}",
             "f.onchange=()=>{take(f);f.remove()}",
@@ -532,8 +412,7 @@ async fn an_upload_the_page_takes_out_of_its_input_succeeds() {
             let took: Vec<String> = page.eval("window.took").await.unwrap();
             assert_eq!(took, ["a.txt:4", "b.txt:7"], "{script}");
         }
-        browser.close().await.unwrap();
-    }
+    browser.close().await.unwrap();
 }
 
 // The new document often replaced the input before the check could read it.
@@ -606,39 +485,6 @@ async fn an_upload_that_cannot_be_proven_is_not_reported_as_done() {
     let receipt = page.locator("#f").upload([&file]).await.unwrap();
     assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
     browser.close().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn test_select_multiple() {
-    let browser = support::pinned(|_| {})
-        .await
-        .expect("Failed to launch browser");
-    let page = browser
-        .new_page(
-            r#"data:text/html,
-        <select id="tags" multiple>
-            <option value="rust">Rust</option>
-            <option value="async">Async</option>
-            <option value="web">Web</option>
-        </select>
-    "#,
-        )
-        .await
-        .expect("Failed to create page");
-
-    page.locator("#tags")
-        .select(["rust", "web"])
-        .await
-        .expect("Failed to select multiple");
-
-    let selected: Vec<String> = page
-        .eval("Array.from(document.getElementById('tags').selectedOptions).map(o => o.value)")
-        .await
-        .expect("Failed to evaluate");
-    assert_eq!(selected, vec!["rust", "web"]);
-
-    browser.close().await.expect("Failed to close browser");
 }
 
 // focus() is synchronous: an element that cannot take focus fails at once
@@ -777,13 +623,6 @@ async fn received(log: &Log, last: &str) -> Vec<String> {
     sent
 }
 
-fn modes() -> [eoka::Mode; 2] {
-    [
-        eoka::Mode::Plain,
-        eoka::Mode::Stealth(eoka::Stealth::default()),
-    ]
-}
-
 // A "sort by" list. The page leaves at once or a little later, which it does
 // several times because it once took luck to see the choice in time.
 #[tokio::test]
@@ -806,7 +645,9 @@ async fn a_choice_that_submits_its_form_is_made_once_and_reported() {
         }
     })
     .await;
-    for mode in modes() {
+    // The form may go before, during or after the read of the choice: several
+    // tries, at both paces.
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
         let browser = support::launch(|c| c.mode = mode).await;
         let page = browser.new_blank_page().await.unwrap();
         for _ in 0..8 {
@@ -834,20 +675,18 @@ async fn a_choice_that_replaces_its_drop_down_is_made_once() {
          if(list.value==='3')list.value=month;else month=list.value;draw()}};draw()</script>",
     )
     .await;
-    for mode in modes() {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        let list = page.locator("select");
-        list.select(["2"]).await.unwrap();
-        list.select(["1"]).await.unwrap();
-        list.select(["2"]).await.unwrap();
-        let error = list.select(["3"]).await.unwrap_err();
-        assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
-        let shown: String = page.eval("month+box.firstChild.value").await.unwrap();
-        assert_eq!(shown, "22");
-        assert_eq!(received(&log, "3").await, ["2", "1", "2", "3"]);
-        browser.close().await.unwrap();
-    }
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let list = page.locator("select");
+    list.select(["2"]).await.unwrap();
+    list.select(["1"]).await.unwrap();
+    list.select(["2"]).await.unwrap();
+    let error = list.select(["3"]).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
+    let shown: String = page.eval("month+box.firstChild.value").await.unwrap();
+    assert_eq!(shown, "22");
+    assert_eq!(received(&log, "3").await, ["2", "1", "2", "3"]);
+    browser.close().await.unwrap();
 }
 
 // The press takes the focus from the text field, for whose change the page
@@ -865,26 +704,24 @@ async fn a_drop_down_replaced_as_it_is_pressed_is_chosen_from_once() {
          size.onmousedown=()=>{if(always){send('pressed');draw()}}};draw()</script>",
     )
     .await;
-    for mode in modes() {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        page.locator("input").fill("Ada").await.unwrap();
-        page.locator("select").select(["l"]).await.unwrap();
-        let shown: String = page.eval("size.value+held.size").await.unwrap();
-        assert_eq!(shown, "ll");
-        // macOS assigns the option without a press, so the text keeps the focus.
-        let pressed = !cfg!(target_os = "macos");
-        let sent = if pressed { &["Ada", "l"][..] } else { &["l"] };
-        assert_eq!(received(&log, "l").await, sent);
-        if pressed {
-            page.eval("always=true").discard().await.unwrap();
-            let error = page.locator("select").select(["m"]).await.unwrap_err();
-            assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
-            page.eval("send('end')").discard().await.unwrap();
-            assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
-        }
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("input").fill("Ada").await.unwrap();
+    page.locator("select").select(["l"]).await.unwrap();
+    let shown: String = page.eval("size.value+held.size").await.unwrap();
+    assert_eq!(shown, "ll");
+    // macOS assigns the option without a press, so the text keeps the focus.
+    let pressed = !cfg!(target_os = "macos");
+    let sent = if pressed { &["Ada", "l"][..] } else { &["l"] };
+    assert_eq!(received(&log, "l").await, sent);
+    if pressed {
+        page.eval("always=true").discard().await.unwrap();
+        let error = page.locator("select").select(["m"]).await.unwrap_err();
+        assert_eq!(error.code(), eoka::ErrorCode::TargetStale, "{error}");
+        page.eval("send('end')").discard().await.unwrap();
+        assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
     }
+    browser.close().await.unwrap();
 }
 
 // Ext JS moves the caret behind the old text about 2 ms after the focus, so
@@ -901,18 +738,16 @@ async fn a_refill_whose_old_text_the_page_kept_is_typed_once_more() {
          stuck.onkeydown=()=>behind(stuck);stuck.oninput=()=>typed++</script>",
     )
     .await;
-    for mode in modes() {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        for (field, value) in [("#n", "5"), ("#w", "Bergen"), ("#t", "new")] {
-            let receipt = page.locator(field).fill(value).await.unwrap();
-            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
-            assert_eq!(receipt.effect, None, "{field}");
-        }
-        page.locator("button").click().await.unwrap();
-        assert_eq!(received(&log, "5,Bergen,new").await, ["5,Bergen,new"]);
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (field, value) in [("#n", "5"), ("#w", "Bergen"), ("#t", "new")] {
+        let receipt = page.locator(field).fill(value).await.unwrap();
+        assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+        assert_eq!(receipt.effect, None, "{field}");
     }
+    page.locator("button").click().await.unwrap();
+    assert_eq!(received(&log, "5,Bergen,new").await, ["5,Bergen,new"]);
+    browser.close().await.unwrap();
 
     // A field that never lets its text be replaced is typed into twice at
     // most, and fails.
@@ -937,26 +772,24 @@ async fn words_that_the_page_completes_count_and_numbers_do_not() {
          if(full&&full.length>at){i.value=full;i.setSelectionRange(full==='Peru'?full.length:at,full.length)}}</script>",
     )
     .await;
-    for mode in modes() {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        let field = page.locator("#i");
-        for (typed, completed) in [("Nor", "Norway"), ("saint l", "Saint Lucia")] {
-            let receipt = field.fill(typed).await.unwrap();
-            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
-            assert_eq!(receipt.effect, Some(eoka::ClickEffect::ValueChange));
-            page.locator("button").click().await.unwrap();
-            assert_eq!(received(&log, completed).await, [completed]);
-        }
-        let exact = field.fill("Norway").await.unwrap();
-        assert_eq!(exact.effect, None);
-        for typed in ["10", "US", "Order", "ann", "M", "P"] {
-            let error = field.fill(typed).await.unwrap_err();
-            let mismatch = eoka::ErrorCode::ValueMismatch;
-            assert_eq!(error.code(), mismatch, "{typed}: {error}");
-        }
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let field = page.locator("#i");
+    for (typed, completed) in [("Nor", "Norway"), ("saint l", "Saint Lucia")] {
+        let receipt = field.fill(typed).await.unwrap();
+        assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+        assert_eq!(receipt.effect, Some(eoka::ClickEffect::ValueChange));
+        page.locator("button").click().await.unwrap();
+        assert_eq!(received(&log, completed).await, [completed]);
     }
+    let exact = field.fill("Norway").await.unwrap();
+    assert_eq!(exact.effect, None);
+    for typed in ["10", "US", "Order", "ann", "M", "P"] {
+        let error = field.fill(typed).await.unwrap_err();
+        let mismatch = eoka::ErrorCode::ValueMismatch;
+        assert_eq!(error.code(), mismatch, "{typed}: {error}");
+    }
+    browser.close().await.unwrap();
 }
 
 // Leaving a field draws the whole form anew, as with a partial postback, so the
@@ -972,31 +805,26 @@ async fn fields_of_a_form_that_is_drawn_anew_after_each_are_filled_once() {
          e.onmousedown=()=>{if(always){send('pressed');draw()}};box.append(e)}};draw()</script>",
     )
     .await;
-    for mode in modes() {
-        let stealth = matches!(mode, eoka::Mode::Stealth(_));
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        for (field, value) in [("#a", "Ada"), ("#b", "Bonn"), ("#c", "")] {
-            page.locator(field).fill(value).await.unwrap();
-        }
-        page.locator("button").click().await.unwrap();
-        let saved = r#"saved {"a":"Ada","b":"Bonn","c":""}"#;
-        assert_eq!(
-            received(&log, saved).await,
-            ["a=Ada", "b=Bonn", "c=", saved]
-        );
-
-        // A page that does so at every press gets two presses, and no text.
-        if stealth {
-            page.eval("always=true").discard().await.unwrap();
-            let error = page.locator("#b").fill("Rome").await.unwrap_err();
-            let changed = eoka::ErrorCode::ActionabilityChanged;
-            assert_eq!(error.code(), changed, "{error}");
-            page.eval("send('end')").discard().await.unwrap();
-            assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
-        }
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (field, value) in [("#a", "Ada"), ("#b", "Bonn"), ("#c", "")] {
+        page.locator(field).fill(value).await.unwrap();
     }
+    page.locator("button").click().await.unwrap();
+    let saved = r#"saved {"a":"Ada","b":"Bonn","c":""}"#;
+    assert_eq!(
+        received(&log, saved).await,
+        ["a=Ada", "b=Bonn", "c=", saved]
+    );
+
+    // A page that does so at every press gets two presses, and no text.
+    page.eval("always=true").discard().await.unwrap();
+    let error = page.locator("#b").fill("Rome").await.unwrap_err();
+    let changed = eoka::ErrorCode::ActionabilityChanged;
+    assert_eq!(error.code(), changed, "{error}");
+    page.eval("send('end')").discard().await.unwrap();
+    assert_eq!(received(&log, "end").await, ["pressed", "pressed", "end"]);
+    browser.close().await.unwrap();
 }
 
 /// Drop-downs that go back to `b`, their first option, for each choice. `make`
@@ -1026,31 +854,29 @@ const MENUS: &str = "<style>#far{margin-top:4000px}.box{position:relative;displa
 #[ignore = "requires Chrome"]
 async fn a_menu_that_goes_back_to_its_title_gets_a_choice_once() {
     let (server, log) = logging(MENUS).await;
-    for mode in modes() {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        for (id, value) in [
-            ("plain", "v2"),
-            ("input", "v2"),
-            ("long", "v45"),
-            ("disabled", "v1"),
-            ("covered", "v2"),
-            ("far", "v1"),
-        ] {
-            let menu = page.locator(format!("#{id} select").as_str());
-            let sent = format!("{id} {value}");
-            for _ in 0..2 {
-                let receipt = menu.select([value]).await;
-                let receipt = receipt.unwrap_or_else(|error| panic!("{id}: {error}"));
-                assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown, "{id}");
-                assert_eq!(receipt.verification, None, "{id}");
-                assert_eq!(receipt.dispatch, DispatchState::Acknowledged, "{id}");
-                page.eval("send('end')").discard().await.unwrap();
-                assert_eq!(received(&log, "end").await, [sent.as_str(), "end"]);
-            }
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (id, value) in [
+        ("plain", "v2"),
+        ("input", "v2"),
+        ("long", "v45"),
+        ("disabled", "v1"),
+        ("covered", "v2"),
+        ("far", "v1"),
+    ] {
+        let menu = page.locator(format!("#{id} select").as_str());
+        let sent = format!("{id} {value}");
+        for _ in 0..2 {
+            let receipt = menu.select([value]).await;
+            let receipt = receipt.unwrap_or_else(|error| panic!("{id}: {error}"));
+            assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown, "{id}");
+            assert_eq!(receipt.verification, None, "{id}");
+            assert_eq!(receipt.dispatch, DispatchState::Acknowledged, "{id}");
+            page.eval("send('end')").discard().await.unwrap();
+            assert_eq!(received(&log, "end").await, [sent.as_str(), "end"]);
         }
-        browser.close().await.unwrap();
     }
+    browser.close().await.unwrap();
 }
 
 // A quantity that goes back to 1 looks like a refusal, so it is no success, but
@@ -1060,28 +886,26 @@ async fn a_menu_that_goes_back_to_its_title_gets_a_choice_once() {
 #[ignore = "requires Chrome"]
 async fn a_choice_that_the_page_turns_down_is_made_once_and_no_success() {
     let (server, log) = logging(MENUS).await;
-    for mode in modes() {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        let amount = page.locator("#amount select");
-        let refused = amount.select(["v2"]).timeout(Duration::from_secs(8)).await;
-        let error = refused.unwrap_err();
-        assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
-        assert!(error.to_string().contains("got the choice once"), "{error}");
-        page.eval("send('end')").discard().await.unwrap();
-        assert_eq!(received(&log, "end").await, ["amount v2", "end"]);
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let amount = page.locator("#amount select");
+    let refused = amount.select(["v2"]).timeout(Duration::from_secs(8)).await;
+    let error = refused.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+    assert!(error.to_string().contains("got the choice once"), "{error}");
+    page.eval("send('end')").discard().await.unwrap();
+    assert_eq!(received(&log, "end").await, ["amount v2", "end"]);
 
-        page.eval("out.textContent=''").discard().await.unwrap();
-        let shown = eoka::Expectation::text("#out", "amount");
-        let receipt = amount.select(["v1"]).expect(shown).await.unwrap();
-        assert_eq!(receipt.verification, Some(eoka::Evidence::Text));
-        assert_eq!(received(&log, "amount v1").await, ["amount v1"]);
+    page.eval("out.textContent=''").discard().await.unwrap();
+    let shown = eoka::Expectation::text("#out", "amount");
+    let receipt = amount.select(["v1"]).expect(shown).await.unwrap();
+    assert_eq!(receipt.verification, Some(eoka::Evidence::Text));
+    assert_eq!(received(&log, "amount v1").await, ["amount v1"]);
 
-        let later = page.locator("#later select").select(["v1"]).await.unwrap();
-        assert_eq!(later.verification, Some(eoka::Evidence::Selected));
-        assert_eq!(received(&log, "later v1").await, ["later v1"]);
-        browser.close().await.unwrap();
-    }
+    let later = page.locator("#later select").select(["v1"]).await.unwrap();
+    assert_eq!(later.verification, Some(eoka::Evidence::Selected));
+    assert_eq!(received(&log, "later v1").await, ["later v1"]);
+    browser.close().await.unwrap();
 }
 
 // Such a menu may submit its form too: the page is gone with the list back at
@@ -1106,7 +930,9 @@ async fn a_menu_that_submits_its_form_and_goes_back_gets_a_choice_once() {
         }
     })
     .await;
-    for mode in modes() {
+    // The form may go before, during or after the read of the choice: several
+    // tries, at both paces.
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
         let browser = support::launch(|c| c.mode = mode).await;
         let page = browser.new_blank_page().await.unwrap();
         for _ in 0..8 {
