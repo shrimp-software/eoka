@@ -690,6 +690,13 @@ impl Browser {
         self.connection.transport().browser_endpoint()
     }
 
+    /// The languages Chrome sends by itself, most preferred first, for a later
+    /// [`Connect::native_languages`]. `None` for a plain connection, and when
+    /// Chrome did not tell.
+    pub fn native_languages(&self) -> Option<&[String]> {
+        self.setup.native_languages.as_deref()
+    }
+
     /// Whether this handle owns the Chrome process, rather than borrowing it.
     pub fn owns_process(&self) -> bool {
         !self.reused
@@ -767,6 +774,7 @@ impl Browser {
         Connect {
             endpoint: endpoint.into(),
             config: BrowserConfig::plain(),
+            native_languages: None,
         }
     }
 
@@ -952,7 +960,11 @@ impl Browser {
         }
     }
 
-    async fn connect_configured(endpoint: Endpoint, config: BrowserConfig) -> Result<Self> {
+    async fn connect_configured(
+        endpoint: Endpoint,
+        config: BrowserConfig,
+        known_languages: Option<Vec<String>>,
+    ) -> Result<Self> {
         let ws_url = match endpoint {
             Endpoint::Port(port) => discover_browser_ws(port).await?,
             Endpoint::WebSocket(url) => url,
@@ -976,10 +988,11 @@ impl Browser {
                 .filter(|agent| agent.contains("Chrome/")),
             _ => None,
         };
-        let native_languages = if config.stealth().is_some() {
-            running_languages(&transport).await
-        } else {
-            None
+        let known_languages = known_languages.filter(|list| !list.is_empty());
+        let native_languages = match known_languages {
+            _ if config.stealth().is_none() => None,
+            Some(languages) => Some(languages.into()),
+            None => running_languages(&transport).await,
         };
         // Skip the evasion script and fingerprint for plain sessions. The
         // identity takes the running Chrome's languages: overriding them
