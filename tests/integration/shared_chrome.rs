@@ -439,3 +439,49 @@ async fn chrome_waits_for_every_client_only_for_pages_without_an_opener() {
     assert!(site.popup().await.starts_with("Europe/Berlin,"));
     host.close().await.unwrap();
 }
+
+/// N clients that each kept a session on every page made Chrome go through
+/// N * N of them for each page that closed: half a second with 200 clients.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_client_keeps_no_session_on_other_clients_pages() {
+    let site = Site::start().await;
+    let host = host().await;
+    let endpoint = host.endpoint().unwrap().to_owned();
+    let owner = RawClient::connect(&endpoint).await;
+    let open = async |url: &str| {
+        let page = json!({"url": url, "browserContextId": owner.context, "newWindow": true});
+        let _: Value = owner
+            .transport
+            .send("Target.createTarget", &page)
+            .await
+            .unwrap();
+    };
+    open(&site.fixture.url).await;
+    let peer = client(&endpoint).await;
+    open(&site.fixture.url).await;
+    let left = async {
+        loop {
+            let targets: Value = owner
+                .transport
+                .send("Target.getTargets", &json!({}))
+                .await
+                .unwrap();
+            let pages = targets["targetInfos"].as_array().unwrap().iter();
+            let pages = pages.filter(|page| page["browserContextId"] == owner.context.as_str());
+            let attached: Vec<_> = pages.map(|page| page["attached"] == true).collect();
+            if attached == [false, false] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), left)
+        .await
+        .expect("a session is left on another client's page");
+    // Its own page is still set up and usable.
+    let page = peer.new_page(&site.fixture.url).await.unwrap();
+    assert_eq!(page.title().await.unwrap(), "site");
+    drop((owner, peer));
+    host.close().await.unwrap();
+}

@@ -21,6 +21,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Clients that share one Chrome (`Browser::connect` with stealth) no longer keep a
+  session on each other's pages. With 200 of them, closing a page kept Chrome busy
+  for half a second, and every client with it; now 10 ms.
 - After Chrome or the connection stood still for some seconds (a computer that
   slept), tabs that share a window no longer go on hiding one another. Five tabs
   click again within a second; some did not in 90 s.
