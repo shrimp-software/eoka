@@ -5,6 +5,8 @@ use tokio::{
     sync::Semaphore,
 };
 
+mod silence;
+
 #[derive(Clone, Debug)]
 pub struct Request {
     pub target: String,
@@ -157,6 +159,7 @@ impl Drop for Directory {
 /// launch with an invalid code signature), so only tests of discovery itself
 /// launch whatever Chrome is installed.
 pub fn pinned(configure: impl FnOnce(&mut eoka::BrowserConfig)) -> eoka::Launch {
+    silence::record();
     eoka::Browser::launch_with(|c| {
         c.launch.chrome_path = std::env::var_os("EOKA_TEST_CHROME_PATH").map(Into::into);
         configure(c);
