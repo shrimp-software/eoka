@@ -183,6 +183,11 @@ async fn exposed_names_reach_frames_and_closed_shadow_roots() {
     )
     .await
     .unwrap();
+    // On a slow machine a look may still go by the closed roots of up to half a
+    // second ago.
+    page.wait_until(Expectation::visible("role:button:Star"))
+        .await
+        .unwrap();
     assert_eq!(ids(&page, "role:button:Star").await, "s");
     browser.close().await.unwrap();
 }
