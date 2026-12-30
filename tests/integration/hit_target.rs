@@ -478,3 +478,44 @@ async fn an_area_of_an_image_map_takes_clicks_and_hovers() {
         browser.close().await.unwrap();
     }
 }
+
+/// A card, a table row and an image map, full of small things that do something
+/// else, none of them in the middle.
+const WITH_CONTROLS_INSIDE: &str = "<!doctype html><style>body{margin:0;font:14px sans-serif}
+#card{position:relative;width:260px;height:180px;background:#eee}#card>*{position:absolute;width:30px;height:14px;padding:0;border:0;background:#ccd}
+#card div{cursor:pointer}td{height:36px;background:#def}</style>
+<div id=card></div><table><tr id=row></tr></table><map name=plan></map>
+<img usemap=#plan width=200 height=160 style='display:block;margin:.4px' src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>
+<p id=count>0</p><p id=wrong></p><script>
+for (let i = 0; i < 42; i++) if (i % 7 !== 3) card.insertAdjacentHTML('beforeend',
+  `<${i % 2 ? 'div' : 'button'} class=other style='left:${5 + i % 7 * 37}px;top:${8 + Math.floor(i / 7) * 30}px'></${i % 2 ? 'div' : 'button'}>`);
+for (let i = 0; i < 9; i++) row.insertAdjacentHTML('beforeend', i === 4 ? '<td>Active since May</td>'
+  : '<td>Ann <input type=checkbox class=other> <a href=#x class=other>Remove</a> <span tabindex=0 class=other>star</span></td>');
+for (let y = 3; y < 160; y += 9) if (y < 70 || y > 90) document.querySelector('map').insertAdjacentHTML('beforeend',
+  `<area class=other coords=0,${y},200,${y + 5} href=#>`);
+document.querySelector('map').insertAdjacentHTML('beforeend', '<area id=rest shape=default href=#>');
+addEventListener('click', e => { e.preventDefault(); count.textContent++;
+  if (e.target.closest('.other')) wrong.append(`${e.target.localName} at ${e.clientX},${e.clientY} `); });</script>";
+
+// Regression: a click at a person's pace lands beside the middle, where it
+// pressed a button inside the card, or the area next to the one it was for.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_beside_the_middle_presses_nothing_else_in_the_target() {
+    const CLICKS: usize = 12;
+    let server = HttpFixture::html(WITH_CONTROLS_INSIDE).await;
+    let browser = crate::support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (done, id) in ["#card", "#row", "#rest"].into_iter().enumerate() {
+        for _ in 0..CLICKS {
+            page.locator(id).click().human().await.unwrap();
+        }
+        let count = ((done + 1) * CLICKS).to_string();
+        page.wait_until(Expectation::text("#count", count))
+            .await
+            .unwrap();
+        let wrong = page.eval::<String>("wrong.textContent").await.unwrap();
+        assert_eq!(wrong, "", "{id}");
+    }
+    browser.close().await.unwrap();
+}

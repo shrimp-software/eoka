@@ -110,6 +110,10 @@ All notable changes to this project will be documented in this file.
 - A label of a drawing under a shape that paints nothing, as in Plotly's legends
   and bpmn-js, is pressed through that shape, not refused as covered. The shape
   has to be in a `<g>` whose only text is the label.
+- A click or hover at human pace no longer lands on another control inside its
+  target. It goes a little beside the middle, which could be the "Buy" button of
+  a card or the "Remove" link of a table row: about 1 click in 10 to 20 on such
+  a target pressed that instead.
 - An `<area>` of an image map can be clicked, hovered and scrolled to, and
   `role:link` finds it by its `alt`. It never counted as visible before, so
   every action on it ran into its deadline.

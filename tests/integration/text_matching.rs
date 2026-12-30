@@ -39,10 +39,12 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
     let reference = resolver(include_str!("text_matching_reference.js"));
     let current = current();
     let (mut matched, mut wider, mut items, mut labels, mut respelled) = (0, 0, 0, 0, 0);
-    for seed in 1..=20 {
+    // Few documents to a script: a machine short of time may run one ten times
+    // slower, and a page that answers nothing for 10s counts as hung.
+    for seed in 1..=100 {
         let result: Value = page
             .eval(&format!(
-                "({compare})({seed}, 50, ({reference}), ({current}))"
+                "({compare})({seed}, 10, ({reference}), ({current}))"
             ))
             .await
             .unwrap();
