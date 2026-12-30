@@ -911,6 +911,20 @@ fn signal(pid: i32, signal: &str) -> bool {
     kill.is_ok_and(|status| status.success())
 }
 
+/// Stops Chrome's graphics process. Chrome may replace the one found before the
+/// signal reaches it, as it does while it starts.
+#[cfg(target_os = "linux")]
+async fn stop_graphics() -> i32 {
+    for _ in 0..50 {
+        let graphics = graphics_pid(browser_pid()).await;
+        if signal(graphics, "-STOP") {
+            return graphics;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no graphics process took the signal");
+}
+
 // Regression: raw input does not wait for the page's first paint, and Chrome
 // dropped it and acknowledged it where the graphics process was held up.
 #[cfg(target_os = "linux")]
@@ -924,9 +938,8 @@ async fn raw_input_before_the_first_paint_arrives() {
     .await;
     let browser = support::launch(|c| c.launch.headless = false).await;
     let page = browser.new_page(&server.url).await.unwrap();
-    let graphics = graphics_pid(browser_pid()).await;
     for round in 0..4 {
-        assert!(signal(graphics, "-STOP"));
+        let graphics = stop_graphics().await;
         let resume = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
             signal(graphics, "-CONT");
@@ -961,8 +974,7 @@ async fn a_first_click_waits_for_a_slow_first_paint() {
     .await;
     for round in 0..4 {
         let browser = support::launch(|c| c.launch.headless = false).await;
-        let graphics = graphics_pid(browser_pid()).await;
-        assert!(signal(graphics, "-STOP"));
+        let graphics = stop_graphics().await;
         let resume = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             signal(graphics, "-CONT");

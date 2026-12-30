@@ -73,6 +73,7 @@ mod request_capture;
 mod role_names;
 mod round_trips;
 mod runtime_launch;
+mod scroll_past;
 mod shadow_click;
 mod shared_chrome;
 mod shortcuts;
