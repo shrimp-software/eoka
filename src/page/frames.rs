@@ -88,7 +88,12 @@ impl Drop for AttachedFrame {
 /// unanswered. While the question stays open nobody asks another or waits for
 /// the iframe again; its answer ends that.
 #[derive(Default)]
-pub(crate) struct SilentFrames(Vec<SilentFrame>);
+pub(crate) struct SilentFrames {
+    silent: Vec<SilentFrame>,
+    /// The targets of the iframes, hanging or not, where a search of the page
+    /// found something, and of those around them.
+    used: HashSet<String>,
+}
 
 /// It must not own a [`Session`]: the tab's state would keep its own
 /// connection, and with it Chrome, alive.
@@ -103,11 +108,14 @@ impl SilentFrames {
     /// The session on `target_id`, an iframe of `page`, if it still hangs.
     fn find(page: &Session, target_id: &str) -> Option<Arc<AttachedFrame>> {
         let mut frames = page.silent_frames().lock_unpoisoned();
-        let (silent, answered): (Vec<_>, Vec<_>) = std::mem::take(&mut frames.0)
+        let (silent, answered): (Vec<_>, Vec<_>) = std::mem::take(&mut frames.silent)
             .into_iter()
             .partition(|frame| page.transport().is_silent(&frame.session_id));
-        frames.0 = silent;
-        let found = frames.0.iter_mut().find(|it| it.target_id == target_id);
+        frames.silent = silent;
+        let found = frames
+            .silent
+            .iter_mut()
+            .find(|it| it.target_id == target_id);
         let found = found.map(|frame| {
             frame.attachment.upgrade().unwrap_or_else(|| {
                 let session = page.on_target(target_id, &frame.session_id);
@@ -129,12 +137,50 @@ impl SilentFrames {
     }
 
     fn add(page: &Session, frame: &Arc<AttachedFrame>, question: OpenQuestion) {
-        page.silent_frames().lock_unpoisoned().0.push(SilentFrame {
+        let frame = SilentFrame {
             target_id: frame.0.target_id().as_str().to_owned(),
             session_id: frame.0.session_id().as_str().to_owned(),
             attachment: Arc::downgrade(frame),
             _question: question,
-        });
+        };
+        page.silent_frames().lock_unpoisoned().silent.push(frame);
+    }
+
+    /// Whether a search of `page` found something in the iframe `target_id` or
+    /// in one inside it.
+    pub(crate) fn is_used(page: &Session, target_id: &str) -> bool {
+        let frames = page.silent_frames().lock_unpoisoned();
+        frames.used.contains(target_id)
+    }
+}
+
+/// Which frame of a page is inside which: id, parent and target.
+pub(crate) struct Outline(Vec<(FrameId, Option<FrameId>, String)>);
+
+impl Outline {
+    pub(crate) fn of(frames: &[FrameSession]) -> Self {
+        let place = |frame: &FrameSession| {
+            let target = frame.session.target_id().as_str().to_owned();
+            (frame.info.id.clone(), frame.info.parent_id.clone(), target)
+        };
+        Self(frames.iter().map(place).collect())
+    }
+
+    /// A search found something in the frame `id`; see
+    /// [`SilentFrames::is_used`].
+    pub(crate) fn found_in(&self, page: &Page, id: &str) {
+        let mut frames = page.session.silent_frames().lock_unpoisoned();
+        // Frames that are gone.
+        frames
+            .used
+            .retain(|used| self.0.iter().any(|(_, _, target)| target == used));
+        let mut next = Some(id);
+        while let Some((_, parent, target)) =
+            next.and_then(|id| self.0.iter().find(|(frame, ..)| frame.as_str() == id))
+        {
+            frames.used.insert(target.clone());
+            next = parent.as_ref().map(FrameId::as_str);
+        }
     }
 }
 
@@ -374,8 +420,9 @@ impl Walk<'_> {
         // On a task of its own: a caller that gives up before the iframe counts
         // as silent still spares the next one the wait.
         let (page, asked) = (self.page.clone(), Arc::clone(&attached));
+        let used = SilentFrames::is_used(self.page, id);
         let tree = tokio::spawn(async move {
-            Ok(match asked.0.ask_frame_tree().await? {
+            Ok(match asked.0.ask_frame_tree(used).await? {
                 Ok(tree) => Some(tree),
                 Err(question) => {
                     SilentFrames::add(&page, &asked, question);
@@ -1541,7 +1588,13 @@ mod tests {
         // A caller that gives up earlier spares the next one the wait.
         let early = tokio::time::timeout(Duration::from_millis(500), page.frames()).await;
         assert!(early.is_err());
-        while page.session.silent_frames().lock_unpoisoned().0.is_empty() {
+        while page
+            .session
+            .silent_frames()
+            .lock_unpoisoned()
+            .silent
+            .is_empty()
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         for _ in 0..3 {

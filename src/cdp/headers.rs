@@ -175,10 +175,7 @@ pub(crate) async fn set_headers(
 ) -> Result<()> {
     if !headers.is_empty() {
         let network = transport.network_use(session);
-        let (enable, _turn) = network.for_headers().await;
-        transport
-            .send_to_session_str::<_, Value>(session, "Network.enable", &enable)
-            .await?;
+        network.for_headers(transport, session).await?;
     }
     transport
         .send_to_session_str::<_, Value>(

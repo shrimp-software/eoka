@@ -99,6 +99,14 @@ pub(crate) const NETWORK_ENABLE_NO_BODIES: NetworkEnable = NetworkEnable {
     max_resource_buffer_size: Some(0),
 };
 
+/// `Network.enable` for a session whose events someone listens to, but whose
+/// bodies nobody reads.
+pub(crate) const NETWORK_ENABLE_EVENTS: NetworkEnable = NetworkEnable {
+    max_total_buffer_size: Some(0),
+    max_resource_buffer_size: Some(0),
+    ..NETWORK_ENABLE
+};
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkGetResponseBody {

@@ -342,3 +342,32 @@ async fn a_lost_hidden_page_never_looks_like_an_idle_network() {
         tokio::time::timeout(LONG, trusted).await.unwrap();
     }
 }
+
+/// Regression guard: a stopped capture leaves the bodies alone for a while, but
+/// messages that fill the link to a distant Chrome end that soon.
+#[tokio::test]
+async fn messages_from_a_distant_chrome_soon_end_what_a_capture_left() {
+    for distant in [true, false] {
+        let (_transport, mut peer, monitor) = monitored(distant.then_some(DISTANCE)).await;
+        if distant {
+            // Too old for the hidden page.
+            first_message(&mut peer, "Chrome/150.0.0.0").await;
+        }
+        let ended = Arc::new(tokio::sync::Notify::new());
+        let end = Arc::clone(&ended);
+        let run = Box::new(move |_| end.notify_one());
+        monitor.after_loading(crate::cdp::network_use::AFTER_CAPTURE, run);
+        let body = json!({"dataLength": 2 << 20});
+        own_event(&mut peer, "Network.dataReceived", &body).await;
+        let early = tokio::time::timeout(SHORT * 5, ended.notified()).await;
+        assert!(early.is_err(), "bodies count once");
+        for _ in 0..4 {
+            flood(&mut peer).await;
+        }
+        let soon = tokio::time::timeout(
+            Duration::from_secs(if distant { 5 } else { 1 }),
+            ended.notified(),
+        );
+        assert_eq!(soon.await.is_ok(), distant);
+    }
+}

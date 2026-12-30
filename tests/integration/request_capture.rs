@@ -295,9 +295,7 @@ async fn stopping_a_capture_keeps_extra_headers() {
 /// `None` if the page's session no longer reports any.
 async fn load(page: &eoka::Page, count: usize) -> Option<eoka::RequestId> {
     let mut events = page.session().transport().subscribe();
-    let script =
-        format!("(async()=>{{for(let i=0;i<{count};i++)await(await fetch('/big?'+i)).text()}})()");
-    page.eval(&script).discard().await.unwrap();
+    load_unseen(page, count).await;
     // Chrome reports a request before the script that waits for it ends.
     let last = format!("/big?{}", count - 1);
     std::iter::from_fn(|| events.try_recv().ok())
@@ -343,35 +341,90 @@ async fn bodies_end(page: &eoka::Page) {
     panic!("Chrome still keeps the page's bodies");
 }
 
+/// [`load`] without a look at the events: whoever subscribes to them keeps them
+/// coming.
+async fn load_unseen(page: &eoka::Page, count: usize) {
+    let script =
+        format!("(async()=>{{for(let i=0;i<{count};i++)await(await fetch('/big?'+i)).text()}})()");
+    page.eval(&script).discard().await.unwrap();
+}
+
 /// Regression: Chrome went on keeping every body, up to 200 MB a tab, and
 /// reporting every request and socket message, after a capture had ended.
 #[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn a_finished_capture_stops_costing() {
     let server = big_fixture().await;
+    let options = RequestCaptureOptions::default;
+    for headers in [false, true] {
+        let browser = support::browser().await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let first = page.capture_requests(options()).await.unwrap();
+        let second = page.capture_requests(options()).await.unwrap();
+        if headers {
+            let probe = [("X-Probe".to_string(), "1".to_string())];
+            page.set_extra_headers(probe.into()).await.unwrap();
+        }
+        first.stop().await;
+        // Another capture still reads them.
+        load_unseen(&page, 72).await;
+        let last = |r: &eoka::CapturedRequest| r.complete && r.url.ends_with("/big?71");
+        let request = second.wait_for(last, WAIT).await.unwrap().request_id;
+        second.stop().await;
+
+        // So does a later one, a good while after.
+        load_unseen(&page, 32).await;
+        let third = page.capture_requests(options()).await.unwrap();
+        assert!(third.response_body(&request).await.is_ok());
+        third.stop().await;
+
+        load_unseen(&page, 72).await;
+        // What asked for them to be dropped may still be on its way.
+        tokio::time::timeout(WAIT, async {
+            while kept(&page, &request).await {
+                load_unseen(&page, 1).await;
+            }
+        })
+        .await
+        .expect("Chrome still keeps the page's bodies");
+        // Only now: what listens to the events keeps them.
+        assert_eq!(load(&page, 1).await.is_some(), headers);
+        let probe = page.eval::<String>(PROBE).await.unwrap();
+        assert_eq!(probe, if headers { "1" } else { "" });
+
+        // A new capture has all of it again.
+        let fourth = page.capture_requests(options()).await.unwrap();
+        load_unseen(&page, 72).await;
+        let request = fourth.wait_for(last, WAIT).await.unwrap().request_id;
+        assert!(fourth.response_body(&request).await.is_ok());
+        browser.close().await.unwrap();
+    }
+}
+
+/// Regression: code that listens to all events, and saw the page's requests
+/// because a capture had turned them on, stopped seeing them some time after.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_finished_capture_leaves_events_to_who_listens() {
+    let server = big_fixture().await;
     let browser = support::browser().await;
     let page = browser.new_page(&server.url).await.unwrap();
-    let options = RequestCaptureOptions::default;
-    let first = page.capture_requests(options()).await.unwrap();
-    let second = page.capture_requests(options()).await.unwrap();
-    first.stop().await;
-    // Another capture still reads them.
-    let request = load(&page, 12).await.unwrap();
-    assert!(second.response_body(&request).await.is_ok());
-    drop(second);
+    let options = RequestCaptureOptions::default();
+    let capture = page.capture_requests(options).await.unwrap();
+    load(&page, 1).await.unwrap();
+    capture.stop().await;
     bodies_end(&page).await;
-
-    assert!(
-        load(&page, 1).await.is_none(),
-        "requests are still reported"
-    );
-
-    // A new capture has all of it again.
-    let third = page.capture_requests(options()).await.unwrap();
-    let request = load(&page, 12).await.unwrap();
-    assert!(third.response_body(&request).await.is_ok());
-    assert!(third.get(&request).is_some());
+    let request = load(&page, 1).await.expect("requests are still reported");
+    assert!(!kept(&page, &request).await);
     browser.close().await.unwrap();
+}
+
+struct Refuse;
+
+impl eoka::DispatchObserver for Refuse {
+    fn before_dispatch(&self, _: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        Box::pin(async { Err("refused".into()) })
+    }
 }
 
 /// What else uses the Network domain keeps it: extra headers, whose bodies
@@ -397,6 +450,12 @@ async fn a_finished_capture_leaves_other_uses_alone() {
     bodies_end(&page).await;
     assert_eq!(page.eval::<String>(PROBE).await.unwrap(), "1");
 
+    // Regression: after headers that were never sent, the next
+    // `Network.enable` counted as eoka's own.
+    let mut options = eoka::ActionOptions::default();
+    options.observer = Some(Arc::new(Refuse));
+    let refused = page.goto(&server.url).headers(headers()).options(options);
+    assert!(refused.await.is_err());
     // Unlike eoka's own: the caller wants whole POST bodies.
     let _: serde_json::Value = page
         .session()
@@ -409,7 +468,7 @@ async fn a_finished_capture_leaves_other_uses_alone() {
         .unwrap();
     capture.stop().await;
     page.set_extra_headers(headers()).await.unwrap();
-    load(&page, 12).await;
+    load(&page, 72).await;
     let request = load(&page, 12).await.unwrap();
     assert!(kept(&page, &request).await, "the caller's own bodies");
     browser.close().await.unwrap();

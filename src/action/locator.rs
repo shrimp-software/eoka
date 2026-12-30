@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
 use crate::error::{classify, Motion};
-use crate::page::{AttachedFrame, FrameRoute, FrameSession, PathFrame, Unmapped};
+use crate::page::{AttachedFrame, FrameRoute, FrameSession, Outline, PathFrame, Unmapped};
 use crate::util::LockExt;
 use crate::{cdp::Session, Element, Error, ErrorCode, Page, Result};
 
@@ -18,10 +18,12 @@ mod batch;
 mod closed;
 #[cfg(test)]
 mod tests;
+mod unread;
 mod world;
 
 use batch::*;
 use closed::*;
+pub(super) use unread::Unread;
 use world::*;
 
 /// A read-only observation of a resolved control, without its input value.
@@ -172,7 +174,9 @@ impl Locator {
         self.live()?;
         let spec = &with_first_index(self.spec.clone());
         in_one_document(&self.page, |_| async {
-            Ok(resolve(&self.page, spec, None).await?.is_some())
+            Ok(sure(&self.page, spec, Pick::one(spec), None)
+                .await?
+                .is_some())
         })
         .await
     }
@@ -188,7 +192,7 @@ impl Locator {
     pub async fn count(&self) -> Result<usize> {
         self.live()?;
         in_one_document(&self.page, |_| async {
-            let Some(matches) = query(&self.page, &self.spec, Pick::All, None).await? else {
+            let Some(matches) = sure(&self.page, &self.spec, Pick::All, None).await? else {
                 return Ok(0);
             };
             let length = matches
@@ -204,7 +208,7 @@ impl Locator {
         self.live()?;
         let look = Some(Look::state());
         let pick = Pick::whole(&self.spec);
-        let Some(mut node) = resolve_as(&self.page, &self.spec, pick, look.as_ref()).await? else {
+        let Some(mut node) = sure(&self.page, &self.spec, pick, look.as_ref()).await? else {
             return Ok(None);
         };
         let properties = node.look().await?;
@@ -1051,7 +1055,7 @@ pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<
 }
 
 async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Result<Vec<Element>> {
-    let Some(node) = query(page, spec, Pick::All, None).await? else {
+    let Some(node) = sure(page, spec, Pick::All, None).await? else {
         return Ok(Vec::new());
     };
     if let Some(ids) = batched_backend_ids(&node).await? {
@@ -1307,7 +1311,8 @@ pub(super) async fn resolve(
     spec: &LocatorSpec,
     look: Option<&Look>,
 ) -> Result<Option<Node>> {
-    resolve_as(page, spec, Pick::one(spec), look).await
+    let unread = Unread::default();
+    resolve_as(page, spec, Pick::one(spec), look, &unread).await
 }
 
 /// [`resolve`] with the match to `pick`.
@@ -1316,12 +1321,32 @@ async fn resolve_as(
     spec: &LocatorSpec,
     pick: Pick,
     look: Option<&Look>,
+    unread: &Unread,
 ) -> Result<Option<Node>> {
     if let Some(params) = pinned(spec) {
         let node = resolve_pinned(page, spec, look, params, true).await?;
         return Ok(Some(node));
     }
-    Box::pin(query(page, spec, pick, look)).await
+    Box::pin(query(page, spec, pick, look, unread)).await
+}
+
+/// [`resolve_as`] for an answer that a miss gives too: it fails if the match
+/// may be in an iframe that hangs.
+async fn sure(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    look: Option<&Look>,
+) -> Result<Option<Node>> {
+    let unread = Unread::default();
+    let found = resolve_as(page, spec, pick, look, &unread).await?;
+    match unread.frame().filter(|_| found.is_none()) {
+        Some(frame) => Err(Error::coded(
+            ErrorCode::Unresponsive,
+            format!("{spec} was not found, but {frame}"),
+        )),
+        None => Ok(found),
+    }
 }
 
 /// How long several matches may animate before they count as ambiguous.
@@ -1342,13 +1367,14 @@ pub(super) async fn resolve_settled(
     spec: &LocatorSpec,
     pick: Pick,
     look: &Look,
+    unread: &Unread,
     on_wait: impl Fn(),
 ) -> Result<Option<Node>> {
     let started = Instant::now();
     let mut looks_left = None;
     let mut last_running: Option<Instant> = None;
     loop {
-        let error = match resolve_as(page, spec, pick, Some(look)).await {
+        let error = match resolve_as(page, spec, pick, Some(look), unread).await {
             Err(error) if error.code() == ErrorCode::AmbiguousTarget => error,
             result => return result,
         };
@@ -1687,12 +1713,22 @@ impl Pick {
 /// For a role, a name in the control's own text or label comes first, then one
 /// that takes the full computation (`exposed_names.js`), such as an icon's,
 /// and last a control that is inert.
-#[derive(Default)]
-struct Reach {
+struct Reach<'a> {
     wider: bool,
     /// Set by a search that is not `wider` when a wider one finds something. A
     /// miss thus costs no second search.
     more: AtomicBool,
+    unread: &'a Unread,
+}
+
+impl<'a> Reach<'a> {
+    fn new(wider: bool, unread: &'a Unread) -> Self {
+        Self {
+            wider,
+            more: AtomicBool::new(false),
+            unread,
+        }
+    }
 }
 
 /// Runs a non-pinned query. Returns the node holding the picked element,
@@ -1710,22 +1746,20 @@ struct Reach {
 ///
 /// `look` is asked for along with the query, but not in the page's other
 /// frames: a node found there has yet to be looked at.
-pub(super) async fn query(
+async fn query(
     page: &Page,
     spec: &LocatorSpec,
     pick: Pick,
     look: Option<&Look>,
+    unread: &Unread,
 ) -> Result<Option<Node>> {
     super::types::validate_query(&spec.query)?;
-    let reach = Reach::default();
+    let reach = Reach::new(false, unread);
     let found = query_reach(page, spec, pick, look, &reach).await?;
     if found.is_some() || !reach.more.load(Ordering::Relaxed) {
         return Ok(found);
     }
-    let reach = Reach {
-        wider: true,
-        ..Reach::default()
-    };
+    let reach = Reach::new(true, unread);
     query_reach(page, spec, pick, look, &reach).await
 }
 
@@ -1735,7 +1769,7 @@ async fn query_reach(
     spec: &LocatorSpec,
     pick: Pick,
     look: Option<&Look>,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> Result<Option<Node>> {
     if let Some(scope) = &spec.within {
         return query_within(page, scope, spec, pick, look, reach).await;
@@ -1761,14 +1795,22 @@ async fn query_within(
     spec: &LocatorSpec,
     pick: Pick,
     look: Option<&Look>,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> Result<Option<Node>> {
     if spec.frame_id.is_some() || is_pinned(spec) {
         return Err(Error::invalid_argument(format!(
             "{spec}: a scoped locator takes its scope's frame and cannot pin a node"
         )));
     }
-    let Some(node) = Box::pin(resolve_as(page, scope, Pick::whole(scope), None)).await? else {
+    let Some(node) = Box::pin(resolve_as(
+        page,
+        scope,
+        Pick::whole(scope),
+        None,
+        reach.unread,
+    ))
+    .await?
+    else {
         return Ok(None);
     };
     // An iframe's descendants are its document's, which lives in its own
@@ -1830,18 +1872,23 @@ async fn query_child_frames(
     page: &Page,
     spec: &LocatorSpec,
     pick: Pick,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> Result<Option<Node>> {
     let started = Instant::now();
-    let frames = page.frames().await?.into_iter().skip(1);
+    let mut frames = page.frames().await?;
+    let near = started.elapsed() < NEAR;
+    let outline = Outline::of(&frames);
     // What a frame that hangs shows cannot be read; it is searched again once
     // it answers.
-    let mut frames = frames.filter(|frame| !frame.session().is_silent());
-    let mut together = if started.elapsed() < NEAR {
-        1
-    } else {
-        FIRST_FRAMES
-    };
+    frames.retain(|frame| {
+        let silent = frame.session().is_silent();
+        if silent {
+            reach.unread.passed_over(page, frame);
+        }
+        !silent
+    });
+    let mut frames = frames.into_iter().skip(1);
+    let mut together = if near { 1 } else { FIRST_FRAMES };
     let mut searches = FuturesOrdered::new();
     loop {
         let free = together.saturating_sub(searches.len());
@@ -1861,7 +1908,13 @@ async fn query_child_frames(
             Err(error) if error.raised_by_chrome() || error.code() == ErrorCode::TargetCrashed => {
                 tracing::debug!("locator search skipped frame {frame_id}: {error}");
             }
-            result => return result,
+            Ok(found) => {
+                if found.is_some() {
+                    outline.found_in(page, &frame_id);
+                }
+                return Ok(found);
+            }
+            Err(error) => return Err(error),
         }
         together = frames_together(together, took);
     }
@@ -1881,7 +1934,7 @@ async fn query_child_frame(
     frame: FrameSession,
     spec: &LocatorSpec,
     pick: Pick,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> (String, Duration, Result<Option<Node>>) {
     let started = Instant::now();
     let frame_id = frame.info.id.as_str().to_owned();
@@ -1902,7 +1955,7 @@ async fn query_frame(
     frame_id: String,
     spec: &LocatorSpec,
     pick: Pick,
-    reach: &Reach,
+    reach: &Reach<'_>,
     scope: Option<&str>,
 ) -> Result<Option<Node>> {
     let mut query = serde_json::to_value(&spec.query)?;

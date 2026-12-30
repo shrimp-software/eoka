@@ -577,16 +577,22 @@ impl Session {
     }
 
     /// [`Self::get_frame_tree`] of an iframe that its page can do without; see
-    /// [`Transport::ask_frame`].
+    /// [`Transport::ask_frame`]. One that is `used` is waited for like a page.
     pub(crate) async fn ask_frame_tree(
         &self,
+        used: bool,
     ) -> Result<std::result::Result<FrameTree, OpenQuestion>> {
         self.target.headers.wait().await?;
         let session = self.session_id().as_str();
+        let patience = if used {
+            self.transport.probe
+        } else {
+            ProbeTiming::IFRAME
+        };
         let asked = self.transport.ask_frame::<PageGetFrameTreeResult>(
             session,
             "Page.getFrameTree",
-            ProbeTiming::IFRAME,
+            patience,
         );
         Ok(asked.await?.map(|result| result.frame_tree))
     }

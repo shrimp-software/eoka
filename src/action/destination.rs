@@ -21,7 +21,7 @@ pub(super) struct DestinationWatch {
 
 impl DestinationWatch {
     pub(super) async fn begin(origin: &Page, scope: Destination) -> Result<Self> {
-        let events = origin.session().transport().subscribe();
+        let events = origin.session().transport().events();
         origin
             .session()
             .transport()
@@ -186,7 +186,7 @@ async fn observe(
     seen: Option<&Seen>,
     since: Instant,
 ) -> Result<Observation> {
-    let mut events = page.session().transport().subscribe();
+    let mut events = page.session().transport().events();
     let destroyed = async {
         loop {
             match events.recv().await.as_deref() {

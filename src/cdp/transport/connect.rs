@@ -176,7 +176,7 @@ impl Transport {
 
         let writer: SharedSink = Arc::new(Mutex::new(sink));
 
-        let pending: Arc<PendingMap> = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let pending: Arc<PendingMap> = Arc::default();
         let completion_routes = Arc::new(CompletionRoutes::default());
         let sessions = Arc::new(Sessions::default());
         let closed = Arc::new(AtomicBool::new(false));
@@ -208,12 +208,8 @@ impl Transport {
             failed: writer_failed,
             link: link.clone(),
         };
-        let writer_handle = tokio::spawn(writer::writer_loop(
-            Arc::clone(&writer),
-            reply_queue,
-            command_queue,
-            writer_state,
-        ));
+        let writing = writer::writer_loop(writer.clone(), reply_queue, command_queue, writer_state);
+        let writer_handle = tokio::spawn(writing);
         let give_up = completion_state.give_up();
         let reader = Self::reader_loop(
             source,
@@ -251,6 +247,7 @@ impl Transport {
             completion_routes,
             windows: crate::cdp::window_turns::Windows::default(),
             event_tx,
+            listened_to: AtomicBool::new(false),
             request_routes: Arc::clone(&interception.requests),
             response_routes: Arc::clone(&interception.responses),
             idle_routes,

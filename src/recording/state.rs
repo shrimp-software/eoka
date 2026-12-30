@@ -115,7 +115,7 @@ impl RecordingState {
     }
 
     pub(super) fn monitor(state: &Arc<Self>, transport: &Arc<Transport>) {
-        let mut events = transport.subscribe();
+        let mut events = transport.events();
         let weak = Arc::downgrade(state);
         tokio::spawn(async move {
             loop {

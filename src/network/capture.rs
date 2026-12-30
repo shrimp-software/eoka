@@ -73,9 +73,12 @@ impl Shared {
 ///
 /// Starting a capture enables the page's CDP Network domain. [`stop`](Self::stop)
 /// or Drop ends collection. Once the page's last capture has ended and the page
-/// has loaded about 1 MiB more, the domain is turned off, or, where something
-/// else needs it (such as [`Page::set_extra_headers`](crate::Page::set_extra_headers)
-/// or a `Network` command of your own), Chrome only stops keeping bodies.
+/// has loaded about 16 MiB more, the domain is turned off, or, where something
+/// else needs it (such as [`Page::set_extra_headers`](crate::Page::set_extra_headers),
+/// a `Network` command of your own or a subscription to all events), Chrome
+/// only stops keeping bodies. If you have sent `Network.enable` yourself,
+/// nothing changes. In a distant Chrome, a page whose socket messages fill the
+/// connection ends it sooner.
 ///
 /// # Examples
 ///
@@ -126,7 +129,7 @@ impl RequestCapture {
         let session = page.session();
         let session_id = session.session_id().as_str().to_owned();
         // Subscribe before enabling so no early event is missed.
-        let mut events = session.transport().subscribe();
+        let mut events = session.transport().events();
         let network = NetworkGuard {
             page: page.clone(),
             hold: Some(session.capture_network().await?),
@@ -247,7 +250,7 @@ impl RequestCapture {
     /// Stop collecting and return retained requests, oldest first. Their bodies
     /// remain readable through [`RequestCapture::response_body`] on any other
     /// capture of this page, including one started before the page has loaded
-    /// about 1 MiB more.
+    /// about 16 MiB more.
     pub async fn stop(self) -> Vec<CapturedRequest> {
         // The worker ends once its stop channel closes.
         drop(self.stop);

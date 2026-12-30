@@ -39,6 +39,7 @@ mod starved;
 mod writer;
 
 use super::network_idle::{self, IdleRoutes, IdleState};
+use super::network_use::{self, NetworkSwitch, NetworkUse};
 use crate::error::{Error, Result};
 use crate::util::LockExt;
 pub use connect::CommandFilter;
@@ -256,6 +257,7 @@ pub struct Transport {
     pub(super) windows: super::window_turns::Windows,
     /// Weak reference: only the reader keeps the event stream open.
     event_tx: broadcast::WeakSender<Arc<CdpEvent>>,
+    listened_to: AtomicBool,
     response_routes: ResponseRoutes,
     request_routes: RequestRoutes,
     idle_routes: IdleRoutes,
@@ -321,6 +323,22 @@ pub struct CdpEvent {
     pub params: Value,
     /// Session ID the event originated from, if any.
     pub session_id: Option<crate::SessionId>,
+}
+
+/// A command on its way to the writer task.
+struct QueuedCommand {
+    written: QueuedWrite,
+    response: CommandResponse,
+}
+
+struct QueuedWrite(oneshot::Receiver<Result<()>>);
+
+impl QueuedWrite {
+    async fn wait(self) -> Result<()> {
+        self.0
+            .await
+            .map_err(|_| Error::transport("CDP writer stopped before writing the command"))?
+    }
 }
 
 impl Transport {
@@ -493,14 +511,71 @@ impl Transport {
             link.check(method)?;
         }
         let session = session_id.map(Arc::<str>::from);
-        if let Some(session) = session_id.filter(|_| method.starts_with("Network.")) {
-            self.network_use(session).sending(method);
-        }
-        let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
+        let queue = || self.queue_command(session.as_ref(), method, params, claim);
+        let network = session_id.filter(|_| method.starts_with("Network."));
+        let queued = if let Some(network) = network.map(|session| self.network_use(session)) {
+            let mut state = network.state();
+            state.sending(method);
+            queue()?
+        } else {
+            queue()?
+        };
+        parse_reply(&self.answer(session.as_ref(), method, queued).await?)
+    }
+
+    /// Turns `session`'s Network domain on or down, as `decide` finds right at
+    /// the moment that the command is queued; not at all for `None`.
+    pub(super) async fn set_network(
+        &self,
+        session: &str,
+        network: &NetworkUse,
+        decide: impl FnOnce(&mut network_use::State) -> Option<NetworkSwitch>,
+    ) -> Result<()> {
+        let claim = Arc::new(AtomicU8::new(DISPATCH_CLAIMED));
+        let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
+        let session = Arc::<str>::from(session);
+        let (method, queued) = {
+            let mut state = network.state();
+            let (method, params) = match decide(&mut state) {
+                Some(NetworkSwitch::On(enable)) => ("Network.enable", json!(enable)),
+                Some(NetworkSwitch::Off) => ("Network.disable", json!({})),
+                None => return Ok(()),
+            };
+            if let Some(link) = self.link.as_ref().filter(|_| !self.is_closed()) {
+                link.check(method)?;
+            }
+            let queued = self.queue_command(Some(&session), method, &params, claim)?;
+            (method, queued)
+        };
+        self.answer(Some(&session), method, queued).await.map(drop)
+    }
+
+    /// Queues a command at once; [`Self::answer`] waits for it.
+    fn queue_command<C: Serialize>(
+        &self,
+        session: Option<&Arc<str>>,
+        method: &str,
+        params: &C,
+        claim: Arc<AtomicU8>,
+    ) -> Result<QueuedCommand> {
+        let (data, response) = self.prepare_command(session, method, params, false)?;
+        let written = self.queue_write(data, claim)?;
+        Ok(QueuedCommand { written, response })
+    }
+
+    /// The reply to a queued command. One deadline covers writing it and the
+    /// reply.
+    async fn answer(
+        &self,
+        session: Option<&Arc<str>>,
+        method: &str,
+        queued: QueuedCommand,
+    ) -> Result<Box<RawValue>> {
+        let QueuedCommand { written, response } = queued;
         let id = response.registration.id;
-        let probed = session.as_ref().filter(|_| !survives_crash(method));
-        let result = tokio::time::timeout(self.cmd_timeout, async {
-            self.write_command(data, claim).await?;
+        let probed = session.filter(|_| !survives_crash(method));
+        tokio::time::timeout(self.cmd_timeout, async {
+            written.wait().await?;
             tracing::trace!("Sent CDP command: {} (id={})", method, id);
             match probed {
                 Some(session) => {
@@ -520,13 +595,12 @@ impl Transport {
             if let Some(held) = probed.and_then(|session| self.held_by_navigation(session)) {
                 message.push_str(": ");
                 message.push_str(&held);
-            } else if session_id.is_some_and(|session| self.may_be_a_held_page(session)) {
+            } else if session.is_some_and(|session| self.may_be_a_held_page(session)) {
                 message.push_str(": ");
                 message.push_str(HELD_PAGE);
             }
             Error::coded(crate::ErrorCode::Unresponsive, message)
-        })??;
-        parse_reply(&result)
+        })?
     }
 
     /// Read from an iframe's own session without waiting long for one that
@@ -793,6 +867,10 @@ impl Transport {
     /// Queue one command for the writer task and wait until it is written.
     /// Dropping this future before the writer claims the command withdraws it.
     async fn write_command(&self, data: String, claim: Arc<AtomicU8>) -> Result<()> {
+        self.queue_write(data, claim)?.wait().await
+    }
+
+    fn queue_write(&self, data: String, claim: Arc<AtomicU8>) -> Result<QueuedWrite> {
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
         }
@@ -804,9 +882,7 @@ impl Transport {
                 ack: Some(ack),
             })
             .map_err(|_| Error::transport("CDP transport is closed"))?;
-        acked
-            .await
-            .map_err(|_| Error::transport("CDP writer stopped before writing the command"))?
+        Ok(QueuedWrite(acked))
     }
 
     pub(crate) async fn send_to_session_for_completion<C: Serialize>(
@@ -961,6 +1037,17 @@ impl Transport {
     /// Treat a lag as possible loss of any event. A subscription made after
     /// closure is already closed.
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<CdpEvent>> {
+        self.listened_to.store(true, Ordering::Relaxed);
+        self.events()
+    }
+
+    /// Whether anyone but eoka has ever subscribed.
+    pub(super) fn is_listened_to(&self) -> bool {
+        self.listened_to.load(Ordering::Relaxed)
+    }
+
+    /// [`Self::subscribe`] for eoka itself.
+    pub(crate) fn events(&self) -> broadcast::Receiver<Arc<CdpEvent>> {
         if !self.is_closed() {
             if let Some(sender) = self.event_tx.upgrade() {
                 return sender.subscribe();
