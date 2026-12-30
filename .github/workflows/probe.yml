@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6]
-        ref: [claude/project-thread-vif5g2-wheel-past]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        ref: [claude/project-thread-vif5g2-round26-all]
     defaults:
       run:
         shell: bash
@@ -38,11 +38,29 @@ jobs:
           mkdir -p "$RUNNER_TEMP/tmp"
           { echo "TMP=$dir"; echo "TEMP=$dir"; } >> "$GITHUB_ENV"
       - run: |
-          cargo nextest run --all-features --locked --no-run
-          end=$((SECONDS+720)); n=0; bad=0
-          while [ $SECONDS -lt $end ]; do
-            n=$((n+1))
-            cargo nextest run --all-features --locked --run-ignored all --retries 0 --no-fail-fast --test-threads num-cpus \
-              -E 'test(/^long_lists::/) or test(/^scroll_past::/) or test(/^locators::w/) or test(/^number_fields::/)' > out.txt 2>&1 || { bad=$((bad+1)); echo "=== round $n"; grep -aE -A4 "FAIL|panicked" out.txt | cut -c1-400 | head -60; }
-          done
-          echo "PROBE rounds=$n bad=$bad"
+          cat >> tests/integration/text_matching.rs <<'EOF'
+
+          #[tokio::test]
+          #[ignore = "probe"]
+          async fn probe_fonts() {
+              for round in 0..4 {
+                  let browser = support::browser().await;
+                  let page = browser.new_page("data:text/html,<!doctype html><body>").await.unwrap();
+                  for word in ["Save", "Straße", "ΟΔΟΣ", "İstanbul", "e\u{301}", "日本", "ｶﾞ", "한", "\u{1112}\u{1161}", "•", "שלום", "مرحبا", "\u{2060}\u{2067}x\u{2069}"] {
+                      let started = std::time::Instant::now();
+                      let asked = page.eval::<f64>(&format!("(()=>{{const s=document.createElement('span');s.textContent={word:?}.replace(/\\\\u\\{{(\\w+)\\}}/g,(m,h)=>String.fromCodePoint(parseInt(h,16)));document.body.append(s);const t=performance.now();s.getBoundingClientRect();return performance.now()-t}})()")).await;
+                      println!("PF round {round} {word:?} {:?} {:?}", started.elapsed(), asked.map_err(|e| e.to_string()));
+                  }
+                  let compare = include_str!("text_matching.js");
+                  let reference = resolver(include_str!("text_matching_reference.js"));
+                  let current = current();
+                  for seed in 1..=6 {
+                      let started = std::time::Instant::now();
+                      let asked = page.eval::<Value>(&format!("({compare})({seed}, 50, ({reference}), ({current}))")).await;
+                      println!("PF round {round} seed {seed} {:?} {:?}", started.elapsed(), asked.map(|_| ()).map_err(|e| e.to_string()));
+                  }
+                  browser.close().await.unwrap();
+              }
+          }
+          EOF
+          cargo nextest run --all-features --locked --run-ignored all --retries 0 --no-capture -E 'test(probe_fonts)' 2>&1 | grep -aE "PF |error|panicked" | cut -c1-260
