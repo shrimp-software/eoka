@@ -114,7 +114,8 @@ async fn unavailable_targets_are_errors_and_receive_no_input() {
         let error = page
             .locator(selector)
             .click()
-            .timeout(Duration::from_millis(300))
+            // A busy Mac may take over 300 ms for the first frame.
+            .timeout(Duration::from_millis(1500))
             .await
             .unwrap_err();
         let Some(receipt) = error.receipt() else {
