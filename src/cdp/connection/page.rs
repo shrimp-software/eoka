@@ -801,9 +801,12 @@ pub(super) async fn child_listener(
 /// - A page that cannot reach its opener starts once every client holding it
 ///   has resumed it, so it is resumed at once.
 /// - A popup that can reach its opener starts as soon as the *first* client
-///   resumes it, so it is left to its owner ([`resume_unclaimed`]).
+///   resumes it, so it is left to its owner ([`leave_unclaimed`]).
 /// - A shared worker waits for every client attached to it, but one resumed
 ///   early enough starts at once, so it is let go ([`leave_shared_worker`]).
+///
+/// No session is kept on another client's page. With N clients those would be
+/// N * N sessions, which Chrome goes through whenever a page opens or closes.
 pub(crate) async fn set_up_shared_workers(
     transport: &Arc<Transport>,
     setup: Arc<ChildSetup>,
@@ -828,8 +831,11 @@ pub(crate) async fn set_up_shared_workers(
             &auto_attach(&["shared_worker", "page"]),
         )
         .await?;
+    // Chrome attached to the pages that were open before it replied.
+    let open_before = events.len();
     tokio::spawn(shared_worker_listener(
         events,
+        open_before,
         Arc::downgrade(transport),
         owner,
         popups,
@@ -865,6 +871,7 @@ impl TargetOwner {
 
 async fn shared_worker_listener(
     mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<crate::cdp::CdpEvent>>,
+    mut open_before: usize,
     transport: Weak<Transport>,
     owner: TargetOwner,
     popups: PopupTargets,
@@ -872,7 +879,10 @@ async fn shared_worker_listener(
     use crate::cdp::CdpEvent;
     let parents: Parents = Arc::default();
     loop {
-        match events.recv().await.as_deref() {
+        let event = events.recv().await;
+        let was_open = open_before > 0;
+        open_before = open_before.saturating_sub(1);
+        match event.as_deref() {
             Some(CdpEvent {
                 method,
                 params,
@@ -918,10 +928,13 @@ async fn shared_worker_listener(
                 // Every Target.attachToTarget eoka sends reports here too, for
                 // a page that is already running: only a paused new page is
                 // set up, or its live document runs the evasions again.
+                let info = &params["targetInfo"];
                 if params["waitingForDebugger"] != true {
+                    if was_open && owner.setup_for(info).is_none() {
+                        tokio::spawn(leave(transport, page));
+                    }
                     continue;
                 }
-                let info = &params["targetInfo"];
                 let popup = info["openerId"]
                     .as_str()
                     .is_some_and(|opener| !opener.is_empty());
@@ -933,7 +946,10 @@ async fn shared_worker_listener(
                         tokio::spawn(set_up_popup(transport, page, setup));
                     }
                     (None, _) if popup && info["canAccessOpener"] == true => {
-                        tokio::spawn(resume_unclaimed(Arc::downgrade(&transport), page));
+                        tokio::spawn(leave_unclaimed(Arc::downgrade(&transport), page));
+                    }
+                    (None, _) => {
+                        tokio::spawn(resume_and_leave(transport, page));
                     }
                     _ => {
                         tokio::spawn(resume(transport, page));
@@ -966,13 +982,25 @@ async fn shared_worker_listener(
 /// that is running takes milliseconds.
 const CLAIM: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Resume another client's popup once that client would have: the click that
-/// opened it waits until someone does, and not every client attaches to its
-/// popups.
-async fn resume_unclaimed(transport: Weak<Transport>, session: String) {
+/// Resume another client's popup once that client would have, and leave it: the
+/// click that opened it waits until someone does, and not every client attaches
+/// to its popups.
+async fn leave_unclaimed(transport: Weak<Transport>, session: String) {
     tokio::time::sleep(CLAIM).await;
     if let Some(transport) = transport.upgrade() {
-        resume(transport, session).await;
+        resume_and_leave(transport, session).await;
+    }
+}
+
+async fn resume_and_leave(transport: Arc<Transport>, session: String) {
+    resume(Arc::clone(&transport), session.clone()).await;
+    leave(transport, session).await;
+}
+
+/// End the session on another client's page. Fails for one that has closed.
+async fn leave(transport: Arc<Transport>, session: String) {
+    if let Err(error) = transport.detach_session(&session).await {
+        tracing::debug!("leaving a page failed: {error}");
     }
 }
 
