@@ -52,17 +52,23 @@ last digit does, there is no value left to verify. Such a fill fails with
 `target_stale`, unless it has an expectation: then that alone decides. A `select`
 in a drop-down that submits its form, or that the page draws anew, succeeds if the
 drop-down held the choice once the page had handled it, and is `target_stale` too
-if that could not be read.
+if that could not be read. If the drop-down drawn in its place still holds
+something else after a second, the page may have turned the choice down: the
+outcome is then `OutcomeUnknown`, without evidence.
 
 An "Actions..." menu acts on a choice and goes back to its first option. A `select`
 there gives the page the choice once and succeeds with the outcome
 `OutcomeUnknown` and no evidence, as a click does: name an expectation to prove
-what it did. That goes for a drop-down which then holds nothing, or a first option
-that is empty, disabled, hidden, or titled like a prompt (`Actions`, `Select ...`,
-`-- Go to --`, `More…`). A page that turns a choice down may do the same. If the
-drop-down goes back to any other option, such as a quantity of 1, that looks like
-a refusal: without an expectation, `select` waits for the choice to show and fails
-with `action_timeout`. The page got it once then too, so do not simply repeat it.
+what it did. That goes for a drop-down which then holds nothing, or its first
+option: at once if that is empty, disabled, hidden, or titled like a prompt
+(`Actions`, `Select ...`, `-- Go to --`, `More…`), and after a second if it was
+chosen before too, such as `Aktionen`. A page that turns a choice down may do the
+same, so `OutcomeUnknown` is no proof that it was taken. It looks like a refusal if
+the drop-down goes back to any other option or to a number among numbers, such as a
+quantity of 1, or if the page marks it with `aria-invalid` or a custom validity
+message. Without an expectation, `select` then waits for the choice to show and
+fails with `action_timeout`. The page got it once then too, so do not simply
+repeat it.
 
 The same goes for a click at a person's pace whose target the page replaces with
 another like it while the button is down, as a list that is rebuilt twice a second
@@ -258,14 +264,29 @@ the link. `page.locator(LocatorSpec::text(text)).nth(i)` only sees the
 controls when any match is one, so static matches are then unreachable;
 `Locator::count` and `all` see the same list.
 
-Custom elements are not among the usual text elements (below), so the innermost
-match can be a `<div>` around a list of them. The match is then the item that
-shows the text, one with a sibling of the same tag name: `text:Germany` on
+An element that shows no text at all is matched by the text hidden in it only if
+it is a control, a `<label>` or has a pointer cursor, as an icon to press has, or
+if the text is the `<title>` of an SVG icon. The box of a spinner over hidden
+content does not match the text of that content.
+
+Custom elements, `<article>` and `<section>` are not among the usual text
+elements (below), so the innermost match can be a `<div>` around a list of them.
+The match is then the item that shows the text, one with a sibling of the same
+tag name: `text:Germany` on
 `<div><x-item>Canada</x-item><x-item>Germany</x-item></div>` is the second item,
 and a text that several items show is ambiguous. Parts with different names, such
-as an `<x-icon>` beside its `<x-label>`, are one thing, and the `<div>` around
+as an `<x-icon>` beside its `<x-label>`, or under one link stretched over them all,
+are one thing, and the `<div>` around
 them stays the match. An only child is the match when the middle of the `<div>`
 misses it.
+
+Labels of an SVG drawing (`<text>` in a chart or diagram) are not usual text
+elements either. The match is then the label, or each of several that show the
+text: a press on `text:Alpha` fails with `ambiguous_target` when two labels say
+Alpha, so add `.nth(i)`. It stays the element around the drawing if its middle
+is the label anyway, if it is a control or a `<label>`, if all of the drawing
+has `pointer-events: none`, and for whatever does not press: waits, expectations,
+`state()`, `scroll_into_view` and searches inside the match.
 
 Text that stands right in any other element (`<pre>`, `<section>`, a custom
 element, `<body>`, a plain-text or JSON page) is found too, but only when no
@@ -288,8 +309,14 @@ Exact text needs a `LocatorSpec` built with
 `LocatorSpec::new`); starts-with and ends-with matching were removed. Text
 locators and `Expectation::text` read each run of whitespace (line breaks,
 `&nbsp;`) as one space, so `text:Sign In` matches `Sign&nbsp;In`. They ignore
-soft hyphens and zero-width spaces, and read page text in Unicode NFC, so
-`text:Café` matches a page that writes `e` and a combining accent. Text,
+soft hyphens, zero-width spaces and the marks that set the direction of Hebrew or
+Arabic, and read page text in Unicode NFC, so
+`text:Café` matches a page that writes `e` and a combining accent. Where no
+element shows the text, `text:`, `label:` and `Expectation::text` also take the
+page's own spelling of what CSS shows in other letters: `text:Schließen` is the
+button that `text-transform: uppercase` shows as "SCHLIESSEN", and the exact text
+"Sign in" one that shows "SIGN IN". An action waits half a second for a better
+match first. Text,
 label and placeholder queries that are blank (`text:`) fail with
 `invalid_argument`, since they would match every element.
 
@@ -351,7 +378,9 @@ hides inside the thumb it draws, as React Aria does, goes to the thumb. A `fill`
 sets such a slider to the value next to the wanted one and takes the last step
 with an arrow key, because the page uses a value only after a key or a drag.
 A label in an SVG drawing that lets the pointer through is pressed on the
-shape it is written on, if that is in the label's own `<g>`.
+shape it is written on, if that is in the label's own `<g>`. An `<area>` of an
+image map is pressed inside its shape, where no other area comes before it; it
+has no `bounding_box`.
 
 Finders, waits and `Element` reads (`text`, `value`, `get_attribute`, ...)
 run in eoka's isolated world, like locators: a page that patches DOM
@@ -528,7 +557,10 @@ if receipt.effect == Some(ClickEffect::ValueChange) {
 
 Only these differences count as formatting:
 
-- The case of letters, also where capitals are spelled otherwise (`ß` and `SS`).
+- The case of letters, also where capitals are spelled otherwise (`ß` and `SS`,
+  Turkish `i` and `İ`; the latter not in a value with `@`).
+- Full-width letters, digits and spaces, half-width katakana, and the digits of
+  Arabic, Persian and Hindi as the ordinary ones, or the other way round.
 - Accents composed with their letters (Unicode NFC) or not.
 - In an email field, what Chrome itself does to an address: no spaces around it,
   and a domain such as `příklad.cz` in ASCII (`xn--pklad-zsa96e.cz`).
@@ -541,6 +573,12 @@ Only these differences count as formatting:
 - Spaces added to a code of letters and digits (`SW1A 1AA`, an IBAN).
 - A currency or percent sign put next to an amount, with `.00` or not:
   `2500.5` may become `$2,500.50`.
+- An amount in another country's notation, if every country reads both the same
+  way: `1234,56` may become `1.234,56 €`, `1 234,56`, `1’234.56` or `1234.56`,
+  and `0,5` may become `0,50`. One point or comma before three digits has two
+  readings, so `1500` shown as `1.500` fails, as do `1.500` and `1,5`: read the
+  field and decide. Two such marks (`1.500.000`) or decimals after them
+  (`1.500,00`) settle it.
 - In a telephone field (`type=tel` or `autocomplete=tel`), a country code put
   before a number of seven or more digits: `+1 (555) 123-4567`.
 - Words that the page completed, as a combo box does, while what it added is
@@ -596,6 +634,9 @@ starts with `/`. A path is compared with the page's whole path and query, so
 `/home` does not match `/home?tab=1`, nor `/home/`; the page's fragment counts
 only if the path has one (`/home#top`). `//host/..` is not a path.
 `Expectation::url_contains` looks for its text anywhere in the full URL.
+Both take letters beyond ASCII and spaces as people write them or as Chrome
+reports them: `/日本` or `/%E6%97%A5%E6%9C%AC`, `münchen.de` or
+`xn--mnchen-3ya.de`. A `+` in a query is not read as a space.
 
 Network idle uses a private CDP session installed before a new page navigates.
 It waits for the top document to load and for its fetch/XHR requests, including
@@ -685,6 +726,11 @@ page.locator("#tags").select(["rust", "cdp"]).await?;                 // a multi
 page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // any AsRef<Path>
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
+
+A label need not hold the invisible characters of the option's text (soft
+hyphens, direction marks); any white space counts as one space, and accents
+match however they are composed. If two options match only that way, `select`
+fails.
 
 An upload succeeds once the input held exactly these files (names, sizes and
 count) as the page was told of them. The page may empty or replace the input

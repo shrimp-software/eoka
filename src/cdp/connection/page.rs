@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-use super::Session;
+use super::{capture::capture, Session};
+use crate::cdp::transport::{OpenQuestion, ProbeTiming};
 use crate::cdp::types::*;
 use crate::cdp::{Transport, WindowTurn};
 use crate::util::LockExt;
@@ -133,7 +134,7 @@ pub(super) async fn mirror_metrics(
         .map_err(|error| Error::transport(format!("Viewport mirror task failed: {error}")))?
 }
 
-async fn complete_command<C: serde::Serialize>(
+pub(super) async fn complete_command<C: serde::Serialize>(
     transport: Arc<crate::cdp::Transport>,
     session_id: &Arc<str>,
     method: &str,
@@ -163,7 +164,11 @@ async fn layout_metrics(
 
 /// A screenshot of one pixel, in view, which makes Chrome draw the page: also
 /// one on a background tab, where animation-frame callbacks are suspended.
-async fn capture_a_pixel(transport: Arc<Transport>, session_id: &Arc<str>) -> Result<()> {
+async fn capture_a_pixel(
+    transport: Arc<Transport>,
+    session_id: &Arc<str>,
+    target_id: &str,
+) -> Result<()> {
     let layout = layout_metrics(&transport, session_id).await?;
     let pixel = PageCaptureScreenshot {
         format: None,
@@ -177,7 +182,7 @@ async fn capture_a_pixel(transport: Arc<Transport>, session_id: &Arc<str>) -> Re
         }),
         capture_beyond_viewport: false,
     };
-    complete_command(transport, session_id, "Page.captureScreenshot", &pixel).await?;
+    capture(transport, session_id, target_id, &pixel).await?;
     Ok(())
 }
 
@@ -295,6 +300,7 @@ impl Session {
     }
 
     pub(crate) async fn reset_viewport(&self) -> Result<()> {
+        let target_id = self.target_id.clone();
         self.with_viewport(
             "Viewport reset exceeded its deadline",
             "Viewport reset task",
@@ -328,7 +334,7 @@ impl Session {
                 .await?;
                 // Native visual properties can lag the emulation-disable reply.
                 viewport.metrics = None;
-                capture_a_pixel(upgrade()?, &session_id).await?;
+                capture_a_pixel(upgrade()?, &session_id, target_id.as_str()).await?;
                 layout_metrics(&*upgrade()?, &session_id).await?;
                 Ok(())
             },
@@ -336,13 +342,21 @@ impl Session {
         .await
     }
 
-    /// Make Chrome draw the page anew, by a screenshot of one pixel.
+    /// Make Chrome draw the page anew, by a coarse screenshot. It shows the whole
+    /// view: one of a single pixel leaves black pictures in a recording that runs
+    /// meanwhile.
     pub(crate) async fn redraw(&self) -> Result<()> {
+        let target_id = self.target_id.clone();
         self.with_viewport(
             "Redraw exceeded its deadline; native completion is pending",
             "Redraw task",
             |viewport, transport, session_id| async move {
-                capture_a_pixel(transport, &session_id).await?;
+                let view = PageCaptureScreenshot {
+                    format: Some(crate::ScreenshotFormat::Jpeg),
+                    quality: Some(1),
+                    ..Default::default()
+                };
+                capture(transport, &session_id, target_id.as_str(), &view).await?;
                 drop(viewport);
                 Ok(())
             },
@@ -418,13 +432,8 @@ impl Session {
     }
 
     fn held(&self, target_id: &str, frame: &ChildFrame) -> Option<Session> {
-        (frame.ready && !self.transport.is_crashed(&frame.session)).then(|| Session {
-            transport: Arc::clone(&self.transport),
-            session_id: frame.session.as_str().into(),
-            target_id: target_id.into(),
-            target: super::state_for_target(&self.targets, target_id, &self.transport),
-            targets: Arc::clone(&self.targets),
-        })
+        (frame.ready && !self.transport.is_crashed(&frame.session))
+            .then(|| self.on_target(target_id, &frame.session))
     }
 
     /// Set the browser-native ICU timezone for this session.
@@ -502,6 +511,7 @@ impl Session {
     ) -> Result<Vec<u8>> {
         options.validate()?;
         let options = *options;
+        let target_id = self.target_id.clone();
         self.with_viewport(
             "Screenshot exceeded its deadline; native completion is pending",
             "Screenshot task",
@@ -537,10 +547,10 @@ impl Session {
                 } else {
                     None
                 };
-                let value = complete_command(
+                let value = capture(
                     transport,
                     &session_id,
-                    "Page.captureScreenshot",
+                    target_id.as_str(),
                     &PageCaptureScreenshot {
                         format: Some(options.format),
                         quality: options.quality,
@@ -564,6 +574,32 @@ impl Session {
     pub(crate) async fn get_frame_tree(&self) -> Result<FrameTree> {
         let result: PageGetFrameTreeResult = self.send("Page.getFrameTree", &Empty {}).await?;
         Ok(result.frame_tree)
+    }
+
+    /// [`Self::get_frame_tree`] of an iframe that its page can do without; see
+    /// [`Transport::ask_frame`]. One that is `used` is waited for like a page.
+    pub(crate) async fn ask_frame_tree(
+        &self,
+        used: bool,
+    ) -> Result<std::result::Result<FrameTree, OpenQuestion>> {
+        self.target.headers.wait().await?;
+        let session = self.session_id().as_str();
+        let patience = if used {
+            self.transport.probe
+        } else {
+            ProbeTiming::IFRAME
+        };
+        let asked = self.transport.ask_frame::<PageGetFrameTreeResult>(
+            session,
+            "Page.getFrameTree",
+            patience,
+        );
+        Ok(asked.await?.map(|result| result.frame_tree))
+    }
+
+    /// Whether this is a session on an iframe that hangs.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.transport.is_silent(self.session_id().as_str())
     }
 }
 

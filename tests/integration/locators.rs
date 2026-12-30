@@ -844,6 +844,25 @@ async fn a_scoped_text_locator_looks_only_inside_its_scope() {
     browser.close().await.unwrap();
 }
 
+/// Regression: every search in a document without a root element, as an iframe
+/// has for a moment while it changes site, failed as an invalid locator.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_document_without_a_root_element_just_has_no_match() {
+    let server = support::HttpFixture::html("<button>Pay</button>").await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.eval("document.documentElement.remove()")
+        .discard()
+        .await
+        .unwrap();
+    for spec in ["css:button", "text:Pay", "label:Pay", "role:button:Pay"] {
+        let found = page.locator(spec).exists().await;
+        assert!(!found.unwrap_or_else(|error| panic!("{spec}: {error}")));
+    }
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome; local locator fixture"]
 async fn waits_survive_an_iframe_moving_to_another_process() {

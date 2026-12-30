@@ -137,11 +137,11 @@ async fn an_action_asks_once_for_what_it_knows() {
     let values = AtomicUsize::new(0);
     let trips = distant
         .trips(async || {
-            let next = ["b", "c", "b"][values.fetch_add(1, Ordering::Relaxed)];
+            let next = ["c", "a", "c"][values.fetch_add(1, Ordering::Relaxed)];
             page.locator("select").select([next]).await
         })
         .await;
-    assert!(trips <= 15, "select: {trips} round trips");
+    assert!(trips <= 11, "select: {trips} round trips");
     distant.close().await;
 }
 
@@ -289,6 +289,29 @@ async fn looks_at_once_do_not_read_each_others_elements() {
         }
     });
     futures_util::future::join_all(looks).await;
+    distant.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_typed_character_takes_two_round_trips() {
+    let fixture = HttpFixture::html("<input>").await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let input = page.locator("input");
+    // Each another text: a field that holds it already is left alone.
+    let fills = async |texts: [&'static str; 3]| {
+        let turn = AtomicUsize::new(0);
+        let fill = async || {
+            input
+                .fill(texts[turn.fetch_add(1, Ordering::Relaxed)])
+                .await
+        };
+        distant.trips(fill).await
+    };
+    let one = fills(["a", "b", "c"]).await;
+    let nine = fills(["Ab, Cd: e", "Fg, Hi: j", "Kl, Mn: o"]).await;
+    assert!(nine <= one + 8 * 2, "{one} and {nine} round trips");
     distant.close().await;
 }
 

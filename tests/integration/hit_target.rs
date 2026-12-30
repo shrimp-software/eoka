@@ -380,3 +380,142 @@ async fn a_label_in_a_drawing_is_pressed_through_its_own_shape_only() {
     assert_eq!(log.trim(), "click:box click:box dblclick:box");
     browser.close().await.unwrap();
 }
+
+/// A chart's legend, whose entries are pressed through shapes that paint nothing.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_label_is_pressed_through_a_clear_shape_laid_over_it_alone() {
+    let server = HttpFixture::html(
+        "<!doctype html><style>text{font:16px sans-serif}svg{display:block}</style>
+<div><svg width=600 height=200><g id=legend>
+  <g><text x=300 y=30>North</text><g><rect id=north x=280 y=10 width=120 height=30 style='fill:#000;fill-opacity:0'/></g></g>
+  <g><g><text x=300 y=70 pointer-events=none>South</text></g><path id=south d='M280 50h120v30h-120z' fill=none stroke=red stroke-opacity=0 pointer-events=all /></g>
+  <g><text x=300 y=110>West</text><rect id=west x=280 y=90 width=120 height=30 fill=#ccc /></g>
+  <g><text x=300 y=150>East</text><text x=20 y=150>Total</text><rect id=both x=0 y=130 width=400 height=30 opacity=0 /></g>
+</g></svg></div>
+<div><svg width=600 height=100><g><text x=300 y=30>Title</text><rect id=brush width=600 height=100 opacity=0 /></g></svg></div>
+<p id=log></p><script>onclick = e => log.append(e.target.id + ' ')</script>",
+    )
+    .await;
+    let browser = crate::support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for text in ["North", "South"] {
+        page.locator(LocatorSpec::text(text)).click().await.unwrap();
+    }
+    // Under a painted shape, or one that is not the label's alone.
+    for text in ["West", "East", "Title"] {
+        let error = page
+            .locator(LocatorSpec::text(text))
+            .click()
+            .timeout(Duration::from_millis(1500))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("covered by"), "{text}: {error}");
+        assert_eq!(error.receipt().unwrap().dispatch, DispatchState::NotSent);
+    }
+    page.wait_until(Expectation::text("#log", "north south"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// Areas of all shapes. `#first` lies over the middle of `#behind`, and
+/// `#slash` is thin and far from the middle of its box. The image is drawn at
+/// 60%, and it is larger than the scroller it is in, whose end shows `#low`.
+const IMAGE_MAP: &str = "<!doctype html><style>img{display:block;padding:11px;border:7px solid;transform:scale(.6);transform-origin:0 0}</style>
+<map name=plan><area id=square coords='10,10,110,90' href=#1 alt=Square>
+  <area id=round shape=circle coords=300,80,50 href=#2 alt=Round>
+  <area id=slash shape=poly coords='20,150,30,150,30,380,150,380,150,390,20,390' href=#3 alt=Slash>
+  <area id=first shape=rect coords=200,180,280,260 href=#4 alt=First><area id=behind shape=rect coords=190,170,290,270 href=#5 alt=Behind>
+  <area id=low shape=rect coords=100,1900,9999,9999 href=#6 alt=Low>
+  <area id=rest shape=default href=#7 alt=Rest></map>
+<map name=unused><area id=nowhere coords=0,0,50,50 href=#8 alt=Nowhere></map>
+<div style='height:300px;width:500px;overflow:auto;position:relative'><img id=plan usemap=#plan width=400 height=2000 alt=Plan
+  src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'></div>
+<div id=cover hidden style='position:fixed;inset:0'></div><p id=log></p><p id=over></p><div style='height:3000px'></div>
+<script>addEventListener('click', e => { e.preventDefault(); log.textContent = e.target.id; });
+addEventListener('mouseover', e => { over.textContent = e.target.id; });</script>";
+
+// Regression: an <area> has no box of its own, so it was never ready.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_area_of_an_image_map_takes_clicks_and_hovers() {
+    let server = HttpFixture::html(IMAGE_MAP).await;
+    for mode in [
+        eoka::Mode::Plain,
+        eoka::Mode::Stealth(eoka::Stealth::default()),
+    ] {
+        let browser = crate::support::pinned(|config| config.mode = mode)
+            .await
+            .unwrap();
+        let page = browser.new_page(&server.url).await.unwrap();
+        for id in ["square", "round", "slash", "low", "behind", "first", "rest"] {
+            page.locator(format!("#{id}").as_str())
+                .click()
+                .expect(Expectation::text("#log", id))
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+        }
+        page.locator("role:link:Round")
+            .hover()
+            .expect(Expectation::text("#over", "round"))
+            .await
+            .unwrap();
+        assert!(!page.locator("role:link:Nowhere").exists().await.unwrap());
+
+        page.eval("cover.hidden = false").discard().await.unwrap();
+        for (id, why) in [("round", "covered by div#cover"), ("nowhere", "hidden")] {
+            let error = page
+                .locator(format!("#{id}").as_str())
+                .click()
+                .timeout(Duration::from_millis(1500))
+                .await
+                .unwrap_err();
+            let receipt = error.receipt().unwrap();
+            assert_eq!(receipt.dispatch, eoka::DispatchState::NotSent, "{id}");
+            assert!(error.to_string().contains(why), "{id}: {error}");
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// A card, a table row and an image map, full of small things that do something
+/// else, none of them in the middle.
+const WITH_CONTROLS_INSIDE: &str = "<!doctype html><style>body{margin:0;font:14px sans-serif}
+#card{position:relative;width:260px;height:180px;background:#eee}#card>*{position:absolute;width:30px;height:14px;padding:0;border:0;background:#ccd}
+#card div{cursor:pointer}td{height:36px;background:#def}</style>
+<div id=card></div><table><tr id=row></tr></table><map name=plan></map>
+<img usemap=#plan width=200 height=160 style='display:block;margin:.4px' src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>
+<p id=count>0</p><p id=wrong></p><script>
+for (let i = 0; i < 42; i++) if (i % 7 !== 3) card.insertAdjacentHTML('beforeend',
+  `<${i % 2 ? 'div' : 'button'} class=other style='left:${5 + i % 7 * 37}px;top:${8 + Math.floor(i / 7) * 30}px'></${i % 2 ? 'div' : 'button'}>`);
+for (let i = 0; i < 9; i++) row.insertAdjacentHTML('beforeend', i === 4 ? '<td>Active since May</td>'
+  : '<td>Ann <input type=checkbox class=other> <a href=#x class=other>Remove</a> <span tabindex=0 class=other>star</span></td>');
+for (let y = 3; y < 160; y += 9) if (y < 70 || y > 90) document.querySelector('map').insertAdjacentHTML('beforeend',
+  `<area class=other coords=0,${y},200,${y + 5} href=#>`);
+document.querySelector('map').insertAdjacentHTML('beforeend', '<area id=rest shape=default href=#>');
+addEventListener('click', e => { e.preventDefault(); count.textContent++;
+  if (e.target.closest('.other')) wrong.append(`${e.target.localName} at ${e.clientX},${e.clientY} `); });</script>";
+
+// Regression: a click at a person's pace lands beside the middle, where it
+// pressed a button inside the card, or the area next to the one it was for.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_beside_the_middle_presses_nothing_else_in_the_target() {
+    const CLICKS: usize = 12;
+    let server = HttpFixture::html(WITH_CONTROLS_INSIDE).await;
+    let browser = crate::support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (done, id) in ["#card", "#row", "#rest"].into_iter().enumerate() {
+        for _ in 0..CLICKS {
+            page.locator(id).click().human().await.unwrap();
+        }
+        let count = ((done + 1) * CLICKS).to_string();
+        page.wait_until(Expectation::text("#count", count))
+            .await
+            .unwrap();
+        let wrong = page.eval::<String>("wrong.textContent").await.unwrap();
+        assert_eq!(wrong, "", "{id}");
+    }
+    browser.close().await.unwrap();
+}

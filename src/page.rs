@@ -33,11 +33,13 @@ use crate::{BrowserConfig, FrameId, TargetId};
 pub(crate) use input::{
     coordinated_key_down, coordinated_key_press, coordinated_key_up, coordinated_mouse_down,
     coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, paced_moves, ActionInput,
-    DragInput, HeldInputState, HeldMoves, Sink, Tab, MOUSE_DRAG,
+    Area, DragInput, HeldInputState, HeldMoves, PathEnd, Sink, Tab, MOUSE_DRAG, REDRAWS_SOON,
 };
 
 pub(crate) use elements::upload_call;
-pub(crate) use frames::{once_resized, AttachedFrame, FrameRoute, PathFrame, Unmapped};
+pub(crate) use frames::{
+    once_resized, AttachedFrame, FrameRoute, Outline, PathFrame, SilentFrames, Unmapped,
+};
 pub(crate) use navigation::{classify_navigation, NavigationStart};
 pub(crate) use wait::poll;
 

@@ -1,9 +1,24 @@
+// Whether `hit` is a shape that paints nothing, laid over `target`, a label in a
+// drawing, to take its presses, as in the legends of Plotly and in bpmn-js. Sure
+// only of one in a <g> whose only text is the label, and not of the only <g> of
+// the drawing, where the shape may lie over all of it.
+const laidOver = (target, hit) => {
+    const { fill, fillOpacity, stroke, strokeOpacity, opacity } = getComputedStyle(hit);
+    const clear = (color, alpha) => color === 'none' || alpha === '0' || color === 'rgba(0, 0, 0, 0)';
+    if (opacity !== '0' && !(clear(fill, fillOpacity) && clear(stroke, strokeOpacity))) return false;
+    let both = target.parentElement;
+    while (both && !(both.localName === 'g' && both.contains(hit))) both = both.parentElement;
+    return !!both && both.textContent.trim() === target.textContent.trim()
+        && (both.parentElement.localName !== 'svg' || Array.from(both.parentElement.children).filter(el => el.localName === 'g').length > 1);
+};
 // Whether `hit` is the shape that `target`, a label in a drawing, is written on.
 // Such a label often lets the pointer through, so that its shape takes the press.
 // Sure only of a shape painted before the label and held by the same nearest
 // <g>, not counting a <g> around the label alone.
 const writtenOn = (target, hit) => {
-    if (!target.ownerSVGElement || !(hit instanceof SVGGeometryElement) || getComputedStyle(target).pointerEvents !== 'none') return false;
+    if (!target.ownerSVGElement || !(hit instanceof SVGGeometryElement)) return false;
+    if (laidOver(target, hit)) return true;
+    if (getComputedStyle(target).pointerEvents !== 'none') return false;
     let label = target, group = target.parentElement;
     const alone = () => Array.from(group.children).every(el => el === label || /^(title|desc)$/.test(el.localName));
     while (group && (group.localName !== 'g' || alone())) {

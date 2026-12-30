@@ -1,12 +1,16 @@
 //! Elements inside cross-site iframes: which frames a read touches, and that
 //! nothing is read or clicked in a frame other than the one named.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::support::{self, HttpFixture, Response};
 use eoka::cdp::CdpEvent;
-use eoka::{Element, ErrorCode, Expectation, Frame, FrameId, LocatorSpec, Page};
+use eoka::{
+    Browser, DispatchState, Element, ErrorCode, Expectation, Frame, FrameId, LocatorSpec, Page,
+};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 const FORM: &str = "<body style='margin:0'><p id=host></p><input id=name>\
     <button id=go onclick='n.textContent++'>Go</button><b id=n>0</b>\
@@ -33,6 +37,20 @@ async fn fixture(hosts: &'static [&'static str]) -> HttpFixture {
     .await;
     fixture.url = format!("http://a.test:{}/", fixture.port());
     fixture
+}
+
+/// The launched browser holds a session on every cross-site iframe; the plain
+/// one looks them up.
+async fn browsers() -> [Browser; 2] {
+    let plain = support::launch(|c| {
+        c.mode = eoka::Mode::Plain;
+        c.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+            "--site-per-process".into(),
+        ]);
+    });
+    [support::site_isolated_browser().await, plain.await]
 }
 
 /// The id of the frame showing `path` on `host`, once its script has run.
@@ -375,6 +393,210 @@ async fn a_crashed_iframe_leaves_the_rest_of_the_page_usable() {
 
         let dead = show(&page, &fixture, "b.test").await;
         click_counts(&page, &dead, "b.test").await;
+        browser.close().await.unwrap();
+    }
+}
+
+/// Cross-site iframes with a form each, which can be made to hang.
+struct Hanging {
+    fixture: HttpFixture,
+    asked: Arc<Notify>,
+    answer: Arc<Notify>,
+}
+
+impl Hanging {
+    /// A page with two such iframes.
+    async fn start() -> Self {
+        let top = |port: &str| {
+            ["b.test", "c.test"]
+                .map(|host| format!("<iframe src='http://{host}:{port}/form'></iframe>"))
+                .concat()
+        };
+        Self::around(top).await
+    }
+
+    /// The page that `top` makes for the server's port. `/deep?b,c` is a form
+    /// with an iframe on `b.test` that is one with an iframe on `c.test`.
+    async fn around(top: fn(&str) -> String) -> Self {
+        let (asked, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let (hangs, goes_on) = (Arc::clone(&asked), Arc::clone(&answer));
+        let fixture = HttpFixture::start(move |request| {
+            let (hangs, goes_on) = (Arc::clone(&hangs), Arc::clone(&goes_on));
+            async move {
+                let port = request.headers["host"].rsplit(':').next().unwrap();
+                Response::html(&match request.target.as_str() {
+                    "/" => top(port),
+                    "/hang" => {
+                        hangs.notify_one();
+                        goes_on.notified().await;
+                        String::new()
+                    }
+                    path => match path.strip_prefix("/deep?") {
+                        Some(hosts) if !hosts.is_empty() => {
+                            let (host, rest) = hosts.split_once(',').unwrap_or((hosts, ""));
+                            format!("{FORM}<iframe src='http://{host}.test:{port}/deep?{rest}'></iframe>")
+                        }
+                        _ => FORM.to_owned(),
+                    },
+                })
+            }
+        })
+        .await;
+        Self {
+            fixture,
+            asked,
+            answer,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://a.test:{}/", self.fixture.port())
+    }
+
+    /// Blocks the frame's process as an endless loop does, but without taking a
+    /// processor, until `answer`. Then the frame runs `after`.
+    async fn hang(&self, page: &Page, frame: &FrameId, after: &str) {
+        page.eval::<()>(&format!(
+            "setTimeout(() => {{
+                const request = new XMLHttpRequest();
+                request.open('GET', '/hang', false);
+                request.send();
+                {after}
+            }}, 0)"
+        ))
+        .frame(Frame::Id(frame.clone()))
+        .discard()
+        .await
+        .unwrap();
+        self.asked.notified().await;
+    }
+}
+
+/// An iframe whose script never yields costs the rest of the page one wait of a
+/// few seconds, and is read again once it goes on.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_iframe_that_hangs_leaves_the_rest_of_the_page_usable() {
+    let hanging = Hanging::start().await;
+    for browser in browsers().await {
+        let page = browser.new_page(&hanging.url()).await.unwrap();
+        let stuck = frame(&page, "b.test", "/form").await;
+        let alive = frame(&page, "c.test", "/form").await;
+        hanging.hang(&page, &stuck, "").await;
+
+        let found = page.locator(LocatorSpec::text("c.test")).element().await;
+        assert_eq!(found.unwrap().text().await.unwrap(), "c.test");
+        let missing = page.locator(LocatorSpec::text("b.test")).exists().await;
+        assert!(!missing.unwrap());
+        let mut events = page.session().transport().subscribe();
+        let frames = page.frames().await.unwrap();
+        let ids: Vec<_> = frames.iter().skip(1).map(|f| &f.info.id).collect();
+        assert_eq!(ids, [&stuck, &alive]);
+        assert!(frames[1].info.url.contains("b.test"), "{frames:?}");
+        // It is not asked again.
+        assert_eq!(attached(&mut events), 1);
+        let world = json!({"frameId": stuck});
+        let read = frames[1].session();
+        let read = read.send::<_, Value>("Page.createIsolatedWorld", &world);
+        let error = read.await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
+        drop(frames);
+        // Nor is it waited for when something is to go.
+        page.wait_until(Expectation::hidden(LocatorSpec::text("spinner")))
+            .timeout(Duration::from_secs(20))
+            .await
+            .unwrap();
+
+        hanging.answer.notify_one();
+        page.wait_until(Expectation::visible(LocatorSpec::text("b.test")))
+            .timeout(Duration::from_secs(20))
+            .await
+            .unwrap();
+        click_counts(&page, &stuck, "b.test").await;
+        browser.close().await.unwrap();
+    }
+}
+
+/// Regression: iframes of one site share a process, and each that hung with it
+/// inside another one cost a wait of its own.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn nested_iframes_of_a_process_that_hangs_cost_one_wait() {
+    let hanging = Hanging::around(|port| {
+        format!("<iframe src='http://b.test:{port}/deep?d,b,d,b,c'></iframe>")
+    })
+    .await;
+    for browser in browsers().await {
+        let page = browser.new_page(&hanging.url()).await.unwrap();
+        frame(&page, "c.test", "/deep?").await;
+        let stuck = frame(&page, "b.test", "/deep?d,b,d,b,c").await;
+        hanging.hang(&page, &stuck, "").await;
+
+        let started = std::time::Instant::now();
+        let missing = page.locator(LocatorSpec::text("b.test")).exists().await;
+        assert!(!missing.unwrap());
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(7), "{took:?}");
+        // Those of other sites inside them are searched.
+        for host in ["c.test", "d.test"] {
+            let found = page.locator(LocatorSpec::text(host).nth(0));
+            assert!(found.exists().await.unwrap(), "{host}");
+        }
+        hanging.answer.notify_one();
+        page.wait_until(Expectation::visible(LocatorSpec::text("b.test").nth(0)))
+            .timeout(Duration::from_secs(20))
+            .await
+            .unwrap();
+        browser.close().await.unwrap();
+    }
+}
+
+/// Regression: `exists` said no, and a wait for something to go succeeded, for
+/// an element in an iframe that only hung.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_hanging_iframe_that_was_used_is_not_taken_for_empty() {
+    let hanging = Hanging::start().await;
+    for browser in browsers().await {
+        let page = browser.new_page(&hanging.url()).await.unwrap();
+        let stuck = frame(&page, "b.test", "/form").await;
+        frame(&page, "c.test", "/form").await;
+        let inside = || page.locator(LocatorSpec::text("b.test"));
+        assert!(inside().exists().await.unwrap());
+        let after = "document.body.textContent = 'done'";
+        hanging.hang(&page, &stuck, after).await;
+
+        for error in [
+            inside().exists().await.err(),
+            inside().count().await.err(),
+            inside().state().await.err(),
+            inside().all().await.err(),
+        ] {
+            let error = error.expect("the iframe cannot tell");
+            assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
+        }
+        let gone = |seconds| {
+            page.wait_until(Expectation::hidden(LocatorSpec::text("b.test")))
+                .timeout(Duration::from_secs(seconds))
+        };
+        let error = gone(1).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Timeout, "{error}");
+        assert!(error.message().contains("does not answer"), "{error}");
+        // What the rest of the page shows is as certain as ever.
+        let outside = page.locator(LocatorSpec::text("c.test"));
+        assert!(outside.exists().await.unwrap());
+
+        let answers = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            hanging.answer.notify_one();
+        };
+        let gone = std::future::IntoFuture::into_future(gone(20));
+        let (gone, ()) = futures_util::future::join(gone, answers).await;
+        gone.unwrap();
+        let shown = page.eval::<String>("document.body.textContent");
+        let shown = shown.frame(Frame::Id(stuck)).await.unwrap();
+        assert_eq!(shown, "done", "the wait ended before the iframe answered");
+        assert!(!inside().exists().await.unwrap());
         browser.close().await.unwrap();
     }
 }
@@ -882,4 +1104,214 @@ async fn an_iframe_that_changes_size_can_be_clicked_and_measured() {
         assert_eq!(text(&page, &id, "#n").await.unwrap(), "2");
         browser.close().await.unwrap();
     }
+}
+
+/// A page with a wide iframe between `#left` and `#right`, from x = 150 to
+/// 650. It notes the pointer events it gets
+/// itself, and in `#last` the last one with a button.
+const AROUND_AN_IFRAME: &str = "<!doctype html><body style='margin:0;height:600px'>\
+    <style>button{position:absolute;top:250px;width:60px;height:40px}\
+    iframe{position:absolute;left:150px;top:0;width:500px;height:600px;border:0}</style>\
+    <button id=left style='left:50px'>L</button><button id=right style='left:720px'>R</button>\
+    <script>var seen=[];for(const type of ['mousemove','mousedown','mouseup','click'])\
+    addEventListener(type,e=>{seen.push([type,e.clientX,e.target.id]);\
+    if(type!=='mousemove')last.textContent=type},true)</script><b id=last></b>\
+    <iframe src='http://b.test:PORT/form'></iframe>";
+
+/// Chrome answers no pointer move over an iframe that hangs. One that only
+/// passes over it still gets where it goes, and presses once.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn the_pointer_passes_an_iframe_that_hangs() {
+    let (asked, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (hangs, goes_on) = (Arc::clone(&asked), Arc::clone(&answer));
+    let fixture = HttpFixture::start(move |request| {
+        let (hangs, goes_on) = (Arc::clone(&hangs), Arc::clone(&goes_on));
+        async move {
+            let port = request.headers["host"].rsplit(':').next().unwrap();
+            Response::html(&match request.target.as_str() {
+                "/" => AROUND_AN_IFRAME.replace("PORT", port),
+                "/hang" => {
+                    hangs.notify_one();
+                    goes_on.notified().await;
+                    String::new()
+                }
+                _ => FORM.to_owned(),
+            })
+        }
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let url = format!("http://a.test:{}/", fixture.port());
+    let page = browser.new_page(&url).await.unwrap();
+    let stuck = frame(&page, "b.test", "/form").await;
+    // From here every way to `#right` and back crosses the iframe.
+    page.locator("#left").click().human().await.unwrap();
+    page.eval::<()>(
+        "setTimeout(() => {
+            const request = new XMLHttpRequest();
+            request.open('GET', '/hang', false);
+            request.send();
+        }, 0)",
+    )
+    .frame(Frame::Id(stuck.clone()))
+    .discard()
+    .await
+    .unwrap();
+    asked.notified().await;
+
+    // What the page got since the last look: the moves on the far side of the
+    // iframe, then the events with a button.
+    let seen = |right: bool| {
+        let read = format!(
+            "last.textContent='',seen.splice(0).filter(([type,x])=>type!=='mousemove'||(x>=650)==={right})\
+             .map(([type,,id])=>type==='mousemove'?type:type+' '+id)"
+        );
+        let page = page.clone();
+        async move {
+            let mut seen: Vec<String> = page.eval(&read).await.unwrap();
+            seen.dedup();
+            seen
+        }
+    };
+    seen(true).await;
+    let receipt = page.locator("#right").click().human().await.unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
+    page.wait_until(Expectation::text("#last", "click"))
+        .await
+        .unwrap();
+    let click = [
+        "mousemove",
+        "mousedown right",
+        "mouseup right",
+        "click right",
+    ];
+    assert_eq!(seen(true).await, click);
+
+    page.locator("#left").hover().human().await.unwrap();
+    assert_eq!(seen(false).await, ["mousemove"]);
+
+    // The moves of a drag over the iframe are part of the action: whether they
+    // arrived there is not known.
+    // The click after it goes to what holds both buttons.
+    let receipt = page.locator("#left").drag(670.0, 0.0).await.unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::MayHaveBeenSent);
+    page.wait_until(Expectation::text("#last", "click"))
+        .await
+        .unwrap();
+    let drag = ["mousedown left", "mousemove", "mouseup right", "click "];
+    assert_eq!(seen(true).await, drag);
+
+    // Input for the iframe itself is not reported as done.
+    let inside = page.locator("#go").in_frame(stuck);
+    let error = inside.click().human().await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
+    answer.notify_one();
+    browser.close().await.unwrap();
+}
+
+/// Regression: a drop is only done once every move of the drag is answered, so
+/// one on the far side of an iframe that hangs never was. One that is busy for
+/// longer than a move is usually waited for still gets the drag's moves.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_html_drag_passes_an_iframe_that_hangs_or_is_busy() {
+    let hanging = Hanging::around(|port| AROUND_AN_IFRAME.replace("PORT", port)).await;
+    let browser = support::site_isolated_browser().await;
+    for busy in [true, false] {
+        let page = browser.new_page(&hanging.url()).await.unwrap();
+        let stuck = frame(&page, "b.test", "/form").await;
+        page.eval::<()>(
+            "left.draggable = true;
+            left.ondragstart = e => e.dataTransfer.setData('text', 'x');
+            right.ondragover = e => e.preventDefault();
+            right.ondrop = e => last.textContent = 'dropped ' + e.dataTransfer.getData('text')",
+        )
+        .discard()
+        .await
+        .unwrap();
+        if busy {
+            let work = "setTimeout(() => {
+                const end = Date.now() + 3000;
+                while (Date.now() < end);
+            }, 0)";
+            let work = page.eval::<()>(work).frame(Frame::Id(stuck)).discard();
+            work.await.unwrap();
+        } else {
+            hanging.hang(&page, &stuck, "").await;
+        }
+        let receipt = page.locator("#left").drag(670.0, 0.0).await.unwrap();
+        assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
+        page.wait_until(Expectation::text("#last", "dropped x"))
+            .await
+            .unwrap();
+    }
+    hanging.answer.notify_one();
+    browser.close().await.unwrap();
+}
+
+/// Regression: an iframe that is not drawn has no box, and with it the drag
+/// forgot where the others that hang are.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_html_drag_passes_an_iframe_that_hangs_beside_a_hidden_one() {
+    let hanging = Hanging::around(|port| {
+        AROUND_AN_IFRAME.replace("PORT", port)
+            + &format!("<iframe src='http://b.test:{port}/hidden' style='display:none'></iframe>")
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_page(&hanging.url()).await.unwrap();
+    frame(&page, "b.test", "/hidden").await;
+    let stuck = frame(&page, "b.test", "/form").await;
+    page.eval::<()>(
+        "left.draggable = true;
+        left.ondragstart = e => e.dataTransfer.setData('text', 'x');
+        right.ondragover = e => e.preventDefault();
+        right.ondrop = e => last.textContent = 'dropped ' + e.dataTransfer.getData('text')",
+    )
+    .discard()
+    .await
+    .unwrap();
+    hanging.hang(&page, &stuck, "").await;
+    let receipt = page.locator("#left").drag(670.0, 0.0).await.unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
+    page.wait_until(Expectation::text("#last", "dropped x"))
+        .await
+        .unwrap();
+    hanging.answer.notify_one();
+    browser.close().await.unwrap();
+}
+
+/// Regression: the moves of a drag that a page was too busy for reached it as
+/// one, though a library may need several to follow.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_page_that_stands_still_in_a_drag_gets_every_move_of_it() {
+    let hanging = Hanging::around(|port| AROUND_AN_IFRAME.replace("PORT", port)).await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_page(&hanging.url()).await.unwrap();
+    frame(&page, "b.test", "/form").await;
+    let mut moves = Vec::new();
+    for stands_still in [0, 2500] {
+        let script = format!(
+            "seen.splice(0);
+            left.onmousedown = e => {{
+                e.preventDefault();
+                addEventListener('mousemove', () => {{
+                    const end = Date.now() + {stands_still};
+                    while (Date.now() < end);
+                }}, {{once: true}});
+            }}"
+        );
+        page.eval::<()>(&script).discard().await.unwrap();
+        let receipt = page.locator("#left").drag(0.0, 200.0).await.unwrap();
+        assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
+        let count = "seen.splice(0).filter(([type]) => type === 'mousemove').length";
+        moves.push(page.eval::<usize>(count).await.unwrap());
+    }
+    assert!(moves[0] > 10, "{moves:?}");
+    // One more or less where the pointer came from.
+    assert!(moves[0].abs_diff(moves[1]) <= 1, "{moves:?}");
+    browser.close().await.unwrap();
 }

@@ -578,3 +578,94 @@ async fn only_a_durable_profile_waits_for_the_storage_process_on_close() {
     let nothing_open = asked_by_close(true, &[]).await;
     assert_eq!(nothing_open, ["Target.getTargets", "Browser.close"]);
 }
+
+/// Chrome keeps the pictures of two hidden tabs back: one until the window is
+/// drawn again, the other until a second screenshot.
+#[tokio::test]
+async fn a_screenshot_that_does_not_arrive_has_the_window_drawn_again() {
+    let (url, peer) = crate::cdp::test_peer::listen().await;
+    let chrome = tokio::spawn(async move {
+        let mut peer = peer.await.unwrap();
+        let mut held = HashMap::new();
+        let mut attached = 0;
+        let mut sent = Vec::new();
+        while let Some(Ok(Message::Text(text))) = peer.next().await {
+            let command: Value = serde_json::from_str(&text).unwrap();
+            let method = command["method"].as_str().unwrap().to_owned();
+            let session = command["sessionId"].as_str().unwrap_or("").to_owned();
+            let mut result = json!({});
+            let mut released = Vec::new();
+            match method.as_str() {
+                "Target.attachToTarget" => {
+                    attached += 1;
+                    result = json!({"sessionId": format!("s{attached}")});
+                }
+                // The tabs' own sessions.
+                "Page.captureScreenshot" if session == "s1" || session == "s2" => {
+                    held.insert(session.clone(), command["id"].clone());
+                    sent.push((session, method));
+                    continue;
+                }
+                "Page.startScreencast" => released.extend(held.remove("s2")),
+                "Page.captureScreenshot" => released.extend(held.remove("s1")),
+                _ => {}
+            }
+            let session = match method.as_str() {
+                "Target.detachFromTarget" => {
+                    command["params"]["sessionId"].as_str().unwrap().to_owned()
+                }
+                _ => session,
+            };
+            sent.push((session, method));
+            let picture = json!({"data": ""});
+            let answers = std::iter::once((command["id"].clone(), result))
+                .chain(released.into_iter().map(|id| (id, picture.clone())));
+            for (id, result) in answers {
+                let answer = json!({"id": id, "result": result}).to_string();
+                if peer.send(Message::Text(answer.into())).await.is_err() {
+                    return sent;
+                }
+            }
+        }
+        sent
+    });
+    let transport = Transport::connect(
+        &url,
+        Duration::from_secs(30),
+        crate::cdp::CommandFilter::BlockDetectable,
+    )
+    .await
+    .unwrap();
+    let connection = Connection::new(transport);
+    let lost = connection.attach_to_target("lost").await.unwrap();
+    let waiting = connection.attach_to_target("waiting").await.unwrap();
+    let options = crate::page::ScreenshotOptions::default();
+    let (first, second) = tokio::join!(
+        lost.capture_screenshot(&options),
+        waiting.capture_screenshot(&options)
+    );
+    first.unwrap();
+    second.unwrap();
+    connection.disconnect().await.unwrap();
+    drop((lost, waiting, connection));
+    let sent = chrome.await.unwrap();
+    for own in ["s1", "s2"] {
+        let own: Vec<_> = sent.iter().filter(|(session, _)| session == own).collect();
+        assert_eq!(
+            own.len(),
+            1,
+            "a tab's own session takes one picture: {sent:?}"
+        );
+    }
+    let drawn: Vec<_> = sent
+        .iter()
+        .filter(|(_, method)| method == "Page.startScreencast")
+        .map(|(session, _)| session)
+        .collect();
+    assert_eq!(drawn[0], "s3", "{sent:?}");
+    // The last one detaches after the pictures arrived, maybe after the end.
+    for session in &drawn[..drawn.len() - 1] {
+        let ended = ((*session).clone(), "Target.detachFromTarget".to_owned());
+        assert!(sent.contains(&ended), "{session} stays attached: {sent:?}");
+    }
+}

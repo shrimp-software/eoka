@@ -179,6 +179,9 @@ pub(super) fn stealth_args(config: &BrowserConfig, fingerprint: &Fingerprint) ->
         "--disable-renderer-backgrounding".into(),
         "--disable-background-timer-throttling".into(),
         "--disable-backgrounding-occluded-windows".into(),
+        // Without it Chrome drops a press or key that comes before a page's
+        // first paint, and acknowledges it all the same.
+        "--allow-pre-commit-input".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-default-apps".into(),

@@ -439,6 +439,7 @@ async fn pending_registration_cleans_cancelled_writer_and_reply_waits() {
             sender: unrelated,
             session: None,
             survives_crash: false,
+            overdue: false,
         },
     );
     for _ in 0..8 {

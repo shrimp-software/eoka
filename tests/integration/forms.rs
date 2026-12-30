@@ -759,6 +759,106 @@ async fn a_refill_whose_old_text_the_page_kept_is_typed_once_more() {
     browser.close().await.unwrap();
 }
 
+// A page that draws its form anew for the change before, a moment later, takes
+// the field away and puts one with the old value there, or puts that value back.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_drawn_anew_for_the_change_before_is_filled_once() {
+    let (server, log) = logging(
+        "<select id=country><option>a<option>b</select><input id=town><div id=form></div>\
+         <button onclick=\"send(document.querySelector('#zip').value)\">Save</button>\
+         <script>let after=0,back=false,busy=0;const draw=()=>{form.innerHTML='<input id=zip>';\
+         form.firstChild.value='old'};draw();const later=()=>{setTimeout(()=>{\
+         const end=performance.now()+busy;while(performance.now()<end);});setTimeout(\
+         ()=>back?form.firstChild.value='old':draw(),after)};\
+         country.onchange=later;town.onchange=later</script>",
+    )
+    .await;
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        // The last page is busy meanwhile, so its timer goes off late.
+        for (after, back, busy) in [
+            (0, false, 0),
+            (10, false, 0),
+            (0, true, 0),
+            (10, true, 0),
+            (10, false, 80),
+        ] {
+            for change in ["#country", "#town"] {
+                let page = browser.new_page(&server.url).await.unwrap();
+                page.eval(&format!("draw(),after={after},back={back},busy={busy}"))
+                    .discard()
+                    .await
+                    .unwrap();
+                if change == "#country" {
+                    page.locator(change).select(["b"]).await.unwrap();
+                } else {
+                    page.locator(change).fill("Bern").await.unwrap();
+                }
+                let filled = page.locator("#zip").fill("12345").await;
+                let receipt = filled
+                    .unwrap_or_else(|error| panic!("{change} {after} {back} {busy}: {error}"));
+                assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+                page.locator("button").click().await.unwrap();
+                assert_eq!(
+                    received(&log, "12345").await,
+                    ["12345"],
+                    "{change} {after} {busy}"
+                );
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// A field that acts on the text and then empties, goes away, gives up the focus
+// or shows its old value looks like one that the page drew anew. It must not
+// get the text again.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_that_acts_on_the_text_acts_once() {
+    // What the page does once the field holds four characters, and the old value.
+    const ACTS: [(&str, &str); 8] = [
+        ("field.blur()", ""),
+        ("field.value = '', field.blur()", ""),
+        ("field.remove()", ""),
+        ("field.disabled = true", ""),
+        ("draw()", ""),
+        ("draw(), form.firstChild.focus()", ""),
+        ("setTimeout(draw, 0)", ""),
+        ("field.value = 'old'", "old"),
+    ];
+    let (server, log) = logging(
+        "<select id=before><option>a<option>b</select><div id=form></div><script>\
+         let act,old='';const draw=()=>{form.innerHTML='<input id=code>';\
+         const field=form.firstChild;field.value=old;field.oninput=()=>{\
+         if(field.value==='1234'){send(field.value);act(field)}}}</script>",
+    )
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    for (act, old) in ACTS {
+        // With the last character, and with more to type.
+        for text in ["1234", "123456"] {
+            let page = browser.new_page(&server.url).await.unwrap();
+            page.eval(&format!("old='{old}',act=field=>{{{act}}},draw()"))
+                .discard()
+                .await
+                .unwrap();
+            page.locator("#before").select(["b"]).await.unwrap();
+            // Some of these fills fail: the field does not hold the text.
+            let filled = page
+                .locator("#code")
+                .fill(text)
+                .timeout(Duration::from_secs(5));
+            let filled = filled.await.map(|receipt| receipt.dispatch);
+            page.eval("send('end')").discard().await.unwrap();
+            let sent = received(&log, "end").await;
+            assert_eq!(sent, ["1234", "end"], "{act} {text}: {filled:?}");
+        }
+    }
+    browser.close().await.unwrap();
+}
+
 // A combo box completes the text and selects what it added. Only for words
 // that is what was asked for: a longer number or code is another value.
 #[tokio::test]
@@ -946,4 +1046,252 @@ async fn a_menu_that_submits_its_form_and_goes_back_gets_a_choice_once() {
         }
         browser.close().await.unwrap();
     }
+}
+
+// Menus whose title says nothing in English, and pages that take the choice
+// above the list, before the list's own listeners.
+const FOREIGN_MENUS: &str = "<style>.box{margin:12px;width:200px}</style><p id=out></p><script>\
+     const make=(id,options)=>document.write(`<div id=${id} class=box><select>${options}</select></div>`);\
+     const verbs='<option value=del>Löschen<option value=mail>Senden';\
+     make('german','<option value=0>Aktionen'+verbs);\
+     make('counted','<option value=0>Aktionen (3)'+verbs);\
+     make('later','<option value=0>操作'+verbs);\
+     make('above','<option value=0>Aktionen'+verbs);\
+     make('silent','<option value=0>Aktionen'+verbs);\
+     make('told','<option value=s>Klein<option value=del>Groß');\
+     const take=(event,id)=>{const list=event.target;if(list.parentNode.id!==id||list.selectedIndex===0)return;\
+     send(id+' '+list.value);list.selectedIndex=0;return list};\
+     for(const id of ['german','counted','told'])\
+     document.querySelector(`#${id} select`).addEventListener('change',event=>{\
+     if(take(event,id)&&id==='told')event.target.setAttribute('aria-invalid','true')});\
+     document.querySelector('#later select').addEventListener('change',event=>setTimeout(()=>take(event,'later')));\
+     document.addEventListener('input',event=>take(event,'above'),true);\
+     document.addEventListener('input',event=>{if(take(event,'silent'))event.stopImmediatePropagation()},true);\
+     </script>";
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_menu_in_another_language_or_taken_from_above_gets_a_choice_once() {
+    let (server, log) = logging(FOREIGN_MENUS).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for id in ["german", "counted", "later", "above", "silent"] {
+        let css = format!("#{id} select");
+        let menu = page.locator(css.as_str());
+        let sent = format!("{id} del");
+        for _ in 0..2 {
+            let receipt = menu.select(["del"]).await;
+            let receipt = receipt.unwrap_or_else(|error| panic!("{id}: {error}"));
+            if id != "later" {
+                assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown, "{id}");
+                assert_eq!(receipt.verification, None, "{id}");
+            }
+            assert_eq!(received(&log, &sent).await, [sent.as_str()]);
+            page.wait_until(eoka::Expectation::value(css.as_str(), "0"))
+                .await
+                .unwrap();
+        }
+    }
+    page.eval("send('end')").discard().await.unwrap();
+    assert_eq!(received(&log, "end").await, ["end"]);
+
+    // The page marks the list: that is a refusal, wherever it goes back to.
+    let told = page.locator("#told select").select(["del"]);
+    let error = told.timeout(Duration::from_secs(8)).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout, "{error}");
+    page.eval("send('end')").discard().await.unwrap();
+    assert_eq!(received(&log, "end").await, ["told del", "end"]);
+    browser.close().await.unwrap();
+}
+
+// The page draws the list anew for the choice. If the new one holds the old
+// option, or none, the page may have turned the choice down.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_redrawn_drop_down_with_another_option_is_no_proof() {
+    let (server, log) = logging(
+        "<div id=box></div><script>let size='m';const draw=()=>{\
+         box.innerHTML='<select><option value=s>Klein<option value=m>Mittel<option value=l>Groß</select>';\
+         const list=box.firstChild;list.value=size;list.onchange=()=>{send(list.value);\
+         if(list.value!=='l')size=list.value;draw()}};draw()</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let list = page.locator("select");
+    let taken = list.select(["s"]).await.unwrap();
+    assert_eq!(taken.verification, Some(eoka::Evidence::Selected));
+    let refused = list.select(["l"]).await.unwrap();
+    assert_eq!(refused.outcome, eoka::ActionOutcome::OutcomeUnknown);
+    assert_eq!(refused.verification, None);
+    list.select(["m"]).await.unwrap();
+    assert_eq!(received(&log, "m").await, ["s", "l", "m"]);
+    browser.close().await.unwrap();
+}
+
+// Each formatter reads its field as a number, shows that number in the notation
+// of a country and sends it: what the page took must be the amount filled.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_amount_shown_in_another_notation_counts_only_if_the_page_took_it() {
+    let (server, log) = logging(
+        "<meta charset=utf-8><input id=f><script>let point, show;\
+         f.onchange=()=>{let v=f.value.replace(/[٠-٩]/g,d=>d.charCodeAt(0)-1632).normalize('NFKC');\
+         v=v.replace(point===','?/[^\\d,-]/g:/[^\\d.-]/g,'').replace(',','.');f.value=show(+v);send(''+ +v)}</script>",
+    )
+    .await;
+    let format = |language: &str, options: &str| {
+        format!("new Intl.NumberFormat('{language}',{{{options}}}).format")
+    };
+    let euro = format("de-DE", "style:'currency',currency:'EUR'");
+    let french = format("fr-FR", "style:'currency',currency:'EUR'");
+    let real = format("pt-BR", "style:'currency',currency:'BRL'");
+    let krone = format("nb-NO", "style:'currency',currency:'NOK'");
+    let swiss = format("de-CH", "minimumFractionDigits:2");
+    let german = format("de-DE", "");
+    let english = format("en-US", "");
+    // What the page reads as its decimal mark, how it shows a number, what is
+    // filled, the number it takes, and whether that is the same amount.
+    let cases = [
+        (",", &euro, "1234,56", "1234.56", true),
+        (",", &euro, "-1234,5", "-1234.5", true),
+        (",", &euro, "1500", "1500", true),
+        (",", &french, "1234,56", "1234.56", true),
+        (",", &real, "1234,56", "1234.56", true),
+        (",", &krone, "-1234,56", "-1234.56", true),
+        (".", &swiss, "1234.5", "1234.5", true),
+        (",", &german, "1234,56", "1234.56", true),
+        (",", &german, "0,5", "0.5", true),
+        (",", &german, "١٢٣٤,٥", "1234.5", true),
+        (",", &german, "１２３４,５", "1234.5", true),
+        // Right, but "1.500" could be 1.5.
+        (",", &german, "1500", "1500", false),
+        // The page read another number.
+        (",", &euro, "1234.56", "123456", false),
+        (",", &german, "1.5", "15", false),
+        (".", &english, "1234,56", "123456", false),
+        (".", &english, "12345,67", "1234567", false),
+        (".", &german, "1.500", "1.5", false),
+        (",", &english, "1,500", "1.5", false),
+    ];
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (point, show, value, taken, same) in cases {
+        page.eval(&format!(
+            "{{point='{point}';show={show};f.value='';f.blur()}}"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        // The page formats once the field is left.
+        page.eval("f.oninput=()=>f.dispatchEvent(new Event('change'))")
+            .discard()
+            .await
+            .unwrap();
+        let filled = page
+            .act(eoka::Action::Fill {
+                target: "css:#f".into(),
+                value: value.into(),
+                input_mode: Some(eoka::InputMode::Bulk),
+            })
+            .await;
+        let shown: String = page.eval("f.value").await.unwrap();
+        match filled {
+            Ok(receipt) => {
+                assert!(same, "{value} is not {shown}");
+                assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+                let changed = (shown != value).then_some(eoka::ClickEffect::ValueChange);
+                assert_eq!(receipt.effect, changed, "{value} as {shown}");
+            }
+            Err(error) => {
+                assert!(!same, "{value} is {shown}: {error}");
+                assert_eq!(error.code(), "value_mismatch");
+            }
+        }
+        assert_eq!(
+            received(&log, taken).await.last().unwrap(),
+            taken,
+            "{shown}"
+        );
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_finds_a_label_by_how_it_looks() {
+    let (server, log) = logging(
+        "<meta charset=utf-8><select id=s onchange='send(value)'><option value=0>--\
+         <option value=1>Rechts&shy;schutz<option value=2>東京　都<option value=3>O&#x308;sterreich\
+         <option value=4>&rlm;ישראל<option value=5>a&shy;b<option value=6>a&#8203;b<option value=7>ab</select>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let list = page.locator("#s");
+    for (label, value) in [
+        ("Rechtsschutz", "1"),
+        ("東京 都", "2"),
+        ("Österreich", "3"),
+        ("ישראל", "4"),
+        // Exactly this one, though others look the same.
+        ("ab", "7"),
+    ] {
+        list.select_by_label([label]).await.unwrap();
+        assert_eq!(received(&log, value).await, [value], "{label}");
+    }
+    for label in ["a\u{2060}b", "Osterreich", "東京都"] {
+        let call = list.select_by_label([label]);
+        let refused = call.options(ActionOptions::default().fail_fast()).await;
+        assert!(refused.is_err(), "{label:?}");
+    }
+    assert_eq!(page.eval::<String>("s.value").await.unwrap(), "7");
+    browser.close().await.unwrap();
+}
+
+// Runs once more in a process without a locale, as in a bare container.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_file_name_in_any_script_survives_without_a_locale() {
+    const BARE: &str = "EOKA_TEST_WITHOUT_LOCALE";
+    if std::env::var_os(BARE).is_none() {
+        let mut bare = std::process::Command::new(std::env::current_exe().unwrap());
+        bare.args(["--ignored", "--exact", "--nocapture"])
+            .arg("forms::a_file_name_in_any_script_survives_without_a_locale")
+            .env(BARE, "1");
+        for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            bare.env_remove(name);
+        }
+        let run = tokio::task::spawn_blocking(move || bare.output());
+        let run = run.await.unwrap().unwrap();
+        // A name that matches no test also exits 0.
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("1 passed"), "{run:?}");
+        return;
+    }
+    let (server, log) = logging(
+        "<meta charset=utf-8><input type=file id=f onchange='const r=new FileReader();\
+         r.onload=()=>send(files[0].name+\": \"+r.result);r.readAsText(files[0])'>\
+         <a href='data:application/octet-stream,x' download='報告書 größe.txt'>x</a>",
+    )
+    .await;
+    let directory = support::Directory::new();
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for name in ["報告書 最終.txt", "größe.txt", "отчёт.txt", "👍🏽.txt"] {
+        let path = directory.0.join(name);
+        std::fs::write(&path, "Inhalt ü").unwrap();
+        page.locator("#f").upload([&path]).await.unwrap();
+        let sent = format!("{name}: Inhalt ü");
+        assert_eq!(received(&log, &sent).await, [sent.as_str()]);
+    }
+    let mut watch = browser.watch_downloads(&directory.0).await.unwrap();
+    page.locator("a").click().await.unwrap();
+    let begun = watch.next_event_timeout(Duration::from_secs(20)).await;
+    let Some(eoka::DownloadEvent::Beginning(download)) = begun.unwrap() else {
+        panic!("no download began");
+    };
+    assert_eq!(download.suggested_filename, "報告書 größe.txt");
+    watch.stop().await.unwrap();
+    browser.close().await.unwrap();
 }

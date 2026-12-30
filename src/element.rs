@@ -62,6 +62,8 @@ pub struct Element {
     pub(crate) frame_id: Option<String>,
     /// The page's document count when the node was found.
     pub(crate) document: u64,
+    /// What eoka's world remembers the node by, if it does.
+    pub(crate) remembered: Option<String>,
 }
 
 impl Element {
@@ -179,8 +181,14 @@ impl Element {
     async fn call_on_element(&self, function: &'static str, args: &[Value]) -> Result<Value> {
         self.live()?;
         self.still_live(
-            crate::action::call_on(&self.page, &self.action_target(), function, args.to_vec())
-                .await,
+            crate::action::call_on(
+                &self.page,
+                &self.action_target(),
+                self.remembered.as_deref(),
+                function,
+                args.to_vec(),
+            )
+            .await,
         )
     }
 

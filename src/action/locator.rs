@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::{Action, ActionCall, LocatorQuery, LocatorSpec, OptionMatch};
 use crate::error::{classify, Motion};
-use crate::page::{AttachedFrame, FrameRoute, FrameSession, PathFrame, Unmapped};
+use crate::page::{AttachedFrame, FrameRoute, FrameSession, Outline, PathFrame, Unmapped};
 use crate::util::LockExt;
 use crate::{cdp::Session, Element, Error, ErrorCode, Page, Result};
 
@@ -18,10 +18,12 @@ mod batch;
 mod closed;
 #[cfg(test)]
 mod tests;
+mod unread;
 mod world;
 
 use batch::*;
 use closed::*;
+pub(super) use unread::Unread;
 use world::*;
 
 /// A read-only observation of a resolved control, without its input value.
@@ -172,7 +174,9 @@ impl Locator {
         self.live()?;
         let spec = &with_first_index(self.spec.clone());
         in_one_document(&self.page, |_| async {
-            Ok(resolve(&self.page, spec, None).await?.is_some())
+            Ok(sure(&self.page, spec, Pick::one(spec), None)
+                .await?
+                .is_some())
         })
         .await
     }
@@ -188,7 +192,7 @@ impl Locator {
     pub async fn count(&self) -> Result<usize> {
         self.live()?;
         in_one_document(&self.page, |_| async {
-            let Some(matches) = query(&self.page, &self.spec, Pick::All, None).await? else {
+            let Some(matches) = sure(&self.page, &self.spec, Pick::All, None).await? else {
                 return Ok(0);
             };
             let length = matches
@@ -202,8 +206,9 @@ impl Locator {
     /// Inspect the current match without dispatching input or generating a selector.
     pub async fn state(&self) -> Result<Option<ControlState>> {
         self.live()?;
-        let look = Look::state();
-        let Some(mut node) = resolve(&self.page, &self.spec, Some(&look)).await? else {
+        let look = Some(Look::state());
+        let pick = Pick::whole(&self.spec);
+        let Some(mut node) = sure(&self.page, &self.spec, pick, look.as_ref()).await? else {
             return Ok(None);
         };
         let properties = node.look().await?;
@@ -396,12 +401,14 @@ impl Press {
 }
 
 /// A script that calls `spot` or `focused`, which `spot.js` (with
-/// `written_on.js`) and `focus.js` define for it.
+/// `written_on.js` and `area.js`) and `focus.js` define for it.
 macro_rules! with_helpers {
     ($file:literal) => {
         concat!(
             "function(...args){",
             include_str!("written_on.js"),
+            include_str!("drawn_by.js"),
+            include_str!("area.js"),
             include_str!("spot.js"),
             include_str!("focus.js"),
             include_str!("tucked_in.js"),
@@ -422,6 +429,19 @@ const BEFORE_INPUT: &str = concat!(
     "properties.scriptsPending=scriptsPending();return properties}"
 );
 
+/// [`Node::properties`], and whether the node shows a text in the page's own
+/// spelling, for a text expectation.
+const SPELLED: &str = concat!(
+    "function(by,wanted,exact){",
+    include_str!("unseen.js"),
+    include_str!("spelled_in.js"),
+    "const properties=(",
+    with_helpers!("properties.js"),
+    ").call(this,by);properties.spelled=(",
+    include_str!("spelled.js"),
+    ").call(this,properties.text,wanted,exact);return properties}"
+);
+
 /// What to read of a node in the round trip that finds it.
 #[derive(Clone)]
 pub(super) struct Look {
@@ -434,6 +454,14 @@ impl Look {
     /// [`Node::properties`].
     pub(super) fn state() -> Self {
         Self::by(PROPERTIES, Press::Target)
+    }
+
+    /// [`Node::properties`], where `spelled` tells whether the node shows `wanted`
+    /// as the page spells it, in letters that CSS changes.
+    pub(super) fn text(wanted: &str, exact: bool) -> Self {
+        let mut look = Self::by(SPELLED, Press::Target);
+        look.args.extend([json!(wanted), json!(exact)]);
+        look
     }
 
     /// [`Node::properties_before_input`]. With `Press::Label` a press on the
@@ -672,10 +700,13 @@ impl Node {
     }
 
     async fn read(&self, script: &'static str) -> Result<Value> {
-        let mut properties = self.call_by_press(script).await?;
-        if self.hover_observer.is_some() {
-            properties["hovered"] = json!(self.pointer_arrived().await?);
+        if self.hover_observer.is_none() {
+            return self.call_by_press(script).await;
         }
+        let (properties, arrived) =
+            futures_util::future::join(self.call_by_press(script), self.pointer_arrived()).await;
+        let mut properties = properties?;
+        properties["hovered"] = json!(arrived?);
         Ok(properties)
     }
 
@@ -858,6 +889,20 @@ impl Node {
         Ok(result["result"]["value"] == true)
     }
 
+    /// Makes [`Self::pointer_arrived`] wait for input that comes from now on.
+    pub(super) async fn forget_pointer(&self) -> Result<()> {
+        if let Some(observer) = &self.hover_observer {
+            let _: Value = self
+                .session
+                .send(
+                    "Runtime.callFunctionOn",
+                    &json!({"objectId":observer,"functionDeclaration":"function(){this.listen()}"}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn arm_hover(&mut self) -> Result<()> {
         self.hover_observer = Some(
             self.arm(ARM_HOVER)
@@ -903,12 +948,21 @@ pub(crate) async fn is_visible(page: &Page, spec: &LocatorSpec) -> Result<bool> 
 /// Calls `body` on the element `spec` pins, in the isolated world, and
 /// returns its result by value. A node removed from the document can still be
 /// read. The node's object group is released on drop.
+///
+/// `remembered` is the key of the search that found it, for a node of the top
+/// document: one call then does, instead of two.
 pub(crate) async fn call_on(
     page: &Page,
     spec: &LocatorSpec,
+    remembered: Option<&str>,
     body: &'static str,
     args: Vec<Value>,
 ) -> Result<Value> {
+    if let Some(key) = remembered {
+        if let Some(value) = call_on_remembered(page.session(), key, body, &args).await? {
+            return Ok(value);
+        }
+    }
     let params = pinned(spec).ok_or_else(|| Error::cdp_msg("element reads need a pinned node"))?;
     let look = Look {
         script: body,
@@ -919,6 +973,41 @@ pub(crate) async fn call_on(
         .await?
         .look()
         .await
+}
+
+/// `None` if the world no longer has the node, or is gone itself: the node's
+/// backend id then tells what became of it.
+async fn call_on_remembered(
+    session: &Session,
+    key: &str,
+    body: &'static str,
+    args: &[Value],
+) -> Result<Option<Value>> {
+    let world = isolated_world(session, session.target_id().as_str()).await?;
+    if world.fresh {
+        return Ok(None);
+    }
+    let mut arguments = vec![json!({ "value": world.token })];
+    arguments.extend(args.iter().map(|arg| json!({ "value": arg })));
+    let params = json!({
+        "functionDeclaration":world.kept.on_remembered(body, key),
+        "arguments":arguments,
+        "executionContextId":world.context,
+        "returnByValue":true,
+    });
+    let reply = match session
+        .send::<_, Value>("Runtime.callFunctionOn", &params)
+        .await
+    {
+        Err(error) if classify::is_stale_world(&error) => return Ok(None),
+        reply => reply?,
+    };
+    let mut value = call_value(&reply)?;
+    let Some(value) = value.get_mut(0).map(Value::take) else {
+        return Ok(None);
+    };
+    world.kept.note(body);
+    Ok(Some(value))
 }
 
 /// `spec` with the first index unless it names one, so several matches are
@@ -966,7 +1055,7 @@ pub(crate) async fn all_elements(page: &Page, spec: &LocatorSpec) -> Result<Vec<
 }
 
 async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Result<Vec<Element>> {
-    let Some(node) = query(page, spec, Pick::All, None).await? else {
+    let Some(node) = sure(page, spec, Pick::All, None).await? else {
         return Ok(Vec::new());
     };
     if let Some(ids) = batched_backend_ids(&node).await? {
@@ -977,6 +1066,7 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
                 backend_node_id,
                 frame_id: node.frame_id.clone(),
                 document,
+                remembered: None,
             })
             .collect());
     }
@@ -1016,6 +1106,8 @@ async fn element(page: &Page, node: &Node, object: &str, document: u64) -> Resul
         backend_node_id: describe(&node.session, object).await?,
         frame_id: node.frame_id.clone(),
         document,
+        // Only the search's own result is remembered, not a list's elements.
+        remembered: (object == node.object && node.frame_id.is_none()).then(|| node.group.clone()),
     })
 }
 
@@ -1219,12 +1311,42 @@ pub(super) async fn resolve(
     spec: &LocatorSpec,
     look: Option<&Look>,
 ) -> Result<Option<Node>> {
+    let unread = Unread::default();
+    resolve_as(page, spec, Pick::one(spec), look, &unread).await
+}
+
+/// [`resolve`] with the match to `pick`.
+async fn resolve_as(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    look: Option<&Look>,
+    unread: &Unread,
+) -> Result<Option<Node>> {
     if let Some(params) = pinned(spec) {
         let node = resolve_pinned(page, spec, look, params, true).await?;
         return Ok(Some(node));
     }
-    let pick = spec.index.map_or(Pick::Strict, Pick::Index);
-    Box::pin(query(page, spec, pick, look)).await
+    Box::pin(query(page, spec, pick, look, unread)).await
+}
+
+/// [`resolve_as`] for an answer that a miss gives too: it fails if the match
+/// may be in an iframe that hangs.
+async fn sure(
+    page: &Page,
+    spec: &LocatorSpec,
+    pick: Pick,
+    look: Option<&Look>,
+) -> Result<Option<Node>> {
+    let unread = Unread::default();
+    let found = resolve_as(page, spec, pick, look, &unread).await?;
+    match unread.frame().filter(|_| found.is_none()) {
+        Some(frame) => Err(Error::coded(
+            ErrorCode::Unresponsive,
+            format!("{spec} was not found, but {frame}"),
+        )),
+        None => Ok(found),
+    }
 }
 
 /// How long several matches may animate before they count as ambiguous.
@@ -1243,14 +1365,16 @@ const REMOVAL_GRACE: Duration = Duration::from_millis(500);
 pub(super) async fn resolve_settled(
     page: &Page,
     spec: &LocatorSpec,
+    pick: Pick,
     look: &Look,
+    unread: &Unread,
     on_wait: impl Fn(),
 ) -> Result<Option<Node>> {
     let started = Instant::now();
     let mut looks_left = None;
     let mut last_running: Option<Instant> = None;
     loop {
-        let error = match resolve(page, spec, Some(look)).await {
+        let error = match resolve_as(page, spec, pick, Some(look), unread).await {
             Err(error) if error.code() == ErrorCode::AmbiguousTarget => error,
             result => return result,
         };
@@ -1565,6 +1689,21 @@ pub(super) enum Pick {
     Strict,
     /// The match at a zero-based index.
     Index(usize),
+    /// The only match, or the one at an index, to look at or search in: the box
+    /// around a drawing for a text on its labels, on however many it is.
+    Whole(Option<usize>),
+}
+
+impl Pick {
+    /// The match that `spec` names, to act on.
+    pub(super) fn one(spec: &LocatorSpec) -> Self {
+        spec.index.map_or(Self::Strict, Self::Index)
+    }
+
+    /// The match that `spec` names, to look at or search in.
+    pub(super) fn whole(spec: &LocatorSpec) -> Self {
+        Self::Whole(spec.index)
+    }
 }
 
 /// How far a text or role query goes. For text, controls and the usual text
@@ -1574,12 +1713,22 @@ pub(super) enum Pick {
 /// For a role, a name in the control's own text or label comes first, then one
 /// that takes the full computation (`exposed_names.js`), such as an icon's,
 /// and last a control that is inert.
-#[derive(Default)]
-struct Reach {
+struct Reach<'a> {
     wider: bool,
     /// Set by a search that is not `wider` when a wider one finds something. A
     /// miss thus costs no second search.
     more: AtomicBool,
+    unread: &'a Unread,
+}
+
+impl<'a> Reach<'a> {
+    fn new(wider: bool, unread: &'a Unread) -> Self {
+        Self {
+            wider,
+            more: AtomicBool::new(false),
+            unread,
+        }
+    }
 }
 
 /// Runs a non-pinned query. Returns the node holding the picked element,
@@ -1597,22 +1746,20 @@ struct Reach {
 ///
 /// `look` is asked for along with the query, but not in the page's other
 /// frames: a node found there has yet to be looked at.
-pub(super) async fn query(
+async fn query(
     page: &Page,
     spec: &LocatorSpec,
     pick: Pick,
     look: Option<&Look>,
+    unread: &Unread,
 ) -> Result<Option<Node>> {
     super::types::validate_query(&spec.query)?;
-    let reach = Reach::default();
+    let reach = Reach::new(false, unread);
     let found = query_reach(page, spec, pick, look, &reach).await?;
     if found.is_some() || !reach.more.load(Ordering::Relaxed) {
         return Ok(found);
     }
-    let reach = Reach {
-        wider: true,
-        ..Reach::default()
-    };
+    let reach = Reach::new(true, unread);
     query_reach(page, spec, pick, look, &reach).await
 }
 
@@ -1622,7 +1769,7 @@ async fn query_reach(
     spec: &LocatorSpec,
     pick: Pick,
     look: Option<&Look>,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> Result<Option<Node>> {
     if let Some(scope) = &spec.within {
         return query_within(page, scope, spec, pick, look, reach).await;
@@ -1648,14 +1795,22 @@ async fn query_within(
     spec: &LocatorSpec,
     pick: Pick,
     look: Option<&Look>,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> Result<Option<Node>> {
     if spec.frame_id.is_some() || is_pinned(spec) {
         return Err(Error::invalid_argument(format!(
             "{spec}: a scoped locator takes its scope's frame and cannot pin a node"
         )));
     }
-    let Some(node) = Box::pin(resolve(page, scope, None)).await? else {
+    let Some(node) = Box::pin(resolve_as(
+        page,
+        scope,
+        Pick::whole(scope),
+        None,
+        reach.unread,
+    ))
+    .await?
+    else {
         return Ok(None);
     };
     // An iframe's descendants are its document's, which lives in its own
@@ -1717,15 +1872,23 @@ async fn query_child_frames(
     page: &Page,
     spec: &LocatorSpec,
     pick: Pick,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> Result<Option<Node>> {
     let started = Instant::now();
-    let mut frames = page.frames().await?.into_iter().skip(1);
-    let mut together = if started.elapsed() < NEAR {
-        1
-    } else {
-        FIRST_FRAMES
-    };
+    let mut frames = page.frames().await?;
+    let near = started.elapsed() < NEAR;
+    let outline = Outline::of(&frames);
+    // What a frame that hangs shows cannot be read; it is searched again once
+    // it answers.
+    frames.retain(|frame| {
+        let silent = frame.session().is_silent();
+        if silent {
+            reach.unread.passed_over(page, frame);
+        }
+        !silent
+    });
+    let mut frames = frames.into_iter().skip(1);
+    let mut together = if near { 1 } else { FIRST_FRAMES };
     let mut searches = FuturesOrdered::new();
     loop {
         let free = together.saturating_sub(searches.len());
@@ -1745,7 +1908,13 @@ async fn query_child_frames(
             Err(error) if error.raised_by_chrome() || error.code() == ErrorCode::TargetCrashed => {
                 tracing::debug!("locator search skipped frame {frame_id}: {error}");
             }
-            result => return result,
+            Ok(found) => {
+                if found.is_some() {
+                    outline.found_in(page, &frame_id);
+                }
+                return Ok(found);
+            }
+            Err(error) => return Err(error),
         }
         together = frames_together(together, took);
     }
@@ -1765,7 +1934,7 @@ async fn query_child_frame(
     frame: FrameSession,
     spec: &LocatorSpec,
     pick: Pick,
-    reach: &Reach,
+    reach: &Reach<'_>,
 ) -> (String, Duration, Result<Option<Node>>) {
     let started = Instant::now();
     let frame_id = frame.info.id.as_str().to_owned();
@@ -1786,7 +1955,7 @@ async fn query_frame(
     frame_id: String,
     spec: &LocatorSpec,
     pick: Pick,
-    reach: &Reach,
+    reach: &Reach<'_>,
     scope: Option<&str>,
 ) -> Result<Option<Node>> {
     let mut query = serde_json::to_value(&spec.query)?;
@@ -1795,6 +1964,7 @@ async fn query_frame(
         Pick::All => Value::Null,
         Pick::Strict => json!({ "index": null }),
         Pick::Index(index) => json!({ "index": index }),
+        Pick::Whole(index) => json!({ "index": index, "whole": true }),
     };
     for closed in [false, true] {
         let Some(Reply {
@@ -1869,14 +2039,26 @@ async fn run_query(
     closed: bool,
     by_value: bool,
 ) -> Result<Attempt<Option<Reply>>> {
-    static FUNCTION: OnceLock<String> = OnceLock::new();
-    let function = FUNCTION.get_or_init(|| {
+    // Only the part that this kind of query runs: with all of them one source is
+    // larger than the 32 KB that compression looks back, so every frame and every
+    // page of a distant Chrome would get it whole.
+    static FUNCTIONS: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
+    let (function, text, names) = match query["kind"].as_str() {
+        Some("text") => (
+            &FUNCTIONS[1],
+            include_str!("../page/text_candidates.js"),
+            "null",
+        ),
+        Some("role") => (&FUNCTIONS[2], "null", include_str!("exposed_names.js")),
+        _ => (&FUNCTIONS[0], "null", "null"),
+    };
+    let function = function.get_or_init(|| {
         include_str!("resolve.js")
-            .replace(
-                "TEXT_CANDIDATES",
-                include_str!("../page/text_candidates.js"),
-            )
-            .replace("EXPOSED_NAMES", include_str!("exposed_names.js"))
+            .replace("TEXT_CANDIDATES", text)
+            .replace("EXPOSED_NAMES", names)
+            .replace("DRAWN_BY;", include_str!("drawn_by.js"))
+            .replace("UNSEEN_TEXT;", include_str!("unseen.js"))
+            .replace("SPELLED_IN;", include_str!("spelled_in.js"))
             .replace("ARIA_ROLES", &json!(super::types::ARIA_ROLES).to_string())
             .replace("AMBIGUOUS", &format!("'{AMBIGUOUS}'"))
     });
@@ -1906,8 +2088,10 @@ async fn run_query(
     let look = node.look.as_ref().filter(|_| !by_value);
     let declaration = if look.is_some() {
         world.kept.checked_and_held(function, &node.group)
-    } else {
+    } else if by_value {
         world.kept.checked(function)
+    } else {
+        world.kept.checked_and_remembered(function, &node.group)
     };
     let params = json!({
         "functionDeclaration":declaration,

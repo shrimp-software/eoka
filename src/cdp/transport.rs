@@ -5,7 +5,8 @@
 //! Includes built-in filtering to block detectable CDP commands.
 
 use std::collections::HashMap;
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -38,6 +39,7 @@ mod starved;
 mod writer;
 
 use super::network_idle::{self, IdleRoutes, IdleState};
+use super::network_use::{self, NetworkSwitch, NetworkUse};
 use crate::error::{Error, Result};
 use crate::util::LockExt;
 pub use connect::CommandFilter;
@@ -50,6 +52,7 @@ use interception::{
 };
 use link::{Link, LinkStream};
 pub use pending::CommandDispatch;
+pub(crate) use pending::OpenQuestion;
 use pending::{
     crash_session, fail_pending, fail_session_pending, survives_crash, target_crashed,
     CommandResponse, CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, Sessions,
@@ -254,12 +257,14 @@ pub struct Transport {
     pub(super) windows: super::window_turns::Windows,
     /// Weak reference: only the reader keeps the event stream open.
     event_tx: broadcast::WeakSender<Arc<CdpEvent>>,
+    listened_to: AtomicBool,
     response_routes: ResponseRoutes,
     request_routes: RequestRoutes,
     idle_routes: IdleRoutes,
     request_base_auth: bool,
     /// Proxy credentials of sessions whose proxy is not the browser's.
     session_auth: interception::SessionAuth,
+    network_uses: super::network_use::NetworkUses,
     /// Timeout for CDP commands
     cmd_timeout: std::time::Duration,
     /// How long a renderer command waits before its page is probed, and how
@@ -282,9 +287,18 @@ const HELD_PAGE: &str = "a script or JavaScript dialog may be blocking the page 
 
 /// When [`Transport::wait_probed`] probes a page, and for how long.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ProbeTiming {
+pub(crate) struct ProbeTiming {
     pub(super) after: Duration,
     pub(super) timeout: Duration,
+}
+
+impl ProbeTiming {
+    /// For an iframe whose page has answered already: the page can do without
+    /// it. One that is merely busy answers sooner.
+    pub(crate) const IFRAME: Self = Self {
+        after: Duration::from_secs(2),
+        timeout: Duration::from_secs(2),
+    };
 }
 
 impl Default for ProbeTiming {
@@ -309,6 +323,22 @@ pub struct CdpEvent {
     pub params: Value,
     /// Session ID the event originated from, if any.
     pub session_id: Option<crate::SessionId>,
+}
+
+/// A command on its way to the writer task.
+struct QueuedCommand {
+    written: QueuedWrite,
+    response: CommandResponse,
+}
+
+struct QueuedWrite(oneshot::Receiver<Result<()>>);
+
+impl QueuedWrite {
+    async fn wait(self) -> Result<()> {
+        self.0
+            .await
+            .map_err(|_| Error::transport("CDP writer stopped before writing the command"))?
+    }
 }
 
 impl Transport {
@@ -396,7 +426,7 @@ impl Transport {
 
     /// How long Chrome took to answer when connecting, if a network lies between
     /// here and a Chrome that eoka did not start.
-    pub(super) fn distance(&self) -> Option<Duration> {
+    pub(crate) fn distance(&self) -> Option<Duration> {
         self.link.as_ref()?.distance()
     }
 
@@ -481,14 +511,77 @@ impl Transport {
             link.check(method)?;
         }
         let session = session_id.map(Arc::<str>::from);
-        let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
+        let queue = || self.queue_command(session.as_ref(), method, params, claim);
+        let network = session_id.filter(|_| method.starts_with("Network."));
+        let queued = if let Some(network) = network.map(|session| self.network_use(session)) {
+            let mut state = network.state();
+            state.sending(method);
+            queue()?
+        } else {
+            queue()?
+        };
+        parse_reply(&self.answer(session.as_ref(), method, queued).await?)
+    }
+
+    /// Turns `session`'s Network domain on or down, as `decide` finds right at
+    /// the moment that the command is queued; not at all for `None`.
+    pub(super) async fn set_network(
+        &self,
+        session: &str,
+        network: &NetworkUse,
+        decide: impl FnOnce(&mut network_use::State) -> Option<NetworkSwitch>,
+    ) -> Result<()> {
+        let claim = Arc::new(AtomicU8::new(DISPATCH_CLAIMED));
+        let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
+        let session = Arc::<str>::from(session);
+        let (method, queued) = {
+            let mut state = network.state();
+            let (method, params) = match decide(&mut state) {
+                Some(NetworkSwitch::On(enable)) => ("Network.enable", json!(enable)),
+                Some(NetworkSwitch::Off) => ("Network.disable", json!({})),
+                None => return Ok(()),
+            };
+            if let Some(link) = self.link.as_ref().filter(|_| !self.is_closed()) {
+                link.check(method)?;
+            }
+            let queued = self.queue_command(Some(&session), method, &params, claim)?;
+            (method, queued)
+        };
+        self.answer(Some(&session), method, queued).await.map(drop)
+    }
+
+    /// Queues a command at once; [`Self::answer`] waits for it.
+    fn queue_command<C: Serialize>(
+        &self,
+        session: Option<&Arc<str>>,
+        method: &str,
+        params: &C,
+        claim: Arc<AtomicU8>,
+    ) -> Result<QueuedCommand> {
+        let (data, response) = self.prepare_command(session, method, params, false)?;
+        let written = self.queue_write(data, claim)?;
+        Ok(QueuedCommand { written, response })
+    }
+
+    /// The reply to a queued command. One deadline covers writing it and the
+    /// reply.
+    async fn answer(
+        &self,
+        session: Option<&Arc<str>>,
+        method: &str,
+        queued: QueuedCommand,
+    ) -> Result<Box<RawValue>> {
+        let QueuedCommand { written, response } = queued;
         let id = response.registration.id;
-        let probed = session.as_ref().filter(|_| !survives_crash(method));
-        let result = tokio::time::timeout(self.cmd_timeout, async {
-            self.write_command(data, claim).await?;
+        let probed = session.filter(|_| !survives_crash(method));
+        tokio::time::timeout(self.cmd_timeout, async {
+            written.wait().await?;
             tracing::trace!("Sent CDP command: {} (id={})", method, id);
             match probed {
-                Some(session) => self.wait_probed(session, method, response).await,
+                Some(session) => {
+                    let reply = std::pin::pin!(response.wait());
+                    self.wait_probed(session, method, reply, self.probe).await
+                }
                 None => response.wait().await,
             }
         })
@@ -502,13 +595,74 @@ impl Transport {
             if let Some(held) = probed.and_then(|session| self.held_by_navigation(session)) {
                 message.push_str(": ");
                 message.push_str(&held);
-            } else if session_id.is_some_and(|session| self.may_be_a_held_page(session)) {
+            } else if session.is_some_and(|session| self.may_be_a_held_page(session)) {
                 message.push_str(": ");
                 message.push_str(HELD_PAGE);
             }
             Error::coded(crate::ErrorCode::Unresponsive, message)
-        })??;
-        parse_reply(&result)
+        })?
+    }
+
+    /// Read from an iframe's own session without waiting long for one that
+    /// hangs: `None` once it has left the question and a probe unanswered for
+    /// `patience`, while the browser itself still answers.
+    ///
+    /// The question then stays open, and until its answer arrives or the
+    /// session ends the iframe counts as silent: see [`Self::is_silent`].
+    /// Dropping the returned [`OpenQuestion`] ends that too.
+    pub(crate) async fn ask_frame<R: DeserializeOwned>(
+        &self,
+        session: &str,
+        method: &str,
+        patience: ProbeTiming,
+    ) -> Result<std::result::Result<R, OpenQuestion>> {
+        self.check_filter(method)?;
+        if let Some(link) = self.link.as_ref().filter(|_| !self.is_closed()) {
+            link.check(method)?;
+        }
+        let session = Arc::<str>::from(session);
+        let (data, response) = self.prepare_command(Some(&session), method, &json!({}), false)?;
+        let id = response.registration.id;
+        let claim = Arc::new(AtomicU8::new(DISPATCH_CLAIMED));
+        let claimed = Arc::clone(&claim);
+        let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
+        let mut reply = response.wait().boxed();
+        let asked = tokio::time::timeout(self.cmd_timeout, async {
+            self.write_command(data, claim).await?;
+            self.wait_probed(&session, method, reply.as_mut(), patience)
+                .await
+        });
+        let answer = asked.await.unwrap_or_else(|_| {
+            // Also on a crowded machine, which says nothing about the iframe.
+            let limit = self.cmd_timeout;
+            let message = format!("CDP command {method} (id={id}) exceeded its {limit:?} deadline");
+            Err(Error::coded(crate::ErrorCode::Unresponsive, message))
+        });
+        let error = match answer {
+            Err(error) if error.code() == crate::ErrorCode::Unresponsive => error,
+            answer => return parse_reply(&answer?).map(Ok),
+        };
+        // A browser that says nothing either tells nothing about the iframe.
+        let params = json!({});
+        let browser = self.ask(None, "Browser.getVersion", &params);
+        let browser = tokio::time::timeout(self.probe.timeout, browser).await;
+        if !matches!(browser, Ok(Some(_))) {
+            return Err(error);
+        }
+        if claimed.load(Ordering::Acquire) != DISPATCH_SENT {
+            return Err(error);
+        }
+        if let Some(request) = self.pending.lock_unpoisoned().get_mut(&id) {
+            request.overdue = true;
+            return Ok(Err(OpenQuestion { _reply: reply }));
+        }
+        parse_reply(&reply.await?).map(Ok)
+    }
+
+    /// Whether `session`'s iframe owes the answer to a question
+    /// [`Self::ask_frame`] left open. Its renderer-side commands fail at once.
+    pub(crate) fn is_silent(&self, session: &str) -> bool {
+        pending::is_silent(&self.pending.lock_unpoisoned(), session)
     }
 
     /// Wait for a command the page's renderer answers. Once it has waited
@@ -525,16 +679,16 @@ impl Transport {
         &self,
         session: &Arc<str>,
         method: &str,
-        response: CommandResponse,
+        mut reply: Pin<&mut (impl Future<Output = Result<Box<RawValue>>> + Send + ?Sized)>,
+        timing: ProbeTiming,
     ) -> Result<Box<RawValue>> {
-        let mut reply = std::pin::pin!(response.wait());
         let started = tokio::time::Instant::now();
         loop {
-            if let Ok(reply) = tokio::time::timeout(self.probe.after, reply.as_mut()).await {
+            if let Ok(reply) = tokio::time::timeout(timing.after, reply.as_mut()).await {
                 return reply;
             }
             let mut probe = std::pin::pin!(self.probe(session));
-            let overdue = Box::pin(self.wait_while_starved(session));
+            let overdue = Box::pin(self.wait_while_starved(session, timing.timeout));
             let answered = futures_util::future::select(reply.as_mut(), probe.as_mut());
             match futures_util::future::select(answered, overdue).await {
                 Either::Left((Either::Left((reply, _)), _)) => return reply,
@@ -599,7 +753,11 @@ impl Transport {
     /// renderer's main thread. It runs no page code. Any reply counts.
     async fn probe(&self, session: &Arc<str>) {
         let params = json!({"expression": "0", "returnByValue": true, "silent": true});
-        self.ask(Some(session), "Runtime.evaluate", &params).await;
+        let answer = self.ask(Some(session), "Runtime.evaluate", &params).await;
+        // The probe of a silent iframe is refused, which is no reply.
+        if answer.is_none() && self.is_silent(session) {
+            std::future::pending::<()>().await;
+        }
     }
 
     /// Resolves once everything the browser had to send by now has arrived.
@@ -649,6 +807,9 @@ impl Transport {
             if !survives_crash(method) && self.sessions.lock_unpoisoned().is_crashed(session) {
                 return Err(target_crashed());
             }
+            if !survives_crash(method) && pending::is_silent(&pending, session) {
+                return Err(pending::frame_silent(method));
+            }
         }
         let mut id = self.next_command_id();
         while pending.contains_key(&id) {
@@ -675,6 +836,7 @@ impl Transport {
                 sender,
                 session: session.cloned(),
                 survives_crash: survives_crash(method),
+                overdue: false,
             },
         );
         drop(pending);
@@ -705,6 +867,10 @@ impl Transport {
     /// Queue one command for the writer task and wait until it is written.
     /// Dropping this future before the writer claims the command withdraws it.
     async fn write_command(&self, data: String, claim: Arc<AtomicU8>) -> Result<()> {
+        self.queue_write(data, claim)?.wait().await
+    }
+
+    fn queue_write(&self, data: String, claim: Arc<AtomicU8>) -> Result<QueuedWrite> {
         if self.is_closed() {
             return Err(Error::transport("CDP transport is closed"));
         }
@@ -716,9 +882,7 @@ impl Transport {
                 ack: Some(ack),
             })
             .map_err(|_| Error::transport("CDP transport is closed"))?;
-        acked
-            .await
-            .map_err(|_| Error::transport("CDP writer stopped before writing the command"))?
+        Ok(QueuedWrite(acked))
     }
 
     pub(crate) async fn send_to_session_for_completion<C: Serialize>(
@@ -873,6 +1037,17 @@ impl Transport {
     /// Treat a lag as possible loss of any event. A subscription made after
     /// closure is already closed.
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<CdpEvent>> {
+        self.listened_to.store(true, Ordering::Relaxed);
+        self.events()
+    }
+
+    /// Whether anyone but eoka has ever subscribed.
+    pub(super) fn is_listened_to(&self) -> bool {
+        self.listened_to.load(Ordering::Relaxed)
+    }
+
+    /// [`Self::subscribe`] for eoka itself.
+    pub(crate) fn events(&self) -> broadcast::Receiver<Arc<CdpEvent>> {
         if !self.is_closed() {
             if let Some(sender) = self.event_tx.upgrade() {
                 return sender.subscribe();
@@ -903,6 +1078,12 @@ impl Transport {
             Some(credentials) => credentials.is_some(),
             None => self.request_base_auth,
         }
+    }
+
+    /// Who needs `session`'s Network domain. Forgotten when it detaches.
+    pub(super) fn network_use(&self, session: &str) -> Arc<super::network_use::NetworkUse> {
+        let mut uses = self.network_uses.lock_unpoisoned();
+        Arc::clone(uses.entry(session.to_owned()).or_default())
     }
 
     pub(crate) fn install_response_route(

@@ -168,7 +168,7 @@ impl DownloadWatch {
             ));
         }
         let watch = Self {
-            events: transport.subscribe(),
+            events: transport.events(),
             transport,
             context,
             own: HashSet::new(),

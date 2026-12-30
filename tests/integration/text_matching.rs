@@ -13,6 +13,12 @@ fn resolver(matcher: &str) -> String {
             "EXPOSED_NAMES",
             include_str!("../../src/action/exposed_names.js"),
         )
+        .replace("DRAWN_BY;", include_str!("../../src/action/drawn_by.js"))
+        .replace("UNSEEN_TEXT;", include_str!("../../src/action/unseen.js"))
+        .replace(
+            "SPELLED_IN;",
+            include_str!("../../src/action/spelled_in.js"),
+        )
         .replace("ARIA_ROLES", "['button', 'row', 'treeitem']")
         .replace("AMBIGUOUS", "'ambiguous'")
 }
@@ -32,11 +38,13 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
     let compare = include_str!("text_matching.js");
     let reference = resolver(include_str!("text_matching_reference.js"));
     let current = current();
-    let (mut matched, mut wider, mut items) = (0, 0, 0);
-    for seed in 1..=20 {
+    let (mut matched, mut wider, mut items, mut labels, mut respelled) = (0, 0, 0, 0, 0);
+    // Few documents to a script: a machine short of time may run one ten times
+    // slower, and a page that answers nothing for 10s counts as hung.
+    for seed in 1..=100 {
         let result: Value = page
             .eval(&format!(
-                "({compare})({seed}, 50, ({reference}), ({current}))"
+                "({compare})({seed}, 10, ({reference}), ({current}))"
             ))
             .await
             .unwrap();
@@ -44,6 +52,8 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
         matched += result["matched"].as_u64().unwrap();
         wider += result["wider"].as_u64().unwrap();
         items += result["items"].as_u64().unwrap();
+        labels += result["labels"].as_u64().unwrap();
+        respelled += result["respelled"].as_u64().unwrap();
     }
     assert!(matched > 2500, "only {matched} queries matched usual text");
     assert!(wider > 300, "only {wider} queries matched other elements");
@@ -51,6 +61,82 @@ async fn text_matches_equal_the_plain_reference_on_generated_documents() {
         items > 300,
         "only {items} queries matched an item of a list"
     );
+    assert!(
+        labels > 200,
+        "only {labels} queries matched a label of a drawing"
+    );
+    assert!(
+        respelled > 200,
+        "only {respelled} queries were for text that CSS changes"
+    );
+    browser.close().await.unwrap();
+}
+
+/// A spinner without words over content that is not shown yet. Its box used to
+/// match the hidden text: a click pressed the spinner, and a wait for the text to
+/// go never ended.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn hidden_text_in_a_box_that_shows_none_does_not_match() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><div id=box><div id=loader style='height:200px;background:silver'></div>\
+             <main id=late hidden><h1 id=title>Welcome back</h1><button id=save>Save</button></main></div>\
+             <div id=data><script type=application/json>\"Quarterly\"</script><i>&bull;</i></div>\
+             <div><script type=application/json>\"Yearly\"</script></div>\
+             <span id=icon><svg width=9 height=9><title>Passed</title></svg></span>\
+             <span id=close style=cursor:pointer><i style=display:none>Dismiss</i></span>\
+             <label id=toggle><input type=checkbox><i style=display:none>Dark mode</i></label>\
+             <p id=out></p><script>onclick = e => out.textContent += e.target.id + ' '</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Save", vec![]),
+        ("Welcome back", vec![]),
+        ("Quarterly", vec![]),
+        ("Yearly", vec![]),
+        // What an icon is called, though it is not drawn as text.
+        ("Passed", vec!["icon"]),
+        ("Dismiss", vec!["close"]),
+        ("Dark mode", vec!["toggle"]),
+    ] {
+        assert_eq!(ids(&page, text).await, found, "{text}");
+    }
+    page.wait_until(Expectation::hidden("text:Welcome back"))
+        .await
+        .unwrap();
+    page.eval("late.hidden = false; loader.remove()")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("text:Save").click().await.unwrap();
+    page.wait_until(Expectation::text("#out", "save"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// Marks that set the direction of Hebrew or Arabic are not seen, nor typed.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn direction_marks_do_not_hide_a_text() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html;charset=utf-8,<!doctype html><button id=order>%E2%81%A7הזמנה%E2%81%A9 %E2%80%8E7%E2%80%8E</button>\
+             <pre id=note>مرحبا%E2%80%8F 24</pre><label for=field>שם%E2%80%8F מלא</label><input id=field>",
+        )
+        .await
+        .unwrap();
+    assert_eq!(ids(&page, "הזמנה 7").await, ["order"]);
+    assert_eq!(ids(&page, "\u{200F}הזמנה\u{200F} 7").await, ["order"]);
+    assert_eq!(ids(&page, "مرحبا 24").await, ["note"]);
+    page.locator("label:שם מלא").fill("רות").await.unwrap();
+    page.wait_until(Expectation::text("#order", "הזמנה 7"))
+        .await
+        .unwrap();
     browser.close().await.unwrap();
 }
 
@@ -446,7 +532,44 @@ async fn a_text_in_a_list_of_custom_elements_is_its_item() {
     browser.close().await.unwrap();
 }
 
-/// Where a usual element that holds custom ones is one thing, it stays the
+/// So are `<article>` and `<section>`.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_text_in_a_list_of_articles_is_its_article() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><style>article,section{height:40px}</style>\
+             <div id=list><article id=canada>Canada</article><article id=germany><b></b>Germany</article>\
+             <article id=france>France</article><article id=peru>Peru</article></div>\
+             <div id=steps><section id=one>Pay</section><section id=two>Ship</section>\
+             <section id=three>Track</section></div>\
+             <div id=news><article id=long>Rain<p id=inner>Rain in Lima</p></article><article>Sun</article></div>\
+             <div id=unlike><article>Total</article><section>5 USD</section></div>\
+             <p id=out></p><script>onclick = e => out.textContent = e.target.id</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Germany", "germany"),
+        ("Peru", "peru"),
+        ("Pay", "one"),
+        ("Rain in", "inner"),
+        ("Total", "unlike"),
+    ] {
+        assert_eq!(ids(&page, text).await, [found], "{text}");
+    }
+    for (text, pressed) in [("Canada", "canada"), ("Track", "three")] {
+        page.locator(LocatorSpec::text(text))
+            .click()
+            .expect(Expectation::text("#out", pressed))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+/// Where a usual element that holds such ones is one thing, it stays the
 /// match: it takes the click, and what is read from it is the same.
 #[tokio::test]
 #[ignore = "requires Chrome; local document"]
@@ -464,6 +587,11 @@ async fn a_text_in_the_parts_of_one_thing_is_still_the_whole() {
              <div id=wrap><x-text>Alone</x-text></div>\
              <div id=toasts style=height:20px><x-toast></x-toast><x-toast><template shadowrootmode=open>\
              <i style=position:fixed;bottom:0><slot></slot></i></template>Stored</x-toast></div>\
+             <div id=stretched style=position:relative><section>Oslo</section><section>in Norway</section>\
+             <a href=%23 aria-label=Go style=position:absolute;inset:0></a></div>\
+             <style>.after::after{content:'';position:absolute;inset:0}</style>\
+             <div id=after style=position:relative><section>Turin</section><section>in Italy</section>\
+             <a href=%23 class=after aria-label=Go></a></div>\
              <div id=mixed><x-item>Usual</x-item><x-item><span id=span>Usual text</span></x-item></div>",
         )
         .await
@@ -477,6 +605,8 @@ async fn a_text_in_the_parts_of_one_thing_is_still_the_whole() {
         ("Lima", "own"),
         ("Alone", "wrap"),
         ("Stored", "toasts"),
+        ("Oslo", "stretched"),
+        ("Turin", "after"),
         ("Usual", "span"),
     ] {
         assert_eq!(ids(&page, text).await, [found], "{text}");
@@ -528,5 +658,168 @@ async fn options_of_a_hidden_select_have_no_role() {
         .await
         .unwrap();
     assert!(!page.locator("role:option:Blue").exists().await.unwrap());
+    browser.close().await.unwrap();
+}
+
+/// A label of a chart or diagram used to match as the `<div>` around the drawing,
+/// so a click pressed whatever was in its middle and reported Ok.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_text_on_a_drawing_is_its_label() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html,<!doctype html><style>svg{display:block}</style>\
+             <div id=chart><svg width=600 height=200><text id=reset x=500 y=20>Reset zoom</text>\
+             <g><text id=a1 x=20 y=40>Alpha</text></g><text id=a2 x=20 y=180>Alpha</text>\
+             <text id=outline x=300 y=40 stroke=white>Oslo</text><text id=oslo x=300 y=40>Oslo</text>\
+             <text id=faint x=300 y=80 opacity=0>Gamma</text><text id=gamma x=400 y=80>Gamma</text>\
+             <text id=lines x=20 y=100><tspan id=sum x=20>Sum </tspan><tspan x=20 dy=40>total</tspan></text>\
+             <text id=gone x=20 y=120 visibility=hidden>Old</text></svg></div>\
+             <div id=ring style=width:100px><svg width=100 height=100><text x=30 y=55>75 pct</text></svg></div>\
+             <div id=entry style=width:300px><svg width=60 height=20 style=pointer-events:none><text x=0 y=15>New</text></svg></div>\
+             <div><svg width=300 height=40 style=pointer-events:none><g style=pointer-events:all><text id=lit x=0 y=20>Sun</text></g></svg></div>\
+             <a id=link href=%23 style=display:block;width:300px><svg width=60 height=20><text x=0 y=15>Home</text></svg></a>\
+             <div id=mixed><svg width=300 height=40><text x=0 y=20>Beta</text></svg><span id=tip>Beta</span></div>\
+             <p id=out></p><script>onclick = e => out.textContent = e.target.id</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Reset zoom", vec!["reset"]),
+        ("Alpha", vec!["a1", "a2"]),
+        // Drawn twice in one place, and beside one that is transparent.
+        ("Oslo", vec!["oslo"]),
+        ("Gamma", vec!["gamma"]),
+        ("Sum total", vec!["lines"]),
+        ("Old", vec![]),
+        // The box takes the press where its middle is the label, and where the
+        // drawing leaves the pointer to it.
+        ("75 pct", vec!["ring"]),
+        ("New", vec!["entry"]),
+        ("Sun", vec!["lit"]),
+        ("Home", vec!["link"]),
+        // As before, an HTML element with the text goes before a drawing.
+        ("Beta", vec!["tip"]),
+    ] {
+        assert_eq!(ids(&page, text).await, found, "{text}");
+    }
+    page.locator("text:Reset zoom").click().await.unwrap();
+    page.wait_until(Expectation::text("#out", "reset"))
+        .await
+        .unwrap();
+
+    // Its middle is between its lines.
+    page.locator("text:Sum total").click().await.unwrap();
+    page.wait_until(Expectation::text("#out", "sum"))
+        .await
+        .unwrap();
+
+    // A press on one of several labels has to say which. Anything else finds the
+    // text as before, however often the drawing shows it.
+    let several = page.locator("text:Alpha");
+    let error = several.click().await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::AmbiguousTarget, "{error}");
+    several.clone().nth(1).click().await.unwrap();
+    page.wait_until(Expectation::text("#out", "a2"))
+        .await
+        .unwrap();
+    page.wait_until(Expectation::visible("text:Alpha"))
+        .await
+        .unwrap();
+    page.wait_until(Expectation::text_contains("text:Alpha", "Reset zoom"))
+        .await
+        .unwrap();
+    page.wait_until(Expectation::visible(LocatorSpec::text("Alpha").nth(1)))
+        .await
+        .unwrap();
+    assert!(several.state().await.unwrap().unwrap().visible);
+    assert_eq!(several.locator("svg").count().await.unwrap(), 1);
+    several.scroll_into_view().await.unwrap();
+    page.eval("setTimeout(() => { a1.remove(); a2.remove() }, 100)")
+        .discard()
+        .await
+        .unwrap();
+    page.wait_until(Expectation::hidden("text:Alpha"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+/// `text-transform: uppercase` shows other letters than the page has: "SS" for
+/// "ß", "İ" for the "i" of a Turkish page, no Greek accents. Such a text was not
+/// found by its spelling, and an exact one never was unless given in capitals.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn text_in_css_capitals_is_found_as_the_page_spells_it() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page(
+            "data:text/html;charset=utf-8,<!doctype html><style>.up{text-transform:uppercase}</style>\
+             <button id=close class=up><span>Schließen</span></button><p id=note>Not a button</p>\
+             <div lang=tr><button id=login class=up>Giriş Yap</button></div>\
+             <div lang=el><a id=link class=up href=%23>Σύνδεση</a></div>\
+             <button id=enter class=up><i>Sign</i> in</button><p id=hint class=up>Sign in to go on</p>\
+             <section id=mixed><b class=up>Straße</b> 7</section><b hidden class=up>Maße</b>\
+             <div id=box><p class=up>Grüße</p><p class=up hidden>Füße</p></div>\
+             <label class=up for=field>Größe</label><input id=field>\
+             <span id=size class=up>Fußweg</span><input id=named aria-labelledby=size>\
+             <p id=out></p><script>onclick = e => out.textContent += (e.target.closest('[id]') || {}).id + ' '</script>",
+        )
+        .await
+        .unwrap();
+    for (text, found) in [
+        ("Schließen", vec!["close"]),
+        ("SCHLIESSEN", vec!["close"]),
+        ("Giriş Yap", vec!["login"]),
+        ("Σύνδεση", vec!["link"]),
+        ("Straße 7", vec!["mixed"]),
+        ("Maße", vec![]),
+        ("Straßen", vec![]),
+    ] {
+        assert_eq!(ids(&page, text).await, found, "{text}");
+    }
+    let exact = |text: &str| {
+        LocatorSpec::new(eoka::LocatorQuery::Text {
+            text: text.into(),
+            matching: eoka::TextMatch::Exact,
+        })
+    };
+    page.locator(exact("Sign in")).click().await.unwrap();
+    page.locator("text:Schließen").click().await.unwrap();
+    page.wait_until(Expectation::text("#out", "enter close"))
+        .await
+        .unwrap();
+    page.locator("label:Größe").fill("42").await.unwrap();
+    page.wait_until(Expectation::value("#field", "42"))
+        .await
+        .unwrap();
+    page.locator("label:Fußweg").fill("7").await.unwrap();
+    page.wait_until(Expectation::value("#named", "7"))
+        .await
+        .unwrap();
+
+    let short = std::time::Duration::from_millis(300);
+    for (expectation, holds) in [
+        (Expectation::text("#enter", "Sign in"), true),
+        (Expectation::text("#enter", "SIGN IN"), true),
+        (Expectation::text("#hint", "Sign in"), false),
+        (Expectation::text_contains("#hint", "Sign in"), true),
+        (Expectation::text_contains("#hint", "sign in"), false),
+        (Expectation::text("#login", "Giriş Yap"), true),
+        (Expectation::text("#box", "Grüße"), true),
+        (Expectation::text_contains("#box", "Füße"), false),
+        (Expectation::text_contains("#mixed", "Straße 7"), true),
+        // Nothing here is shown in other letters.
+        (Expectation::text("#note", "NOT A BUTTON"), false),
+    ] {
+        let wait = page.wait_until(expectation.clone());
+        let held = if holds {
+            wait.await
+        } else {
+            wait.timeout(short).await
+        };
+        assert_eq!(held.is_ok(), holds, "{expectation:?}: {held:?}");
+    }
     browser.close().await.unwrap();
 }

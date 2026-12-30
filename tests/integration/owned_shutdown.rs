@@ -138,7 +138,7 @@ async fn dropping_a_pipe_browser_closes_chrome_without_killing_it() {
 
 /// Sends `signal` to the storage process of the Chrome that runs on `profile`.
 #[cfg(target_os = "linux")]
-fn signal_storage(profile: &std::path::Path, signal: &str) {
+fn signal_storage(profile: &std::path::Path, signal: &str) -> usize {
     let profile = format!("--user-data-dir={}", profile.display());
     let mut found = 0;
     for process in std::fs::read_dir("/proc").unwrap().flatten() {
@@ -153,7 +153,7 @@ fn signal_storage(profile: &std::path::Path, signal: &str) {
             found += 1;
         }
     }
-    assert_eq!(found, 1, "one storage process");
+    found
 }
 
 #[cfg(target_os = "linux")]
@@ -179,7 +179,7 @@ async fn a_close_keeps_local_storage_that_a_slow_storage_process_has_yet_to_writ
         // Also loads the storage: later the page could not.
         let kept: i32 = page.eval("+(localStorage.kept ?? -1)").await.unwrap();
         assert_eq!(kept, round - 1);
-        signal_storage(&profile, "-STOP");
+        assert_eq!(signal_storage(&profile, "-STOP"), 1, "storage process");
         page.eval(&format!(
             "localStorage.kept = {round}; setTimeout(() => {{ for (;;); }})"
         ))
@@ -203,10 +203,12 @@ async fn a_storage_process_that_never_answers_does_not_keep_the_browser_open() {
     let profile = directory.0.join("profile");
     let browser = on_profile(&profile).await.unwrap();
     browser.new_blank_page().await.unwrap();
-    signal_storage(&profile, "-STOP");
+    assert_eq!(signal_storage(&profile, "-STOP"), 1, "storage process");
     let started = std::time::Instant::now();
     browser.close().await.unwrap();
     // The wait itself is 2s; Chrome gets 5s to exit after it.
     let took = started.elapsed();
+    // Chrome is gone. A stopped process it left behind ends once it runs again.
+    signal_storage(&profile, "-CONT");
     assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }

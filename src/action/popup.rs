@@ -30,11 +30,11 @@ pub(super) struct Way {
     /// The option's label.
     label: String,
     /// The keys to press instead if the option is far.
-    route: Option<Keys>,
+    pub(super) route: Option<Keys>,
 }
 
 #[derive(serde::Deserialize)]
-struct Keys {
+pub(super) struct Keys {
     anchor: Option<String>,
     typed: String,
     /// The label typing lands on.

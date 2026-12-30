@@ -69,17 +69,42 @@ pub(crate) struct NetworkDeleteCookies {
     pub domain: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(clippy::struct_field_names, reason = "the CDP names")]
 pub(crate) struct NetworkEnable {
     /// Bytes; a longer body is left out of events. Chrome reads 0, or no
     /// value, as no limit.
     pub max_post_data_size: i64,
+    /// Bytes of response bodies Chrome keeps for the session, 200 MB if unset.
+    /// A changed size drops what it has kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_total_buffer_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_resource_buffer_size: Option<i64>,
 }
 
-/// `Network.enable` as eoka sends it: POST bodies captured up to 64 KiB.
+/// `Network.enable` for a capture: POST bodies up to 64 KiB.
 pub(crate) const NETWORK_ENABLE: NetworkEnable = NetworkEnable {
     max_post_data_size: 65536,
+    max_total_buffer_size: None,
+    max_resource_buffer_size: None,
+};
+
+/// `Network.enable` for a session whose bodies nobody reads. For POST bodies 0
+/// means no limit, so 1 byte is the least.
+pub(crate) const NETWORK_ENABLE_NO_BODIES: NetworkEnable = NetworkEnable {
+    max_post_data_size: 1,
+    max_total_buffer_size: Some(0),
+    max_resource_buffer_size: Some(0),
+};
+
+/// `Network.enable` for a session whose events someone listens to, but whose
+/// bodies nobody reads.
+pub(crate) const NETWORK_ENABLE_EVENTS: NetworkEnable = NetworkEnable {
+    max_total_buffer_size: Some(0),
+    max_resource_buffer_size: Some(0),
+    ..NETWORK_ENABLE
 };
 
 #[derive(Debug, Clone, Serialize)]

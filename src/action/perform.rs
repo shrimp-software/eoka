@@ -2,7 +2,8 @@ use super::{
     code_boxes::Boxes,
     dispatch::Dispatch,
     locator::{
-        is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Press, PROPERTIES,
+        is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Pick, Press,
+        Unread, PROPERTIES,
     },
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
@@ -11,12 +12,12 @@ use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
     page::{
-        classify_navigation, once_resized, ActionInput, HeldMoves, NavigationStart, Tab, Unmapped,
-        MOUSE_DRAG,
+        classify_navigation, once_resized, ActionInput, Area, HeldMoves, NavigationStart, PathEnd,
+        Tab, Unmapped, MOUSE_DRAG,
     },
     Error, ErrorCode, Page, Result,
 };
-use futures_util::FutureExt;
+use futures_util::{future::try_join, FutureExt};
 use serde_json::{json, Value};
 use std::{sync::LazyLock, time::Duration};
 use tokio::time::Instant;
@@ -30,6 +31,23 @@ const TAKE_FOCUS: &str = concat!(
     include_str!("take_focus.js"),
     ").call(this,select)}"
 );
+/// [`TAKE_FOCUS`] with the content selected. If the page set a timer or asked for
+/// a frame meanwhile (Chrome numbers either in one sequence across all worlds),
+/// it answers once the page has had [`REDRAWS_SOON`](crate::page::REDRAWS_SOON)
+/// to draw. A timer of ours waits for that, as it goes off after the page's
+/// earlier ones however busy the page is; in a hidden tab, or without the focus,
+/// it answers `scheduled` at once instead.
+const WATCH_FOCUS: &str = concat!(
+    "function(){const next=()=>{const timer=setTimeout(()=>{});clearTimeout(timer);\
+     globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;\
+     const frame=requestAnimationFrame(()=>{});cancelAnimationFrame(frame);return timer+frame};",
+    include_str!("focus.js"),
+    "const before=next();const took=(",
+    include_str!("take_focus.js"),
+    ").call(this,true);if(next()-before<=2)return {took};\
+     if(took!==true||this.ownerDocument.hidden)return {took,scheduled:true};\
+     return new Promise(done=>setTimeout(done,30,{took}))}"
+);
 /// Puts the caret behind the text of the field that `type_text` appends to.
 const APPEND: &str = concat!(
     "function(step){",
@@ -41,23 +59,39 @@ const APPEND: &str = concat!(
 /// How often a drop-down scrolled into view is looked at before it counts as
 /// moving for good.
 const SETTLE_CHECKS: u8 = 20;
-const SCROLL_CENTER: &str =
-    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}";
+/// A script that scrolls its target to the middle of the view, then goes on
+/// with `$then`.
+macro_rules! scroll_to_middle {
+    ($then:literal) => {
+        concat!(
+            "function(){",
+            include_str!("drawn_by.js"),
+            include_str!("area.js"),
+            include_str!("scroll_to_middle.js"),
+            "scrollToMiddle(this);",
+            $then,
+            "}"
+        )
+    };
+}
+const SCROLL_CENTER: &str = scroll_to_middle!("");
 /// [`SCROLL_CENTER`], and whether that brought the target into view: a list that
 /// loads more once its end shows may move it away before another look.
-const SCROLL_AND_LOOK: &str =
-    "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const rect=this.getBoundingClientRect();return rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth}";
+const SCROLL_AND_LOOK: &str = scroll_to_middle!(
+    "const rect=boxOf(this);return rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth"
+);
 /// [`SCROLL_CENTER`] for a target in a frame. Chrome does not scroll the outer
 /// documents for an element that is, or is inside, a fixed one (a modal, a
 /// sticky pay button), so for those the frame's root is brought into view too.
-const SCROLL_FRAME: &str = "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'});for(let e=this;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).position==='fixed'){this.ownerDocument.documentElement.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});break}}}";
+const SCROLL_FRAME: &str = scroll_to_middle!("for(let e=drawnBy(this);e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){if(getComputedStyle(e).position==='fixed'){this.ownerDocument.documentElement.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});break}}");
 /// Assign `value` and dispatch bubbling `input` and `change` events.
 const SET_VALUE: &str = "function(v){this.value=v;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}))}";
-/// Whether the target's box is unchanged one animation frame later (or a
+/// Whether the target's box, or that of the image an `<area>` is drawn on, is
+/// unchanged one animation frame later (or a
 /// second later when no frame comes: real sites sometimes drew none for a
 /// whole action deadline on a visible tab), or `"hidden"` at once in a tab
 /// that is hidden or becomes so, which renders no frames.
-const STABLE_BOX: &str = "function(){if(document.visibilityState==='hidden')return 'hidden';const a=this.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=this.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}";
+const STABLE_BOX: &str = concat!("function(){", include_str!("drawn_by.js"), "const shown=drawnBy(this);if(document.visibilityState==='hidden')return 'hidden';const a=shown.getBoundingClientRect();return new Promise(resolve=>{let done=false;const check=()=>{if(done)return;done=true;document.removeEventListener('visibilitychange',check);if(document.visibilityState==='hidden')return resolve('hidden');const b=shown.getBoundingClientRect();resolve(this.isConnected && ['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<0.5))};requestAnimationFrame(check);document.addEventListener('visibilitychange',check);globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;setTimeout(check,1000)})}");
 /// What [`STABLE_BOX`] finds, and the target's properties right after it.
 static SETTLED: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -66,9 +100,11 @@ static SETTLED: LazyLock<String> = LazyLock::new(|| {
     )
 });
 /// For each entry of `v`, the enabled options matching it by value (with
-/// `byValue`), else by exact trimmed label: how many, and the value of the
-/// first. Null when there is none.
-const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}return v.map(t=>values.get(t)||labels.get(t)||null)}";
+/// `byValue`), else by exact trimmed label, else by a label that looks the same
+/// (as text locators compare: composed accents, any white space as one space, no
+/// invisible characters): how many, and the value of the first. Null when there
+/// is none.
+const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}let like;const squash=s=>s.normalize('NFC').replace(/[\\u00AD\\u061C\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]/g,'').replace(/\\s+/g,' ').trim();const alike=t=>{if(!like){like=new Map();for(const [label,[count,value]] of labels){const key=squash(label),found=like.get(key);if(found)found[0]+=count;else like.set(key,[count,value])}}return like.get(squash(t))};return v.map(t=>values.get(t)||labels.get(t)||alike(t)||null)}";
 /// The labels of a select's enabled options (at most 20), or null for an
 /// element that is not a select.
 const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
@@ -128,6 +164,21 @@ static ARM_MOVES: LazyLock<String> = LazyLock::new(|| {
          return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
     )
 });
+/// Resolves once the document has drawn a frame.
+const DRAWN: &str = "function(){return new Promise(drawn=>requestAnimationFrame(()=>drawn(true)))}";
+/// Whether the straight way from a point crosses an iframe that is, or may
+/// hold, one of another site.
+const CROSSES_IFRAME: &str = "(x,y,dx,dy)=>{for(let i=0;i<=48;i++){const at=[x+dx*i/48,y+dy*i/48];let e=document.elementFromPoint(...at);while(e?.shadowRoot){const inner=e.shadowRoot.elementFromPoint(...at);if(!inner||inner===e)break;e=inner}if(e?.matches('iframe,frame,object,embed,fencedframe')&&!(e.contentDocument&&!e.contentDocument.querySelector('iframe,frame,object,embed,fencedframe')))return true}return false}";
+
+/// The iframes that hang, if the way of a drag crosses one.
+async fn hanging_on_way(page: &Page, (x, y): (f64, f64), (dx, dy): (f64, f64)) -> Vec<Area> {
+    let way = [json!(x), json!(y), json!(dx), json!(dy)];
+    match super::locator::call_in_top_world(page.session(), CROSSES_IFRAME, &way).await {
+        Ok(crosses) if crosses == true => page.hanging_iframes().await.unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// How the drag [`ARM_DRAG`] watched ended: `"none"` when nothing took the
 /// drop, null when it has not ended for the source's page.
 const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
@@ -140,7 +191,38 @@ pub(super) struct Choice {
     /// The values it holds.
     pub(super) selected: Vec<String>,
     /// It holds none, or an option that is none, such as "Actions...".
-    pub(super) prompt: bool,
+    prompt: bool,
+    /// It holds its first option, which may be the title of a menu.
+    first: bool,
+}
+
+/// What a drop-down that no longer holds the choice went back to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Back {
+    /// No choice at all.
+    Prompt,
+    /// The first option, which it had before too: the title of a menu, or a
+    /// choice that the page would not give up.
+    Start,
+    /// An option that is a choice of its own.
+    Other,
+}
+
+impl Choice {
+    /// What the drop-down went back to, if it held `before` at first.
+    pub(super) fn back(&self, before: &[String]) -> Back {
+        if self.prompt {
+            Back::Prompt
+        } else if self.first && self.selected == before {
+            Back::Start
+        } else {
+            Back::Other
+        }
+    }
+
+    pub(super) fn is(&self, expected: &Value) -> bool {
+        json!(normalized_values(&self.selected)) == *expected
+    }
 }
 
 /// Reads the [`Choice`] of a drop-down that holds another option than the page
@@ -173,13 +255,21 @@ pub(super) enum Verification {
     Explicit,
     /// The action itself saw the result.
     Seen(Evidence),
-    /// The drop-down held these values after the page had handled the choice.
-    Chosen(Value),
-    /// The page got the choice of these values, and set the drop-down to
-    /// something else as it handled it. `prompt`: to no choice at all.
+    /// The drop-down held these values after the page had handled the choice,
+    /// and `before` until then. A drop-down that is drawn anew has `until` to
+    /// show the choice.
+    Chosen {
+        expected: Value,
+        before: Vec<String>,
+        until: Instant,
+    },
+    /// The page got the choice of these values, and set the drop-down back as
+    /// it handled it. One that is back at its first option has `until` to show
+    /// the choice after all.
     SetBack {
         expected: Value,
-        prompt: bool,
+        back: Back,
+        until: Instant,
     },
     Noop,
     /// The page replaced the target while the button was down.
@@ -258,6 +348,16 @@ async fn take_focus(
     call(node, dispatch, TAKE_FOCUS, params, preparation).await
 }
 
+/// Focuses the node and selects its content, and tells whether the page may
+/// still have to draw for that; see [`WATCH_FOCUS`].
+async fn take_focus_watching(node: &Node, dispatch: &Dispatch) -> Result<bool> {
+    let watched = mutation(node, dispatch, WATCH_FOCUS, vec![], true).await?;
+    if watched["took"] != true && node.frame_id.is_some() {
+        take_focus(node, dispatch, true, true).await?;
+    }
+    Ok(watched["scheduled"] == true)
+}
+
 /// With `document` (an element handle's), a target resolved after the page
 /// left that document is stale: a new renderer may have reused its node id.
 ///
@@ -281,6 +381,9 @@ pub(super) async fn prepare(
     let Some(target) = action.target() else {
         return Ok(None);
     };
+    if matches!(action, Action::Fill { .. }) {
+        input.let_redraw().await;
+    }
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
     // The same for a target found only among unusual elements.
@@ -417,7 +520,11 @@ async fn look_up(
     if !waits {
         return resolve(page, target, Some(&look)).await;
     }
-    resolve_settled(page, target, &look, || {
+    let pick = match action {
+        Action::ScrollIntoView { .. } => Pick::whole(target),
+        _ => Pick::one(target),
+    };
+    resolve_settled(page, target, pick, &look, &Unread::default(), || {
         dispatch.note("preparation: target matches several elements, one animating");
     })
     .await
@@ -761,9 +868,8 @@ async fn follow(
         let (x, y) = (centre.0 + aim.offset.0, centre.1 + aim.offset.1);
         let route = aim.route.map(|route| route.shifted(centre));
         let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
-        input
-            .human_move(dispatch, x, y, size, !press, route)
-            .await?;
+        let end = if press { PathEnd::Press } else { PathEnd::Move };
+        input.human_move(dispatch, x, y, size, end, route).await?;
         if press {
             reach(page, node, input, dispatch, x, y).await?;
             crate::stealth::human::profile::pre_press().await;
@@ -876,8 +982,10 @@ async fn reach(
             ));
         }
         dispatch.note("preparation: pointer input has not reached the frame yet");
-        if started.elapsed() >= REDRAW_AFTER {
-            input.redraw_once(REDRAW_WAIT).await;
+        if started.elapsed() >= REDRAW_AFTER && input.redraw_once(REDRAW_WAIT).await {
+            // For a moment after it, Chrome may send input to the page around the
+            // frame again: a move that arrived before it proves nothing.
+            node.forget_pointer().await?;
         }
         pause().await;
         input.move_to(dispatch, x, y).await?;
@@ -925,6 +1033,10 @@ const MAX_UNMOVED_READS: u32 = 5;
 /// notch: a busy machine can stand still for longer than a few reads.
 const SLOW_NOTCH_WAIT: Duration = Duration::from_secs(2);
 
+/// The same for the first notch, which a page that takes the wheel for itself
+/// never draws.
+const SLOW_FIRST_NOTCH_WAIT: Duration = Duration::from_millis(500);
+
 /// Whether the top document has room to scroll down (or up).
 async fn has_scroll_room(page: &Page, down: bool) -> bool {
     let metrics = page
@@ -952,10 +1064,12 @@ const MAX_DETOURS: u8 = 3;
 /// Where the target is, and where to turn the wheel towards it for a pointer
 /// at the given point; see `wheel_place.js`.
 const WHEEL_LOOK: &str = concat!(
-    "function(x,y){",
+    "function(x,y,stuck){",
     include_str!("wheel_place.js"),
-    "const {top,height}=this.getBoundingClientRect();",
-    "return {top,height,place:wheelPlace(this,x,y,top+height/2>innerHeight/2)}}"
+    include_str!("drawn_by.js"),
+    include_str!("area.js"),
+    "const {top,height}=boxOf(this);",
+    "return {top,height,place:wheelPlace(this,x,y,top+height/2>innerHeight/2,stuck)}}"
 );
 
 /// [`WHEEL_LOOK`] without a target: `down` or not, whatever scrolls there.
@@ -1044,7 +1158,9 @@ async fn wheel_into_view(
         _ => {
             let x = width * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
             let y = height * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
-            input.human_move(dispatch, x, y, None, false, None).await?;
+            input
+                .human_move(dispatch, x, y, None, PathEnd::Wheel, None)
+                .await?;
             (x, y)
         }
     };
@@ -1056,7 +1172,10 @@ async fn wheel_into_view(
     let mut detours = 0;
     while turned < notches {
         let look = node
-            .call(WHEEL_LOOK, vec![json!(origin.0), json!(origin.1)])
+            .call(
+                WHEEL_LOOK,
+                vec![json!(origin.0), json!(origin.1), json!(unmoved > 0)],
+            )
             .await?;
         let WheelLook {
             top,
@@ -1071,8 +1190,14 @@ async fn wheel_into_view(
             WheelPlace::Here => {}
             WheelPlace::At((x, y)) if detours < MAX_DETOURS => {
                 detours += 1;
-                input.human_move(dispatch, x, y, None, false, None).await?;
+                input
+                    .human_move(dispatch, x, y, None, PathEnd::Wheel, None)
+                    .await?;
                 origin = (x, y);
+                if unmoved > 0 {
+                    // The last notch went elsewhere, so another is due.
+                    (last, unmoved) = (None, 0);
+                }
                 continue;
             }
             _ => return Ok(()),
@@ -1080,7 +1205,12 @@ async fn wheel_into_view(
         if last.is_some_and(|previous| (previous - top).abs() < 1.0) {
             // A slow page draws the last notch late; one that cannot scroll
             // never does.
-            let slow = turned > 1 && turned_at.elapsed() < SLOW_NOTCH_WAIT;
+            let patience = if turned > 1 {
+                SLOW_NOTCH_WAIT
+            } else {
+                SLOW_FIRST_NOTCH_WAIT
+            };
+            let slow = turned_at.elapsed() < patience;
             if unmoved >= MAX_UNMOVED_READS && !(slow && has_scroll_room(page, offset > 0.0).await)
             {
                 return Ok(());
@@ -1465,14 +1595,24 @@ pub(super) async fn perform(
                 reach(page, node, input, dispatch, start.0, start.1).await?;
                 start = point(page, node, true).await?;
             }
+            let moves = || async {
+                match node.call(&ARM_MOVES, vec![]).await {
+                    Ok(moves) if moves == "html" => HeldMoves::HtmlDrag {
+                        hanging: hanging_on_way(page, start, (*dx, *dy)).await,
+                    },
+                    Ok(moves) if moves == true => HeldMoves::Named,
+                    _ => HeldMoves::Unnamed,
+                }
+            };
+            let drawn = || async {
+                let drawn = try_join(
+                    super::locator::call_in_top_world(page.session(), DRAWN, &[]),
+                    node.call(DRAWN, vec![]),
+                );
+                drawn.await.is_ok()
+            };
             let html = input
-                .drag(dispatch, start, (*dx, *dy), || async {
-                    match node.call(&ARM_MOVES, vec![]).await {
-                        Ok(moves) if moves == "html" => HeldMoves::HtmlDrag,
-                        Ok(moves) if moves == true => HeldMoves::Named,
-                        _ => HeldMoves::Unnamed,
-                    }
-                })
+                .drag(dispatch, start, (*dx, *dy), moves, drawn)
                 .await?;
             if html {
                 match node.call(DROP_EFFECT, vec![]).await {
@@ -1607,14 +1747,8 @@ pub(super) async fn perform(
             }
             let guard = page.session().temporary_headers().await?;
             let result = async {
-                dispatch
-                    .send(
-                        page.session(),
-                        "Network.enable",
-                        serde_json::to_value(crate::cdp::NETWORK_ENABLE)?,
-                        true,
-                    )
-                    .await?;
+                dispatch.prepare().await?;
+                page.session().enable_headers().await?;
                 dispatch
                     .send(
                         page.session(),
@@ -1741,7 +1875,7 @@ async fn select_values(
     let expected = json!(expected);
     let untouched = match picked {
         // Never assigned as well: the page would act on it twice.
-        Picked::Taken(choice) => return Ok(taken(dispatch, &choice, expected)),
+        Picked::Taken(choice) => return Ok(taken(dispatch, &choice, expected, existing)),
         Picked::Gone => return Ok(Verification::StartOver(drop_down_replaced())),
         Picked::NotTried => true,
         Picked::Missed => false,
@@ -1759,13 +1893,30 @@ async fn select_values(
         return Err(options_unavailable());
     }
     let choice = serde_json::from_value(assigned)?;
-    Ok(taken(dispatch, &choice, expected))
+    Ok(taken(dispatch, &choice, expected, existing))
 }
 
-/// What is left to verify once the page has handled the choice of `expected`.
-fn taken(dispatch: &Dispatch, choice: &Choice, expected: Value) -> Verification {
-    if json!(normalized_values(&choice.selected)) == expected {
-        return Verification::Chosen(expected);
+/// How long a drop-down that does not hold the choice, at its first option or
+/// drawn anew, gets to show it after all.
+const SHOWN_LATE: Duration = Duration::from_secs(1);
+
+/// What is left to verify once the page has handled the choice of `expected`,
+/// where the drop-down held `before`.
+fn taken(
+    dispatch: &Dispatch,
+    choice: &Choice,
+    expected: Value,
+    before: Vec<String>,
+) -> Verification {
+    let deadline = Instant::from_std(dispatch.deadline());
+    let left = deadline.saturating_duration_since(Instant::now());
+    let until = Instant::now() + SHOWN_LATE.min(left / 2);
+    if choice.is(&expected) {
+        return Verification::Chosen {
+            expected,
+            before,
+            until,
+        };
     }
     // For the message, should the wait for `expected` run out.
     dispatch.note_blocker(Some(
@@ -1773,8 +1924,28 @@ fn taken(dispatch: &Dispatch, choice: &Choice, expected: Value) -> Verification 
     ));
     Verification::SetBack {
         expected,
-        prompt: choice.prompt,
+        back: choice.back(&before),
+        until,
     }
+}
+
+/// The [`Choice`] of the drop-down that the page drew in place of the target,
+/// if there is one with the options `wanted`.
+pub(super) async fn redrawn_choice(
+    page: &Page,
+    action: &Action,
+    wanted: &Value,
+) -> Result<Option<Choice>> {
+    let Some(target) = action.target().filter(|target| !is_pinned(target)) else {
+        return Ok(None);
+    };
+    let Some(node) = resolve(page, target, None).await? else {
+        return Ok(None);
+    };
+    if node.call(SELECT_VALID, vec![wanted.clone()]).await? != true {
+        return Ok(None);
+    }
+    choice_now(&node).await.map(Some)
 }
 
 fn drop_down_replaced() -> Error {
@@ -1891,12 +2062,20 @@ async fn pick_from_popup(
     dispatch: &Dispatch,
     (value, way, props): (&str, Way, &Value),
 ) -> Result<Picked> {
-    if props["receives"] != true && !uncover(page, node, input, dispatch).await? {
+    let covered = props["receives"] != true;
+    if covered && !uncover(page, node, input, dispatch).await? {
         return Ok(Picked::NotTried);
     }
     let steps = way.steps;
+    // `props` came with the way, so they still tell where the drop-down is,
+    // unless a trip to the page has gone by since.
+    let current = !covered && way.route.is_none();
     let route = Route::new(node, value, way).await;
-    let local = frame_point(node, true).await?;
+    let local = if current {
+        point_in(props, true)?
+    } else {
+        frame_point(node, true).await?
+    };
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     input.move_to(dispatch, x, y).await?;
     let document = page.document();
@@ -1917,10 +2096,7 @@ async fn pick_from_popup(
     let there = if let Some(route) = route {
         route.follow(input, dispatch).await?
     } else {
-        let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
-        for _ in 0..steps.unsigned_abs() {
-            input.key(dispatch, key).await?;
-        }
+        input.popup_keys(dispatch, None, "", steps).await?;
         true
     };
     if there {
@@ -2028,8 +2204,11 @@ async fn fill(
             if !empty {
                 input.select_all(dispatch).await?;
             }
-        } else {
-            take_focus(node, dispatch, true, true).await?;
+        } else if take_focus_watching(node, dispatch).await? {
+            // The page may draw the form anew for the field that lost the focus.
+            // Until something is typed, the fill can start over; after that it
+            // cannot, as the page may have acted on the text.
+            tokio::time::sleep(crate::page::REDRAWS_SOON).await;
         }
         let mut cleared = false;
         if value.is_empty() && props["input"] == true {

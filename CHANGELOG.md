@@ -6,9 +6,132 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The first search on each page and in each frame sends a distant Chrome about a
+  tenth of the bytes for a CSS or text locator (1 KB, was 11).
 - A launched Chrome no longer keeps a hidden page for the address bar's AI Mode
   box (`WebUIOmniboxAimPopup`): with one tab open it takes about 35 MB less
   memory, with seven about 100 MB less.
+- On a page that draws all the time, and on a distant Chrome, `fill` and
+  `type_text` at machine speed take two answers of the page for each character
+  instead of three, and `select` a third fewer. With 50 ms of work in each frame
+  16 characters take 1.75 s instead of 2.7.
+- Reading an element that `Locator::element` returned (`text`, `value`,
+  `get_attribute`, `is_enabled` and the like) takes one answer of the page
+  instead of two.
+
+### Fixed
+
+- Scrolling to a target with the wheel goes past boxes and iframes that scroll
+  themselves. The first one to come under the pointer took the notches: it was
+  scrolled by mistake, and after 2 s the page jumped to the target.
+- `fill` waits up to 30 ms for a page that draws its form anew a moment after the
+  change before (country, then postal code), instead of typing into the field
+  that is about to go. It failed with `actionability_changed` or
+  `value_mismatch`, part of the text or the old value left in the field.
+- An HTML drag past an iframe that hangs no longer runs into its deadline when
+  another iframe that hangs is not drawn (`display: none`).
+- A tab that opens in a window no longer hides the tab that is about to click,
+  hover or drag there. Chrome then held the pointer for 5 s, and the window's other
+  tabs with it. The first of several tabs to act no longer loses the front either.
+- A stopped or dropped `RequestCapture` no longer leaves Chrome keeping every
+  response body of the page (up to 200 MB a tab) and reporting every request and
+  socket message a second time. Both end once the page has loaded about 16 MiB
+  more, or sooner if its socket messages crowd the connection to a distant
+  Chrome; until then a later capture reads the earlier bodies as before. Code that
+  subscribes to all events goes on getting the page's requests, unless socket
+  messages fill that connection, and a `Network.enable` of your own is left alone
+  even if it is sent at the same moment. Extra
+  headers alone (`set_extra_headers`, a `goto` with `headers`) no longer make
+  Chrome keep bodies at all.
+- A screenshot of a tab behind another one no longer waits for something to move in
+  that window. On a Chrome that eoka connects to, a quiet window kept the picture
+  back for 5 to 30 s, often past the deadline, and with it those of all its hidden
+  tabs. Chrome now draws the window once more when no picture has come for 100 ms,
+  and one that is lost altogether is taken again after 2 s. The page sees neither.
+- Raw mouse and key input (`page.mouse()`, `page.keyboard()`, `page.human()`)
+  right after a page load is no longer lost in a headed window whose first paint is
+  late. Chrome dropped it and acknowledged it, and so it did a `type_text` or key
+  press that ran out of time to wait for the paint. Launches now pass
+  `--allow-pre-commit-input`; a Chrome that eoka connects to needs it on its own
+  command line.
+- Chrome no longer keeps the bodies of what `Browser::fetch` and
+  `BrowserContext::fetch` loaded. After 12,000 fetches of 107 KB from 8 sites its
+  renderers held 1.4 GB, now 173 MB.
+- An `eval` that throws no longer leaves what it threw in the page's memory until
+  the next navigation: 8,000 errors with 1,000 numbers each held 65 MB.
+- A cross-site iframe whose script never yields no longer takes the page around it
+  along. `frames()`, a search that misses in the top document and a wait for
+  something to go took 10 s each and failed with `unresponsive`. Now the first of
+  them waits 4 s for the iframe and the later ones not at all: it is listed,
+  commands on its session fail with `unresponsive`, and searches pass over it
+  until it answers. An iframe that is busy for up to about 4 s is read as before.
+  One where a search has found something is given 10 s, and is not taken for empty
+  after that: `exists`, `count`, `state` and `all` still fail with `unresponsive`
+  when nothing matches elsewhere, and a wait for something to go goes on.
+- The pointer no longer gets stuck on a cross-site iframe that hangs or is busy.
+  Chrome does not answer a move over such an iframe, and a click or hover at human
+  pace, or a drag, whose way led across it waited for that answer until its
+  deadline. It now goes on: a click takes as long as without the iframe, a drag 2 s
+  more. The receipt of such a drag says `MayHaveBeenSent`, as the moves over the
+  iframe may be lost. A drag and drop of the page (HTML) goes around an iframe that
+  hangs before it starts; one that begins to hang on the way still holds the drop.
+- `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
+  themselves finds the one with the text, not the `<div>`, whose middle a click
+  pressed.
+- `text:` no longer matches text that is hidden in a box showing none, such as a
+  spinner's box over content that is still to come. `click("text:Save")` pressed
+  the middle of that box and reported Ok, and a wait for the text to go ran into
+  its deadline. A control, a label or an icon to press is still found by the name
+  hidden in it, and an SVG icon by its `<title>`.
+- `text:` finds a label of an SVG drawing (a chart's legend, an axis, a node of a
+  diagram), not the box around the drawing, whose middle a click, double click
+  or drag pressed with the receipt saying Ok. A press on a text that several
+  labels show fails with `ambiguous_target`, as in HTML, so pick one with
+  `.nth(i)`; `count()` and `all()` list each label. Waits, expectations, `state()`
+  and searches inside such a match are as before, however many labels show it.
+- Text, label and role locators and `Expectation::text` ignore the invisible marks
+  that set the direction of Hebrew or Arabic text. A page that puts one next to a
+  number or a name hid the text from them.
+- `text:`, `label:` and `Expectation::text` find text under
+  `text-transform: uppercase` as the page spells it, where capitals change its
+  letters ("Schließen", "Giriş Yap", "Σύνδεση") or the text is to be exact ("Sign
+  in" shown as "SIGN IN"). They knew only what is shown, and ran into the
+  deadline. What is shown is still looked for first.
+- A label of a drawing under a shape that paints nothing, as in Plotly's legends
+  and bpmn-js, is pressed through that shape, not refused as covered. The shape
+  has to be in a `<g>` whose only text is the label.
+- A click or hover at human pace no longer lands on another control inside its
+  target. It goes a little beside the middle, which could be the "Buy" button of
+  a card or the "Remove" link of a table row: about 1 click in 10 to 20 on such
+  a target pressed that instead.
+- An `<area>` of an image map can be clicked, hovered and scrolled to, and
+  `role:link` finds it by its `alt`. It never counted as visible before, so
+  every action on it ran into its deadline.
+- `Expectation::url` and `url_contains` match a URL with letters beyond ASCII or
+  a space (`/日本/東京`, `q=Zürich`, `münchen.de`) however it is written. Chrome
+  reports these escaped, so an action that expected one always ran into its
+  deadline, though the page had arrived.
+- Linux: uploading a file whose name is not ASCII no longer fails where no locale
+  is set, as in a bare container. Chrome could not open it, and the upload ran
+  into its deadline without a reason. eoka now names a character set for Chrome
+  (`C.UTF-8`) if no locale variable does; nothing else about the locale changes.
+  Downloads with such names no longer report `download` as their suggested name.
+- `fill` accepts an amount that the page shows in another country's notation:
+  `1234,56` as `1.234,56 €`, `1 234,56` or `R$ 1.234,56`. The field was right, but
+  `fill` reported `value_mismatch`. Only amounts that read the same way
+  everywhere count, so `1500` shown as `1.500` still fails. The same goes for
+  full-width characters, half-width katakana, the digits of Arabic, Persian and
+  Hindi, and Turkish capitals.
+- `select` by label finds an option whose text holds soft hyphens, direction
+  marks, full-width spaces or accents composed in another way.
+- `select` in a menu that goes back to its title after the choice succeeds with
+  the outcome `OutcomeUnknown` whatever the language of that title, and a page
+  that takes the choice in a handler above the drop-down gets it once. A
+  drop-down that is drawn anew and then holds something else is
+  `OutcomeUnknown` too, not a success.
+- Clicks and boxes in an iframe that goes on changing size are measured again
+  for up to 10 s, not 2, and a recording no longer shows black pictures while such
+  a page is drawn anew.
 
 ## [0.27.3] - 2026-12-29
 

@@ -209,6 +209,29 @@ fn ignore_app_links(runtime: &Path) -> Result<std::ffi::OsString> {
     Ok(path)
 }
 
+/// The locale variable to set to `C.UTF-8` for Chrome, or `None` where one
+/// names a locale already.
+///
+/// Chrome converts file names by the character set of its locale. Without one, as
+/// in a bare container, it cannot open a file whose name is not ASCII, and an
+/// upload attaches nothing. `C.UTF-8` changes the character set alone: no
+/// language, no formats. Where it does not exist, Chrome runs as without it.
+#[cfg(target_os = "linux")]
+fn missing_charset(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str> {
+    let unset = |name| var(name).is_none_or(|value| value.is_empty());
+    let plain = |name| var(name).is_some_and(|value| value == "C" || value == "POSIX");
+    let none_named = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .all(|name| unset(name) || plain(name));
+    // `LC_ALL` outranks the others.
+    let name = if unset("LC_ALL") {
+        "LC_CTYPE"
+    } else {
+        "LC_ALL"
+    };
+    none_named.then_some(name)
+}
+
 pub(crate) fn launch_chrome_with_profile_dir(
     path: &Path,
     args: &[String],
@@ -222,6 +245,10 @@ pub(crate) fn launch_chrome_with_profile_dir(
         .env("TMPDIR", runtime)
         .env("TMP", runtime)
         .env("TEMP", runtime);
+    #[cfg(target_os = "linux")]
+    if let Some(name) = missing_charset(|name| std::env::var_os(name)) {
+        cmd.env(name, "C.UTF-8");
+    }
     // On Linux Chrome keeps crash dumps outside the profile, in
     // `~/.config/<product>/Crash Reports`, for good; here they go with the
     // runtime directory. (macOS and Windows keep them in the profile; their

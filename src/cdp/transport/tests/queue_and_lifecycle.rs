@@ -218,6 +218,7 @@ async fn command_ids_wrap_within_their_range_and_skip_pending_ids() {
             sender,
             session: None,
             survives_crash: false,
+            overdue: false,
         },
     );
     let (_, wrapped) = transport
@@ -392,6 +393,59 @@ async fn a_hung_page_fails_unresponsive_before_the_deadline() {
     assert_eq!(error.code(), crate::ErrorCode::Unresponsive, "{error:?}");
     assert!(error.to_string().contains("DOM.hung"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(transport.pending.lock_unpoisoned().is_empty());
+}
+
+/// An iframe counts as silent only while the browser answers, and only until
+/// its own answer comes or nobody waits for it.
+#[tokio::test]
+async fn an_iframe_is_silent_only_beside_a_browser_that_answers() {
+    let (mut transport, mut peer) = pending_test_peer().await;
+    transport.probe.timeout = Duration::from_secs(1);
+    let patience = crate::cdp::transport::ProbeTiming {
+        after: Duration::from_millis(30),
+        timeout: Duration::from_millis(30),
+    };
+    let ask = || transport.ask_frame::<Value>("s", "Page.getFrameTree", patience);
+    // Answers the browser's commands, or nothing, until the question ends.
+    let mut asked = json!(null);
+    for browser_answers in [true, false] {
+        let peer_side = async {
+            loop {
+                let Ok(command) =
+                    tokio::time::timeout(Duration::from_secs(1), next_command(&mut peer)).await
+                else {
+                    continue;
+                };
+                if command["method"] == "Page.getFrameTree" {
+                    asked = command["id"].clone();
+                } else if browser_answers && command["sessionId"].is_null() {
+                    send_json(&mut peer, json!({"id":command["id"],"result":{}})).await;
+                }
+            }
+        };
+        let answer = tokio::select! {
+            answer = ask() => answer,
+            () = peer_side => unreachable!(),
+        };
+        if browser_answers {
+            let question = answer.unwrap().expect_err("no answer was sent");
+            assert!(transport.is_silent("s"));
+            assert!(!transport.is_silent("other"));
+            let params = json!({});
+            let refused = transport.send_to_session_str::<_, Value>("s", "DOM.enable", &params);
+            let refused = refused.await.unwrap_err();
+            assert_eq!(refused.code(), crate::ErrorCode::Unresponsive);
+            let late = vec![json!({"id":asked,"sessionId":"s","result":{}})];
+            settle(&transport, &mut peer, late).await;
+            assert!(!transport.is_silent("s"));
+            drop(question);
+        } else {
+            let error = answer.err().expect("the whole browser is silent");
+            assert_eq!(error.code(), crate::ErrorCode::Unresponsive);
+            assert!(!transport.is_silent("s"));
+        }
+    }
     assert!(transport.pending.lock_unpoisoned().is_empty());
 }
 

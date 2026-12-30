@@ -6,7 +6,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 use super::RequestStore;
 use super::{CapturedRequest, ResponseBody};
-use crate::cdp::transport::CdpEvent;
+use crate::cdp::{transport::CdpEvent, NetworkHold};
 use crate::error::{Error, Result};
 use crate::page::Page;
 use crate::util::LockExt;
@@ -72,9 +72,13 @@ impl Shared {
 /// sessions and are not included.
 ///
 /// Starting a capture enables the page's CDP Network domain. [`stop`](Self::stop)
-/// or Drop ends collection but leaves the domain enabled, because other
-/// features (such as [`Page::set_extra_headers`](crate::Page::set_extra_headers))
-/// rely on it and `Network.disable` discards their state.
+/// or Drop ends collection. Once the page's last capture has ended and the page
+/// has loaded about 16 MiB more, the domain is turned off, or, where something
+/// else needs it (such as [`Page::set_extra_headers`](crate::Page::set_extra_headers),
+/// a `Network` command of your own or a subscription to all events), Chrome
+/// only stops keeping bodies. If you have sent `Network.enable` yourself,
+/// nothing changes. In a distant Chrome, a page whose socket messages fill the
+/// connection ends it sooner.
 ///
 /// # Examples
 ///
@@ -96,13 +100,28 @@ impl Shared {
 /// # Drop
 ///
 /// Dropping the capture stops its event worker (as [`stop`](Self::stop) does,
-/// without waiting for it) and frees the retained requests; the page's Network
-/// domain stays enabled.
+/// without waiting for it) and frees the retained requests.
 pub struct RequestCapture {
     shared: Arc<Shared>,
     page: Page,
     stop: oneshot::Sender<()>,
     worker: tokio::task::JoinHandle<()>,
+    network: NetworkGuard,
+}
+
+/// Lets go of the page's Network domain when the capture ends.
+struct NetworkGuard {
+    page: Page,
+    hold: Option<NetworkHold>,
+}
+
+impl Drop for NetworkGuard {
+    fn drop(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            let session = self.page.session().clone();
+            crate::util::spawn_detached(async move { session.capture_ended(hold).await });
+        }
+    }
 }
 
 impl RequestCapture {
@@ -110,8 +129,11 @@ impl RequestCapture {
         let session = page.session();
         let session_id = session.session_id().as_str().to_owned();
         // Subscribe before enabling so no early event is missed.
-        let mut events = session.transport().subscribe();
-        session.network_enable().await?;
+        let mut events = session.transport().events();
+        let network = NetworkGuard {
+            page: page.clone(),
+            hold: Some(session.capture_network().await?),
+        };
         let (changed, _) = watch::channel(0);
         let shared = Arc::new(Shared {
             store: std::sync::Mutex::new(RequestStore::new(options.max_requests)),
@@ -151,6 +173,7 @@ impl RequestCapture {
             page: page.clone(),
             stop,
             worker,
+            network,
         })
     }
 
@@ -224,14 +247,15 @@ impl RequestCapture {
         }
     }
 
-    /// Stop collecting and return retained requests, oldest first. The Network
-    /// domain stays enabled, so their bodies remain readable through
-    /// [`RequestCapture::response_body`] on any other capture of this page,
-    /// including one started later.
+    /// Stop collecting and return retained requests, oldest first. Their bodies
+    /// remain readable through [`RequestCapture::response_body`] on any other
+    /// capture of this page, including one started before the page has loaded
+    /// about 16 MiB more.
     pub async fn stop(self) -> Vec<CapturedRequest> {
         // The worker ends once its stop channel closes.
         drop(self.stop);
         let _ = self.worker.await;
+        drop(self.network);
         let requests = self.shared.store().all();
         requests
     }

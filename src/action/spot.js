@@ -83,12 +83,20 @@ function spot(target, by, visible) {
         const x = (left + right) / 2, y = (top + bottom) / 2;
         return { x, y, halfWidth: (right - left) / 2, halfHeight: (bottom - top) / 2, at, up, ...at(x, y) };
     };
-    const [clear, centred] = withoutArrows(target, target.getBoundingClientRect());
+    const [clear, centred] = withoutArrows(target, boxOf(target));
     let middle = probe(clear);
     if (!middle.taker && centred && visible) middle = probe(centred);
     if (middle.taker || !visible) return middle;
+    if (target.localName === 'area') {
+        for (const box of areaShape(target).parts()) {
+            const found = probe(box);
+            if (found.taker) return found;
+        }
+        return middle;
+    }
     let boxes = Array.from(target.getClientRects());
-    if (by === 'part') {
+    // The lines of a label in a drawing are parts of one box, too.
+    if (by === 'part' || target instanceof SVGTextElement) {
         const range = target.ownerDocument.createRange();
         const walker = target.ownerDocument.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
         while (boxes.length < 64 && walker.nextNode()) {

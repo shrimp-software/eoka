@@ -19,7 +19,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:80
+docs/actions.md:86
 
 ```rust,no_run
 #![allow(unused)]
@@ -35,7 +35,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:101
+docs/actions.md:107
 
 ```rust,no_run
 #![allow(unused)]
@@ -55,7 +55,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:164
+docs/actions.md:170
 
 ```rust,no_run
 #![allow(unused)]
@@ -81,7 +81,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:187
+docs/actions.md:193
 
 ```rust,no_run
 #![allow(unused)]
@@ -99,7 +99,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:374
+docs/actions.md:403
 
 ```rust,no_run
 #![allow(unused)]
@@ -142,7 +142,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:413
+docs/actions.md:442
 
 ```rust,no_run
 #![allow(unused)]
@@ -157,7 +157,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:434
+docs/actions.md:463
 
 ```rust,no_run
 #![allow(unused)]
@@ -175,7 +175,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:451
+docs/actions.md:480
 
 ```rust,no_run
 #![allow(unused)]
@@ -194,7 +194,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:522
+docs/actions.md:551
 
 ```rust,no_run
 #![allow(unused)]
@@ -210,7 +210,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:571
+docs/actions.md:609
 
 ```rust,no_run
 #![allow(unused)]
@@ -242,7 +242,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:630
+docs/actions.md:671
 
 ```rust,no_run
 #![allow(unused)]
@@ -269,7 +269,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:669
+docs/actions.md:710
 
 ```rust,no_run
 #![allow(unused)]
@@ -298,7 +298,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:707
+docs/actions.md:753
 
 ```rust,no_run
 #![allow(unused)]
@@ -317,7 +317,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:746
+docs/actions.md:792
 
 ```rust,no_run
 #![allow(unused)]
@@ -628,7 +628,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:57
+docs/network.md:63
 
 ```rust,no_run
 #![allow(unused)]
@@ -643,7 +643,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:71
+docs/network.md:77
 
 ```rust,no_run
 #![allow(unused)]
@@ -659,7 +659,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:101
+docs/network.md:107
 
 ```rust,no_run
 #![allow(unused)]
@@ -743,7 +743,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:135
+docs/pages.md:143
 
 ```rust,no_run
 #![allow(unused)]
@@ -762,7 +762,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:154
+docs/pages.md:162
 
 ```rust,no_run
 #![allow(unused)]
@@ -777,7 +777,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:185
+docs/pages.md:193
 
 ```rust,no_run
 #![allow(unused)]
@@ -799,7 +799,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:217
+docs/pages.md:225
 
 ```rust,no_run
 #![allow(unused)]

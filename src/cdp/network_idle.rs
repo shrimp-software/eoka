@@ -1,6 +1,6 @@
 //! Native, top-document fetch/XHR accounting on a private CDP session.
 
-use super::Transport;
+use super::{network_use::loaded_bytes, Transport};
 use crate::util::LockExt;
 use crate::{Error, Result};
 use futures_util::future::{join, try_join_all};
@@ -268,6 +268,17 @@ pub(super) struct IdleState {
     /// Only for a distant Chrome.
     filter: Option<Filter>,
     changed: watch::Sender<u64>,
+    after: Mutex<Option<After>>,
+}
+
+/// [`IdleState::loaded`] by a page whose messages fill the link.
+pub(super) const TOO_MUCH: usize = usize::MAX;
+
+/// What to do once the page has loaded `left` more bytes. `run` is told whether
+/// its messages are too much for the link, which makes it due at once.
+struct After {
+    left: usize,
+    run: Box<dyn FnOnce(bool) + Send>,
 }
 
 impl IdleState {
@@ -291,6 +302,23 @@ impl IdleState {
             }),
             filter: None,
             changed: watch::channel(0).0,
+            after: Mutex::new(None),
+        }
+    }
+
+    /// The page loaded this much.
+    fn loaded(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut after = self.after.lock_unpoisoned();
+        if let Some(waiting) = &mut *after {
+            waiting.left = waiting.left.saturating_sub(bytes);
+        }
+        let due = after.take_if(|waiting| waiting.left == 0);
+        drop(after);
+        if let Some(due) = due {
+            (due.run)(bytes == TOO_MUCH);
         }
     }
 
@@ -311,6 +339,7 @@ impl IdleState {
 
     /// Handles an event of one of this monitor's sessions.
     fn route(self: &Arc<Self>, session: &str, method: &str, params: &Value) {
+        self.loaded(loaded_bytes(method, params, self.filter.is_some()));
         match &self.filter {
             Some(filter) => filter.event(self, session, method, params),
             None => self.event(method, params),
@@ -604,13 +633,8 @@ fn setup_commands() -> [(&'static str, Value); 3] {
     [
         ("Page.enable", json!({})),
         ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
-        // Chrome buffers response bodies per session, up to ~200 MB by
-        // default. This one reads events only; captures use the page's.
-        // For POST bodies 0 means no limit, so 1 byte is the least.
-        (
-            "Network.enable",
-            json!({"maxPostDataSize":1,"maxTotalBufferSize":0,"maxResourceBufferSize":0}),
-        ),
+        // This session reads events only; captures use the page's.
+        ("Network.enable", json!(super::NETWORK_ENABLE_NO_BODIES)),
     ]
 }
 
@@ -721,6 +745,20 @@ impl NetworkMonitor {
         self.state
             .wait_but_for_stuck_load(idle, start, timeout)
             .await
+    }
+
+    /// Runs `run` once the page has loaded `bytes` more, instead of what an
+    /// earlier call asked for. [`TOO_MUCH`] waits for no more than that and
+    /// leaves an earlier call alone.
+    pub(crate) fn after_loading(&self, bytes: usize, run: Box<dyn FnOnce(bool) + Send>) {
+        let mut after = self.state.after.lock_unpoisoned();
+        if bytes != TOO_MUCH || after.is_none() {
+            *after = Some(After { left: bytes, run });
+        }
+        drop(after);
+        if self.state.filter.as_ref().is_some_and(Filter::is_filtering) {
+            self.state.loaded(TOO_MUCH);
+        }
     }
 
     /// See [`State::action_started`].

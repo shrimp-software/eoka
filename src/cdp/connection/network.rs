@@ -1,8 +1,12 @@
 //! Network commands on a CDP session.
 
 use super::Session;
+use crate::cdp::network_idle::{NetworkMonitor, TOO_MUCH};
+use crate::cdp::network_use::{NetworkUse, AFTER_CAPTURE};
 use crate::cdp::types::*;
+use crate::cdp::Transport;
 use crate::Result;
+use std::sync::{Arc, Weak};
 
 impl Session {
     /// Set extra HTTP headers sent with every request on this session.
@@ -85,10 +89,44 @@ impl Session {
         .await
     }
 
-    /// Enable network events (request/response capture)
+    /// Turns network events on for a capture, for as long as it keeps the hold.
     /// NOTE: This enables Network.enable which may be slightly detectable
-    pub(crate) async fn network_enable(&self) -> Result<()> {
-        self.send_void("Network.enable", &NETWORK_ENABLE).await
+    pub(crate) async fn capture_network(&self) -> Result<crate::cdp::NetworkHold> {
+        self.network_use()
+            .capture(&self.transport, self.session_id.as_str())
+            .await
+    }
+
+    /// Turns the Network domain on for an action's extra headers.
+    pub(crate) async fn enable_headers(&self) -> Result<()> {
+        self.target.headers.wait().await?;
+        self.network_use()
+            .for_headers(&self.transport, self.session_id.as_str())
+            .await
+    }
+
+    fn network_use(&self) -> Arc<NetworkUse> {
+        self.transport.network_use(self.session_id.as_str())
+    }
+
+    /// A capture gave its hold up. If it was the last, what only captures need
+    /// is turned off, once the page has loaded a little more. Holds no strong
+    /// reference to the transport meanwhile.
+    pub(crate) async fn capture_ended(&self, hold: crate::cdp::NetworkHold) {
+        let network = hold.end();
+        if network.is_captured() {
+            return;
+        }
+        let session = self.session_id.clone();
+        if let Some(monitor) = self.monitor().await {
+            let transport = Arc::downgrade(&self.transport);
+            turn_down_later(&monitor, AFTER_CAPTURE, transport, session, network);
+        } else {
+            let released = network.release(&self.transport, session.as_str(), false);
+            if let Err(error) = released.await {
+                tracing::debug!(%error, "Network stays on after a capture");
+            }
+        }
     }
 
     pub(crate) async fn get_response_body(&self, request_id: &str) -> Result<(String, bool)> {
@@ -102,4 +140,34 @@ impl Session {
             .await?;
         Ok((result.body, result.base64_encoded))
     }
+}
+
+/// [`NetworkUse::release`] once the page has loaded `bytes` more, or once its
+/// messages are too much for the link.
+fn turn_down_later(
+    monitor: &Arc<NetworkMonitor>,
+    bytes: usize,
+    transport: Weak<Transport>,
+    session: crate::SessionId,
+    network: Arc<NetworkUse>,
+) {
+    let watching = Arc::downgrade(monitor);
+    let turn_down = move |too_much| {
+        crate::util::spawn_detached(async move {
+            let Some(live) = transport.upgrade() else {
+                return;
+            };
+            match network.release(&live, session.as_str(), too_much).await {
+                // Someone listens. Until the messages are too much.
+                Ok(true) => {
+                    if let Some(monitor) = watching.upgrade() {
+                        turn_down_later(&monitor, TOO_MUCH, transport, session, network);
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => tracing::debug!(%error, "Network stays on after a capture"),
+            }
+        });
+    };
+    monitor.after_loading(bytes, Box::new(turn_down));
 }

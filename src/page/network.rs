@@ -251,7 +251,8 @@ impl Page {
     /// triggering the traffic you want; see [`RequestCapture`](crate::network::RequestCapture).
     ///
     /// Enables the CDP Network domain on this page (which advanced anti-bot
-    /// scripts may be able to detect); it stays enabled after the capture stops.
+    /// scripts may be able to detect). For how long after the capture stops, see
+    /// [`RequestCapture`](crate::network::RequestCapture).
     ///
     /// # Examples
     ///

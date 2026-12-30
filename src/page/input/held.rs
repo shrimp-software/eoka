@@ -59,6 +59,8 @@ pub(crate) struct HeldInputState {
     /// Whether moves name the held left button, once the first one has asked.
     pub(super) left_named: Option<bool>,
     last_press: Option<Press>,
+    /// When an action for which the page may draw its form anew went through.
+    pub(super) acted: Option<tokio::time::Instant>,
     /// Pixels per wheel notch for the platform this target claims.
     wheel_notch: Option<f64>,
 }

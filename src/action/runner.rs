@@ -13,16 +13,17 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{is_pinned, resolve_settled, Look, Node},
-    perform::{self, Verification},
+    locator::{is_pinned, resolve_settled, Look, Node, Pick, Unread},
+    perform::{self, Back, Verification},
     reformat::{emptied, reformatted},
+    url_match::url_matches,
     *,
 };
 use crate::{
     cdp::transport::CdpEvent,
     error::classify::{document_gone, is_navigation_race, target_left},
     page::ActionInput,
-    util::LockExt,
+    util::{is_unseen, LockExt},
     Error, ErrorCode, LocatorSpec, Page, Result,
 };
 
@@ -91,6 +92,20 @@ impl Cleanup {
             .as_mut()
             .ok_or_else(|| Error::cdp_msg("Action input missing"))
     }
+
+    /// `action` went through: the page may draw its form anew for it.
+    fn note_acted(&mut self, action: &Action) -> Result<()> {
+        if matches!(
+            action,
+            Action::Click { .. }
+                | Action::Select { .. }
+                | Action::PressKey { .. }
+                | Action::Upload { .. }
+        ) {
+            self.input()?.note_acted();
+        }
+        Ok(())
+    }
 }
 
 impl Page {
@@ -156,7 +171,7 @@ impl Page {
                 Vec::new()
             };
             let main_frame = self.main_frame_before(&action, &dispatch).await?;
-            let mut events = self.session().transport().subscribe();
+            let mut events = self.session().transport().events();
             // A plain click reports what it visibly did; see `effects`.
             let probe =
                 exploratory && options.expect.is_none() && matches!(action, Action::Click { .. });
@@ -578,6 +593,7 @@ impl Page {
                 }
                 Ok((node, verification)) => {
                     self.note_action(action, node.as_ref(), timers).await;
+                    cleanup.note_acted(action)?;
                     let verification = self
                         .check_refill(node.as_ref(), verification, cleanup.input()?, dispatch)
                         .await?;
@@ -671,14 +687,9 @@ impl Page {
             Verification::Refilled { .. } => {
                 return Err(Error::cdp_msg("Filled field was not looked at"));
             }
-            Verification::Chosen(expected) => {
+            verification @ (Verification::Chosen { .. } | Verification::SetBack { .. }) => {
                 let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                self.verify_chosen(action, node, &expected, expect.is_some())
-                    .await?
-            }
-            Verification::SetBack { expected, prompt } => {
-                let node = node.ok_or_else(|| Error::cdp_msg("Action target missing"))?;
-                self.verify_set_back(action, node, &expected, prompt || expect.is_some())
+                self.verify_choice(action, node, verification, expect.is_some())
                     .await?
             }
             Verification::Explicit => None,
@@ -737,17 +748,48 @@ impl Page {
         Ok(left)
     }
 
+    /// What there is to see of a choice that the page got: evidence, or none, as
+    /// for a click. With `expects`, an expectation decides.
+    async fn verify_choice(
+        &self,
+        action: &Action,
+        node: &Node,
+        verification: Verification,
+        expects: bool,
+    ) -> Result<Option<Evidence>> {
+        match verification {
+            _ if expects => Ok(None),
+            Verification::Chosen {
+                expected,
+                before,
+                until,
+            } => {
+                self.verify_chosen(action, node, &expected, &before, until)
+                    .await
+            }
+            Verification::SetBack {
+                expected,
+                back,
+                until,
+            } => {
+                self.verify_set_back(action, node, &expected, back, until)
+                    .await
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Looks once more at a drop-down that held `expected` after the page had
     /// handled the choice, for a page that takes it back a moment later; see
-    /// [`Self::verify_set_back`], whose `enough` is true too if an expectation
-    /// is there to decide. A page that submits the form or draws the list anew
-    /// for the choice has taken it: then that first reading stands.
+    /// [`Self::verify_set_back`]. A page that submits the form for the choice has
+    /// taken it: then that first reading stands.
     async fn verify_chosen(
         &self,
         action: &Action,
         node: &Node,
         expected: &Value,
-        expects: bool,
+        before: &[String],
+        until: Instant,
     ) -> Result<Option<Evidence>> {
         let chosen = Ok(Some(Evidence::Selected));
         if self.is_leaving() || self.navigation_pending() {
@@ -759,37 +801,76 @@ impl Page {
             Err(error) if gone(&error) => return chosen,
             properties => properties?,
         };
-        let selected = Evidence::Selected.as_str();
-        if properties["connected"] != true || Node::property(&properties, selected) == *expected {
+        if properties["connected"] != true {
+            return Ok(self.verify_redrawn(action, expected, document, until).await);
+        }
+        if Node::property(&properties, Evidence::Selected.as_str()) == *expected {
             return chosen;
         }
-        let prompt = match perform::choice_now(node).await {
+        let choice = match perform::choice_now(node).await {
             Err(error) if gone(&error) => return chosen,
-            choice => choice?.prompt,
+            choice => choice?,
         };
-        self.verify_set_back(action, node, expected, prompt || expects)
+        self.verify_set_back(action, node, expected, choice.back(before), until)
             .await
     }
 
+    /// What it means that the page drew the drop-down anew for the choice of
+    /// `expected`, which the old one held. That proves the choice, unless the new
+    /// one holds something else, still at `until`: the page may have turned the
+    /// choice down, or draw a menu that holds none. Then there is no evidence.
+    async fn verify_redrawn(
+        &self,
+        action: &Action,
+        expected: &Value,
+        document: u64,
+        until: Instant,
+    ) -> Option<Evidence> {
+        loop {
+            let redrawn = perform::redrawn_choice(self, action, expected).await;
+            // No such list any more, or another page: nothing speaks against it.
+            let Ok(Some(choice)) = redrawn else {
+                return Some(Evidence::Selected);
+            };
+            if choice.is(expected) || self.document() != document || self.navigation_pending() {
+                return Some(Evidence::Selected);
+            }
+            if choice.back(&[]) == Back::Prompt || Instant::now() >= until {
+                return None;
+            }
+            perform::pause().await;
+        }
+    }
+
     /// What it means that the page got the choice of `expected` and set the
-    /// drop-down to something else. Input never says that it was refused, so
-    /// the choice is not made again. With `enough`, because the drop-down holds
-    /// no choice now, as an "Actions..." menu does after each, or because an
-    /// expectation decides, that is all there is to see: no evidence. An option
+    /// drop-down back. Input never says that it was refused, so the choice is not
+    /// made again. A drop-down that holds no choice now, as an "Actions..." menu
+    /// does after each, has no more to show: no evidence. One that is back at its
+    /// first option may be such a menu, or show the choice by `until`. An option
     /// that is a choice of its own looks like a refusal: only `expected` will do.
     async fn verify_set_back(
         &self,
         action: &Action,
         node: &Node,
         expected: &Value,
-        enough: bool,
+        back: Back,
+        until: Instant,
     ) -> Result<Option<Evidence>> {
-        if enough {
-            return Ok(None);
-        }
         let selected = Evidence::Selected.as_str();
-        self.past_navigation(|| verify_properties(self, action, node, selected, expected))
-            .await?;
+        let shown =
+            self.past_navigation(|| verify_properties(self, action, node, selected, expected));
+        match back {
+            Back::Prompt => return Ok(None),
+            Back::Start => match tokio::time::timeout_at(until, shown).await {
+                Err(_) => return Ok(None),
+                // The page has left, or drew the menu anew.
+                Ok(Err(error)) if target_left(&error) || error.code() == ErrorCode::TargetStale => {
+                    return Ok(None)
+                }
+                Ok(shown) => shown?,
+            },
+            Back::Other => shown.await?,
+        };
         Ok(Some(Evidence::Selected))
     }
 
@@ -1028,11 +1109,7 @@ impl Page {
             Expectation::Focused { target } => (target, "focused", Value::Bool(true), false),
             Expectation::Url { value, matching } => {
                 let url = self.url().await?;
-                let holds = if *matching == TextMatch::Contains {
-                    url.contains(value)
-                } else {
-                    url_is(&url, value)
-                };
+                let holds = url_matches(&url, value, *matching);
                 return Ok(Observed::new(holds, format!("the URL was {url}")));
             }
             Expectation::Visible { target } => (target, "visible", Value::Bool(true), false),
@@ -1060,11 +1137,21 @@ impl Page {
                 false,
             ),
         };
-        let Some(mut node) = resolve_settled(self, target, &Look::state(), || {}).await? else {
-            return Ok(Observed::new(
-                matches!(expect, Expectation::Hidden { .. }),
-                format!("{target} was not found"),
-            ));
+        let look = match (field, expected.as_str()) {
+            ("text", Some(wanted)) => Look::text(wanted, !contains),
+            _ => Look::state(),
+        };
+        let pick = Pick::whole(target);
+        let unread = Unread::default();
+        let node = resolve_settled(self, target, pick, &look, &unread, || {}).await?;
+        let Some(mut node) = node else {
+            let hidden = matches!(expect, Expectation::Hidden { .. });
+            // It may still be shown in an iframe that hangs.
+            let (holds, seen) = match unread.frame() {
+                Some(frame) => (false, format!("{target} was not found, but {frame}")),
+                None => (hidden, format!("{target} was not found")),
+            };
+            return Ok(Observed::new(holds, seen));
         };
         let properties = node.look().await?;
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {
@@ -1076,11 +1163,12 @@ impl Page {
             // breaks) compare as one space, as text locators match.
             ("text", Some(text), Some(wanted)) => {
                 let (text, wanted) = (squash_whitespace(text), squash_whitespace(wanted));
-                if contains {
+                let shown = if contains {
                     text.contains(&wanted)
                 } else {
                     text == wanted
-                }
+                };
+                shown || properties["spelled"] == true
             }
             (_, Some(text), Some(wanted)) if contains => text.contains(wanted),
             ("value", ..) if actual != expected => {
@@ -1608,35 +1696,11 @@ fn describe(target: &LocatorSpec, field: &str, actual: &Value) -> String {
     }
 }
 
-/// Whether the page's URL is `wanted`: a full URL, or a path such as
-/// `/home?tab=1` on any host. A path without a fragment matches whatever
-/// fragment the page has.
-fn url_is(url: &str, wanted: &str) -> bool {
-    if !wanted.starts_with('/') || wanted.starts_with("//") {
-        return url == wanted;
-    }
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return false;
-    };
-    // The "://" of a data: or blob: URL belongs to its content.
-    if scheme.contains(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c)) {
-        return false;
-    }
-    let path = rest.trim_start_matches(|c| c != '/');
-    let path = if wanted.contains('#') {
-        path
-    } else {
-        path.split('#').next().unwrap_or(path)
-    };
-    path == wanted
-}
-
 /// `text` trimmed, with each run of whitespace as one space and without the
-/// invisible characters text locators ignore (soft hyphen, zero-width space,
-/// word joiner, BOM). The page side reads text in NFC.
+/// invisible characters text locators ignore ([`is_unseen`]). The page side reads text in NFC.
 fn squash_whitespace(text: &str) -> String {
     text.split_whitespace()
-        .map(|word| word.replace(['\u{AD}', '\u{200B}', '\u{2060}', '\u{FEFF}'], ""))
+        .map(|word| word.replace(is_unseen, ""))
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -1658,48 +1722,6 @@ mod tests {
     }
 
     #[test]
-    fn a_path_expectation_compares_path_and_query() {
-        let page = "https://example.com:8443/home?tab=1#top";
-        for wanted in [page, "/home?tab=1", "/home?tab=1#top"] {
-            assert!(url_is(page, wanted), "{wanted}");
-        }
-        for wanted in [
-            "https://example.com:8443/home?tab=1",
-            "example.com:8443/home?tab=1#top",
-            "home?tab=1",
-            "/home",
-            "/home/?tab=1",
-            "/home?tab=1#",
-            "/home?tab=1#other",
-            "/Home?tab=1",
-            "/",
-            "",
-            "//example.com:8443/home?tab=1#top",
-        ] {
-            assert!(!url_is(page, wanted), "{wanted}");
-        }
-        for (page, wanted, same) in [
-            ("https://example.com/", "/", true),
-            ("https://example.com/a#/b", "/a", true),
-            ("https://example.com/a#/b", "/b", false),
-            ("https://example.com/go?to=https://x.y/home", "/home", false),
-            (
-                "https://example.com/go?to=https://x.y/home",
-                "/go?to=https://x.y/home",
-                true,
-            ),
-            ("file:///tmp/a.html", "/tmp/a.html", true),
-            // Two slashes name a host, even where the path has them.
-            ("https://example.com//home", "//home", false),
-            ("about:blank", "/home", false),
-            ("data:text/html,https://x.y/home", "/home", false),
-            ("blob:https://x.y/home", "/home", false),
-        ] {
-            assert_eq!(url_is(page, wanted), same, "{page} {wanted}");
-        }
-    }
-
-    #[test]
     fn text_compares_without_whitespace_runs_or_invisible_characters() {
         assert_eq!(
             squash_whitespace("  Check\u{200B}out\n\u{a0} now "),
@@ -1707,6 +1729,10 @@ mod tests {
         );
         assert_eq!(squash_whitespace("Bestell\u{AD}ung\u{FEFF}"), "Bestellung");
         assert_eq!(squash_whitespace("a \u{2060} b"), "a b");
+        assert_eq!(
+            squash_whitespace("\u{200F}\u{2067}שלום\u{2069} 7"),
+            "שלום 7"
+        );
         // Joiners inside emoji sequences are text.
         assert_eq!(squash_whitespace("👨\u{200D}👩"), "👨\u{200D}👩");
     }

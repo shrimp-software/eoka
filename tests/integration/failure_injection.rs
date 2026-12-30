@@ -907,6 +907,56 @@ fn signal(pid: i32, signal: &str) -> bool {
     kill.is_ok_and(|status| status.success())
 }
 
+/// Stops Chrome's graphics process. Chrome may replace the one found before the
+/// signal reaches it, as it does while it starts.
+#[cfg(target_os = "linux")]
+async fn stop_graphics() -> i32 {
+    for _ in 0..50 {
+        let graphics = graphics_pid(browser_pid()).await;
+        if signal(graphics, "-STOP") {
+            return graphics;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no graphics process took the signal");
+}
+
+// Regression: raw input does not wait for the page's first paint, and Chrome
+// dropped it and acknowledged it where the graphics process was held up.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires headed Chrome and DISPLAY"]
+async fn raw_input_before_the_first_paint_arrives() {
+    let server = support::HttpFixture::html(
+        r#"<body style="margin:0"><button autofocus style="width:200px;height:60px"
+        onclick="out.textContent += 'c'" onkeydown="out.textContent += event.key">Go</button><p id="out"></p>"#,
+    )
+    .await;
+    let browser = support::launch(|c| c.launch.headless = false).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for round in 0..4 {
+        let graphics = stop_graphics().await;
+        let resume = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            signal(graphics, "-CONT");
+        });
+        let sent = async {
+            page.goto(&server.url).await?;
+            page.mouse().click(50.0, 30.0).await?;
+            page.keyboard().press("k").await
+        }
+        .await;
+        // Chrome may have replaced the process, as it does while it starts.
+        resume.await.unwrap();
+        sent.unwrap();
+        page.wait_until(eoka::Expectation::text("#out", "ck"))
+            .timeout(Duration::from_secs(3))
+            .await
+            .unwrap_or_else(|error| panic!("round {round}: {error:?}"));
+    }
+    browser.close().await.unwrap();
+}
+
 // Regression: Chrome drops a press that comes before the page's first paint.
 // Where the graphics process was slow to start, as in the first headed window
 // of a busy machine, one first click in four was lost, and reported as sent.
@@ -920,8 +970,7 @@ async fn a_first_click_waits_for_a_slow_first_paint() {
     .await;
     for round in 0..4 {
         let browser = support::launch(|c| c.launch.headless = false).await;
-        let graphics = graphics_pid(browser_pid()).await;
-        assert!(signal(graphics, "-STOP"));
+        let graphics = stop_graphics().await;
         let resume = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             signal(graphics, "-CONT");

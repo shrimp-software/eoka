@@ -4,7 +4,9 @@
 
 mod document;
 pub(crate) use document::ObjectGroup;
+mod capture;
 mod network;
+pub(crate) use capture::LastPicture;
 mod page;
 pub(crate) use page::{set_up_shared_workers, ChildSetup, PopupTargets};
 
@@ -34,6 +36,7 @@ struct TargetState {
     viewport: Arc<tokio::sync::Mutex<page::ViewportState>>,
     recording: crate::recording::RecordingSlot,
     child_frames: Arc<Mutex<page::ChildFrames>>,
+    silent_frames: Mutex<crate::page::SilentFrames>,
     /// The window this tab takes turns in, once it had to.
     window: tokio::sync::OnceCell<super::window_turns::Window>,
 }
@@ -55,6 +58,7 @@ fn state_for_target(
         viewport: page::viewport_for_target(transport.browser_endpoint(), target_id),
         recording: crate::recording::recording_for_target(transport.browser_endpoint(), target_id),
         child_frames: Arc::default(),
+        silent_frames: Mutex::default(),
         window: tokio::sync::OnceCell::new(),
     });
     targets.insert(target_id.to_owned(), Arc::clone(&state));
@@ -208,6 +212,12 @@ impl Connection {
         new_window: bool,
         background: bool,
     ) -> Result<String> {
+        // Until the tab is there, and in front.
+        let _turns = if new_window || background {
+            Vec::new()
+        } else {
+            self.transport.windows.turns_to_open_a_tab().await
+        };
         let result: TargetCreateTargetResult = self
             .transport
             .send(
@@ -623,6 +633,22 @@ impl Session {
 
     pub(crate) async fn attach_frame_target(&self, target_id: &str) -> Result<Session> {
         attach_session(&self.transport, &self.targets, target_id).await
+    }
+
+    /// The iframes of this tab that hang.
+    pub(crate) fn silent_frames(&self) -> &Mutex<crate::page::SilentFrames> {
+        &self.target.silent_frames
+    }
+
+    /// The session `session_id` that this connection holds on `target_id`.
+    pub(crate) fn on_target(&self, target_id: &str, session_id: &str) -> Self {
+        Self {
+            transport: Arc::clone(&self.transport),
+            session_id: session_id.into(),
+            target_id: target_id.into(),
+            target: state_for_target(&self.targets, target_id, &self.transport),
+            targets: Arc::clone(&self.targets),
+        }
     }
 
     pub(crate) async fn detach(&self) -> Result<()> {

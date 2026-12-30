@@ -174,9 +174,8 @@ pub(crate) async fn set_headers(
     headers: HashMap<String, String>,
 ) -> Result<()> {
     if !headers.is_empty() {
-        transport
-            .send_to_session_str::<_, Value>(session, "Network.enable", &super::NETWORK_ENABLE)
-            .await?;
+        let network = transport.network_use(session);
+        network.for_headers(transport, session).await?;
     }
     transport
         .send_to_session_str::<_, Value>(

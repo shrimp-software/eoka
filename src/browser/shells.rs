@@ -469,8 +469,10 @@ async fn serve_blank(session: &Session, setup: &SessionSetup, url: &str) -> Resu
         let pattern =
             json!({"urlPattern": url, "resourceType": "Document", "requestStage": "Request"});
         let bypass = json!({ "bypass": true });
+        // `fetch.js` reads each body itself: Chrome need not keep any.
+        let network = crate::cdp::NETWORK_ENABLE_NO_BODIES;
         let requests = try_join(
-            session.network_enable(),
+            session.send::<_, Value>("Network.enable", &network),
             session.send::<_, Value>("Network.setBypassServiceWorker", &bypass),
         );
         // `apply` may set interception too, so it goes first.
@@ -496,7 +498,7 @@ async fn serve_blank(session: &Session, setup: &SessionSetup, url: &str) -> Resu
 
 /// Navigate to `url` and wait until its document replaced the current one.
 async fn commit(session: &Session, url: &str) -> Result<()> {
-    let mut events = session.transport().subscribe();
+    let mut events = session.transport().events();
     let reply: Value = session
         .send("Page.navigate", &json!({ "url": url }))
         .await?;

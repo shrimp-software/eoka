@@ -54,39 +54,54 @@ impl HttpFixture {
                         let (mut socket, _) = accepted.unwrap();
                         let handler = handler.clone();
                         clients.spawn(async move {
-                            let mut bytes = Vec::new();
                             let mut buffer = [0; 4096];
-                            while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-                                let n = socket.read(&mut buffer).await.unwrap_or(0);
-                                if n == 0 { return; }
-                                bytes.extend_from_slice(&buffer[..n]);
-                                assert!(bytes.len() < 65536, "fixture request too large");
+                            loop {
+                                let mut bytes = Vec::new();
+                                while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    let n = socket.read(&mut buffer).await.unwrap_or(0);
+                                    if n == 0 { return; }
+                                    bytes.extend_from_slice(&buffer[..n]);
+                                    assert!(bytes.len() < 65536, "fixture request too large");
+                                }
+                                let text = String::from_utf8_lossy(&bytes);
+                                let head = text.starts_with("HEAD");
+                                let target = text.split_whitespace().nth(1).unwrap().to_owned();
+                                let headers: Vec<(String, String)> = text.split("\r\n").skip(1).filter_map(|line| {
+                                    line.split_once(':').map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
+                                }).collect();
+                                let header_names = headers.iter().map(|(name, _)| name.clone()).collect();
+                                let headers: HashMap<String, String> = headers.into_iter().collect();
+                                let body_start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                                let mut body = bytes.split_off(body_start);
+                                let length = headers.get("content-length").map_or(0, |value| value.parse().unwrap());
+                                while body.len() < length {
+                                    let n = socket.read(&mut buffer).await.unwrap_or(0);
+                                    if n == 0 { return; }
+                                    body.extend_from_slice(&buffer[..n]);
+                                }
+                                let response = handler(Request { target, headers, body, header_names }).await;
+                                // A connection for each request left a Windows runner without
+                                // sockets (`ERR_NO_BUFFER_SPACE`). Others may have no body.
+                                let keep = response.status.starts_with("200") && !head;
+                                let connection = if keep { "keep-alive" } else { "close" };
+                                let mut headers = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: {connection}\r\n", response.status, response.body.len());
+                                for (name, value) in response.headers { headers.push_str(&format!("{name}: {value}\r\n")); }
+                                headers.push_str("\r\n");
+                                if socket.write_all(headers.as_bytes()).await.is_err() { return; }
+                                if let Some(gate) = response.body_gate {
+                                    let permit = gate.acquire().await.unwrap();
+                                    permit.forget();
+                                }
+                                // An aborted browser request may disconnect.
+                                if socket.write_all(&response.body).await.is_err() { return; }
+                                if keep { continue; }
+                                // Closing first could reset the connection, and with it a body
+                                // that the browser has not read yet.
+                                let _ = socket.shutdown().await;
+                                let end = async { while socket.read(&mut buffer).await.is_ok_and(|n| n > 0) {} };
+                                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), end).await;
+                                return;
                             }
-                            let text = String::from_utf8_lossy(&bytes);
-                            let target = text.split_whitespace().nth(1).unwrap().to_owned();
-                            let headers: Vec<(String, String)> = text.split("\r\n").skip(1).filter_map(|line| {
-                                line.split_once(':').map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
-                            }).collect();
-                            let header_names = headers.iter().map(|(name, _)| name.clone()).collect();
-                            let headers: HashMap<String, String> = headers.into_iter().collect();
-                            let body_start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-                            let mut body = bytes.split_off(body_start);
-                            let length = headers.get("content-length").map_or(0, |value| value.parse().unwrap());
-                            while body.len() < length {
-                                let n = socket.read(&mut buffer).await.unwrap_or(0);
-                                if n == 0 { return; }
-                                body.extend_from_slice(&buffer[..n]);
-                            }
-                            let response = handler(Request { target, headers, body, header_names }).await;
-                            let mut headers = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n", response.status, response.body.len());
-                            for (name, value) in response.headers { headers.push_str(&format!("{name}: {value}\r\n")); }
-                            headers.push_str("\r\n");
-                            if socket.write_all(headers.as_bytes()).await.is_err() { return; }
-                            if let Some(gate) = response.body_gate {
-                                let permit = gate.acquire().await.unwrap();
-                                permit.forget();
-                            }
-                            let _ = socket.write_all(&response.body).await; // An aborted browser request may disconnect.
                         });
                     },
                     completed = clients.join_next(), if !clients.is_empty() => { completed.unwrap().unwrap(); },

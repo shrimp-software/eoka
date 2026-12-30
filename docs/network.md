@@ -45,9 +45,15 @@ let retained = capture.stop().await;
 ```
 
 Any capture on a page reads the body of any of its requests by CDP request
-id, including requests another capture saw or that came before it started:
-the Network domain stays enabled after a capture stops (disabling it would
-also drop extra headers), so a capture started later still reads them.
+id, including requests another capture saw. After the page's last capture
+stops, a new one still reads them until the page has loaded about 16 MiB more.
+Then Chrome stops keeping bodies, and stops reporting the page's requests and
+socket messages unless extra headers, a `Network` command of your own or a
+subscription to all events (`Transport::subscribe`) need them. In a distant
+Chrome, a page whose socket messages are many ends this sooner, and if they fill
+the connection, a subscription alone no longer keeps them coming. To be sure of
+the bodies or the events, keep a capture running or send `Network.enable`
+yourself: then eoka leaves the domain alone.
 
 `BrowserSession` is for replaying cookies over plain HTTP, outside the
 browser; restore a browser from a `BrowserState`. It scopes cookies to a URL

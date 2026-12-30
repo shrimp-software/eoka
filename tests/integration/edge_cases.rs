@@ -82,7 +82,8 @@ async fn a_goto_that_misses_its_deadline_stops_and_the_tab_answers_again() {
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn a_goto_replaces_a_navigation_still_waiting_for_its_server() {
     let server = server().await;
-    let browser = support::launch(|c| c.cdp_timeout = Duration::from_secs(2)).await;
+    // Also the deadline of the navigation at the end, on a runner that may stall.
+    let browser = support::launch(|c| c.cdp_timeout = Duration::from_secs(5)).await;
     let page = browser
         .new_page(&format!("{}link", server.url))
         .await

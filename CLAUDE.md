@@ -143,7 +143,10 @@ changing it:
   expectations share one poll loop (`src/page/wait.rs`). There is no sleep
   helper.
 - Human input has one timing profile (`src/stealth/human/profile.rs`), and
-  every input event is built by `page/input/coordinated.rs`. `drag_by`'s path
+  every input event is built by `page/input/coordinated.rs`. Chrome answers a
+  pointer move only once the process of the frame under it has, never for an
+  iframe that hangs: send a row of moves through `Moves`, which does not wait
+  for one that a later move has passed. `drag_by`'s path
   shape is what the eoka-tools solvers depend on.
 - A hidden tab draws no frames and holds each pointer move for 5s, so an
   action shows its tab first and keeps the window's front until its input is
@@ -171,7 +174,12 @@ fail a dispatched action. Pending commands fail with `target_crashed` on
 commands until it reloads (`pending::survives_crash` lists the browser-side
 ones). A renderer-side command waiting 5s sends a `Runtime.evaluate("0")`
 probe; no answer in 5s fails it with `unresponsive`, on a remote Chrome only
-once what it sent before has arrived (`caught_up`). A connected Chrome
+once what it sent before has arrived (`caught_up`). An iframe's own frame tree
+is asked with 2s and 2s (`Transport::ask_frame`). The question then stays open,
+and until its answer comes the iframe is silent: listed, passed over by searches,
+its commands refused. One where a search found something before
+(`SilentFrames::is_used`) gets the usual 5s and 5s, and a miss that passed over it
+is no answer (`src/action/locator/unread.rs`). A connected Chrome
 (never a launched one) that owes a reply and sends no byte for 5s gets a
 WebSocket ping and a `Browser.getVersion`; after 30s of silence, commands that
 only read are refused until a byte arrives, and the socket is never closed for

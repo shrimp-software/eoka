@@ -133,6 +133,13 @@ impl Dispatch {
         Ok(())
     }
 
+    /// Something else is about to send a preparation command.
+    pub(crate) async fn prepare(&self) -> Result<()> {
+        self.announce(true).await?;
+        self.preparation.store(true, Ordering::Release);
+        Ok(())
+    }
+
     /// Send a command that [`Self::announce`] has asked for. It is queued the
     /// first time the future is polled.
     pub(crate) async fn send_announced(

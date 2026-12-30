@@ -137,6 +137,7 @@ async fn chrome_an_element_from_a_previous_document_is_stale_at_once() {
         backend_node_id: backend_id_in_frames(&page, "p").await,
         frame_id: None,
         document: page.document(),
+        remembered: None,
     };
     assert_eq!(new.text().await.unwrap(), "new");
     let world = cached_world(&page).expect("the replacement world is cached");
@@ -231,12 +232,14 @@ async fn pinned_frame_element_works(page: &Page) {
         backend_node_id: backend_id_in_frames(page, "go").await,
         frame_id: None,
         document: page.document(),
+        remembered: None,
     };
     let field = Element {
         page: page.clone(),
         backend_node_id: backend_id_in_frames(page, "field").await,
         frame_id: None,
         document: page.document(),
+        remembered: None,
     };
     assert!(button.is_visible().await.unwrap());
     assert_eq!(button.text().await.unwrap(), "go");
@@ -355,10 +358,16 @@ async fn chrome_dropping_a_match_list_releases_it_and_its_elements() {
         .new_page("data:text/html,<p>a</p><p>b</p>")
         .await
         .unwrap();
-    let node = query(&page, &LocatorSpec::css("p"), Pick::All, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let node = query(
+        &page,
+        &LocatorSpec::css("p"),
+        Pick::All,
+        None,
+        &Unread::default(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(
         all_elements(&page, &LocatorSpec::css("p"))
             .await
@@ -614,9 +623,15 @@ async fn a_miss_searches_child_frames_together_and_the_first_in_tree_order_wins(
     let (page, mut chrome) = FramedPeer::start(20).await;
     let searched = page.clone();
     let search = tokio::spawn(async move {
-        query(&searched, &LocatorSpec::css("p"), Pick::Strict, None)
-            .await
-            .map(|node| node.map(|node| node.object.clone()))
+        query(
+            &searched,
+            &LocatorSpec::css("p"),
+            Pick::Strict,
+            None,
+            &Unread::default(),
+        )
+        .await
+        .map(|node| node.map(|node| node.object.clone()))
     });
     // The first ones are all asked before any has answered.
     let mut commands = chrome.held_worlds(FIRST_FRAMES, NEAR * 2).await;

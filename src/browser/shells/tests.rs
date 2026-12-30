@@ -265,6 +265,8 @@ async fn a_tab_opens_in_few_round_trips() {
         "Fetch.enable",
     ];
     let commands = together(&mut peer, &setup).await;
+    let kept = &commands[1]["params"]["maxTotalBufferSize"];
+    assert_eq!(*kept, 0, "Chrome need not keep the bodies");
     // The document is never requested before all of them are in place.
     answer(&mut peer, &commands[1..], &json!({})).await;
     let early = tokio::time::timeout(Duration::from_millis(50), next_command(&mut peer)).await;

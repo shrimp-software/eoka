@@ -176,11 +176,10 @@ impl Transport {
 
         let writer: SharedSink = Arc::new(Mutex::new(sink));
 
-        let pending: Arc<PendingMap> = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let pending: Arc<PendingMap> = Arc::default();
         let completion_routes = Arc::new(CompletionRoutes::default());
         let sessions = Arc::new(Sessions::default());
         let closed = Arc::new(AtomicBool::new(false));
-        let reason = CloseReason::default();
         let lifecycle = LifecycleSink::default();
         let attach_routes = super::AttachRoutes::default();
         let (reader_events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
@@ -194,7 +193,7 @@ impl Transport {
         let writer_failed = Arc::new(tokio::sync::Notify::new());
         let completion_state = ReaderCompletionState {
             closed: Arc::clone(&closed),
-            reason: Arc::clone(&reason),
+            reason: CloseReason::default(),
             shutdown: SocketShutdownGuard(Arc::clone(&shutdown_socket)),
             lifecycle: Arc::clone(&lifecycle),
             attach_routes: Arc::clone(&attach_routes),
@@ -203,18 +202,14 @@ impl Transport {
         };
         let writer_state = writer::WriterState {
             closed: Arc::clone(&closed),
-            reason,
+            reason: Arc::clone(&completion_state.reason),
             write_timeout: cdp_timeout,
             shutdown: SocketShutdownGuard(Arc::clone(&shutdown_socket)),
             failed: writer_failed,
             link: link.clone(),
         };
-        let writer_handle = tokio::spawn(writer::writer_loop(
-            Arc::clone(&writer),
-            reply_queue,
-            command_queue,
-            writer_state,
-        ));
+        let writing = writer::writer_loop(writer.clone(), reply_queue, command_queue, writer_state);
+        let writer_handle = tokio::spawn(writing);
         let give_up = completion_state.give_up();
         let reader = Self::reader_loop(
             source,
@@ -252,11 +247,13 @@ impl Transport {
             completion_routes,
             windows: crate::cdp::window_turns::Windows::default(),
             event_tx,
+            listened_to: AtomicBool::new(false),
             request_routes: Arc::clone(&interception.requests),
             response_routes: Arc::clone(&interception.responses),
             idle_routes,
             request_base_auth,
             session_auth: Arc::clone(&interception.session_auth),
+            network_uses: Arc::clone(&interception.network_uses),
             cmd_timeout: cdp_timeout,
             probe: super::ProbeTiming::default(),
             link,
