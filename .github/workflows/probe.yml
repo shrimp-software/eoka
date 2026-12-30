@@ -43,6 +43,6 @@ jobs:
           while [ $SECONDS -lt $end ]; do
             n=$((n+1))
             cargo nextest run --all-features --locked --run-ignored all --retries 0 --no-fail-fast --test-threads num-cpus \
-              -E 'test(/^long_lists::/) or test(/^locators::/) or test(/^leaving_items::/) or test(/^number_fields::/)' > out.txt 2>&1 || { bad=$((bad+1)); echo "=== round $n"; grep -aE "FAIL|panicked|unresponsive|unwrap" out.txt | cut -c1-400 | head -60; }
+              -E 'test(/^long_lists::/) or test(/^locators::w/) or test(/^number_fields::/)' > out.txt 2>&1 || { bad=$((bad+1)); echo "=== round $n"; grep -aE -A4 "FAIL|panicked" out.txt | cut -c1-400 | head -60; }
           done
           echo "PROBE rounds=$n bad=$bad"
