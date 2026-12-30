@@ -660,3 +660,56 @@ async fn shoot(page: &Page, shot: &Shot) -> eoka::Result<Vec<u8>> {
     }
     screenshot.await
 }
+
+/// In a window where nothing moves, Chrome kept a hidden tab's picture back
+/// until the deadline. Eoka's own launches avoid most of that by a Chrome
+/// feature, which a Chrome started by somebody else does not have.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_hidden_tab_of_a_quiet_window_gives_its_picture() {
+    let host = support::launch(|c| {
+        c.launch.extra_args.extend([
+            "--remote-debugging-port=0".into(),
+            "--disable-features=CDPScreenshotNewSurface".into(),
+        ]);
+    })
+    .await;
+    let browser = Browser::connect(host.endpoint().unwrap()).await.unwrap();
+    let hidden = browser
+        .new_page("data:text/html,<title>hidden</title><div style='height:3000px'>text</div>")
+        .await
+        .unwrap();
+    let _front = browser.new_page("about:blank").await.unwrap();
+    let went: bool = hidden
+        .eval(
+            "new Promise((went) => { \
+                 const look = () => document.hidden && went(true); \
+                 look(); document.onvisibilitychange = look; \
+             }).then((hidden) => { \
+                 window.shown = 0; document.onvisibilitychange = () => { shown++; }; \
+                 return hidden; \
+             })",
+        )
+        .await
+        .unwrap();
+    assert!(went);
+    for extent in [ScreenshotExtent::Viewport, ScreenshotExtent::FullPage].repeat(6) {
+        let shot = Shot {
+            extent,
+            ..Shot::default()
+        };
+        let png = shoot(&hidden, &shot).await.unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    }
+    let seen: Value = hidden
+        .eval("[document.visibilityState, shown]")
+        .await
+        .unwrap();
+    assert_eq!(
+        seen,
+        json!(["hidden", 0]),
+        "the page stays hidden to itself"
+    );
+    browser.close().await.unwrap();
+    host.close().await.unwrap();
+}
