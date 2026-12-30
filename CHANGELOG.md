@@ -21,6 +21,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- After Chrome or the connection stood still for some seconds (a computer that
+  slept), tabs that share a window no longer go on hiding one another. Five tabs
+  click again within a second; some did not in 90 s.
+- A launched Chrome that stands still for longer than `cdp_timeout` is no longer
+  given up for good; it goes on when Chrome does.
+- An action that could not release a key or button no longer blocks its tab until
+  `release_all_inputs`: the next action tries again.
 - `fill` waits up to 30 ms for a page that draws its form anew a moment after the
   change before (country, then postal code), instead of typing into the field
   that is about to go. It failed with `actionability_changed` or

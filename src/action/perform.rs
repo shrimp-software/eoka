@@ -387,7 +387,7 @@ pub(super) async fn prepare(
     let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
-        let mut held = turn.take();
+        let mut held = turn.take().filter(|turn| !turn.is_over());
         let resolved = look_up(page, action, target, wait.is_some(), dispatch).await?;
         if document.is_some_and(|document| document != page.document()) {
             return Err(super::stale());
@@ -453,7 +453,7 @@ pub(super) async fn prepare(
                 // A tab another tab hid (a popup opened in front of it) draws
                 // nothing until shown; switch to it, as a user would.
                 dispatch.note("preparation: showing the hidden tab");
-                if held.is_none() {
+                if held.as_ref().is_none_or(WindowTurn::is_over) {
                     held = page.session().window_turn(true).await;
                 }
                 page.session().bring_to_front().await?;

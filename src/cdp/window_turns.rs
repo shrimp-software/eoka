@@ -79,12 +79,17 @@ impl Windows {
 /// The front of a window, until dropped or for [`LONGEST_TURN`].
 #[derive(Debug)]
 pub(crate) struct WindowTurn {
-    _done: oneshot::Sender<()>,
+    done: oneshot::Sender<()>,
 }
 
 impl WindowTurn {
     pub(super) async fn take(window: Window) -> Self {
         Self::keep(window.write_owned().await)
+    }
+
+    /// Whether it ended because it took too long: another tab may be in front.
+    pub(crate) fn is_over(&self) -> bool {
+        self.done.is_closed()
     }
 
     fn keep(turn: impl Send + 'static) -> Self {
@@ -93,7 +98,7 @@ impl WindowTurn {
             let _ = tokio::time::timeout(LONGEST_TURN, dropped).await;
             drop(turn);
         });
-        Self { _done: done }
+        Self { done }
     }
 }
 
@@ -120,8 +125,10 @@ mod tests {
         let second = second.await.unwrap();
         assert_eq!(started.elapsed(), Duration::ZERO);
 
+        assert!(!second.is_over());
         let _third = WindowTurn::take(windows.window(1)).await;
         assert_eq!(started.elapsed(), LONGEST_TURN);
+        assert!(second.is_over(), "its tab has to queue again");
         drop((second, window));
     }
 

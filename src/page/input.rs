@@ -153,9 +153,31 @@ impl Page {
     /// inputs remain recorded so a later call can retry their releases.
     pub async fn release_all_inputs(&self) -> Result<()> {
         let mut state = self.session.held_input().lock().await;
+        self.release(&mut state).await
+    }
+
+    /// The same for what an action left behind, unless the caller has pressed
+    /// something since.
+    pub(crate) async fn release_leftover_inputs(&self) -> Result<()> {
+        let mut state = self.session.held_input().lock().await;
+        if !state.leftover {
+            return Ok(());
+        }
+        self.release(&mut state).await
+    }
+
+    async fn release(&self, state: &mut HeldInputState) -> Result<()> {
         // Inputs are removed only after their release command completes. A
         // cancelled cleanup therefore retains the remaining inputs for retry.
-        release_held(&self.session, &mut state, Sink::Direct, true).await?;
+        let session = &self.session;
+        if session
+            .transport()
+            .is_crashed(session.session_id().as_str())
+        {
+            // The renderer that saw them go down is gone.
+            state.forget_held();
+        }
+        release_held(session, state, Sink::Direct, true).await?;
         self.session
             .action_state()
             .cleanup_failed

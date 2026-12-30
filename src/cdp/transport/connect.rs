@@ -203,7 +203,9 @@ impl Transport {
         let writer_state = writer::WriterState {
             closed: Arc::clone(&closed),
             reason: Arc::clone(&completion_state.reason),
-            write_timeout: cdp_timeout,
+            // A stopped Chrome of our own leaves its pipe full until it goes on;
+            // one that exits closes it.
+            write_timeout: child.as_ref().map_or(cdp_timeout, |_| Duration::MAX),
             shutdown: SocketShutdownGuard(Arc::clone(&shutdown_socket)),
             failed: writer_failed,
             link: link.clone(),
