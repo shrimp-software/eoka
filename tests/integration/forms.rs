@@ -759,44 +759,92 @@ async fn a_refill_whose_old_text_the_page_kept_is_typed_once_more() {
     browser.close().await.unwrap();
 }
 
-// A page that draws its form anew for the choice before, a moment later, takes
-// the field away while it is typed into and puts one with the old value there.
+// A page that draws its form anew for the change before, a moment later, takes
+// the field away and puts one with the old value there, or puts that value back.
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn a_field_drawn_anew_while_it_is_filled_is_filled_again() {
+async fn a_field_drawn_anew_for_the_change_before_is_filled_once() {
     let (server, log) = logging(
-        "<div id=form></div><button onclick=\"send(document.querySelector('#zip').value)\">Save</button>\
-         <input id=shy><script>let left=0,typed=0;const draw=()=>{form.innerHTML='<input id=zip value=old>';\
-         form.firstChild.oninput=()=>{if(--left===0)draw()}};draw();\
-         shy.oninput=()=>{typed++;shy.blur()}</script>",
+        "<select id=country><option>a<option>b</select><input id=town><div id=form></div>\
+         <button onclick=\"send(document.querySelector('#zip').value)\">Save</button>\
+         <script>let after=0,back=false;const draw=()=>{form.innerHTML='<input id=zip>';\
+         form.firstChild.value='old'};draw();const later=()=>setTimeout(\
+         ()=>back?form.firstChild.value='old':draw(),after);\
+         country.onchange=later;town.onchange=later</script>",
     )
     .await;
     for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
         let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
-        // The input event that has the form drawn anew.
-        for after in [1, 3] {
-            page.eval(&format!("draw(),left={after}"))
+        for (after, back) in [(0, false), (10, false), (0, true), (10, true)] {
+            for change in ["#country", "#town"] {
+                let page = browser.new_page(&server.url).await.unwrap();
+                page.eval(&format!("draw(),after={after},back={back}"))
+                    .discard()
+                    .await
+                    .unwrap();
+                if change == "#country" {
+                    page.locator(change).select(["b"]).await.unwrap();
+                } else {
+                    page.locator(change).fill("Bern").await.unwrap();
+                }
+                let filled = page.locator("#zip").fill("12345").await;
+                let receipt =
+                    filled.unwrap_or_else(|error| panic!("{change} {after} {back}: {error}"));
+                assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+                page.locator("button").click().await.unwrap();
+                assert_eq!(received(&log, "12345").await, ["12345"], "{change} {after}");
+            }
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// A field that acts on the text and then empties, goes away, gives up the focus
+// or shows its old value looks like one that the page drew anew. It must not
+// get the text again.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_that_acts_on_the_text_acts_once() {
+    // What the page does once the field holds four characters, and the old value.
+    const ACTS: [(&str, &str); 8] = [
+        ("field.blur()", ""),
+        ("field.value = '', field.blur()", ""),
+        ("field.remove()", ""),
+        ("field.disabled = true", ""),
+        ("draw()", ""),
+        ("draw(), form.firstChild.focus()", ""),
+        ("setTimeout(draw, 0)", ""),
+        ("field.value = 'old'", "old"),
+    ];
+    let (server, log) = logging(
+        "<select id=before><option>a<option>b</select><div id=form></div><script>\
+         let act,old='';const draw=()=>{form.innerHTML='<input id=code>';\
+         const field=form.firstChild;field.value=old;field.oninput=()=>{\
+         if(field.value==='1234'){send(field.value);act(field)}}}</script>",
+    )
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    for (act, old) in ACTS {
+        // With the last character, and with more to type.
+        for text in ["1234", "123456"] {
+            let page = browser.new_page(&server.url).await.unwrap();
+            page.eval(&format!("old='{old}',act=field=>{{{act}}},draw()"))
                 .discard()
                 .await
                 .unwrap();
-            let value = format!("1234{after}");
-            let filled = page.locator("#zip").fill(value.as_str()).await;
-            let receipt = filled.unwrap_or_else(|error| panic!("{after}: {error}"));
-            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
-            page.locator("button").click().await.unwrap();
-            assert_eq!(received(&log, &value).await, [value.as_str()]);
+            page.locator("#before").select(["b"]).await.unwrap();
+            // Some of these fills fail: the field does not hold the text.
+            let filled = page
+                .locator("#code")
+                .fill(text)
+                .timeout(Duration::from_secs(5));
+            let filled = filled.await.map(|receipt| receipt.dispatch);
+            page.eval("send('end')").discard().await.unwrap();
+            let sent = received(&log, "end").await;
+            assert_eq!(sent, ["1234", "end"], "{act} {text}: {filled:?}");
         }
-        // A field that gives the focus away each time is not typed into for ever.
-        let error = page.locator("#shy").fill("123").await.unwrap_err();
-        assert_eq!(
-            error.code(),
-            eoka::ErrorCode::ActionabilityChanged,
-            "{error}"
-        );
-        assert!(page.eval::<u32>("typed").await.unwrap() <= 2);
-        browser.close().await.unwrap();
     }
+    browser.close().await.unwrap();
 }
 
 // A combo box completes the text and selects what it added. Only for words

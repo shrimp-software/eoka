@@ -92,6 +92,20 @@ impl Cleanup {
             .as_mut()
             .ok_or_else(|| Error::cdp_msg("Action input missing"))
     }
+
+    /// `action` went through: the page may draw its form anew for it.
+    fn note_acted(&mut self, action: &Action) -> Result<()> {
+        if matches!(
+            action,
+            Action::Click { .. }
+                | Action::Select { .. }
+                | Action::PressKey { .. }
+                | Action::Upload { .. }
+        ) {
+            self.input()?.note_acted();
+        }
+        Ok(())
+    }
 }
 
 impl Page {
@@ -579,6 +593,7 @@ impl Page {
                 }
                 Ok((node, verification)) => {
                     self.note_action(action, node.as_ref(), timers).await;
+                    cleanup.note_acted(action)?;
                     let verification = self
                         .check_refill(node.as_ref(), verification, cleanup.input()?, dispatch)
                         .await?;
@@ -723,9 +738,7 @@ impl Page {
         if held["value"] == expected.as_str() {
             return Ok(Verification::Seen(Evidence::Value));
         }
-        // Both texts, or the old one, which a page that draws the form anew puts back.
-        let old = behind.strip_suffix(expected.as_str());
-        if held["value"] == behind.as_str() || held["value"].as_str() == old {
+        if held["value"] == behind.as_str() {
             dispatch.note("input dispatch");
             let typed = perform::retype(self, node, input, dispatch, &expected, mode);
             if let Err(error) = Box::pin(typed).await {

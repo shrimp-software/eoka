@@ -1250,6 +1250,39 @@ async fn an_html_drag_passes_an_iframe_that_hangs_or_is_busy() {
     browser.close().await.unwrap();
 }
 
+/// Regression: an iframe that is not drawn has no box, and with it the drag
+/// forgot where the others that hang are.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_html_drag_passes_an_iframe_that_hangs_beside_a_hidden_one() {
+    let hanging = Hanging::around(|port| {
+        AROUND_AN_IFRAME.replace("PORT", port)
+            + &format!("<iframe src='http://b.test:{port}/hidden' style='display:none'></iframe>")
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_page(&hanging.url()).await.unwrap();
+    frame(&page, "b.test", "/hidden").await;
+    let stuck = frame(&page, "b.test", "/form").await;
+    page.eval::<()>(
+        "left.draggable = true;
+        left.ondragstart = e => e.dataTransfer.setData('text', 'x');
+        right.ondragover = e => e.preventDefault();
+        right.ondrop = e => last.textContent = 'dropped ' + e.dataTransfer.getData('text')",
+    )
+    .discard()
+    .await
+    .unwrap();
+    hanging.hang(&page, &stuck, "").await;
+    let receipt = page.locator("#left").drag(670.0, 0.0).await.unwrap();
+    assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
+    page.wait_until(Expectation::text("#last", "dropped x"))
+        .await
+        .unwrap();
+    hanging.answer.notify_one();
+    browser.close().await.unwrap();
+}
+
 /// Regression: the moves of a drag that a page was too busy for reached it as
 /// one, though a library may need several to follow.
 #[tokio::test]

@@ -31,6 +31,18 @@ const TAKE_FOCUS: &str = concat!(
     include_str!("take_focus.js"),
     ").call(this,select)}"
 );
+/// [`TAKE_FOCUS`] with the content selected, and whether the page set a timer or
+/// asked for a frame meanwhile: Chrome numbers either in one sequence across
+/// all worlds.
+const WATCH_FOCUS: &str = concat!(
+    "function(){const next=()=>{const timer=setTimeout(()=>{});clearTimeout(timer);\
+     globalThis.__eoka_timers=(globalThis.__eoka_timers||0)+1;\
+     const frame=requestAnimationFrame(()=>{});cancelAnimationFrame(frame);return timer+frame};",
+    include_str!("focus.js"),
+    "const before=next();const took=(",
+    include_str!("take_focus.js"),
+    ").call(this,true);return {took,scheduled:next()-before>2}}"
+);
 /// Puts the caret behind the text of the field that `type_text` appends to.
 const APPEND: &str = concat!(
     "function(step){",
@@ -124,9 +136,6 @@ const CHOICE: &str = concat!(
 );
 /// Whether the page still has the target.
 const CONNECTED: &str = "function(){return this.isConnected}";
-/// Whether the field was taken out of the document, or put back without the
-/// focus, which no other element has.
-const REDRAWN: &str = "function(){if(!this.isConnected)return true;const d=this.ownerDocument,a=d.activeElement;return(!a||a===d.body)&&!this.matches(':disabled')&&!this.readOnly}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files. If so, notes
@@ -334,6 +343,16 @@ async fn take_focus(
     call(node, dispatch, TAKE_FOCUS, params, preparation).await
 }
 
+/// Focuses the node and selects its content, and tells whether the page set a
+/// timer or asked for a frame as the focus moved.
+async fn take_focus_watching(node: &Node, dispatch: &Dispatch) -> Result<bool> {
+    let watched = mutation(node, dispatch, WATCH_FOCUS, vec![], true).await?;
+    if watched["took"] != true && node.frame_id.is_some() {
+        take_focus(node, dispatch, true, true).await?;
+    }
+    Ok(watched["scheduled"] == true)
+}
+
 /// With `document` (an element handle's), a target resolved after the page
 /// left that document is stale: a new renderer may have reused its node id.
 ///
@@ -357,6 +376,9 @@ pub(super) async fn prepare(
     let Some(target) = action.target() else {
         return Ok(None);
     };
+    if matches!(action, Action::Fill { .. }) {
+        input.let_redraw().await;
+    }
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
     // The same for a target found only among unusual elements.
@@ -2170,8 +2192,11 @@ async fn fill(
             if !empty {
                 input.select_all(dispatch).await?;
             }
-        } else {
-            take_focus(node, dispatch, true, true).await?;
+        } else if take_focus_watching(node, dispatch).await? {
+            // The page may draw the form anew for the field that lost the focus.
+            // Until something is typed, the fill can start over; after that it
+            // cannot, as the page may have acted on the text.
+            tokio::time::sleep(crate::page::REDRAWS_SOON).await;
         }
         let mut cleared = false;
         if value.is_empty() && props["input"] == true {
@@ -2195,8 +2220,7 @@ async fn fill(
             let typed = type_into(&boxes, input, dispatch, value, mode, Tab::Text).await;
             match typed {
                 Err(error) if boxes.untouched() => return untyped(node, dispatch, error).await,
-                Err(error) => return redrawn(node, error).await,
-                Ok(()) => {}
+                typed => typed?,
             }
         }
     }
@@ -2219,19 +2243,6 @@ async fn untyped(node: &Node, dispatch: &Dispatch, error: Error) -> Result<Verif
     if error.code() == ErrorCode::ActionabilityChanged
         && dispatch.state() != DispatchState::NotSent
         && matches!(node.call(CONNECTED, vec![]).await, Ok(Value::Bool(false)))
-    {
-        return Ok(Verification::StartOver(error));
-    }
-    Err(error)
-}
-
-/// What it means that a fill failed with `error` while it typed. A page that
-/// draws the form anew for the change before takes the field out of the
-/// document, and the focus goes to nothing. A fill replaces the whole value,
-/// so it starts over; a field that lost the focus to another does not.
-async fn redrawn(node: &Node, error: Error) -> Result<Verification> {
-    if error.code() == ErrorCode::ActionabilityChanged
-        && matches!(node.call(REDRAWN, vec![]).await, Ok(Value::Bool(true)))
     {
         return Ok(Verification::StartOver(error));
     }

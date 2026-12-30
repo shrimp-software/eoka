@@ -100,6 +100,10 @@ fn drag_path(from: (f64, f64), to: (f64, f64)) -> impl Iterator<Item = (f64, f64
     })
 }
 
+/// How long a page that draws its form anew for a choice may take to do so: the
+/// next timer or two, and the frame after.
+pub(crate) const REDRAWS_SOON: Duration = Duration::from_millis(30);
+
 pub(crate) struct ActionInput {
     session: Session,
     state: OwnedMutexGuard<HeldInputState>,
@@ -136,6 +140,19 @@ impl ActionInput {
             state,
             redrawn: false,
         })
+    }
+
+    /// An action for which the page may draw its form anew went through.
+    pub(crate) fn note_acted(&mut self) {
+        self.state.acted = Some(tokio::time::Instant::now());
+    }
+
+    /// Gives the page a moment to do so, so that a fill finds the new field. It
+    /// cannot type again once the page may have acted on the text.
+    pub(crate) async fn let_redraw(&self) {
+        if let Some(acted) = self.state.acted {
+            tokio::time::sleep_until(acted + REDRAWS_SOON).await;
+        }
     }
 
     /// Make Chrome draw the page anew within `limit`; only once per action.

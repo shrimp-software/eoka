@@ -21,10 +21,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- `fill` starts over once when the page draws the form anew while it types, as many
-  do a moment after the choice before (country, then postal code). It failed with
-  `actionability_changed` or `value_mismatch`, part of the text or the old value
-  left in the field.
+- `fill` waits up to 30 ms for a page that draws its form anew a moment after the
+  change before (country, then postal code), instead of typing into the field
+  that is about to go. It failed with `actionability_changed` or
+  `value_mismatch`, part of the text or the old value left in the field.
+- An HTML drag past an iframe that hangs no longer runs into its deadline when
+  another iframe that hangs is not drawn (`display: none`).
 - A tab that opens in a window no longer hides the tab that is about to click,
   hover or drag there. Chrome then held the pointer for 5 s, and the window's other
   tabs with it. The first of several tabs to act no longer loses the front either.

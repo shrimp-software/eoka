@@ -33,7 +33,7 @@ use crate::{BrowserConfig, FrameId, TargetId};
 pub(crate) use input::{
     coordinated_key_down, coordinated_key_press, coordinated_key_up, coordinated_mouse_down,
     coordinated_mouse_up, coordinated_mouse_wheel, coordinated_type_char, paced_moves, ActionInput,
-    Area, DragInput, HeldInputState, HeldMoves, PathEnd, Sink, Tab, MOUSE_DRAG,
+    Area, DragInput, HeldInputState, HeldMoves, PathEnd, Sink, Tab, MOUSE_DRAG, REDRAWS_SOON,
 };
 
 pub(crate) use elements::upload_call;

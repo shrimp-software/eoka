@@ -1358,6 +1358,7 @@ impl Page {
             }
             shown.insert(outer.info.id.clone());
         }
+        // One that is not drawn, or was just removed, has no box and is in nobody's way.
         let areas = shown.iter().map(|id| async move {
             let frame = json!({"frameId": id});
             let owner: Value = self.session.send("DOM.getFrameOwner", &frame).await?;
@@ -1365,14 +1366,15 @@ impl Page {
             let shown: Value = self.session.send("DOM.getBoxModel", &element).await?;
             let [x1, y1, x2, y2, x3, y3, x4, y4]: [f64; 8] =
                 serde_json::from_value(shown["model"]["border"].clone())?;
-            Ok(Area {
+            Ok::<_, Error>(Area {
                 left: x1.min(x2).min(x3).min(x4),
                 top: y1.min(y2).min(y3).min(y4),
                 right: x1.max(x2).max(x3).max(x4),
                 bottom: y1.max(y2).max(y3).max(y4),
             })
         });
-        try_join_all(areas).await
+        let areas = futures_util::future::join_all(areas).await;
+        Ok(areas.into_iter().flatten().collect())
     }
 
     /// Evaluate in an isolated world of a frame belonging to this page,
