@@ -188,7 +188,8 @@ full CDP access). Its setters cover only what applies to a running Chrome:
 `.cdp_timeout(..)` and `.ignore_cert_errors()`. A stealth connection opens a
 blank tab for a moment to read Chrome's languages; a program that connects to
 the same Chrome again can pass on what `browser.native_languages()` said, with
-`.native_languages(..)`, and connects several times faster.
+`.native_languages(..)`, and skips that tab. Pass only what that same Chrome
+reported: pages see these languages.
 
 ```rust
 // Start Chrome yourself: chrome --remote-debugging-port=9222
