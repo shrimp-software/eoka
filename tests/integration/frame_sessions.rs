@@ -1,12 +1,14 @@
 //! Elements inside cross-site iframes: which frames a read touches, and that
 //! nothing is read or clicked in a frame other than the one named.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::support::{self, HttpFixture, Response};
 use eoka::cdp::CdpEvent;
 use eoka::{Browser, Element, ErrorCode, Expectation, Frame, FrameId, LocatorSpec, Page};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 const FORM: &str = "<body style='margin:0'><p id=host></p><input id=name>\
     <button id=go onclick='n.textContent++'>Go</button><b id=n>0</b>\
@@ -384,6 +386,78 @@ async fn a_crashed_iframe_leaves_the_rest_of_the_page_usable() {
 
         let dead = show(&page, &fixture, "b.test").await;
         click_counts(&page, &dead, "b.test").await;
+        browser.close().await.unwrap();
+    }
+}
+
+/// An iframe whose script never yields costs the rest of the page one wait of a
+/// few seconds, and is read again once it goes on.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_iframe_that_hangs_leaves_the_rest_of_the_page_usable() {
+    let (asked, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (hangs, goes_on) = (Arc::clone(&asked), Arc::clone(&answer));
+    let fixture = HttpFixture::start(move |request| {
+        let (hangs, goes_on) = (Arc::clone(&hangs), Arc::clone(&goes_on));
+        async move {
+            let port = request.headers["host"].rsplit(':').next().unwrap();
+            Response::html(&match request.target.as_str() {
+                "/" => ["b.test", "c.test"]
+                    .map(|host| format!("<iframe src='http://{host}:{port}/form'></iframe>"))
+                    .concat(),
+                "/hang" => {
+                    hangs.notify_one();
+                    goes_on.notified().await;
+                    String::new()
+                }
+                _ => FORM.to_owned(),
+            })
+        }
+    })
+    .await;
+    let url = format!("http://a.test:{}/", fixture.port());
+    for browser in browsers().await {
+        let page = browser.new_page(&url).await.unwrap();
+        let stuck = frame(&page, "b.test", "/form").await;
+        let alive = frame(&page, "c.test", "/form").await;
+        // Blocks its process as an endless loop does, but takes no processor.
+        page.eval::<()>(
+            "setTimeout(() => {
+                const request = new XMLHttpRequest();
+                request.open('GET', '/hang', false);
+                request.send();
+            }, 0)",
+        )
+        .frame(Frame::Id(stuck.clone()))
+        .discard()
+        .await
+        .unwrap();
+        asked.notified().await;
+
+        let found = page.locator(LocatorSpec::text("c.test")).element().await;
+        assert_eq!(found.unwrap().text().await.unwrap(), "c.test");
+        let missing = page.locator(LocatorSpec::text("b.test")).exists().await;
+        assert!(!missing.unwrap());
+        let mut events = page.session().transport().subscribe();
+        let frames = page.frames().await.unwrap();
+        let ids: Vec<_> = frames.iter().skip(1).map(|f| &f.info.id).collect();
+        assert_eq!(ids, [&stuck, &alive]);
+        assert!(frames[1].info.url.contains("b.test"), "{frames:?}");
+        // It is not asked again.
+        assert_eq!(attached(&mut events), 1);
+        let world = json!({"frameId": stuck});
+        let read = frames[1].session();
+        let read = read.send::<_, Value>("Page.createIsolatedWorld", &world);
+        let error = read.await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
+        drop(frames);
+
+        answer.notify_one();
+        page.wait_until(Expectation::visible(LocatorSpec::text("b.test")))
+            .timeout(Duration::from_secs(20))
+            .await
+            .unwrap();
+        click_counts(&page, &stuck, "b.test").await;
         browser.close().await.unwrap();
     }
 }

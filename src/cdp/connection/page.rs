@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::Session;
+use crate::cdp::transport::{OpenQuestion, ProbeTiming};
 use crate::cdp::types::*;
 use crate::cdp::{Transport, WindowTurn};
 use crate::util::LockExt;
@@ -425,13 +426,8 @@ impl Session {
     }
 
     fn held(&self, target_id: &str, frame: &ChildFrame) -> Option<Session> {
-        (frame.ready && !self.transport.is_crashed(&frame.session)).then(|| Session {
-            transport: Arc::clone(&self.transport),
-            session_id: frame.session.as_str().into(),
-            target_id: target_id.into(),
-            target: super::state_for_target(&self.targets, target_id, &self.transport),
-            targets: Arc::clone(&self.targets),
-        })
+        (frame.ready && !self.transport.is_crashed(&frame.session))
+            .then(|| self.on_target(target_id, &frame.session))
     }
 
     /// Set the browser-native ICU timezone for this session.
@@ -571,6 +567,26 @@ impl Session {
     pub(crate) async fn get_frame_tree(&self) -> Result<FrameTree> {
         let result: PageGetFrameTreeResult = self.send("Page.getFrameTree", &Empty {}).await?;
         Ok(result.frame_tree)
+    }
+
+    /// [`Self::get_frame_tree`] of an iframe that its page can do without; see
+    /// [`Transport::ask_frame`].
+    pub(crate) async fn ask_frame_tree(
+        &self,
+    ) -> Result<std::result::Result<FrameTree, OpenQuestion>> {
+        self.target.headers.wait().await?;
+        let session = self.session_id().as_str();
+        let asked = self.transport.ask_frame::<PageGetFrameTreeResult>(
+            session,
+            "Page.getFrameTree",
+            ProbeTiming::IFRAME,
+        );
+        Ok(asked.await?.map(|result| result.frame_tree))
+    }
+
+    /// Whether this is a session on an iframe that hangs.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.transport.is_silent(self.session_id().as_str())
     }
 }
 

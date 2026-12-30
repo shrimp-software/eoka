@@ -743,7 +743,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:135
+docs/pages.md:139
 
 ```rust,no_run
 #![allow(unused)]
@@ -762,7 +762,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:154
+docs/pages.md:158
 
 ```rust,no_run
 #![allow(unused)]
@@ -777,7 +777,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:185
+docs/pages.md:189
 
 ```rust,no_run
 #![allow(unused)]
@@ -799,7 +799,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:217
+docs/pages.md:221
 
 ```rust,no_run
 #![allow(unused)]

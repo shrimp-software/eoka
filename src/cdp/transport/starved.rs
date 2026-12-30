@@ -13,17 +13,16 @@ type RendererTimes = HashMap<u64, f64>;
 
 impl Transport {
     /// Wait on a page that leaves its liveness probe unanswered, and return once
-    /// it counts as hung: after `probe.timeout`, unless it is merely short of
+    /// it counts as hung: after `patience`, unless it is merely short of
     /// processor time. That takes both of these, and holds for as long as they do:
     ///
     /// - Its main thread is running a script. Chrome then answers
     ///   `Performance.getMetrics` from inside the script, for this page and no
     ///   other, so a busy tab cannot stand in for a frozen one.
-    /// - No renderer has had 80% of `probe.timeout` in processor time since the
+    /// - No renderer has had 80% of `patience` in processor time since the
     ///   probe. With a processor to spare an endless loop has had that by the
     ///   end of the first wait.
-    pub(super) async fn wait_while_starved(&self, session: &Arc<str>) {
-        let patience = self.probe.timeout;
+    pub(super) async fn wait_while_starved(&self, session: &Arc<str>, patience: Duration) {
         let enough = patience.mul_f64(0.8).as_secs_f64();
         let look = join(self.renderer_times(), self.runs_script(session));
         let look = tokio::time::timeout(patience, look);

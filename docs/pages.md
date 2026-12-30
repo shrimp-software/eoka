@@ -89,6 +89,10 @@ its options combine.
 is a `FrameSession` whose `info` is a `FrameInfo` (id, url, name, parent).
 A cross-site iframe that crashed stays in the list with an empty URL; using it
 fails with `target_crashed`, and the rest of the page works as usual.
+One whose script never yields holds up the first call that looks at all frames
+for 4 s. After that it is listed without the frames inside it, commands on its
+session fail with `unresponsive`, and searches (`exists`, `count`, waits, also
+for something to go) pass over it, until it answers.
 Framed evaluation uses CDP isolated worlds without enabling `Runtime`; it
 can access cross-origin frame DOM, but not page-owned JavaScript globals.
 `Frame::element(target)` takes any locator (CSS, `text:`, `role:`, ...) that

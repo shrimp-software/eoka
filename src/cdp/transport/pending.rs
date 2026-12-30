@@ -1,5 +1,7 @@
 //! Pending command registry, dispatch tokens and response routing.
 
+use futures_util::future::BoxFuture;
+
 use super::*;
 use std::time::Instant;
 
@@ -35,6 +37,31 @@ pub(super) struct PendingRequest {
     pub(super) session: Option<Arc<str>>,
     /// Answered by the browser process, so a renderer crash does not fail it.
     pub(super) survives_crash: bool,
+    /// Left open by [`Transport::ask_frame`]: its session is silent until the
+    /// answer arrives.
+    pub(super) overdue: bool,
+}
+
+/// A question an iframe has not answered; it stays open until this is dropped.
+pub(crate) struct OpenQuestion {
+    pub(super) _reply: BoxFuture<'static, Result<Box<RawValue>>>,
+}
+
+/// Whether `session` owes the answer to an [`OpenQuestion`].
+pub(super) fn is_silent(pending: &HashMap<u64, PendingRequest>, session: &str) -> bool {
+    pending
+        .values()
+        .any(|request| request.overdue && request.session.as_deref() == Some(session))
+}
+
+pub(super) fn frame_silent(method: &str) -> Error {
+    Error::coded(
+        crate::ErrorCode::Unresponsive,
+        format!(
+            "CDP command {method} was not sent: the iframe has not answered an earlier one, so \
+             a script may be blocking it; it can be used again once it answers"
+        ),
+    )
 }
 
 pub(super) type CompletionRoutes = std::sync::Mutex<HashMap<Arc<str>, u64>>;

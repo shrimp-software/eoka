@@ -1833,7 +1833,10 @@ async fn query_child_frames(
     reach: &Reach,
 ) -> Result<Option<Node>> {
     let started = Instant::now();
-    let mut frames = page.frames().await?.into_iter().skip(1);
+    let frames = page.frames().await?.into_iter().skip(1);
+    // What a frame that hangs shows cannot be read; it is searched again once
+    // it answers.
+    let mut frames = frames.filter(|frame| !frame.session().is_silent());
     let mut together = if started.elapsed() < NEAR {
         1
     } else {

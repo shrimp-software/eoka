@@ -5,7 +5,8 @@
 //! Includes built-in filtering to block detectable CDP commands.
 
 use std::collections::HashMap;
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -50,6 +51,7 @@ use interception::{
 };
 use link::{Link, LinkStream};
 pub use pending::CommandDispatch;
+pub(crate) use pending::OpenQuestion;
 use pending::{
     crash_session, fail_pending, fail_session_pending, survives_crash, target_crashed,
     CommandResponse, CompletionRoutes, PendingMap, PendingRegistration, PendingRequest, Sessions,
@@ -283,9 +285,18 @@ const HELD_PAGE: &str = "a script or JavaScript dialog may be blocking the page 
 
 /// When [`Transport::wait_probed`] probes a page, and for how long.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ProbeTiming {
+pub(crate) struct ProbeTiming {
     pub(super) after: Duration,
     pub(super) timeout: Duration,
+}
+
+impl ProbeTiming {
+    /// For an iframe whose page has answered already: the page can do without
+    /// it. One that is merely busy answers sooner.
+    pub(crate) const IFRAME: Self = Self {
+        after: Duration::from_secs(2),
+        timeout: Duration::from_secs(2),
+    };
 }
 
 impl Default for ProbeTiming {
@@ -492,7 +503,10 @@ impl Transport {
             self.write_command(data, claim).await?;
             tracing::trace!("Sent CDP command: {} (id={})", method, id);
             match probed {
-                Some(session) => self.wait_probed(session, method, response).await,
+                Some(session) => {
+                    let reply = std::pin::pin!(response.wait());
+                    self.wait_probed(session, method, reply, self.probe).await
+                }
                 None => response.wait().await,
             }
         })
@@ -515,6 +529,68 @@ impl Transport {
         parse_reply(&result)
     }
 
+    /// Read from an iframe's own session without waiting long for one that
+    /// hangs: `None` once it has left the question and a probe unanswered for
+    /// `patience`, while the browser itself still answers.
+    ///
+    /// The question then stays open, and until its answer arrives or the
+    /// session ends the iframe counts as silent: see [`Self::is_silent`].
+    /// Dropping the returned [`OpenQuestion`] ends that too.
+    pub(crate) async fn ask_frame<R: DeserializeOwned>(
+        &self,
+        session: &str,
+        method: &str,
+        patience: ProbeTiming,
+    ) -> Result<std::result::Result<R, OpenQuestion>> {
+        self.check_filter(method)?;
+        if let Some(link) = self.link.as_ref().filter(|_| !self.is_closed()) {
+            link.check(method)?;
+        }
+        let session = Arc::<str>::from(session);
+        let (data, response) = self.prepare_command(Some(&session), method, &json!({}), false)?;
+        let id = response.registration.id;
+        let claim = Arc::new(AtomicU8::new(DISPATCH_CLAIMED));
+        let claimed = Arc::clone(&claim);
+        let _withdraw = WithdrawOnDrop(Arc::clone(&claim));
+        let mut reply = response.wait().boxed();
+        let asked = tokio::time::timeout(self.cmd_timeout, async {
+            self.write_command(data, claim).await?;
+            self.wait_probed(&session, method, reply.as_mut(), patience)
+                .await
+        });
+        let answer = asked.await.unwrap_or_else(|_| {
+            // Also on a crowded machine, which says nothing about the iframe.
+            let limit = self.cmd_timeout;
+            let message = format!("CDP command {method} (id={id}) exceeded its {limit:?} deadline");
+            Err(Error::coded(crate::ErrorCode::Unresponsive, message))
+        });
+        let error = match answer {
+            Err(error) if error.code() == crate::ErrorCode::Unresponsive => error,
+            answer => return parse_reply(&answer?).map(Ok),
+        };
+        // A browser that says nothing either tells nothing about the iframe.
+        let params = json!({});
+        let browser = self.ask(None, "Browser.getVersion", &params);
+        let browser = tokio::time::timeout(self.probe.timeout, browser).await;
+        if !matches!(browser, Ok(Some(_))) {
+            return Err(error);
+        }
+        if claimed.load(Ordering::Acquire) != DISPATCH_SENT {
+            return Err(error);
+        }
+        if let Some(request) = self.pending.lock_unpoisoned().get_mut(&id) {
+            request.overdue = true;
+            return Ok(Err(OpenQuestion { _reply: reply }));
+        }
+        parse_reply(&reply.await?).map(Ok)
+    }
+
+    /// Whether `session`'s iframe owes the answer to a question
+    /// [`Self::ask_frame`] left open. Its renderer-side commands fail at once.
+    pub(crate) fn is_silent(&self, session: &str) -> bool {
+        pending::is_silent(&self.pending.lock_unpoisoned(), session)
+    }
+
     /// Wait for a command the page's renderer answers. Once it has waited
     /// `probe.after`, a trivial `Runtime.evaluate` asks the same session
     /// whether its renderer answers at all: any reply (an error included) means
@@ -529,16 +605,16 @@ impl Transport {
         &self,
         session: &Arc<str>,
         method: &str,
-        response: CommandResponse,
+        mut reply: Pin<&mut (impl Future<Output = Result<Box<RawValue>>> + Send + ?Sized)>,
+        timing: ProbeTiming,
     ) -> Result<Box<RawValue>> {
-        let mut reply = std::pin::pin!(response.wait());
         let started = tokio::time::Instant::now();
         loop {
-            if let Ok(reply) = tokio::time::timeout(self.probe.after, reply.as_mut()).await {
+            if let Ok(reply) = tokio::time::timeout(timing.after, reply.as_mut()).await {
                 return reply;
             }
             let mut probe = std::pin::pin!(self.probe(session));
-            let overdue = Box::pin(self.wait_while_starved(session));
+            let overdue = Box::pin(self.wait_while_starved(session, timing.timeout));
             let answered = futures_util::future::select(reply.as_mut(), probe.as_mut());
             match futures_util::future::select(answered, overdue).await {
                 Either::Left((Either::Left((reply, _)), _)) => return reply,
@@ -603,7 +679,11 @@ impl Transport {
     /// renderer's main thread. It runs no page code. Any reply counts.
     async fn probe(&self, session: &Arc<str>) {
         let params = json!({"expression": "0", "returnByValue": true, "silent": true});
-        self.ask(Some(session), "Runtime.evaluate", &params).await;
+        let answer = self.ask(Some(session), "Runtime.evaluate", &params).await;
+        // The probe of a silent iframe is refused, which is no reply.
+        if answer.is_none() && self.is_silent(session) {
+            std::future::pending::<()>().await;
+        }
     }
 
     /// Resolves once everything the browser had to send by now has arrived.
@@ -653,6 +733,9 @@ impl Transport {
             if !survives_crash(method) && self.sessions.lock_unpoisoned().is_crashed(session) {
                 return Err(target_crashed());
             }
+            if !survives_crash(method) && pending::is_silent(&pending, session) {
+                return Err(pending::frame_silent(method));
+            }
         }
         let mut id = self.next_command_id();
         while pending.contains_key(&id) {
@@ -679,6 +762,7 @@ impl Transport {
                 sender,
                 session: session.cloned(),
                 survives_crash: survives_crash(method),
+                overdue: false,
             },
         );
         drop(pending);

@@ -36,6 +36,12 @@ All notable changes to this project will be documented in this file.
   renderers held 1.4 GB, now 173 MB.
 - An `eval` that throws no longer leaves what it threw in the page's memory until
   the next navigation: 8,000 errors with 1,000 numbers each held 65 MB.
+- A cross-site iframe whose script never yields no longer takes the page around it
+  along. `frames()`, a search that misses in the top document and a wait for
+  something to go took 10 s each and failed with `unresponsive`. Now the first of
+  them waits 4 s for the iframe and the later ones not at all: it is listed,
+  commands on its session fail with `unresponsive`, and searches pass over it
+  until it answers. An iframe that is busy for up to about 4 s is read as before.
 - `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
   themselves finds the one with the text, not the `<div>`, whose middle a click
   pressed.

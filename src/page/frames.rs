@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, try_join, try_join3, try_join_all, BoxFuture};
@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use super::evaluate::decode_lenient;
 use super::{FrameInfo, FrameSession, Page, PointCheck};
+use crate::cdp::transport::OpenQuestion;
 use crate::cdp::types::BoxModel;
 use crate::cdp::ObjectGroup;
 use crate::cdp::{Empty, Frame, FrameTree, RuntimeEvaluateResult, Session};
@@ -70,11 +71,69 @@ impl AttachedFrame {
 
 impl Drop for AttachedFrame {
     fn drop(&mut self) {
+        // `SilentFrames` detaches it, once it has answered.
+        if self.0.is_silent() {
+            return;
+        }
         let session = self.0.clone();
         crate::util::spawn_detached(async move {
             if let Err(error) = session.detach().await {
                 tracing::debug!("Frame session detach failed: {error}");
             }
+        });
+    }
+}
+
+/// The out-of-process iframes of a tab that hang: each has left a question
+/// unanswered. While the question stays open nobody asks another or waits for
+/// the iframe again; its answer ends that.
+#[derive(Default)]
+pub(crate) struct SilentFrames(Vec<SilentFrame>);
+
+/// It must not own a [`Session`]: the tab's state would keep its own
+/// connection, and with it Chrome, alive.
+struct SilentFrame {
+    target_id: String,
+    session_id: String,
+    attachment: Weak<AttachedFrame>,
+    _question: OpenQuestion,
+}
+
+impl SilentFrames {
+    /// The session on `target_id`, an iframe of `page`, if it still hangs.
+    fn find(page: &Session, target_id: &str) -> Option<Arc<AttachedFrame>> {
+        let mut frames = page.silent_frames().lock_unpoisoned();
+        let (silent, answered): (Vec<_>, Vec<_>) = std::mem::take(&mut frames.0)
+            .into_iter()
+            .partition(|frame| page.transport().is_silent(&frame.session_id));
+        frames.0 = silent;
+        let found = frames.0.iter_mut().find(|it| it.target_id == target_id);
+        let found = found.map(|frame| {
+            frame.attachment.upgrade().unwrap_or_else(|| {
+                let session = page.on_target(target_id, &frame.session_id);
+                let attached = Arc::new(AttachedFrame(session));
+                frame.attachment = Arc::downgrade(&attached);
+                attached
+            })
+        });
+        drop(frames);
+        for frame in answered {
+            // Whoever still uses the session detaches it.
+            if frame.attachment.strong_count() == 0 {
+                drop(AttachedFrame(
+                    page.on_target(&frame.target_id, &frame.session_id),
+                ));
+            }
+        }
+        found
+    }
+
+    fn add(page: &Session, frame: &Arc<AttachedFrame>, question: OpenQuestion) {
+        page.silent_frames().lock_unpoisoned().0.push(SilentFrame {
+            target_id: frame.0.target_id().as_str().to_owned(),
+            session_id: frame.0.session_id().as_str().to_owned(),
+            attachment: Arc::downgrade(frame),
+            _question: question,
         });
     }
 }
@@ -256,18 +315,18 @@ impl Walk<'_> {
                 return Err(Error::cdp_msg("Invalid or duplicate frame in tree"));
             }
             if *session.target_id() != id && self.targets.iter().any(|t| t.target_id == id) {
-                let _slot = self.attaches.acquire().await;
-                let attached = AttachedFrame::attach(self.page, &id).await?;
+                let (attached, own) = self.own_tree(&id).await?;
                 session = attached.0.clone();
                 attachment = Some(attached);
-                match session.get_frame_tree().await {
-                    Ok(own) if own.frame.id != id => {
+                match own {
+                    Ok(Some(own)) if own.frame.id != id => {
                         return Err(Error::coded(
                             ErrorCode::PreconditionFailed,
                             "Frame target changed while attaching",
                         ));
                     }
-                    Ok(own) => tree = own,
+                    Ok(Some(own)) => tree = own,
+                    Ok(None) => tracing::debug!("frame {id} does not answer"),
                     // The documents in its process are gone, those of the
                     // frames inside it included. What Chrome lists is all
                     // there is.
@@ -301,6 +360,32 @@ impl Walk<'_> {
             Ok(entries)
         }
         .boxed()
+    }
+
+    /// Attach to the out-of-process frame `id` and read its own tree: `None`
+    /// when it hangs. Only it knows the same-process frames inside it, but the
+    /// rest of the page can be used without them.
+    async fn own_tree(&self, id: &str) -> Result<(Arc<AttachedFrame>, Result<Option<FrameTree>>)> {
+        if let Some(silent) = SilentFrames::find(self.page, id) {
+            return Ok((silent, Ok(None)));
+        }
+        let _slot = self.attaches.acquire().await;
+        let attached = AttachedFrame::attach(self.page, id).await?;
+        // On a task of its own: a caller that gives up before the iframe counts
+        // as silent still spares the next one the wait.
+        let (page, asked) = (self.page.clone(), Arc::clone(&attached));
+        let tree = tokio::spawn(async move {
+            Ok(match asked.0.ask_frame_tree().await? {
+                Ok(tree) => Some(tree),
+                Err(question) => {
+                    SilentFrames::add(&page, &asked, question);
+                    None
+                }
+            })
+        })
+        .await
+        .map_err(|_| Error::cdp_msg("Frame tree task failed"))?;
+        Ok((attached, tree))
     }
 
     /// Add the out-of-process children a session's own tree leaves out.
@@ -837,7 +922,14 @@ impl Page {
                 Err(error) if frame_discovery_raced(&error) => Snapshot::capture(self).await?,
                 result => result?,
             };
-            return Ok(snapshot.path(id));
+            let path = snapshot.path(id);
+            if path.is_none() && snapshot.0.iter().any(|entry| entry.session.is_silent()) {
+                return Err(Error::coded(
+                    ErrorCode::Unresponsive,
+                    format!("Frame {id} is not in this page, or in an iframe that hangs"),
+                ));
+            }
+            return Ok(path);
         };
         try_join_all(
             path.iter_mut()
@@ -1122,9 +1214,13 @@ impl Page {
     /// An out-of-process iframe whose renderer crashed is still listed, with
     /// an empty URL; its document and the frames inside it are gone. Commands on
     /// its session, and reads and actions in it, fail with `target_crashed`
-    /// until the page loads it again. One that is alive but does not answer (a
-    /// script that never yields) fails the whole call with `unresponsive`,
-    /// because only it knows the frames inside it.
+    /// until the page loads it again.
+    ///
+    /// One that is alive but does not answer for 4 s (a script that never
+    /// yields) is listed too, without the same-process frames inside it, which
+    /// only it knows. Commands on its session fail with `unresponsive`, and
+    /// text and selector searches go past it, until it answers; later calls do
+    /// not wait for it again.
     pub async fn frames(&self) -> Result<Vec<FrameSession>> {
         let snapshot = Snapshot::capture(self).await?;
         Ok(snapshot
@@ -1172,6 +1268,7 @@ mod tests {
     use crate::cdp::test_peer::{connect, next_command, send_json, Peer};
     use crate::cdp::Connection;
     use crate::{Expectation, LocatorSpec};
+    use futures_util::StreamExt;
 
     /// A page on target `main` of a fake Chrome.
     async fn page() -> (Page, Peer) {
@@ -1371,6 +1468,112 @@ mod tests {
         assert_eq!(ids, ["main", "dead", "a"]);
         let read = frames[1].session().get_frame_tree().await;
         assert_eq!(read.unwrap_err().code(), ErrorCode::TargetCrashed);
+    }
+
+    /// Chrome with a page `main` that holds the iframes `stuck` and `a`. What
+    /// `stuck` is asked waits until `answer`. Logs methods with their session.
+    async fn chrome_with_a_stuck_iframe(
+        mut peer: Peer,
+        answer: Arc<tokio::sync::Notify>,
+        log: Arc<Mutex<Vec<String>>>,
+    ) {
+        let iframes = ["stuck", "a"].map(|id| {
+            json!({"targetId":id,"type":"iframe","url":format!("http://{id}/"),"parentFrameId":"main"})
+        });
+        let mut waiting = Some(Vec::new());
+        loop {
+            let message = tokio::select! {
+                message = peer.next() => message,
+                () = answer.notified() => {
+                    for command in waiting.take().into_iter().flatten() {
+                        reply(&mut peer, &command, json!({"frameTree":tree("stuck", &[])})).await;
+                    }
+                    continue;
+                }
+            };
+            let Some(Ok(message)) = message else { return };
+            let command: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            let method = command["method"].as_str().unwrap();
+            let session = command["sessionId"].as_str().unwrap_or_default();
+            let target = &command["params"]["targetId"];
+            let detached = command["params"]["sessionId"].as_str().unwrap_or_default();
+            let of = format!("{session}{}{detached}", target.as_str().unwrap_or_default());
+            log.lock_unpoisoned().push(format!("{method} {of}"));
+            let result = match method {
+                "Target.getTargets" => json!({"targetInfos":iframes}),
+                "Target.attachToTarget" => json!({"sessionId":target}),
+                "Page.getFrameTree" => json!({"frameTree":tree(session, &[])}),
+                _ => json!({"result":{}}),
+            };
+            match &mut waiting {
+                Some(waiting) if session == "stuck" => waiting.push(command),
+                _ => reply(&mut peer, &command, result).await,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_iframe_that_hangs_is_asked_once_and_read_when_it_answers() {
+        let (transport, peer) = connect(None, Duration::from_secs(60), false).await;
+        let (answer, log) = (Arc::default(), Arc::default());
+        let chrome = chrome_with_a_stuck_iframe(peer, Arc::clone(&answer), Arc::clone(&log));
+        let chrome = tokio::spawn(chrome);
+        let connection = Connection::new(transport);
+        let session = connection.attach_to_target("main").await.unwrap();
+        let page = Page::new(session, Arc::default());
+        let count = |what: &str| {
+            let log = log.lock_unpoisoned();
+            log.iter().filter(|line| *line == what).count()
+        };
+        // Each frame and whether it hangs.
+        let listed = || async {
+            let frames = page.frames().await.unwrap();
+            let listed = frames.iter();
+            listed
+                .map(|f| (f.info.url.clone(), f.session().is_silent()))
+                .collect::<Vec<_>>()
+        };
+        let expected = |silent| {
+            [("main", false), ("stuck", silent), ("a", false)]
+                .map(|(id, silent)| (format!("http://{id}/"), silent))
+        };
+
+        // A caller that gives up earlier spares the next one the wait.
+        let early = tokio::time::timeout(Duration::from_millis(500), page.frames()).await;
+        assert!(early.is_err());
+        while page.session.silent_frames().lock_unpoisoned().0.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for _ in 0..3 {
+            assert_eq!(listed().await, expected(true));
+        }
+        assert_eq!(count("Target.attachToTarget stuck"), 1);
+        assert_eq!(count("Page.getFrameTree stuck"), 1);
+        assert_eq!(count("Target.detachFromTarget stuck"), 0);
+        let frames = page.frames().await.unwrap();
+        let read = frames[1].session().get_frame_tree().await;
+        assert_eq!(read.unwrap_err().code(), ErrorCode::Unresponsive);
+        // Only the iframe knows whether this one is inside it.
+        let inner = page.frame_target_id("inner").await;
+        assert_eq!(inner.unwrap_err().code(), ErrorCode::Unresponsive);
+        assert_eq!(count("Page.getFrameTree stuck"), 1);
+        drop(frames);
+
+        answer.notify_one();
+        while listed().await != expected(false) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(count("Page.getFrameTree stuck"), 2);
+        // Both sessions on it end: the one that hung, and the one that read it.
+        while count("Target.detachFromTarget stuck") < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop((page, connection));
+        // Nothing keeps the connection open.
+        tokio::time::timeout(Duration::from_secs(20), chrome)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

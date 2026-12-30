@@ -171,7 +171,10 @@ fail a dispatched action. Pending commands fail with `target_crashed` on
 commands until it reloads (`pending::survives_crash` lists the browser-side
 ones). A renderer-side command waiting 5s sends a `Runtime.evaluate("0")`
 probe; no answer in 5s fails it with `unresponsive`, on a remote Chrome only
-once what it sent before has arrived (`caught_up`). A connected Chrome
+once what it sent before has arrived (`caught_up`). An iframe's own frame tree
+is asked with 2s and 2s (`Transport::ask_frame`). The question then stays open,
+and until its answer comes the iframe is silent: listed, passed over by searches,
+its commands refused. A connected Chrome
 (never a launched one) that owes a reply and sends no byte for 5s gets a
 WebSocket ping and a `Browser.getVersion`; after 30s of silence, commands that
 only read are refused until a byte arrives, and the socket is never closed for
