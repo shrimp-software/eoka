@@ -21,6 +21,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Scrolling to a target with the wheel goes past boxes and iframes that scroll
+  themselves. The first one to come under the pointer took the notches: it was
+  scrolled by mistake, and after 2 s the page jumped to the target.
 - `fill` waits up to 30 ms for a page that draws its form anew a moment after the
   change before (country, then postal code), instead of typing into the field
   that is about to go. It failed with `actionability_changed` or

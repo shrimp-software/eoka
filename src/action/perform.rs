@@ -1064,12 +1064,12 @@ const MAX_DETOURS: u8 = 3;
 /// Where the target is, and where to turn the wheel towards it for a pointer
 /// at the given point; see `wheel_place.js`.
 const WHEEL_LOOK: &str = concat!(
-    "function(x,y){",
+    "function(x,y,stuck){",
     include_str!("wheel_place.js"),
     include_str!("drawn_by.js"),
     include_str!("area.js"),
     "const {top,height}=boxOf(this);",
-    "return {top,height,place:wheelPlace(this,x,y,top+height/2>innerHeight/2)}}"
+    "return {top,height,place:wheelPlace(this,x,y,top+height/2>innerHeight/2,stuck)}}"
 );
 
 /// [`WHEEL_LOOK`] without a target: `down` or not, whatever scrolls there.
@@ -1172,7 +1172,10 @@ async fn wheel_into_view(
     let mut detours = 0;
     while turned < notches {
         let look = node
-            .call(WHEEL_LOOK, vec![json!(origin.0), json!(origin.1)])
+            .call(
+                WHEEL_LOOK,
+                vec![json!(origin.0), json!(origin.1), json!(unmoved > 0)],
+            )
             .await?;
         let WheelLook {
             top,
@@ -1191,6 +1194,10 @@ async fn wheel_into_view(
                     .human_move(dispatch, x, y, None, PathEnd::Wheel, None)
                     .await?;
                 origin = (x, y);
+                if unmoved > 0 {
+                    // The last notch went elsewhere, so another is due.
+                    (last, unmoved) = (None, 0);
+                }
                 continue;
             }
             _ => return Ok(()),
