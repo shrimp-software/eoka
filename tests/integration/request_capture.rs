@@ -345,7 +345,7 @@ async fn bodies_end(page: &eoka::Page) {
 /// coming.
 async fn load_unseen(page: &eoka::Page, count: usize) {
     let script =
-        format!("(async()=>{{for(let i=0;i<{count};i++)await(await fetch('/big?'+i)).text()}})()");
+        format!("(async()=>{{for(let i=0;i<{count};i++)try{{await(await fetch('/big?'+i)).text()}}catch(e){{throw Error(`${{i}} of {count}: ${{e}}`)}}}})()");
     page.eval(&script).discard().await.unwrap();
 }
 

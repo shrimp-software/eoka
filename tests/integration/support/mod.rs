@@ -87,6 +87,11 @@ impl HttpFixture {
                                 permit.forget();
                             }
                             let _ = socket.write_all(&response.body).await; // An aborted browser request may disconnect.
+                            // Closing first could reset the connection, and with it a body
+                            // that the browser has not read yet.
+                            let _ = socket.shutdown().await;
+                            let end = async { while socket.read(&mut buffer).await.is_ok_and(|n| n > 0) {} };
+                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), end).await;
                         });
                     },
                     completed = clients.join_next(), if !clients.is_empty() => { completed.unwrap().unwrap(); },
