@@ -178,8 +178,9 @@ const show=()=>{document.querySelector('#out').append('shown')};
 const on=(id,type,run)=>document.getElementById(id).addEventListener(type,run);
 on('timer','click',()=>setTimeout(show,60));
 on('frame','click',()=>{let n=4;const step=()=>--n?requestAnimationFrame(step):show();requestAnimationFrame(step)});
-on('message','click',()=>{const {port1,port2}=new MessageChannel();let n=0;const end=performance.now()+60;
-  port1.onmessage=()=>performance.now()<end?port2.postMessage(n++):show();port2.postMessage(n)});
+on('message','click',()=>{const {port1,port2}=new MessageChannel();let n=0;const start=performance.now();
+  port1.onmessage=()=>{const now=performance.now();if(now>start+60)return show();
+    port2.postMessage(n++);while(performance.now()<now+5);};port2.postMessage(n)});
 on('fetch','click',()=>fetch('/data').then(r=>r.text()).then(show));
 on('module','click',()=>import('/late.js').then(show,show));
 on('late','change',()=>{const from=performance.now();
@@ -188,6 +189,8 @@ on('late','change',()=>{const from=performance.now();
 
 /// A click into a text field shows no effect. The watch ends early for one,
 /// but not while the page still works on an answer to it.
+/// Work split into messages has the next one waiting during each part: in a gap
+/// with nothing waiting, Chrome tells the watch that the page is idle.
 #[tokio::test]
 #[ignore = "requires Chrome; local click fixture"]
 async fn a_click_into_a_field_waits_only_while_the_page_works_on_it() {

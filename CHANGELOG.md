@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-29
+
 ### Changed
 
 - Picking an option of a long `<select>` no longer presses one arrow key per

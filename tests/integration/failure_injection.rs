@@ -919,7 +919,7 @@ async fn a_first_click_waits_for_a_slow_first_paint() {
         assert!(signal(graphics, "-STOP"));
         let resume = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            signal(graphics, "-CONT")
+            signal(graphics, "-CONT");
         });
         let page = browser.new_page(&server.url).await.unwrap();
         let clicked = page
@@ -928,7 +928,8 @@ async fn a_first_click_waits_for_a_slow_first_paint() {
             .expect(eoka::Expectation::text("#out", "clicked"))
             .timeout(Duration::from_secs(12))
             .await;
-        assert!(resume.await.unwrap());
+        // Chrome may have replaced the process, as it does while it starts.
+        resume.await.unwrap();
         clicked.unwrap_or_else(|error| panic!("round {round}: {error:?}"));
         browser.close().await.unwrap();
     }
