@@ -1,0 +1,45 @@
+name: Probe
+on:
+  push:
+    branches: ['claude/project-thread-vif5g2-probe-*']
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: browser
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest
+      - uses: ./.github/actions/chrome
+        with:
+          platform: win64
+      - run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/eoka-chrome"
+          MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$dir")" /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q
+          echo "EOKA_TEST_CHROME_PATH=$dir/chrome-win64/chrome.exe" >> "$GITHUB_ENV"
+          dir="$(cygpath -w "$RUNNER_TEMP/tmp")"
+          mkdir -p "$RUNNER_TEMP/tmp"
+          { echo "TMP=$dir"; echo "TEMP=$dir"; } >> "$GITHUB_ENV"
+      - run: |
+          cargo nextest run --all-features --locked --no-run
+          end=$((SECONDS+720)); n=0; bad=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n+1))
+            cargo nextest run --all-features --locked --run-ignored all --retries 0 --no-fail-fast --test-threads num-cpus \
+              -E '(test(/^fetch::/) or test(/^request_capture::/) or test(/^network_idle::/)) and not test(=fetch::fetch_bypasses_service_workers)' > out.txt 2>&1 || { bad=$((bad+1)); echo "=== round $n"; grep -aE "FAIL|panicked|JavaScript error|PROBE|net::" out.txt | cut -c1-400 | head -60; }
+          done
+          echo "PROBE rounds=$n bad=$bad"
