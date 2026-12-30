@@ -944,12 +944,21 @@ pub(crate) async fn is_visible(page: &Page, spec: &LocatorSpec) -> Result<bool> 
 /// Calls `body` on the element `spec` pins, in the isolated world, and
 /// returns its result by value. A node removed from the document can still be
 /// read. The node's object group is released on drop.
+///
+/// `remembered` is the key of the search that found it, for a node of the top
+/// document: one call then does, instead of two.
 pub(crate) async fn call_on(
     page: &Page,
     spec: &LocatorSpec,
+    remembered: Option<&str>,
     body: &'static str,
     args: Vec<Value>,
 ) -> Result<Value> {
+    if let Some(key) = remembered {
+        if let Some(value) = call_on_remembered(page.session(), key, body, &args).await? {
+            return Ok(value);
+        }
+    }
     let params = pinned(spec).ok_or_else(|| Error::cdp_msg("element reads need a pinned node"))?;
     let look = Look {
         script: body,
@@ -960,6 +969,41 @@ pub(crate) async fn call_on(
         .await?
         .look()
         .await
+}
+
+/// `None` if the world no longer has the node, or is gone itself: the node's
+/// backend id then tells what became of it.
+async fn call_on_remembered(
+    session: &Session,
+    key: &str,
+    body: &'static str,
+    args: &[Value],
+) -> Result<Option<Value>> {
+    let world = isolated_world(session, session.target_id().as_str()).await?;
+    if world.fresh {
+        return Ok(None);
+    }
+    let mut arguments = vec![json!({ "value": world.token })];
+    arguments.extend(args.iter().map(|arg| json!({ "value": arg })));
+    let params = json!({
+        "functionDeclaration":world.kept.on_remembered(body, key),
+        "arguments":arguments,
+        "executionContextId":world.context,
+        "returnByValue":true,
+    });
+    let reply = match session
+        .send::<_, Value>("Runtime.callFunctionOn", &params)
+        .await
+    {
+        Err(error) if classify::is_stale_world(&error) => return Ok(None),
+        reply => reply?,
+    };
+    let mut value = call_value(&reply)?;
+    let Some(value) = value.get_mut(0).map(Value::take) else {
+        return Ok(None);
+    };
+    world.kept.note(body);
+    Ok(Some(value))
 }
 
 /// `spec` with the first index unless it names one, so several matches are
@@ -1018,6 +1062,7 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
                 backend_node_id,
                 frame_id: node.frame_id.clone(),
                 document,
+                remembered: None,
             })
             .collect());
     }
@@ -1057,6 +1102,8 @@ async fn element(page: &Page, node: &Node, object: &str, document: u64) -> Resul
         backend_node_id: describe(&node.session, object).await?,
         frame_id: node.frame_id.clone(),
         document,
+        // Only the search's own result is remembered, not a list's elements.
+        remembered: (object == node.object && node.frame_id.is_none()).then(|| node.group.clone()),
     })
 }
 
@@ -1976,8 +2023,10 @@ async fn run_query(
     let look = node.look.as_ref().filter(|_| !by_value);
     let declaration = if look.is_some() {
         world.kept.checked_and_held(function, &node.group)
-    } else {
+    } else if by_value {
         world.kept.checked(function)
+    } else {
+        world.kept.checked_and_remembered(function, &node.group)
     };
     let params = json!({
         "functionDeclaration":declaration,

@@ -470,7 +470,7 @@ async fn serve_blank(session: &Session, setup: &SessionSetup, url: &str) -> Resu
             json!({"urlPattern": url, "resourceType": "Document", "requestStage": "Request"});
         let bypass = json!({ "bypass": true });
         // `fetch.js` reads each body itself: Chrome need not keep any.
-        let network = json!({"maxPostDataSize":1,"maxTotalBufferSize":0,"maxResourceBufferSize":0});
+        let network = crate::cdp::NETWORK_ENABLE_NO_BODIES;
         let requests = try_join(
             session.send::<_, Value>("Network.enable", &network),
             session.send::<_, Value>("Network.setBypassServiceWorker", &bypass),

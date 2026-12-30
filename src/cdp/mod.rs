@@ -15,6 +15,7 @@ pub(crate) mod connection;
 pub(crate) mod discover;
 mod headers;
 mod network_idle;
+mod network_use;
 mod poll;
 pub(crate) mod profile;
 #[cfg(feature = "cdp-proxy")]
@@ -33,6 +34,7 @@ pub use command::Command;
 pub(crate) use connection::ObjectGroup;
 pub use connection::{Connection, Session};
 pub use discover::{auto_connect, discover_browser_ws, discover_pages, PageTarget};
+pub(crate) use network_use::NetworkHold;
 #[cfg(feature = "cdp-proxy")]
 pub use proxy::{CdpProxy, CdpProxyOptions, ProxyMode, RuntimeMode};
 pub use transport::{

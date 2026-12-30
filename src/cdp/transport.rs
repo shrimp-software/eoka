@@ -260,6 +260,7 @@ pub struct Transport {
     request_base_auth: bool,
     /// Proxy credentials of sessions whose proxy is not the browser's.
     session_auth: interception::SessionAuth,
+    network_uses: super::network_use::NetworkUses,
     /// Timeout for CDP commands
     cmd_timeout: std::time::Duration,
     /// How long a renderer command waits before its page is probed, and how
@@ -481,6 +482,9 @@ impl Transport {
             link.check(method)?;
         }
         let session = session_id.map(Arc::<str>::from);
+        if let Some(session) = session_id.filter(|_| method.starts_with("Network.")) {
+            self.network_use(session).sending(method);
+        }
         let (data, response) = self.prepare_command(session.as_ref(), method, params, false)?;
         let id = response.registration.id;
         let probed = session.as_ref().filter(|_| !survives_crash(method));
@@ -903,6 +907,12 @@ impl Transport {
             Some(credentials) => credentials.is_some(),
             None => self.request_base_auth,
         }
+    }
+
+    /// Who needs `session`'s Network domain. Forgotten when it detaches.
+    pub(super) fn network_use(&self, session: &str) -> Arc<super::network_use::NetworkUse> {
+        let mut uses = self.network_uses.lock_unpoisoned();
+        Arc::clone(uses.entry(session.to_owned()).or_default())
     }
 
     pub(crate) fn install_response_route(

@@ -30,6 +30,7 @@ pub(super) struct FetchInterceptor {
     pub requests: RequestRoutes,
     pub proxy_auth: Option<(String, String)>,
     pub session_auth: SessionAuth,
+    pub network_uses: crate::cdp::network_use::NetworkUses,
 }
 
 impl FetchInterceptor {
@@ -64,6 +65,7 @@ impl FetchInterceptor {
             "Target.detachedFromTarget" => {
                 if let Some(detached) = params["sessionId"].as_str() {
                     self.session_auth.lock_unpoisoned().remove(detached);
+                    self.network_uses.lock_unpoisoned().remove(detached);
                 }
                 EventAction::Forward
             }
