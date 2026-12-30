@@ -9,7 +9,7 @@
 //! messages. It starts before the monitor's own session stops, so no request is
 //! missed.
 
-use super::{setup_commands, IdleState};
+use super::{setup_commands, IdleState, TOO_MUCH};
 use crate::cdp::{transport::parse_event, Transport};
 use crate::util::LockExt;
 use crate::{Error, Result};
@@ -308,7 +308,7 @@ async fn start(state: Arc<IdleState>) {
     }
     // The messages are too much for the link: nothing else may keep asking for
     // them, and they are no longer counted here.
-    state.loaded(usize::MAX);
+    state.loaded(TOO_MUCH);
     // From here on both sessions are followed. An event the hidden page sent
     // earlier came from the monitor's own session too.
     let stopped = transport

@@ -13,7 +13,7 @@ use super::{
     destination::DestinationWatch,
     dispatch::Dispatch,
     effects::{self, Effect},
-    locator::{is_pinned, resolve_settled, Look, Node, Pick},
+    locator::{is_pinned, resolve_settled, Look, Node, Pick, Unread},
     perform::{self, Back, Verification},
     reformat::{emptied, reformatted},
     url_match::url_matches,
@@ -157,7 +157,7 @@ impl Page {
                 Vec::new()
             };
             let main_frame = self.main_frame_before(&action, &dispatch).await?;
-            let mut events = self.session().transport().subscribe();
+            let mut events = self.session().transport().events();
             // A plain click reports what it visibly did; see `effects`.
             let probe =
                 exploratory && options.expect.is_none() && matches!(action, Action::Click { .. });
@@ -1127,11 +1127,16 @@ impl Page {
             _ => Look::state(),
         };
         let pick = Pick::whole(target);
-        let Some(mut node) = resolve_settled(self, target, pick, &look, || {}).await? else {
-            return Ok(Observed::new(
-                matches!(expect, Expectation::Hidden { .. }),
-                format!("{target} was not found"),
-            ));
+        let unread = Unread::default();
+        let node = resolve_settled(self, target, pick, &look, &unread, || {}).await?;
+        let Some(mut node) = node else {
+            let hidden = matches!(expect, Expectation::Hidden { .. });
+            // It may still be shown in an iframe that hangs.
+            let (holds, seen) = match unread.frame() {
+                Some(frame) => (false, format!("{target} was not found, but {frame}")),
+                None => (hidden, format!("{target} was not found")),
+            };
+            return Ok(Observed::new(holds, seen));
         };
         let properties = node.look().await?;
         if matches!(expect, Expectation::Enabled { .. }) && properties["visible"] != true {

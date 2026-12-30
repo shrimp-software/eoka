@@ -390,49 +390,76 @@ async fn a_crashed_iframe_leaves_the_rest_of_the_page_usable() {
     }
 }
 
+/// Two cross-site iframes with a form each, which can be made to hang.
+struct Hanging {
+    fixture: HttpFixture,
+    asked: Arc<Notify>,
+    answer: Arc<Notify>,
+}
+
+impl Hanging {
+    async fn start() -> Self {
+        let (asked, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let (hangs, goes_on) = (Arc::clone(&asked), Arc::clone(&answer));
+        let fixture = HttpFixture::start(move |request| {
+            let (hangs, goes_on) = (Arc::clone(&hangs), Arc::clone(&goes_on));
+            async move {
+                let port = request.headers["host"].rsplit(':').next().unwrap();
+                Response::html(&match request.target.as_str() {
+                    "/" => ["b.test", "c.test"]
+                        .map(|host| format!("<iframe src='http://{host}:{port}/form'></iframe>"))
+                        .concat(),
+                    "/hang" => {
+                        hangs.notify_one();
+                        goes_on.notified().await;
+                        String::new()
+                    }
+                    _ => FORM.to_owned(),
+                })
+            }
+        })
+        .await;
+        Self {
+            fixture,
+            asked,
+            answer,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://a.test:{}/", self.fixture.port())
+    }
+
+    /// Blocks the frame's process as an endless loop does, but without taking a
+    /// processor, until `answer`. Then the frame runs `after`.
+    async fn hang(&self, page: &Page, frame: &FrameId, after: &str) {
+        page.eval::<()>(&format!(
+            "setTimeout(() => {{
+                const request = new XMLHttpRequest();
+                request.open('GET', '/hang', false);
+                request.send();
+                {after}
+            }}, 0)"
+        ))
+        .frame(Frame::Id(frame.clone()))
+        .discard()
+        .await
+        .unwrap();
+        self.asked.notified().await;
+    }
+}
+
 /// An iframe whose script never yields costs the rest of the page one wait of a
 /// few seconds, and is read again once it goes on.
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn an_iframe_that_hangs_leaves_the_rest_of_the_page_usable() {
-    let (asked, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let (hangs, goes_on) = (Arc::clone(&asked), Arc::clone(&answer));
-    let fixture = HttpFixture::start(move |request| {
-        let (hangs, goes_on) = (Arc::clone(&hangs), Arc::clone(&goes_on));
-        async move {
-            let port = request.headers["host"].rsplit(':').next().unwrap();
-            Response::html(&match request.target.as_str() {
-                "/" => ["b.test", "c.test"]
-                    .map(|host| format!("<iframe src='http://{host}:{port}/form'></iframe>"))
-                    .concat(),
-                "/hang" => {
-                    hangs.notify_one();
-                    goes_on.notified().await;
-                    String::new()
-                }
-                _ => FORM.to_owned(),
-            })
-        }
-    })
-    .await;
-    let url = format!("http://a.test:{}/", fixture.port());
+    let hanging = Hanging::start().await;
     for browser in browsers().await {
-        let page = browser.new_page(&url).await.unwrap();
+        let page = browser.new_page(&hanging.url()).await.unwrap();
         let stuck = frame(&page, "b.test", "/form").await;
         let alive = frame(&page, "c.test", "/form").await;
-        // Blocks its process as an endless loop does, but takes no processor.
-        page.eval::<()>(
-            "setTimeout(() => {
-                const request = new XMLHttpRequest();
-                request.open('GET', '/hang', false);
-                request.send();
-            }, 0)",
-        )
-        .frame(Frame::Id(stuck.clone()))
-        .discard()
-        .await
-        .unwrap();
-        asked.notified().await;
+        hanging.hang(&page, &stuck, "").await;
 
         let found = page.locator(LocatorSpec::text("c.test")).element().await;
         assert_eq!(found.unwrap().text().await.unwrap(), "c.test");
@@ -451,13 +478,68 @@ async fn an_iframe_that_hangs_leaves_the_rest_of_the_page_usable() {
         let error = read.await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
         drop(frames);
+        // Nor is it waited for when something is to go.
+        page.wait_until(Expectation::hidden(LocatorSpec::text("spinner")))
+            .timeout(Duration::from_secs(20))
+            .await
+            .unwrap();
 
-        answer.notify_one();
+        hanging.answer.notify_one();
         page.wait_until(Expectation::visible(LocatorSpec::text("b.test")))
             .timeout(Duration::from_secs(20))
             .await
             .unwrap();
         click_counts(&page, &stuck, "b.test").await;
+        browser.close().await.unwrap();
+    }
+}
+
+/// Regression: `exists` said no, and a wait for something to go succeeded, for
+/// an element in an iframe that only hung.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_hanging_iframe_that_was_used_is_not_taken_for_empty() {
+    let hanging = Hanging::start().await;
+    for browser in browsers().await {
+        let page = browser.new_page(&hanging.url()).await.unwrap();
+        let stuck = frame(&page, "b.test", "/form").await;
+        frame(&page, "c.test", "/form").await;
+        let inside = || page.locator(LocatorSpec::text("b.test"));
+        assert!(inside().exists().await.unwrap());
+        let after = "document.body.textContent = 'done'";
+        hanging.hang(&page, &stuck, after).await;
+
+        for error in [
+            inside().exists().await.err(),
+            inside().count().await.err(),
+            inside().state().await.err(),
+            inside().all().await.err(),
+        ] {
+            let error = error.expect("the iframe cannot tell");
+            assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
+        }
+        let gone = |seconds| {
+            page.wait_until(Expectation::hidden(LocatorSpec::text("b.test")))
+                .timeout(Duration::from_secs(seconds))
+        };
+        let error = gone(1).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Timeout, "{error}");
+        assert!(error.message().contains("does not answer"), "{error}");
+        // What the rest of the page shows is as certain as ever.
+        let outside = page.locator(LocatorSpec::text("c.test"));
+        assert!(outside.exists().await.unwrap());
+
+        let answers = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            hanging.answer.notify_one();
+        };
+        let gone = std::future::IntoFuture::into_future(gone(20));
+        let (gone, ()) = futures_util::future::join(gone, answers).await;
+        gone.unwrap();
+        let shown = page.eval::<String>("document.body.textContent");
+        let shown = shown.frame(Frame::Id(stuck)).await.unwrap();
+        assert_eq!(shown, "done", "the wait ended before the iframe answered");
+        assert!(!inside().exists().await.unwrap());
         browser.close().await.unwrap();
     }
 }

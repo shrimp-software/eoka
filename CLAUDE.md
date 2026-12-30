@@ -174,7 +174,9 @@ probe; no answer in 5s fails it with `unresponsive`, on a remote Chrome only
 once what it sent before has arrived (`caught_up`). An iframe's own frame tree
 is asked with 2s and 2s (`Transport::ask_frame`). The question then stays open,
 and until its answer comes the iframe is silent: listed, passed over by searches,
-its commands refused. A connected Chrome
+its commands refused. One where a search found something before
+(`SilentFrames::is_used`) gets the usual 5s and 5s, and a miss that passed over it
+is no answer (`src/action/locator/unread.rs`). A connected Chrome
 (never a launched one) that owes a reply and sends no byte for 5s gets a
 WebSocket ping and a `Browser.getVersion`; after 30s of silence, commands that
 only read are refused until a byte arrives, and the socket is never closed for

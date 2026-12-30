@@ -3,7 +3,7 @@ use super::{
     dispatch::Dispatch,
     locator::{
         is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Pick, Press,
-        PROPERTIES,
+        Unread, PROPERTIES,
     },
     popup::{is_open, Route, Way},
     Action, ClickCount, DispatchState, Evidence, LocatorQuery, LocatorSpec, OptionMatch, Pace,
@@ -479,7 +479,7 @@ async fn look_up(
         Action::ScrollIntoView { .. } => Pick::whole(target),
         _ => Pick::one(target),
     };
-    resolve_settled(page, target, pick, &look, || {
+    resolve_settled(page, target, pick, &look, &Unread::default(), || {
         dispatch.note("preparation: target matches several elements, one animating");
     })
     .await
@@ -1682,14 +1682,8 @@ pub(super) async fn perform(
             }
             let guard = page.session().temporary_headers().await?;
             let result = async {
-                {
-                    let network = page.session().network_use();
-                    let (enable, _turn) = network.for_headers().await;
-                    let enable = serde_json::to_value(enable)?;
-                    dispatch
-                        .send(page.session(), "Network.enable", enable, true)
-                        .await?;
-                }
+                dispatch.prepare().await?;
+                page.session().enable_headers().await?;
                 dispatch
                     .send(
                         page.session(),

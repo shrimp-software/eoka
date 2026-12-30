@@ -271,10 +271,14 @@ pub(super) struct IdleState {
     after: Mutex<Option<After>>,
 }
 
-/// What to do once the page has loaded `left` more bytes.
+/// [`IdleState::loaded`] by a page whose messages fill the link.
+pub(super) const TOO_MUCH: usize = usize::MAX;
+
+/// What to do once the page has loaded `left` more bytes. `run` is told whether
+/// its messages are too much for the link, which makes it due at once.
 struct After {
     left: usize,
-    run: Box<dyn FnOnce() + Send>,
+    run: Box<dyn FnOnce(bool) + Send>,
 }
 
 impl IdleState {
@@ -314,7 +318,7 @@ impl IdleState {
         let due = after.take_if(|waiting| waiting.left == 0);
         drop(after);
         if let Some(due) = due {
-            (due.run)();
+            (due.run)(bytes == TOO_MUCH);
         }
     }
 
@@ -335,7 +339,7 @@ impl IdleState {
 
     /// Handles an event of one of this monitor's sessions.
     fn route(self: &Arc<Self>, session: &str, method: &str, params: &Value) {
-        self.loaded(loaded_bytes(method, params));
+        self.loaded(loaded_bytes(method, params, self.filter.is_some()));
         match &self.filter {
             Some(filter) => filter.event(self, session, method, params),
             None => self.event(method, params),
@@ -744,11 +748,16 @@ impl NetworkMonitor {
     }
 
     /// Runs `run` once the page has loaded `bytes` more, instead of what an
-    /// earlier call asked for.
-    pub(crate) fn after_loading(&self, bytes: usize, run: Box<dyn FnOnce() + Send>) {
-        *self.state.after.lock_unpoisoned() = Some(After { left: bytes, run });
+    /// earlier call asked for. [`TOO_MUCH`] waits for no more than that and
+    /// leaves an earlier call alone.
+    pub(crate) fn after_loading(&self, bytes: usize, run: Box<dyn FnOnce(bool) + Send>) {
+        let mut after = self.state.after.lock_unpoisoned();
+        if bytes != TOO_MUCH || after.is_none() {
+            *after = Some(After { left: bytes, run });
+        }
+        drop(after);
         if self.state.filter.as_ref().is_some_and(Filter::is_filtering) {
-            self.state.loaded(usize::MAX);
+            self.state.loaded(TOO_MUCH);
         }
     }
 

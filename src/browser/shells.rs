@@ -498,7 +498,7 @@ async fn serve_blank(session: &Session, setup: &SessionSetup, url: &str) -> Resu
 
 /// Navigate to `url` and wait until its document replaced the current one.
 async fn commit(session: &Session, url: &str) -> Result<()> {
-    let mut events = session.transport().subscribe();
+    let mut events = session.transport().events();
     let reply: Value = session
         .send("Page.navigate", &json!({ "url": url }))
         .await?;

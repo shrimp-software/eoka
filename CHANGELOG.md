@@ -21,8 +21,12 @@ All notable changes to this project will be documented in this file.
   tabs with it. The first of several tabs to act no longer loses the front either.
 - A stopped or dropped `RequestCapture` no longer leaves Chrome keeping every
   response body of the page (up to 200 MB a tab) and reporting every request and
-  socket message a second time. Both end once the page has loaded about 1 MiB
-  more; until then a later capture reads the earlier bodies as before. Extra
+  socket message a second time. Both end once the page has loaded about 16 MiB
+  more, or sooner if its socket messages crowd the connection to a distant
+  Chrome; until then a later capture reads the earlier bodies as before. Code that
+  subscribes to all events goes on getting the page's requests, unless socket
+  messages fill that connection, and a `Network.enable` of your own is left alone
+  even if it is sent at the same moment. Extra
   headers alone (`set_extra_headers`, a `goto` with `headers`) no longer make
   Chrome keep bodies at all.
 - A screenshot of a tab behind another one no longer waits for something to move in
@@ -47,6 +51,9 @@ All notable changes to this project will be documented in this file.
   them waits 4 s for the iframe and the later ones not at all: it is listed,
   commands on its session fail with `unresponsive`, and searches pass over it
   until it answers. An iframe that is busy for up to about 4 s is read as before.
+  One where a search has found something is given 10 s, and is not taken for empty
+  after that: `exists`, `count`, `state` and `all` still fail with `unresponsive`
+  when nothing matches elsewhere, and a wait for something to go goes on.
 - `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
   themselves finds the one with the text, not the `<div>`, whose middle a click
   pressed.

@@ -91,8 +91,12 @@ A cross-site iframe that crashed stays in the list with an empty URL; using it
 fails with `target_crashed`, and the rest of the page works as usual.
 One whose script never yields holds up the first call that looks at all frames
 for 4 s. After that it is listed without the frames inside it, commands on its
-session fail with `unresponsive`, and searches (`exists`, `count`, waits, also
-for something to go) pass over it, until it answers.
+session fail with `unresponsive`, and searches pass over it, until it answers.
+If a search has found something in it before (or in a frame inside it), it is
+waited for longer, 10 s, and what it may still show is not taken for gone: when
+nothing matches elsewhere, `exists`, `count`, `state` and `all` fail with
+`unresponsive`, and a wait for something to go goes on until the iframe answers.
+An iframe where nothing was ever found counts as empty meanwhile.
 Framed evaluation uses CDP isolated worlds without enabling `Runtime`; it
 can access cross-origin frame DOM, but not page-owned JavaScript globals.
 `Frame::element(target)` takes any locator (CSS, `text:`, `role:`, ...) that
