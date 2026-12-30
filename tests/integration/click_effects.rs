@@ -203,6 +203,7 @@ async fn a_click_into_a_field_waits_only_while_the_page_works_on_it() {
     .await;
     let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
     let page = browser.new_page(&server.url).await.unwrap();
+    let mut shown = String::new();
     for id in ["timer", "frame", "message", "fetch", "module"].repeat(3) {
         let (kind, _, elapsed) = effect(&page, &format!("#{id}")).await;
         // On a slow host the answer may come after the watch, but the watch
@@ -211,6 +212,12 @@ async fn a_click_into_a_field_waits_only_while_the_page_works_on_it() {
             kind == "dom_change" || elapsed >= 250,
             "{id}: {kind} after {elapsed}ms"
         );
+        // An answer after its watch must not land in the next one, which
+        // would take the page for one that changes by itself.
+        shown.push_str("shown");
+        page.wait_until(Expectation::text("#out", shown.as_str()))
+            .await
+            .unwrap();
     }
     let (kind, _, _) = effect(&page, "#late").await;
     page.wait_until(Expectation::url_contains("#late"))
