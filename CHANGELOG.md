@@ -13,6 +13,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A tab that opens in a window no longer hides the tab that is about to click,
+  hover or drag there. Chrome then held the pointer for 5 s, and the window's other
+  tabs with it. The first of several tabs to act no longer loses the front either.
 - Raw mouse and key input (`page.mouse()`, `page.keyboard()`, `page.human()`)
   right after a page load is no longer lost in a headed window whose first paint is
   late. Chrome dropped it and acknowledged it, and so it did a `type_text` or key

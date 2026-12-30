@@ -169,6 +169,63 @@ async fn tabs_sharing_a_window_can_all_act_at_once() {
     browser.close().await.unwrap();
 }
 
+/// A Chrome, and a plain connection to it, whose pages are tabs of one window.
+async fn connected() -> (eoka::Browser, eoka::Browser) {
+    let owner = support::launch(|c| {
+        c.launch
+            .extra_args
+            .push("--remote-debugging-port=0".to_owned());
+    })
+    .await;
+    let endpoint = owner.endpoint().unwrap().to_owned();
+    let browser = eoka::Browser::connect(endpoint).await.unwrap();
+    (owner, browser)
+}
+
+/// Hovers over two elements of `page` in turn, and returns the longest hover.
+async fn slowest_hover(page: &eoka::Page) -> std::time::Duration {
+    let mut slowest = std::time::Duration::ZERO;
+    for id in ["#a", "#b"].repeat(10) {
+        let started = std::time::Instant::now();
+        page.locator(id).hover().await.unwrap();
+        slowest = slowest.max(started.elapsed());
+    }
+    let entered: u32 = page.eval("n").await.unwrap();
+    assert_eq!(entered, 20, "every hover reached the page");
+    slowest
+}
+
+const HOVERS: &str = "<button id=a onmouseenter=n++>A</button>\
+    <button id=b onmouseenter=n++>B</button><script>n=0</script>";
+
+/// A tab opens in front. One that was hidden with a pointer move on its way
+/// had that move held by Chrome for 5s, and its window's other tabs with it.
+#[tokio::test]
+#[ignore = "requires Chrome; local click fixture"]
+async fn a_tab_that_opens_does_not_hold_up_the_tab_that_acts() {
+    let server = support::HttpFixture::html(HOVERS).await;
+    let (owner, browser) = connected().await;
+    let mut acting = Vec::new();
+    for _ in 0..4 {
+        acting.push(browser.new_page(&server.url).await.unwrap());
+    }
+    let opening = (0..4).map(|_| async {
+        for _ in 0..8 {
+            let other = browser.new_page(&server.url).await.unwrap();
+            browser.close_tab(other.target_id()).await.unwrap();
+        }
+    });
+    let (slowest, _) = futures_util::future::join(
+        futures_util::future::join_all(acting.iter().map(slowest_hover)),
+        futures_util::future::join_all(opening),
+    )
+    .await;
+    let slowest = slowest.into_iter().max().unwrap();
+    assert!(slowest.as_secs() < 4, "a hover took {slowest:?}");
+    browser.disconnect().await.unwrap();
+    owner.close().await.unwrap();
+}
+
 const FIELDS: &str = r#"<p id="out"></p>
 <input id="plain"><input id="combo" role="combobox"><button id="dead">Nothing</button>
 <input id="timer"><input id="frame"><input id="message"><input id="fetch"><input id="module">

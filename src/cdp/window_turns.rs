@@ -8,7 +8,10 @@
 use crate::util::{spawn_detached, LockExt};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::Duration,
 };
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
@@ -23,19 +26,44 @@ pub(super) type Window = Arc<AsyncMutex<()>>;
 
 /// The windows tabs have taken turns in, kept by those tabs.
 #[derive(Default)]
-pub(super) struct Windows(Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>);
+pub(super) struct Windows {
+    queues: Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>,
+    /// Tabs eoka opened without a window of their own.
+    shared_tabs: AtomicUsize,
+}
 
 impl Windows {
-    /// Whether an open tab ever had to be shown.
+    /// Whether tabs may share a window: an open one had to be shown before,
+    /// or eoka opened several without a window of their own.
     pub(super) fn contended(&self) -> bool {
-        self.0
-            .lock_unpoisoned()
-            .values()
-            .any(|window| window.strong_count() > 0)
+        self.shared_tabs.load(Ordering::Relaxed) > 1 || !self.known().is_empty()
+    }
+
+    fn known(&self) -> Vec<Window> {
+        let windows = self.queues.lock_unpoisoned();
+        let mut known: Vec<_> = windows
+            .iter()
+            .filter_map(|(id, window)| Some((*id, window.upgrade()?)))
+            .collect();
+        known.sort_unstable_by_key(|(id, _)| *id);
+        known.into_iter().map(|(_, window)| window).collect()
+    }
+
+    /// The front of every window with a queue, for a tab about to open in
+    /// one of them: it comes up in front, and would hide the tab that acts.
+    pub(super) async fn turns_to_open_a_tab(&self) -> Vec<WindowTurn> {
+        self.shared_tabs.fetch_add(1, Ordering::Relaxed);
+        // One by one, in one order, so that two tabs that open never wait
+        // for each other.
+        let mut turns = Vec::new();
+        for window in self.known() {
+            turns.push(WindowTurn::take(window).await);
+        }
+        turns
     }
 
     pub(super) fn window(&self, id: i64) -> Window {
-        let mut windows = self.0.lock_unpoisoned();
+        let mut windows = self.queues.lock_unpoisoned();
         if let Some(window) = windows.get(&id).and_then(Weak::upgrade) {
             return window;
         }
@@ -92,12 +120,29 @@ mod tests {
         drop((second, window));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_new_tab_waits_for_the_tab_that_acts() {
+        let windows = Windows::default();
+        assert!(windows.turns_to_open_a_tab().await.is_empty());
+        assert!(!windows.contended(), "a lone tab takes no turns");
+        assert!(windows.turns_to_open_a_tab().await.is_empty());
+        assert!(windows.contended(), "two tabs may hide each other");
+
+        let window = windows.window(1);
+        let acting = WindowTurn::take(Arc::clone(&window)).await;
+        let mut opening = std::pin::pin!(windows.turns_to_open_a_tab());
+        let waited = tokio::time::timeout(Duration::from_secs(1), &mut opening).await;
+        assert!(waited.is_err());
+        drop(acting);
+        assert_eq!(opening.await.len(), 1);
+    }
+
     #[test]
     fn a_window_is_forgotten_with_its_last_tab() {
         let windows = Windows::default();
         drop(windows.window(1));
         assert!(!windows.contended());
         let _kept = windows.window(2);
-        assert_eq!(windows.0.lock_unpoisoned().len(), 1);
+        assert_eq!(windows.queues.lock_unpoisoned().len(), 1);
     }
 }

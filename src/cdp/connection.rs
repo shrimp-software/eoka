@@ -208,6 +208,12 @@ impl Connection {
         new_window: bool,
         background: bool,
     ) -> Result<String> {
+        // Until the tab is there, and in front.
+        let _turns = if new_window || background {
+            Vec::new()
+        } else {
+            self.transport.windows.turns_to_open_a_tab().await
+        };
         let result: TargetCreateTargetResult = self
             .transport
             .send(
