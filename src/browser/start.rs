@@ -57,6 +57,7 @@ impl IntoFuture for Launch {
 pub struct Connect {
     pub(super) endpoint: Endpoint,
     pub(super) config: BrowserConfig,
+    pub(super) native_languages: Option<Vec<String>>,
 }
 
 impl Connect {
@@ -81,6 +82,15 @@ impl Connect {
         self
     }
 
+    /// The languages this Chrome sends by itself, as an earlier connection to
+    /// it reported them with [`Browser::native_languages`]. A stealth
+    /// connection otherwise opens a blank tab for a moment to read them, which
+    /// is most of the time it takes. A wrong list shows: the pages claim it.
+    pub fn native_languages(mut self, languages: Vec<String>) -> Self {
+        self.native_languages = Some(languages);
+        self
+    }
+
     /// CDP command and WebSocket connection timeout (default 30s).
     pub fn cdp_timeout(mut self, timeout: Duration) -> Self {
         self.config.cdp_timeout = timeout;
@@ -99,6 +109,10 @@ impl IntoFuture for Connect {
     type IntoFuture = BrowserFuture;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(Browser::connect_configured(self.endpoint, self.config))
+        Box::pin(Browser::connect_configured(
+            self.endpoint,
+            self.config,
+            self.native_languages,
+        ))
     }
 }

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `Browser::native_languages` and `Connect::native_languages`: a program that
+  connects to the same Chrome again can pass on the languages it sends, and saves
+  the blank tab that a stealth connection opens to read them.
+
 ### Changed
 
 - The first search on each page and in each frame sends a distant Chrome about a

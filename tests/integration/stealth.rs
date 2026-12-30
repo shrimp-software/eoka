@@ -1103,24 +1103,35 @@ async fn connected_stealth_keeps_the_running_chromes_languages() {
         c.launch.extra_args.push("--accept-lang=de-DE,de".into());
     })
     .await;
-    let connected = eoka::Browser::connect(host.endpoint().unwrap())
-        .stealth(eoka::Stealth::default(), eoka::Viewport::default())
-        .cdp_timeout(Duration::from_secs(5))
-        .await
-        .unwrap();
-    let page = connected.new_page(&fixture.url).await.unwrap();
-    let requests = seen.lock().unwrap().clone();
-    let navigation = requests
-        .iter()
-        .find(|names| names.iter().any(|name| name == "upgrade-insecure-requests"))
-        .unwrap_or_else(|| panic!("no navigation request: {requests:?}"));
-    assert_eq!(
-        navigation.last().map(String::as_str),
-        Some("accept-language"),
-        "{navigation:?}"
-    );
-    let languages: Vec<String> = page.eval("navigator.languages").await.unwrap();
-    assert_eq!(languages, ["de-DE", "de"]);
+    let connect = || {
+        eoka::Browser::connect(host.endpoint().unwrap())
+            .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+            .cdp_timeout(Duration::from_secs(5))
+    };
+    let first = connect().await.unwrap();
+    let native = first.native_languages().unwrap().to_vec();
+    assert_eq!(native, ["de-DE", "de"]);
+    // The second is told what the first read.
+    let second = connect().native_languages(native).await.unwrap();
+    for connected in [first, second] {
+        seen.lock().unwrap().clear();
+        let page = connected.new_page(&fixture.url).await.unwrap();
+        let requests = seen.lock().unwrap().clone();
+        let navigation = requests
+            .iter()
+            .find(|names| names.iter().any(|name| name == "upgrade-insecure-requests"))
+            .unwrap_or_else(|| panic!("no navigation request: {requests:?}"));
+        assert_eq!(
+            navigation.last().map(String::as_str),
+            Some("accept-language"),
+            "{navigation:?}"
+        );
+        let languages: Vec<String> = page.eval("navigator.languages").await.unwrap();
+        assert_eq!(languages, ["de-DE", "de"]);
+    }
+    // It does not look again.
+    let told = connect().native_languages(vec!["fr".into()]).await.unwrap();
+    assert_eq!(told.native_languages().unwrap(), ["fr"]);
 }
 
 /// A replaced getter is a tell (Nordstrom flagged eoka for it), so the

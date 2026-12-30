@@ -663,6 +663,7 @@ pub async fn eoka::Browser::fetch(&self, &eoka::FetchRequest) -> eoka::Result<eo
 pub fn eoka::Browser::is_connected(&self) -> bool
 pub fn eoka::Browser::launch() -> eoka::Launch
 pub fn eoka::Browser::launch_with(impl core::ops::function::FnOnce(&mut eoka::BrowserConfig)) -> eoka::Launch
+pub fn eoka::Browser::native_languages(&self) -> core::option::Option<&[alloc::string::String]>
 pub async fn eoka::Browser::new_blank_page(&self) -> eoka::Result<eoka::Page>
 pub fn eoka::Browser::new_context(&self) -> eoka::NewContext<'_>
 pub async fn eoka::Browser::new_page(&self, &str) -> eoka::Result<eoka::Page>
@@ -815,6 +816,7 @@ pub struct eoka::Connect
 impl eoka::Connect
 pub fn eoka::Connect::cdp_timeout(self, core::time::Duration) -> Self
 pub fn eoka::Connect::ignore_cert_errors(self) -> Self
+pub fn eoka::Connect::native_languages(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn eoka::Connect::proxy_credentials(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn eoka::Connect::stealth(self, eoka::Stealth, eoka::Viewport) -> Self
 impl core::future::into_future::IntoFuture for eoka::Connect
