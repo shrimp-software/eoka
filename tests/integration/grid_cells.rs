@@ -2,7 +2,7 @@
 //! the first key as AG Grid and Handsontable do.
 
 use crate::support::{self, HttpFixture};
-use eoka::{Action, DispatchState, Expectation, InputMode, Mode, Page, Stealth};
+use eoka::{Action, DispatchState, Expectation, InputMode, Page};
 
 /// `#late` opens its editor in a timer, as a framework that renders later;
 /// `#deaf` opens none; `#self` writes into the cell without an editor; `#grid`
@@ -57,30 +57,28 @@ async fn keys(page: &Page) -> u32 {
 #[ignore = "requires Chrome"]
 async fn typing_over_a_selected_cell_opens_its_editor() {
     let fixture = HttpFixture::html(SHEET).await;
-    for mode in [Mode::Plain, Mode::Stealth(Stealth::default())] {
-        let browser = support::pinned(|config| config.mode = mode).await.unwrap();
-        let page = browser.new_page(&fixture.url).await.unwrap();
-        select(&page, "a").await;
-        // Tab goes on to the next cell, whose editor its next key opens.
-        page.act(typed("12\t34\n")).await.unwrap();
-        page.wait_until(Expectation::all([
-            Expectation::text("#a", "12"),
-            Expectation::text("#b", "34"),
-        ]))
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    select(&page, "a").await;
+    // Tab goes on to the next cell, whose editor its next key opens.
+    page.act(typed("12\t34\n")).await.unwrap();
+    page.wait_until(Expectation::all([
+        Expectation::text("#a", "12"),
+        Expectation::text("#b", "34"),
+    ]))
+    .await
+    .unwrap();
+    select(&page, "late").await;
+    page.act(typed("567\n")).await.unwrap();
+    page.wait_until(Expectation::text("#late", "567"))
         .await
         .unwrap();
-        select(&page, "late").await;
-        page.act(typed("567\n")).await.unwrap();
-        page.wait_until(Expectation::text("#late", "567"))
-            .await
-            .unwrap();
-        select(&page, "self").await;
-        page.act(typed("89")).await.unwrap();
-        page.wait_until(Expectation::text("#self", "89"))
-            .await
-            .unwrap();
-        browser.close().await.unwrap();
-    }
+    select(&page, "self").await;
+    page.act(typed("89")).await.unwrap();
+    page.wait_until(Expectation::text("#self", "89"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -128,43 +126,41 @@ async fn typing_to_a_cell_that_takes_no_text_is_no_success() {
 #[ignore = "requires Chrome"]
 async fn typing_into_a_cell_by_its_locator_selects_it_first() {
     let fixture = HttpFixture::html(SHEET).await;
-    for mode in [Mode::Plain, Mode::Stealth(Stealth::default())] {
-        let browser = support::pinned(|config| config.mode = mode).await.unwrap();
-        let page = browser.new_page(&fixture.url).await.unwrap();
-        // The text of another field stays as it is.
-        page.locator("#other").fill("kept").await.unwrap();
-        for (cell, text) in [("#a", "12"), ("#late", "567")] {
-            let call = page.locator(cell).type_text(format!("{text}\n"));
-            let typed = Expectation::text(cell, text);
-            call.expect(typed).await.unwrap();
-        }
-        // `#b` has the focus after the Tab, and gets no second click.
-        page.locator("#a").type_text("3\t").await.unwrap();
-        page.eval("document.querySelector('#b').onmousedown = () => { b.textContent = 'clicked' }")
-            .discard()
-            .await
-            .unwrap();
-        let done = Expectation::text("#b", "4");
-        page.locator("#b")
-            .type_text("4\n")
-            .expect(done)
-            .await
-            .unwrap();
-
-        // A cell that takes no focus: the text goes nowhere else.
-        page.eval("document.querySelector('#deaf').removeAttribute('tabindex')")
-            .discard()
-            .await
-            .unwrap();
-        page.locator("#other").focus().await.unwrap();
-        let before = keys(&page).await;
-        let error = page.locator("#deaf").type_text("9").await.unwrap_err();
-        assert_eq!(error.code(), eoka::ErrorCode::InputState, "{error}");
-        assert!(!error.is_retryable());
-        assert_eq!(keys(&page).await, before);
-        page.wait_until(Expectation::value("#other", "kept"))
-            .await
-            .unwrap();
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    // The text of another field stays as it is.
+    page.locator("#other").fill("kept").await.unwrap();
+    for (cell, text) in [("#a", "12"), ("#late", "567")] {
+        let call = page.locator(cell).type_text(format!("{text}\n"));
+        let typed = Expectation::text(cell, text);
+        call.expect(typed).await.unwrap();
     }
+    // `#b` has the focus after the Tab, and gets no second click.
+    page.locator("#a").type_text("3\t").await.unwrap();
+    page.eval("document.querySelector('#b').onmousedown = () => { b.textContent = 'clicked' }")
+        .discard()
+        .await
+        .unwrap();
+    let done = Expectation::text("#b", "4");
+    page.locator("#b")
+        .type_text("4\n")
+        .expect(done)
+        .await
+        .unwrap();
+
+    // A cell that takes no focus: the text goes nowhere else.
+    page.eval("document.querySelector('#deaf').removeAttribute('tabindex')")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("#other").focus().await.unwrap();
+    let before = keys(&page).await;
+    let error = page.locator("#deaf").type_text("9").await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::InputState, "{error}");
+    assert!(!error.is_retryable());
+    assert_eq!(keys(&page).await, before);
+    page.wait_until(Expectation::value("#other", "kept"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
 }

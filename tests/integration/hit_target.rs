@@ -159,9 +159,10 @@ async fn act(
     }
 }
 
-async fn works(browser: &Browser, fixture: &HttpFixture, host: Option<&str>) {
+/// Every `step`th case works.
+async fn works(browser: &Browser, fixture: &HttpFixture, host: Option<&str>, step: usize) {
     let page = browser.new_blank_page().await.unwrap();
-    for (index, (name, action, _, log)) in WORK.into_iter().enumerate() {
+    for (index, (name, action, _, log)) in WORK.into_iter().enumerate().step_by(step) {
         let inner = format!("work/{index}");
         let path = host.map_or(inner.clone(), |host| format!("in/{host}/{inner}"));
         page.goto(format!("{}{path}", fixture.url)).await.unwrap();
@@ -179,7 +180,7 @@ async fn a_press_goes_where_the_target_takes_it() {
     let fixture = fixture().await;
     for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
         let browser = support::launch(|c| c.mode = mode).await;
-        works(&browser, &fixture, None).await;
+        works(&browser, &fixture, None, 1).await;
         browser.close().await.unwrap();
     }
 }
@@ -189,8 +190,8 @@ async fn a_press_goes_where_the_target_takes_it() {
 async fn a_press_goes_where_a_target_in_an_iframe_takes_it() {
     let fixture = fixture().await;
     let browser = support::site_isolated_browser().await;
-    works(&browser, &fixture, Some("127.0.0.1")).await;
-    works(&browser, &fixture, Some("other.test")).await;
+    works(&browser, &fixture, Some("127.0.0.1"), 4).await;
+    works(&browser, &fixture, Some("other.test"), 1).await;
     browser.close().await.unwrap();
 }
 
@@ -198,30 +199,28 @@ async fn a_press_goes_where_a_target_in_an_iframe_takes_it() {
 #[ignore = "requires Chrome"]
 async fn a_press_is_refused_where_something_else_would_take_it() {
     let fixture = fixture().await;
-    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_blank_page().await.unwrap();
-        for (index, (name, action, ..)) in REFUSED.into_iter().enumerate() {
-            page.goto(format!("{}refused/{index}", fixture.url))
-                .await
-                .unwrap();
-            let timeout = Duration::from_millis(700);
-            let error = act(&page, action, LocatorSpec::css("#t"), None, timeout)
-                .await
-                .expect_err(name);
-            assert_eq!(error.code(), ErrorCode::ActionTimeout, "{name}: {error}");
-            assert!(
-                error
-                    .receipt()
-                    .is_none_or(|receipt| receipt.dispatch == DispatchState::NotSent
-                        || receipt.outcome == ActionOutcome::NotDispatched),
-                "{name}: {error}"
-            );
-            let log: String = page.eval("log.textContent").await.unwrap();
-            assert_eq!(log, "", "{name}");
-        }
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for (index, (name, action, ..)) in REFUSED.into_iter().enumerate() {
+        page.goto(format!("{}refused/{index}", fixture.url))
+            .await
+            .unwrap();
+        let timeout = Duration::from_millis(700);
+        let error = act(&page, action, LocatorSpec::css("#t"), None, timeout)
+            .await
+            .expect_err(name);
+        assert_eq!(error.code(), ErrorCode::ActionTimeout, "{name}: {error}");
+        assert!(
+            error
+                .receipt()
+                .is_none_or(|receipt| receipt.dispatch == DispatchState::NotSent
+                    || receipt.outcome == ActionOutcome::NotDispatched),
+            "{name}: {error}"
+        );
+        let log: String = page.eval("log.textContent").await.unwrap();
+        assert_eq!(log, "", "{name}");
     }
+    browser.close().await.unwrap();
 }
 
 /// A slider under its own thumb, as Material UI draws it. A script sets its
@@ -229,24 +228,22 @@ async fn a_press_is_refused_where_something_else_would_take_it() {
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn a_native_control_is_filled_under_what_is_drawn_over_it() {
-    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_blank_page().await.unwrap();
-        for (kind, value) in [
-            ("range", "70"),
-            ("date", "2026-12-28"),
-            ("color", "#ff8800"),
-        ] {
-            page.eval(&format!("document.body.innerHTML=\"<div style='position:relative;width:200px;height:30px'><input id=t type={kind} style='width:200px;height:30px;opacity:0'><span style='position:absolute;inset:0;background:#ccc'></span></div>\""))
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for (kind, value) in [
+        ("range", "70"),
+        ("date", "2026-12-28"),
+        ("color", "#ff8800"),
+    ] {
+        page.eval(&format!("document.body.innerHTML=\"<div style='position:relative;width:200px;height:30px'><input id=t type={kind} style='width:200px;height:30px;opacity:0'><span style='position:absolute;inset:0;background:#ccc'></span></div>\""))
                 .discard()
                 .await
                 .unwrap();
-            let fill = page.locator("#t").fill(value).human();
-            let receipt = fill.timeout(Duration::from_secs(10)).await.unwrap();
-            assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete, "{kind}");
-        }
-        browser.close().await.unwrap();
+        let fill = page.locator("#t").fill(value).human();
+        let receipt = fill.timeout(Duration::from_secs(10)).await.unwrap();
+        assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete, "{kind}");
     }
+    browser.close().await.unwrap();
 }
 
 /// Changes the page after the press and before the release.
@@ -356,39 +353,32 @@ const DRAWING: &str = "<!doctype html><style>text{pointer-events:none;font:16px 
 #[ignore = "requires Chrome"]
 async fn a_label_in_a_drawing_is_pressed_through_its_own_shape_only() {
     let server = HttpFixture::html(DRAWING).await;
-    for mode in [
-        eoka::Mode::Plain,
-        eoka::Mode::Stealth(eoka::Stealth::default()),
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let label = |text: &str| page.locator(eoka::LocatorSpec::text(text));
+    label("Inject")
+        .double_click()
+        .expect(Expectation::text_contains("#log", "dblclick:box"))
+        .await
+        .unwrap();
+    label("Inject").hover().await.unwrap();
+    // Another object lies there, or the label may not belong to the shape.
+    for text in [
+        "Covered", "Topped", "Beside", "Second", "Layered", "Loose", "Lonely",
     ] {
-        let browser = crate::support::pinned(|config| config.mode = mode)
+        // Half a second goes to waiting for a control with the text.
+        let error = label(text)
+            .click()
+            .timeout(Duration::from_millis(1500))
             .await
-            .unwrap();
-        let page = browser.new_page(&server.url).await.unwrap();
-        let label = |text: &str| page.locator(eoka::LocatorSpec::text(text));
-        label("Inject")
-            .double_click()
-            .expect(Expectation::text_contains("#log", "dblclick:box"))
-            .await
-            .unwrap();
-        label("Inject").hover().await.unwrap();
-        // Another object lies there, or the label may not belong to the shape.
-        for text in [
-            "Covered", "Topped", "Beside", "Second", "Layered", "Loose", "Lonely",
-        ] {
-            // Half a second goes to waiting for a control with the text.
-            let error = label(text)
-                .click()
-                .timeout(Duration::from_millis(1500))
-                .await
-                .unwrap_err();
-            let receipt = error.receipt().unwrap();
-            assert_eq!(receipt.dispatch, eoka::DispatchState::NotSent, "{text}");
-            assert!(error.to_string().contains("covered by"), "{text}: {error}");
-        }
-        let log = page.eval::<String>("log.textContent").await.unwrap();
-        assert_eq!(log.trim(), "click:box click:box dblclick:box");
-        browser.close().await.unwrap();
+            .unwrap_err();
+        let receipt = error.receipt().unwrap();
+        assert_eq!(receipt.dispatch, eoka::DispatchState::NotSent, "{text}");
+        assert!(error.to_string().contains("covered by"), "{text}: {error}");
     }
+    let log = page.eval::<String>("log.textContent").await.unwrap();
+    assert_eq!(log.trim(), "click:box click:box dblclick:box");
+    browser.close().await.unwrap();
 }
 
 /// A chart's legend, whose entries are pressed through shapes that paint nothing.

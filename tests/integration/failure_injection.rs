@@ -848,6 +848,10 @@ async fn a_slow_server_is_waited_for_until_the_callers_deadline() {
         let error = click.timeout(SLOW).await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::ActionTimeout, "{error}");
         assert!(error.message().contains("/silent"), "{error}");
+    };
+    let silent_wait = async {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        page.locator("#silent").click().await.unwrap();
         let error = page.wait_until(done()).timeout(SLOW).await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::Timeout, "{error}");
         assert!(error.message().contains("/silent"), "{error}");
@@ -855,11 +859,12 @@ async fn a_slow_server_is_waited_for_until_the_callers_deadline() {
         let error = page.eval::<i64>("1").await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::Unresponsive, "{error}");
     };
-    Box::pin(futures_util::future::join4(
+    Box::pin(futures_util::future::join5(
         expects,
         next_action,
         wait,
         silent,
+        silent_wait,
     ))
     .await;
     browser.close().await.unwrap();

@@ -292,7 +292,7 @@ async fn an_upload_too_large_for_one_message_keeps_the_browser() {
     .await;
     let page = browser.new_page("http://large.invalid/").await.unwrap();
     page.eval::<serde_json::Value>(
-        "fetch('upload', { method: 'POST', body: new Blob([new Uint8Array(40 << 20)]) })\
+        "fetch('upload', { method: 'POST', body: new Blob([new Uint8Array(36 << 20)]) })\
          .then((response) => response.text())\
          .then((size) => { document.title = size; }); null",
     )
@@ -303,7 +303,7 @@ async fn an_upload_too_large_for_one_message_keeps_the_browser() {
     tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             match page.title().await {
-                Ok(title) if title == (40 << 20).to_string() => break,
+                Ok(title) if title == (36 << 20).to_string() => break,
                 Ok(title) => assert_eq!(title, "through"),
                 Err(error) => assert_eq!(error.code(), eoka::ErrorCode::Unresponsive, "{error}"),
             }

@@ -253,7 +253,8 @@ as a script in `src/stealth/evasions/scripts/`, wire it in
 **Launch flags.** A flag stays only if its switch exists in Chrome and a check
 shows its effect. Notable: `CDPScreenshotNewSurface`, `RenderDocument`
 disabled (a navigation reuses its frame host, ~30% less Chrome CPU),
-`WebUIOmniboxPopup` disabled (no ~24 MiB omnibox WebUI renderer per window),
+`WebUIOmniboxPopup` and `WebUIOmniboxAimPopup` disabled (their hidden pages
+take ~24 and ~35 MiB),
 `NetworkServiceInProcess2` (one process and ~15 MiB less),
 `BackForwardCacheSize` of one page per tab, `--no-startup-window` for
 eoka-owned profiles, unthrottled background tabs (tabs driven side by side),

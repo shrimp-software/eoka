@@ -192,23 +192,23 @@ async fn frame_on(page: &Page, host: &str) -> eoka::FrameId {
 #[ignore = "requires Chrome"]
 async fn a_click_in_an_iframe_finds_the_way_there_once() {
     let fixture = framed().await;
-    for (mode, host, most) in [
-        (eoka::Mode::Plain, "127.0.0.1", 16),
-        (eoka::Mode::Plain, "localhost", 20),
+    for (mode, hosts) in [
         (
-            eoka::Mode::Stealth(eoka::Stealth::default()),
-            "localhost",
-            20,
+            eoka::Mode::Plain,
+            &[("127.0.0.1", 16), ("localhost", 20)][..],
         ),
+        (eoka::Mode::default(), &[("localhost", 20)]),
     ] {
         let distant = Distant::start(mode).await;
-        let page = open(&distant, &fixture).await;
-        let frame = frame_on(&page, host).await;
-        let button = page.locator("button").in_frame(frame.clone());
-        let trips = distant.trips(async || button.click().await).await;
-        assert!(trips <= most, "{host}: {trips} round trips");
-        let clicks = framed_clicks(&page, &frame).await;
-        assert_eq!(clicks, 3, "{host}");
+        for &(host, most) in hosts {
+            let page = open(&distant, &fixture).await;
+            let frame = frame_on(&page, host).await;
+            let button = page.locator("button").in_frame(frame.clone());
+            let trips = distant.trips(async || button.click().await).await;
+            assert!(trips <= most, "{host}: {trips} round trips");
+            let clicks = framed_clicks(&page, &frame).await;
+            assert_eq!(clicks, 3, "{host}");
+        }
         distant.close().await;
     }
 }

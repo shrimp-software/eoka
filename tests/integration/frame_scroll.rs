@@ -59,18 +59,6 @@ fn iframe(port: &str, hosts: &str) -> String {
     format!("<iframe src='http://{host}:{port}/{path}' style='width:400px;height:200px'></iframe>")
 }
 
-async fn browsers() -> [Browser; 2] {
-    let plain = support::launch(|c| {
-        c.mode = eoka::Mode::Plain;
-        c.launch.extra_args.extend([
-            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
-            "--no-proxy-server".into(),
-            "--site-per-process".into(),
-        ]);
-    });
-    [support::site_isolated_browser().await, plain.await]
-}
-
 /// A page that shows none of its iframe, and the innermost frame it holds.
 async fn open(
     browser: &Browser,
@@ -123,9 +111,14 @@ fn count(frame: &FrameId, count: u32) -> Expectation {
 #[ignore = "requires Chrome"]
 async fn clicks_reach_iframes_the_page_does_not_show() {
     let fixture = fixture().await;
-    for browser in browsers().await {
+    // Only the way into an iframe differs between the modes, not the layouts.
+    for (launch, layouts) in support::site_isolated_modes()
+        .into_iter()
+        .zip([&LAYOUTS[..], &LAYOUTS[..1]])
+    {
+        let browser = launch.await.unwrap();
         let nested = ["a.test,a.test", "b.test,c.test", "b.test,a.test"];
-        let cases = LAYOUTS
+        let cases = layouts
             .iter()
             .flat_map(|layout| [(layout, "a.test"), (layout, "b.test")])
             .chain(nested.map(|hosts| (&LAYOUTS[0], hosts)));
@@ -137,6 +130,7 @@ async fn clicks_reach_iframes_the_page_does_not_show() {
                 .expect(count(&id, 1))
                 .await
                 .unwrap_or_else(|error| panic!("{hosts} {}: {error}", layout.0));
+            browser.close_tab(page.target_id()).await.unwrap();
         }
         browser.close().await.unwrap();
     }
@@ -147,7 +141,8 @@ async fn clicks_reach_iframes_the_page_does_not_show() {
 async fn every_pointer_action_reaches_an_iframe_below_the_fold() {
     let fixture = fixture().await;
     let to_top = "scrollTo(0, 0)";
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         for host in ["a.test", "b.test"] {
             let (page, id) = open(&browser, &fixture, LAYOUTS[0], host).await;
             let locator = |css: &str| page.locator(css).in_frame(id.clone());
@@ -187,10 +182,11 @@ async fn every_pointer_action_reaches_an_iframe_below_the_fold() {
                 .discard()
                 .await
                 .unwrap();
-            let covered = locator("#go").click().timeout(Duration::from_secs(4));
+            let covered = locator("#go").click().timeout(Duration::from_secs(2));
             let error = covered.await.unwrap_err();
             assert_eq!(error.code(), ErrorCode::ActionTimeout);
             page.wait_until(count(&id, 3)).await.unwrap();
+            browser.close_tab(page.target_id()).await.unwrap();
         }
         browser.close().await.unwrap();
     }

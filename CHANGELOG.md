@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- A launched Chrome no longer keeps a hidden page for the address bar's AI Mode
+  box (`WebUIOmniboxAimPopup`): with one tab open it takes about 35 MB less
+  memory, with seven about 100 MB less.
 - On a page that draws all the time, and on a distant Chrome, `fill` and
   `type_text` at machine speed take two answers of the page for each character
   instead of three, and `select` a third fewer. With 50 ms of work in each frame

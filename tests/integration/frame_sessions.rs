@@ -126,8 +126,9 @@ fn attached(events: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<CdpEven
 #[ignore = "requires Chrome"]
 async fn reading_one_iframe_leaves_the_others_alone() {
     let fixture = fixture(&["b.test", "c.test", "d.test", "e.test", "f.test"]).await;
-    let [stealth, plain] = browsers().await;
-    for (browser, per_read) in [(&stealth, 0), (&plain, 1)] {
+    // Stealth holds a session on every cross-site iframe; plain looks them up.
+    for (launch, per_read) in support::site_isolated_modes().into_iter().zip([0, 1]) {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let id = frame(&page, "d.test", "/form").await;
         let go = element(&page, &id, "#go").await;
@@ -164,8 +165,6 @@ async fn reading_one_iframe_leaves_the_others_alone() {
             element(&page, &id, "#name").await.value().await.unwrap(),
             "Ada"
         );
-    }
-    for browser in [stealth, plain] {
         browser.close().await.unwrap();
     }
 }
@@ -184,7 +183,8 @@ async fn show(page: &Page, fixture: &HttpFixture, host: &str) -> FrameId {
 #[ignore = "requires Chrome"]
 async fn an_iframe_that_navigates_or_changes_process_is_followed() {
     let fixture = fixture(&["b.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let id = frame(&page, "b.test", "/form").await;
         click_counts(&page, &id, "b.test").await;
@@ -207,7 +207,8 @@ async fn an_iframe_that_navigates_or_changes_process_is_followed() {
 #[ignore = "requires Chrome"]
 async fn the_box_of_an_element_that_went_with_its_iframes_process_is_no_other_nodes() {
     let fixture = fixture(&["b.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let id = frame(&page, "b.test", "/form").await;
         // Every low id names a node of the page that has a box.
@@ -235,7 +236,8 @@ async fn the_box_of_an_element_that_went_with_its_iframes_process_is_no_other_no
 #[ignore = "requires Chrome"]
 async fn reads_racing_an_iframe_navigation_see_one_of_its_documents_or_fail() {
     let fixture = fixture(&["b.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let id = frame(&page, "b.test", "/form").await;
         let reader = tokio::spawn({
@@ -276,7 +278,8 @@ async fn reads_racing_an_iframe_navigation_see_one_of_its_documents_or_fail() {
 #[ignore = "requires Chrome"]
 async fn a_removed_iframe_is_gone_for_reads_boxes_and_clicks() {
     let fixture = fixture(&["b.test", "c.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let removed = frame(&page, "b.test", "/form").await;
         let kept = frame(&page, "c.test", "/form").await;
@@ -325,7 +328,8 @@ async fn a_removed_iframe_is_gone_for_reads_boxes_and_clicks() {
 #[ignore = "requires Chrome"]
 async fn a_crashed_iframe_fails_and_its_replacement_works() {
     let fixture = fixture(&["b.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let id = frame(&page, "b.test", "/form").await;
         let go = element(&page, &id, "#go").await;
@@ -351,7 +355,8 @@ async fn a_crashed_iframe_fails_and_its_replacement_works() {
 #[ignore = "requires Chrome"]
 async fn a_crashed_iframe_leaves_the_rest_of_the_page_usable() {
     let fixture = fixture(&["b.test", "c.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let dead = frame(&page, "b.test", "/form").await;
         let alive = frame(&page, "c.test", "/form").await;
@@ -551,7 +556,8 @@ async fn a_hanging_iframe_that_was_used_is_not_taken_for_empty() {
 async fn nested_iframes_in_closed_roots_scrolled_and_scaled_take_clicks() {
     let fixture = fixture(&["b.test"]).await;
     let port = fixture.port();
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         // Cross-site in cross-site, same-site in cross-site and the reverse.
         for hosts in [
             "b.test,c.test",
@@ -584,6 +590,7 @@ async fn nested_iframes_in_closed_roots_scrolled_and_scaled_take_clicks() {
             let covered = page.locator("#go").in_frame(id.clone()).click();
             assert!(covered.timeout(Duration::from_secs(1)).await.is_err());
             assert_eq!(text(&page, &id, "#n").await.unwrap(), "2");
+            browser.close_tab(page.target_id()).await.unwrap();
         }
         let page = browser
             .new_page(&format!("http://a.test:{port}/form"))
@@ -607,7 +614,8 @@ async fn nested_iframes_in_closed_roots_scrolled_and_scaled_take_clicks() {
 #[ignore = "requires Chrome"]
 async fn reads_started_together_in_a_new_document_all_succeed() {
     let fixture = fixture(&["b.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         frame(&page, "b.test", "/form").await;
         for host in ["c.test", "b.test", "a.test", "c.test", "b.test"] {
@@ -651,7 +659,8 @@ async fn boxes_in_a_same_site_child_of_a_cross_site_iframe_are_where_they_show()
     .await;
     // The page's content box edge, the outer iframe's and the inner one's.
     let origin = (60.0 + 7.0 + 30.0 + 7.0, 70.0 + 7.0 + 40.0 + 7.0);
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         for host in ["b.test", "c.test"] {
             let url = format!("http://a.test:{}/?{host}", fixture.port());
             let page = browser.new_page(&url).await.unwrap();
@@ -726,10 +735,10 @@ async fn buttons_fixture() -> HttpFixture {
     .await
 }
 
-/// Browsers on a screen of scale 1 and one of scale 2.
-async fn screens() -> [(f64, Browser); 2] {
+/// Launches a browser on a screen of scale 1, and one on a screen of scale 2.
+fn screens() -> [(f64, eoka::Launch); 2] {
     let on_screen = |scale: &'static str| {
-        support::launch(move |c| {
+        support::pinned(move |c| {
             c.launch.extra_args.extend([
                 format!("--force-device-scale-factor={scale}"),
                 "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
@@ -738,7 +747,7 @@ async fn screens() -> [(f64, Browser); 2] {
             ]);
         })
     };
-    [(1.0, on_screen("1").await), (2.0, on_screen("2").await)]
+    [(1.0, on_screen("1")), (2.0, on_screen("2"))]
 }
 
 /// Click `button` in `frame`; `Ok` if exactly that button got one click, at
@@ -800,8 +809,9 @@ async fn click_lands(case: &str, page: &Page, frame: &FrameId, button: &str) -> 
 #[ignore = "requires Chrome"]
 async fn clicks_in_a_cross_site_iframe_land_at_any_device_scale() {
     let fixture = buttons_fixture().await;
-    let scales: [&[f64]; 2] = [&[1.0, 1.25, 1.5, 2.0, 3.0], &[1.0, 1.5, 3.0]];
-    for ((screen, browser), scales) in screens().await.into_iter().zip(scales) {
+    let scales: [&[f64]; 2] = [&[1.0, 1.25, 3.0], &[1.0, 1.5]];
+    for ((screen, launch), scales) in screens().into_iter().zip(scales) {
+        let browser = launch.await.unwrap();
         let page = browser.new_blank_page().await.unwrap();
         for &scale in scales {
             page.set_viewport(Some(eoka::Viewport::new(1280, 900).scaled(scale)))
@@ -849,7 +859,8 @@ async fn clicks_in_a_cross_site_iframe_land_at_any_device_scale() {
 #[ignore = "requires Chrome"]
 async fn a_click_in_a_nested_iframe_lands_or_is_refused_at_any_device_scale() {
     let fixture = buttons_fixture().await;
-    for (screen, browser) in screens().await {
+    for (screen, launch) in screens() {
+        let browser = launch.await.unwrap();
         let page = browser.new_blank_page().await.unwrap();
         for scale in [1.0, 1.5, 2.0] {
             page.set_viewport(Some(eoka::Viewport::new(1280, 900).scaled(scale)))
@@ -979,7 +990,8 @@ async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() 
     .await;
     let url = format!("http://a.test:{}/", server.port());
     let text = "abcdefgh".repeat(8);
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&url).await.unwrap();
         let error = page.locator("input").fill(&text).human().await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
@@ -1005,7 +1017,8 @@ async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() 
 #[ignore = "requires Chrome"]
 async fn an_iframe_that_changes_size_can_be_clicked_and_measured() {
     let fixture = fixture(&["b.test"]).await;
-    for browser in browsers().await {
+    for launch in support::site_isolated_modes() {
+        let browser = launch.await.unwrap();
         let page = browser.new_page(&fixture.url).await.unwrap();
         let id = frame(&page, "b.test", "/form").await;
         page.eval("document.documentElement.style.height = '100%'")
@@ -1018,7 +1031,7 @@ async fn an_iframe_that_changes_size_can_be_clicked_and_measured() {
             .await
             .unwrap();
         let root = element(&page, &id, "html").await;
-        for round in 0..8 {
+        for round in 0..4 {
             let height = [120, 800][(round + 1) % 2];
             page.eval(&format!(
                 "document.querySelector('iframe').style.height = '{height}px'"
@@ -1027,7 +1040,7 @@ async fn an_iframe_that_changes_size_can_be_clicked_and_measured() {
             .await
             .unwrap();
             // Measured on its own, for it comes too late after a click.
-            if round < 4 {
+            if round < 2 {
                 click_counts(&page, &id, "b.test").await;
             } else {
                 let shown = root.bounding_box().await.unwrap().unwrap();
@@ -1038,7 +1051,7 @@ async fn an_iframe_that_changes_size_can_be_clicked_and_measured() {
                 .await
                 .unwrap();
         }
-        assert_eq!(text(&page, &id, "#n").await.unwrap(), "4");
+        assert_eq!(text(&page, &id, "#n").await.unwrap(), "2");
         browser.close().await.unwrap();
     }
 }

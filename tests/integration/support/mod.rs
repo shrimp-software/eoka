@@ -167,14 +167,25 @@ pub async fn browser() -> eoka::Browser {
 /// [`browser`] that resolves `*.test` to this machine and gives every site its
 /// own renderer.
 pub async fn site_isolated_browser() -> eoka::Browser {
-    launch(|c| {
+    site_isolated(eoka::Mode::default()).await.unwrap()
+}
+
+/// [`site_isolated_browser`] in `mode`.
+fn site_isolated(mode: eoka::Mode) -> eoka::Launch {
+    pinned(|c| {
+        c.mode = mode;
         c.launch.extra_args.extend([
             "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
             "--no-proxy-server".into(),
             "--site-per-process".into(),
         ]);
     })
-    .await
+}
+
+/// [`site_isolated_browser`] in stealth and in plain mode. Await and close one
+/// before the next: a Chrome takes 200 MB or more.
+pub fn site_isolated_modes() -> [eoka::Launch; 2] {
+    [eoka::Mode::default(), eoka::Mode::Plain].map(site_isolated)
 }
 
 /// Waits until `tab` is gone: Chrome acknowledges a close before the target

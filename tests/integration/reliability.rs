@@ -142,26 +142,6 @@ async fn destination_survives_the_origin_window_closing() {
 }
 
 #[tokio::test]
-#[ignore = "requires Chrome; sequential typing target ownership"]
-async fn sequential_input_stops_when_the_page_moves_focus() {
-    let browser = support::browser().await;
-    let page = browser.new_blank_page().await.unwrap();
-    page.eval("document.body.innerHTML='<input id=password><input id=other>';password.oninput=()=>other.focus()").discard()
-        .await.unwrap();
-    let error = page
-        .locator("#password")
-        .fill("fixture-secret")
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error.receipt(), Some(receipt) if receipt.outcome == ActionOutcome::OutcomeUnknown)
-    );
-    assert_eq!(page.eval::<String>("password.value").await.unwrap(), "f");
-    assert_eq!(page.eval::<String>("other.value").await.unwrap(), "");
-    browser.close().await.unwrap();
-}
-
-#[tokio::test]
 #[ignore = "requires Chrome; login compatibility regression"]
 async fn default_fill_delivers_separate_native_input_events_and_preserves_focus() {
     let browser = support::browser().await;

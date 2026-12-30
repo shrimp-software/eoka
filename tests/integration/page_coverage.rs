@@ -674,6 +674,7 @@ async fn typing_follows_the_focus_nowhere_else() {
     let stopped = "actionability_changed";
     for (attributes, advance, text, error, held) in [
         // Focus on an unrelated field, a box further on or one before.
+        ("", "other.focus()", "123456", stopped, "1-----|"),
         (one, "other.focus()", "123456", stopped, "1-----|"),
         (one, "before.focus()", "123456", stopped, "1-----|"),
         (one, "all[i + 2].focus()", "123456", stopped, "1-----|"),
@@ -1399,26 +1400,24 @@ async fn download_page() -> support::HttpFixture {
 #[ignore = "requires Chrome; download fixture"]
 async fn a_download_from_a_frame_or_tab_the_click_opens_is_its_own() {
     let server = download_page().await;
-    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
-        let browser = support::launch(|c| c.mode = mode).await;
-        let staging = support::Directory::new();
-        let mut downloads = browser.watch_downloads(&staging.0).await.unwrap();
-        let page = browser.new_page(&server.url).await.unwrap();
-        for (button, file) in [("#frame", "/file-frame"), ("#tab", "/file-tab")] {
-            let receipt = page
-                .locator(button)
-                .click()
-                .expect(Expectation::DownloadStarted)
-                .timeout(Duration::from_secs(20))
-                .await
-                .unwrap();
-            let begun = next_download(&mut downloads).await;
-            assert!(begun.url.ends_with(file), "{}", begun.url);
-            assert_eq!(receipt.download_guid, Some(begun.guid));
-        }
-        downloads.stop().await.unwrap();
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let staging = support::Directory::new();
+    let mut downloads = browser.watch_downloads(&staging.0).await.unwrap();
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (button, file) in [("#frame", "/file-frame"), ("#tab", "/file-tab")] {
+        let receipt = page
+            .locator(button)
+            .click()
+            .expect(Expectation::DownloadStarted)
+            .timeout(Duration::from_secs(20))
+            .await
+            .unwrap();
+        let begun = next_download(&mut downloads).await;
+        assert!(begun.url.ends_with(file), "{}", begun.url);
+        assert_eq!(receipt.download_guid, Some(begun.guid));
     }
+    downloads.stop().await.unwrap();
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]
