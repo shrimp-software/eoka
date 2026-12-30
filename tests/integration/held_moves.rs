@@ -163,6 +163,12 @@ async fn every_drag_reaches_the_page() {
         for (index, pattern) in patterns.iter().enumerate() {
             for &way in ways {
                 page.goto(format!("{}{index}", fixture.url)).await.unwrap();
+                // A navigation does not wait for frames, which are still blank
+                // when their page is interactive, and raw input goes in at once.
+                page.eval("new Promise(done=>document.readyState==='complete'?done():addEventListener('load',done))")
+                    .discard()
+                    .await
+                    .unwrap();
                 drag(&page, way).await;
                 let works = format!("{} && started===0", pattern.works);
                 if !holds(&page, &works).await {
