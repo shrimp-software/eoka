@@ -12,8 +12,8 @@ use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
     page::{
-        classify_navigation, once_resized, ActionInput, HeldMoves, NavigationStart, Tab, Unmapped,
-        MOUSE_DRAG,
+        classify_navigation, once_resized, ActionInput, HeldMoves, NavigationStart, PathEnd, Tab,
+        Unmapped, MOUSE_DRAG,
     },
     Error, ErrorCode, Page, Result,
 };
@@ -823,9 +823,8 @@ async fn follow(
         let (x, y) = (centre.0 + aim.offset.0, centre.1 + aim.offset.1);
         let route = aim.route.map(|route| route.shifted(centre));
         let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
-        input
-            .human_move(dispatch, x, y, size, !press, route)
-            .await?;
+        let end = if press { PathEnd::Press } else { PathEnd::Move };
+        input.human_move(dispatch, x, y, size, end, route).await?;
         if press {
             reach(page, node, input, dispatch, x, y).await?;
             crate::stealth::human::profile::pre_press().await;
@@ -1114,7 +1113,9 @@ async fn wheel_into_view(
         _ => {
             let x = width * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
             let y = height * crate::stealth::human::profile::random_f64_range(0.3, 0.7);
-            input.human_move(dispatch, x, y, None, false, None).await?;
+            input
+                .human_move(dispatch, x, y, None, PathEnd::Wheel, None)
+                .await?;
             (x, y)
         }
     };
@@ -1141,7 +1142,9 @@ async fn wheel_into_view(
             WheelPlace::Here => {}
             WheelPlace::At((x, y)) if detours < MAX_DETOURS => {
                 detours += 1;
-                input.human_move(dispatch, x, y, None, false, None).await?;
+                input
+                    .human_move(dispatch, x, y, None, PathEnd::Wheel, None)
+                    .await?;
                 origin = (x, y);
                 continue;
             }

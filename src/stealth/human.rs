@@ -106,7 +106,7 @@ impl<'a> Human<'a> {
             Some(self.viewport().await),
         ));
         let mut state = self.session.held_input().lock().await;
-        paced_moves(self.session, &mut state, Sink::Direct, pacer).await
+        paced_moves(self.session, &mut state, Sink::Direct, pacer, false).await
     }
 
     /// Move mouse to target and click
