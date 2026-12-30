@@ -472,7 +472,9 @@ mod new_targets {
         };
         open("theirs-linked", "other", true);
         open("theirs", "other", false);
-        expect(&mut commands, &[(Some("s-theirs"), RESUME)]).await;
+        // Resumed, and no session kept on it.
+        let left = (None, "Target.detachFromTarget");
+        expect(&mut commands, &[(Some("s-theirs"), RESUME), left]).await;
         open("ours", "own", true);
         let ours = Some("s-ours");
         expect(
@@ -483,6 +485,7 @@ mod new_targets {
                 (ours, RESUME),
                 // Its owner never came.
                 (Some("s-theirs-linked"), RESUME),
+                left,
             ],
         )
         .await;
