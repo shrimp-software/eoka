@@ -4,7 +4,9 @@
 
 mod document;
 pub(crate) use document::ObjectGroup;
+mod capture;
 mod network;
+pub(crate) use capture::LastPicture;
 mod page;
 pub(crate) use page::{set_up_shared_workers, ChildSetup, PopupTargets};
 

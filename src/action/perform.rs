@@ -989,6 +989,10 @@ const MAX_UNMOVED_READS: u32 = 5;
 /// notch: a busy machine can stand still for longer than a few reads.
 const SLOW_NOTCH_WAIT: Duration = Duration::from_secs(2);
 
+/// The same for the first notch, which a page that takes the wheel for itself
+/// never draws.
+const SLOW_FIRST_NOTCH_WAIT: Duration = Duration::from_millis(500);
+
 /// Whether the top document has room to scroll down (or up).
 async fn has_scroll_room(page: &Page, down: bool) -> bool {
     let metrics = page
@@ -1146,7 +1150,12 @@ async fn wheel_into_view(
         if last.is_some_and(|previous| (previous - top).abs() < 1.0) {
             // A slow page draws the last notch late; one that cannot scroll
             // never does.
-            let slow = turned > 1 && turned_at.elapsed() < SLOW_NOTCH_WAIT;
+            let patience = if turned > 1 {
+                SLOW_NOTCH_WAIT
+            } else {
+                SLOW_FIRST_NOTCH_WAIT
+            };
+            let slow = turned_at.elapsed() < patience;
             if unmoved >= MAX_UNMOVED_READS && !(slow && has_scroll_room(page, offset > 0.0).await)
             {
                 return Ok(());

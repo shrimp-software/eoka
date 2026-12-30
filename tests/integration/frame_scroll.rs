@@ -201,7 +201,7 @@ async fn every_pointer_action_reaches_an_iframe_below_the_fold() {
 async fn a_human_click_out_of_the_wheels_reach_turns_a_few_notches_and_jumps() {
     let browser = support::browser().await;
     let page = browser.new_blank_page().await.unwrap();
-    page.eval("document.body.innerHTML = `<div style='height:60000px'></div><button id=low style='position:absolute' onclick='n.textContent++'>Low</button><b id=n>0</b>`; window.wheels = 0; addEventListener('wheel', () => wheels++)")
+    page.eval("document.body.innerHTML = `<div style='height:60000px'></div><button id=low style='position:absolute' onclick='n.textContent++'>Low</button><b id=n>0</b>`; window.wheels = 0; window.stood = 0; let turned = 0; addEventListener('wheel', () => { wheels++; turned ||= performance.now() }); addEventListener('scroll', () => { if (turned) stood = Math.max(stood, performance.now() - turned); turned = 0 })")
         .discard()
         .await
         .unwrap();
@@ -217,8 +217,14 @@ async fn a_human_click_out_of_the_wheels_reach_turns_a_few_notches_and_jumps() {
         let click = page.locator("#low").click().human();
         click.expect(Expectation::text("#n", "1")).await.unwrap();
         let wheels: u32 = page.eval("wheels").await.unwrap();
+        // A host that stands still for longer than the wheel waits for the
+        // first notch gets the jump.
+        let stood: f64 = page.eval("stood").await.unwrap();
         if near {
-            assert!(wheels > 6, "{wheels} notches for {top} px");
+            assert!(
+                wheels > 6 || stood > 400.0,
+                "{wheels} notches for {top} px, drawn after {stood} ms"
+            );
         } else {
             assert!((1..=6).contains(&wheels), "{wheels} notches for {top} px");
         }

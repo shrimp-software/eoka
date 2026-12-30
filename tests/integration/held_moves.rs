@@ -283,8 +283,9 @@ async fn a_frame_of_another_site_keeps_its_mouse_moves() {
             "/image" => document(
                 &format!("<div id=t style='{BOX}'>{IMG}</div>"),
                 "var at,got;t.onpointerdown=e=>t.setPointerCapture(e.pointerId);t.addEventListener('gotpointercapture',()=>got=1);
-                window.onmousedown=e=>{at=e.clientX;got=0};window.onmousemove=e=>{if(e.buttons)moved=e.clientX-at};
-                window.onmouseup=()=>t.title=[moved,started,got]",
+                window.onmousedown=e=>{at=e.clientX;got=0};window.seen=[];
+                window.onmousemove=e=>{seen.push([e.clientX,e.buttons,Math.round(e.timeStamp)]);if(e.buttons)moved=e.clientX-at};
+                window.onmouseup=e=>{t.title=[moved,started,got];document.body.title=JSON.stringify([seen,e.clientX,Math.round(e.timeStamp)])}",
             ),
             _ => String::new(),
         })
@@ -327,7 +328,17 @@ async fn a_frame_of_another_site_keeps_its_mouse_moves() {
             .no_await()
             .await
             .unwrap();
-        assert_eq!(seen, format!("100,0,{captured}"), "locator: {locator}");
+        let events: String = page
+            .eval("document.body.title")
+            .frame(eoka::Frame::Id(id.clone()))
+            .no_await()
+            .await
+            .unwrap();
+        assert_eq!(
+            seen,
+            format!("100,0,{captured}"),
+            "locator: {locator}, events: {events}"
+        );
     }
     browser.close().await.unwrap();
 }

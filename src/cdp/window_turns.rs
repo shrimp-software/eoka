@@ -30,6 +30,7 @@ pub(super) struct Windows {
     queues: Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>,
     /// Tabs eoka opened without a window of their own.
     shared_tabs: AtomicUsize,
+    pub(super) last_picture: Arc<super::connection::LastPicture>,
 }
 
 impl Windows {

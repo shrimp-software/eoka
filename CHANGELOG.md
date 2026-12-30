@@ -25,6 +25,11 @@ All notable changes to this project will be documented in this file.
   more; until then a later capture reads the earlier bodies as before. Extra
   headers alone (`set_extra_headers`, a `goto` with `headers`) no longer make
   Chrome keep bodies at all.
+- A screenshot of a tab behind another one no longer waits for something to move in
+  that window. On a Chrome that eoka connects to, a quiet window kept the picture
+  back for 5 to 30 s, often past the deadline, and with it those of all its hidden
+  tabs. Chrome now draws the window once more when no picture has come for 100 ms,
+  and one that is lost altogether is taken again after 2 s. The page sees neither.
 - Raw mouse and key input (`page.mouse()`, `page.keyboard()`, `page.human()`)
   right after a page load is no longer lost in a headed window whose first paint is
   late. Chrome dropped it and acknowledged it, and so it did a `type_text` or key
