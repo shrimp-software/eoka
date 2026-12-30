@@ -1,6 +1,7 @@
 //! CDP mouse and key dispatch through the held-input coordinator.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::time::Duration;
 
 use futures_util::future::{select, BoxFuture, Either};
@@ -91,6 +92,10 @@ const MOVES_IN_FLIGHT: usize = 8;
 const ROOM_WAIT: Duration = Duration::from_millis(25);
 /// How long a move that another event follows is waited for.
 pub(super) const MOVE_PATIENCE: Duration = Duration::from_secs(2);
+/// A move of a drag that takes longer has its page asked whether it draws.
+const ARRIVES_SOON: Duration = Duration::from_millis(500);
+/// How long the move is waited for once the page has drawn.
+const DRAWN_PATIENCE: Duration = Duration::from_millis(1500);
 
 /// Pointer moves on their way. They go out in order on the one CDP socket, and
 /// Chrome takes them in order.
@@ -181,6 +186,41 @@ impl<'a> Moves<'a> {
                 Ok(answer) => answer?,
                 Err(_) => break,
             }
+        }
+        Ok(())
+    }
+
+    /// Wait for the answer to the last move, unless it is over an iframe that
+    /// hangs. `drawn` resolves to whether the page that gets the events has
+    /// drawn a frame since it was asked. One that is slow, stands still or shows
+    /// a dialog has not, and its move is waited for: moves sent meanwhile would
+    /// reach it as one.
+    pub(super) async fn arrive<F: Future<Output = bool>>(
+        &mut self,
+        state: &mut HeldInputState,
+        drawn: impl FnOnce() -> F,
+    ) -> Result<()> {
+        self.at_most(state, 0, ARRIVES_SOON).await?;
+        if !self.is_waiting() {
+            return Ok(());
+        }
+        let elsewhere = std::pin::pin!(async {
+            if !drawn().await {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(DRAWN_PATIENCE).await;
+        });
+        let arrived = std::pin::pin!(self.arrived(state));
+        match select(arrived, elsewhere).await {
+            Either::Left((arrived, _)) => arrived,
+            Either::Right(_) => Ok(()),
+        }
+    }
+
+    /// Wait until the last move is answered.
+    pub(super) async fn arrived(&mut self, state: &mut HeldInputState) -> Result<()> {
+        while self.is_waiting() {
+            self.answer(state).await?;
         }
         Ok(())
     }

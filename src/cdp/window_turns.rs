@@ -14,20 +14,20 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, RwLock};
 
 /// How long a tab may keep the others waiting. A human click takes about a
 /// second; long typing, or a click held up by the dialog it opened, goes on
 /// without the turn.
 const LONGEST_TURN: Duration = Duration::from_secs(3);
 
-/// One window's queue.
-pub(super) type Window = Arc<AsyncMutex<()>>;
+/// One window's queue: a tab that acts has it alone, tabs that open share it.
+pub(super) type Window = Arc<RwLock<()>>;
 
 /// The windows tabs have taken turns in, kept by those tabs.
 #[derive(Default)]
 pub(super) struct Windows {
-    queues: Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>,
+    queues: Mutex<HashMap<i64, Weak<RwLock<()>>>>,
     /// Tabs eoka opened without a window of their own.
     shared_tabs: AtomicUsize,
     pub(super) last_picture: Arc<super::connection::LastPicture>,
@@ -52,13 +52,14 @@ impl Windows {
 
     /// The front of every window with a queue, for a tab about to open in
     /// one of them: it comes up in front, and would hide the tab that acts.
+    /// Tabs that open at once share it.
     pub(super) async fn turns_to_open_a_tab(&self) -> Vec<WindowTurn> {
         self.shared_tabs.fetch_add(1, Ordering::Relaxed);
         // One by one, in one order, so that two tabs that open never wait
         // for each other.
         let mut turns = Vec::new();
         for window in self.known() {
-            turns.push(WindowTurn::take(window).await);
+            turns.push(WindowTurn::keep(window.read_owned().await));
         }
         turns
     }
@@ -83,7 +84,10 @@ pub(crate) struct WindowTurn {
 
 impl WindowTurn {
     pub(super) async fn take(window: Window) -> Self {
-        let turn = window.lock_owned().await;
+        Self::keep(window.write_owned().await)
+    }
+
+    fn keep(turn: impl Send + 'static) -> Self {
         let (done, dropped) = oneshot::channel::<()>();
         spawn_detached(async move {
             let _ = tokio::time::timeout(LONGEST_TURN, dropped).await;

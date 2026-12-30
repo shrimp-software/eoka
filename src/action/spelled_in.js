@@ -4,7 +4,7 @@
 // `letters` takes from a text what counts of it.
 const spelledIn = (root, wanted, letters) => {
     // Costs next to nothing, and is mostly all.
-    if (!wanted || !letters((root.documentElement || root).textContent).includes(wanted)) return [];
+    if (!wanted || !letters((root.documentElement || root).textContent ?? '').includes(wanted)) return [];
     const nodes = [];
     const starts = [];
     let text = '';

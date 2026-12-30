@@ -46,14 +46,30 @@ pub(crate) enum Tab {
 }
 
 /// What the moves of a drag may do, asked once its button is down.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq)]
 pub(crate) enum HeldMoves {
-    /// Name the button and start the page's HTML drag and drop.
-    HtmlDrag,
+    /// Name the button and start the page's HTML drag and drop, past the
+    /// iframes on the way that hang.
+    HtmlDrag { hanging: Vec<Area> },
     /// Name the button: [`super::MOUSE_DRAG`] prevents drag and drop.
     Named,
     /// Name no button: naming it might start a drag nobody asked for.
     Unnamed,
+}
+
+/// A part of the page's viewport.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Area {
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) right: f64,
+    pub(crate) bottom: f64,
+}
+
+impl Area {
+    fn contains(&self, (x, y): (f64, f64)) -> bool {
+        (self.left..=self.right).contains(&x) && (self.top..=self.bottom).contains(&y)
+    }
 }
 
 /// What an action does where a person's path has taken the pointer.
@@ -610,19 +626,29 @@ impl ActionInput {
     /// page takes this as HTML drag and drop. Chrome starts one only on moves
     /// that name the left button, and then turns the rest of the drag into
     /// drag events itself. Returns whether it is one; if so, the caller ends
-    /// it with [`Self::html_drag_ended`] or [`Self::cleanup`].
-    pub(crate) async fn drag<F: std::future::Future<Output = HeldMoves>>(
+    /// it with [`Self::html_drag_ended`] or [`Self::cleanup`]. `drawn` tells
+    /// whether the page and the dragged element's document have both drawn a
+    /// frame since it was called.
+    pub(crate) async fn drag<F, D>(
         &mut self,
         dispatch: &Dispatch,
         (x, y): (f64, f64),
         (dx, dy): (f64, f64),
         moves: impl FnOnce() -> F,
-    ) -> Result<bool> {
+        drawn: impl Fn() -> D,
+    ) -> Result<bool>
+    where
+        F: Future<Output = HeldMoves>,
+        D: Future<Output = bool>,
+    {
         self.move_to(dispatch, x, y).await?;
         self.press_left(dispatch, (x, y), 1).await?;
         let moves = moves().await;
-        let draggable = moves == HeldMoves::HtmlDrag;
         let button = (moves != HeldMoves::Unnamed).then_some(MouseButton::Left);
+        let (draggable, hanging) = match moves {
+            HeldMoves::HtmlDrag { hanging } => (true, hanging),
+            HeldMoves::Named | HeldMoves::Unnamed => (false, Vec::new()),
+        };
         let mut from = (x, y);
         if draggable {
             self.state.html_drag = Some((x, y));
@@ -634,26 +660,32 @@ impl ActionInput {
                 .await?;
         }
         let end = (x + dx, y + dy);
-        self.drag_moves(dispatch, from, end, button).await?;
+        // Chrome keeps the drop of an HTML drag back until every move of it is
+        // answered, so none goes to an iframe that hangs.
+        let path = drag_path(from, end)
+            .filter(|&at| at == end || !hanging.iter().any(|area| area.contains(at)));
+        self.drag_moves(dispatch, from, path, button, drawn).await?;
         self.release_left(dispatch, end, 1).await?;
         self.state.pointer = Some(end);
         Ok(draggable)
     }
 
     /// The moves of a drag, each made once the last one is answered. If one
-    /// gets no answer for a while, the pointer is over a cross-site iframe that
-    /// hangs: the ones after it only keep the pace, until one is answered.
-    async fn drag_moves(
+    /// gets no answer while its page draws, the pointer is over a cross-site
+    /// iframe that hangs: the ones after it only keep the pace, until one is
+    /// answered. The last one has to be.
+    async fn drag_moves<D: Future<Output = bool>>(
         &mut self,
         dispatch: &Dispatch,
         from: (f64, f64),
-        end: (f64, f64),
+        path: impl Iterator<Item = (f64, f64)>,
         button: Option<MouseButton>,
+        drawn: impl Fn() -> D,
     ) -> Result<()> {
         let buttons = self.state.mouse_button_mask();
         let mut moves = Moves::new(&self.session, Sink::Tracked(dispatch));
         let mut at = from;
-        for next in drag_path(from, end) {
+        for next in path {
             let answered = !moves.is_waiting();
             // A mouse that stands still sends no move.
             if next != at {
@@ -663,7 +695,7 @@ impl ActionInput {
                 let event = mouse_event(moved, at.0, at.1, button, None, buttons);
                 moves.send(at, event, false).await?;
                 if answered {
-                    moves.settle(&mut self.state).await?;
+                    moves.arrive(&mut self.state, &drawn).await?;
                 }
             }
             let pause = tokio::time::Instant::now() + DRAG_STEP_PAUSE;
@@ -673,7 +705,7 @@ impl ActionInput {
                 answer?;
             }
         }
-        moves.settle(&mut self.state).await
+        moves.arrived(&mut self.state).await
     }
 
     /// The source page saw its HTML drag end, so cleanup need not end it.
@@ -911,8 +943,9 @@ mod tests {
         let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
         let mut seen = Vec::new();
         let named = || async { HeldMoves::Named };
+        let drawn = || async { true };
         tokio::select! {
-            result = input.drag(&dispatch, (80.0, 270.0), (670.0, 0.0), named) => {
+            result = input.drag(&dispatch, (80.0, 270.0), (670.0, 0.0), named, drawn) => {
                 assert!(!result.unwrap());
             }
             () = serve_around_an_iframe(&mut peer, &mut seen) => panic!("connection closed"),
@@ -929,6 +962,26 @@ mod tests {
             "{seen:?}"
         );
         assert_eq!(dispatch.state(), crate::DispatchState::MayHaveBeenSent);
+    }
+
+    // Regression: after 2s the other moves followed, and reached the page as one.
+    #[tokio::test]
+    async fn a_drag_waits_for_a_page_that_stands_still() {
+        let (mut input, mut peer) = input().await;
+        let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+        let mut seen = Vec::new();
+        let named = || async { HeldMoves::Named };
+        let drawn = || std::future::pending::<bool>();
+        let limit = MOVE_PATIENCE + Duration::from_secs(1);
+        tokio::select! {
+            result = input.drag(&dispatch, (80.0, 270.0), (670.0, 0.0), named, drawn) => {
+                panic!("went on without an answer: {result:?}")
+            }
+            () = serve_around_an_iframe(&mut peer, &mut seen) => panic!("connection closed"),
+            () = tokio::time::sleep(limit) => {}
+        }
+        let unanswered = seen.iter().filter(|(_, x)| *x >= 150.0).count();
+        assert_eq!(unanswered, 1, "{seen:?}");
     }
 
     // Each capital or shifted symbol waited about 100ms around Shift in every

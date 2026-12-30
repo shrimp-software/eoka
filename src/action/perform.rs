@@ -12,12 +12,12 @@ use crate::{
     cdp::WindowTurn,
     error::classify::document_gone,
     page::{
-        classify_navigation, once_resized, ActionInput, HeldMoves, NavigationStart, PathEnd, Tab,
-        Unmapped, MOUSE_DRAG,
+        classify_navigation, once_resized, ActionInput, Area, HeldMoves, NavigationStart, PathEnd,
+        Tab, Unmapped, MOUSE_DRAG,
     },
     Error, ErrorCode, Page, Result,
 };
-use futures_util::FutureExt;
+use futures_util::{future::try_join, FutureExt};
 use serde_json::{json, Value};
 use std::{sync::LazyLock, time::Duration};
 use tokio::time::Instant;
@@ -147,6 +147,21 @@ static ARM_MOVES: LazyLock<String> = LazyLock::new(|| {
          return ({MOUSE_DRAG})(this.ownerDocument,r.x+r.width/2,r.y+r.height/2)}}"
     )
 });
+/// Resolves once the document has drawn a frame.
+const DRAWN: &str = "function(){return new Promise(drawn=>requestAnimationFrame(()=>drawn(true)))}";
+/// Whether the straight way from a point crosses an iframe that is, or may
+/// hold, one of another site.
+const CROSSES_IFRAME: &str = "(x,y,dx,dy)=>{for(let i=0;i<=48;i++){const at=[x+dx*i/48,y+dy*i/48];let e=document.elementFromPoint(...at);while(e?.shadowRoot){const inner=e.shadowRoot.elementFromPoint(...at);if(!inner||inner===e)break;e=inner}if(e?.matches('iframe,frame,object,embed,fencedframe')&&!(e.contentDocument&&!e.contentDocument.querySelector('iframe,frame,object,embed,fencedframe')))return true}return false}";
+
+/// The iframes that hang, if the way of a drag crosses one.
+async fn hanging_on_way(page: &Page, (x, y): (f64, f64), (dx, dy): (f64, f64)) -> Vec<Area> {
+    let way = [json!(x), json!(y), json!(dx), json!(dy)];
+    match super::locator::call_in_top_world(page.session(), CROSSES_IFRAME, &way).await {
+        Ok(crosses) if crosses == true => page.hanging_iframes().await.unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// How the drag [`ARM_DRAG`] watched ended: `"none"` when nothing took the
 /// drop, null when it has not ended for the source's page.
 const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
@@ -1543,14 +1558,24 @@ pub(super) async fn perform(
                 reach(page, node, input, dispatch, start.0, start.1).await?;
                 start = point(page, node, true).await?;
             }
+            let moves = || async {
+                match node.call(&ARM_MOVES, vec![]).await {
+                    Ok(moves) if moves == "html" => HeldMoves::HtmlDrag {
+                        hanging: hanging_on_way(page, start, (*dx, *dy)).await,
+                    },
+                    Ok(moves) if moves == true => HeldMoves::Named,
+                    _ => HeldMoves::Unnamed,
+                }
+            };
+            let drawn = || async {
+                let drawn = try_join(
+                    super::locator::call_in_top_world(page.session(), DRAWN, &[]),
+                    node.call(DRAWN, vec![]),
+                );
+                drawn.await.is_ok()
+            };
             let html = input
-                .drag(dispatch, start, (*dx, *dy), || async {
-                    match node.call(&ARM_MOVES, vec![]).await {
-                        Ok(moves) if moves == "html" => HeldMoves::HtmlDrag,
-                        Ok(moves) if moves == true => HeldMoves::Named,
-                        _ => HeldMoves::Unnamed,
-                    }
-                })
+                .drag(dispatch, start, (*dx, *dy), moves, drawn)
                 .await?;
             if html {
                 match node.call(DROP_EFFECT, vec![]).await {

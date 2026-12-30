@@ -62,7 +62,8 @@ All notable changes to this project will be documented in this file.
   pace, or a drag, whose way led across it waited for that answer until its
   deadline. It now goes on: a click takes as long as without the iframe, a drag 2 s
   more. The receipt of such a drag says `MayHaveBeenSent`, as the moves over the
-  iframe may be lost. A drag and drop of the page (HTML) still gets stuck there.
+  iframe may be lost. A drag and drop of the page (HTML) goes around an iframe that
+  hangs before it starts; one that begins to hang on the way still holds the drop.
 - `text:` in a `<div>` of `<article>`s or `<section>`s that hold the text
   themselves finds the one with the text, not the `<div>`, whose middle a click
   pressed.

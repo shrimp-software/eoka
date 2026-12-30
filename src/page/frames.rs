@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
@@ -8,10 +8,11 @@ use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::evaluate::decode_lenient;
-use super::{FrameInfo, FrameSession, Page, PointCheck};
+use super::{Area, FrameInfo, FrameSession, Page, PointCheck};
 use crate::cdp::transport::OpenQuestion;
 use crate::cdp::types::BoxModel;
 use crate::cdp::ObjectGroup;
@@ -38,6 +39,9 @@ struct FrameTarget {
 
 /// Out-of-process frames one capture attaches at a time.
 const CONCURRENT_ATTACHES: usize = 32;
+/// How long one of them keeps the next waiting, unless it answers sooner: many
+/// that hang are then waited for together.
+const ATTACH_TURN: Duration = Duration::from_millis(250);
 
 /// An attached session of an out-of-process frame, detached when dropped.
 pub(crate) struct AttachedFrame(Session);
@@ -263,7 +267,8 @@ impl Discovery {
             page,
             targets: self.targets,
             seen: Mutex::default(),
-            attaches: Semaphore::new(CONCURRENT_ATTACHES),
+            asked: Mutex::default(),
+            attaches: Arc::new(Semaphore::new(CONCURRENT_ATTACHES)),
         };
         walk.subtree(self.root, None, page.clone(), None)
             .await
@@ -342,7 +347,19 @@ struct Walk<'a> {
     page: &'a Session,
     targets: Vec<FrameTarget>,
     seen: Mutex<HashSet<String>>,
-    attaches: Semaphore,
+    /// The frames asked for their trees ahead of the walk.
+    asked: Mutex<HashMap<String, JoinHandle<Result<OwnTree>>>>,
+    attaches: Arc<Semaphore>,
+}
+
+/// An out-of-process frame and its own tree: `None` when it hangs.
+type OwnTree = (Arc<AttachedFrame>, Result<Option<FrameTree>>);
+
+impl Drop for Walk<'_> {
+    /// No frame that is not attached to by now is asked.
+    fn drop(&mut self) {
+        self.attaches.close();
+    }
 }
 
 impl Walk<'_> {
@@ -361,6 +378,7 @@ impl Walk<'_> {
                 return Err(Error::cdp_msg("Invalid or duplicate frame in tree"));
             }
             if *session.target_id() != id && self.targets.iter().any(|t| t.target_id == id) {
+                self.ask_below(&id);
                 let (attached, own) = self.own_tree(&id).await?;
                 session = attached.0.clone();
                 attachment = Some(attached);
@@ -408,31 +426,73 @@ impl Walk<'_> {
         .boxed()
     }
 
-    /// Attach to the out-of-process frame `id` and read its own tree: `None`
-    /// when it hangs. Only it knows the same-process frames inside it, but the
-    /// rest of the page can be used without them.
-    async fn own_tree(&self, id: &str) -> Result<(Arc<AttachedFrame>, Result<Option<FrameTree>>)> {
-        if let Some(silent) = SilentFrames::find(self.page, id) {
-            return Ok((silent, Ok(None)));
+    /// Ask the out-of-process frames inside `id` that Chrome lists there, at
+    /// every depth, without waiting for `id` itself. When several hang, such as
+    /// those that share a process, the walk waits as long as for one.
+    fn ask_below(&self, id: &str) {
+        let mut parents = vec![id];
+        while let Some(parent) = parents.pop() {
+            for target in &self.targets {
+                let id = target.target_id.as_str();
+                if target.parent_frame_id.as_deref() != Some(parent)
+                    || self.asked.lock_unpoisoned().contains_key(id)
+                    || self.seen.lock_unpoisoned().contains(id)
+                {
+                    continue;
+                }
+                let asked = self.ask(id);
+                self.asked.lock_unpoisoned().insert(id.to_owned(), asked);
+                parents.push(id);
+            }
         }
-        let _slot = self.attaches.acquire().await;
-        let attached = AttachedFrame::attach(self.page, id).await?;
-        // On a task of its own: a caller that gives up before the iframe counts
-        // as silent still spares the next one the wait.
-        let (page, asked) = (self.page.clone(), Arc::clone(&attached));
-        let used = SilentFrames::is_used(self.page, id);
-        let tree = tokio::spawn(async move {
-            Ok(match asked.0.ask_frame_tree(used).await? {
+    }
+
+    /// Attach to the out-of-process frame `id` and read its own tree. Only it
+    /// knows the same-process frames inside it, but the rest of the page can be
+    /// used without them.
+    async fn own_tree(&self, id: &str) -> Result<OwnTree> {
+        let asked = self.asked.lock_unpoisoned().remove(id);
+        let asked = asked.unwrap_or_else(|| self.ask(id));
+        asked
+            .await
+            .map_err(|_| Error::cdp_msg("Frame tree task failed"))?
+    }
+
+    /// [`Self::own_tree`] on a task of its own: a caller that gives up before
+    /// the iframe counts as silent still spares the next one the wait.
+    fn ask(&self, id: &str) -> JoinHandle<Result<OwnTree>> {
+        let (page, id) = (self.page.clone(), id.to_owned());
+        let attaches = Arc::clone(&self.attaches);
+        tokio::spawn(async move {
+            if let Some(silent) = SilentFrames::find(&page, &id) {
+                return Ok((silent, Ok(None)));
+            }
+            let given_up = || Error::cdp_msg("Frame walk was given up");
+            let slot = Arc::clone(&attaches).acquire_owned().await;
+            let slot = slot.map_err(|_| given_up())?;
+            let attached = AttachedFrame::attach(&page, &id).await?;
+            if attaches.is_closed() {
+                return Err(given_up());
+            }
+            let used = SilentFrames::is_used(&page, &id);
+            let tree = {
+                let mut tree = std::pin::pin!(attached.0.ask_frame_tree(used));
+                let soon = tokio::time::timeout(ATTACH_TURN, tree.as_mut()).await;
+                drop(slot);
+                match soon {
+                    Ok(tree) => tree,
+                    Err(_) => tree.await,
+                }
+            };
+            let tree = tree.map(|tree| match tree {
                 Ok(tree) => Some(tree),
                 Err(question) => {
-                    SilentFrames::add(&page, &asked, question);
+                    SilentFrames::add(&page, &attached, question);
                     None
                 }
-            })
+            });
+            Ok((attached, tree))
         })
-        .await
-        .map_err(|_| Error::cdp_msg("Frame tree task failed"))?;
-        Ok((attached, tree))
     }
 
     /// Add the out-of-process children a session's own tree leaves out.
@@ -1281,6 +1341,40 @@ impl Page {
             .collect())
     }
 
+    /// Where the page shows iframes that hang. For one inside another iframe,
+    /// that is where the outer one shows.
+    pub(crate) async fn hanging_iframes(&self) -> Result<Vec<Area>> {
+        let frames = self.frames().await?;
+        let main = frames.first().map(|frame| &frame.info.id);
+        let mut shown = HashSet::new();
+        for frame in frames.iter().filter(|frame| frame.session.is_silent()) {
+            let mut outer = frame;
+            while let Some(parent) = frames
+                .iter()
+                .find(|it| Some(&it.info.id) == outer.info.parent_id.as_ref())
+                .filter(|parent| Some(&parent.info.id) != main)
+            {
+                outer = parent;
+            }
+            shown.insert(outer.info.id.clone());
+        }
+        let areas = shown.iter().map(|id| async move {
+            let frame = json!({"frameId": id});
+            let owner: Value = self.session.send("DOM.getFrameOwner", &frame).await?;
+            let element = json!({"backendNodeId": owner["backendNodeId"]});
+            let shown: Value = self.session.send("DOM.getBoxModel", &element).await?;
+            let [x1, y1, x2, y2, x3, y3, x4, y4]: [f64; 8] =
+                serde_json::from_value(shown["model"]["border"].clone())?;
+            Ok(Area {
+                left: x1.min(x2).min(x3).min(x4),
+                top: y1.min(y2).min(y3).min(y4),
+                right: x1.max(x2).max(x3).max(x4),
+                bottom: y1.max(y2).max(y3).max(y4),
+            })
+        });
+        try_join_all(areas).await
+    }
+
     /// Evaluate in an isolated world of a frame belonging to this page,
     /// including nested OOPIFs. Detached or unrelated IDs are rejected.
     pub(super) async fn evaluate_in_frame_world(
@@ -1665,6 +1759,38 @@ mod tests {
             last[0]["params"]["targetId"],
             format!("f{CONCURRENT_ATTACHES}")
         );
+        frames.abort();
+    }
+
+    /// Regression: 32 iframes that hung kept the next one back until they were
+    /// given up, and one that hung those inside it.
+    #[tokio::test]
+    async fn iframes_that_hang_do_not_keep_others_back() {
+        let (page, mut peer) = page().await;
+        let frames = tokio::spawn(async move { page.frames().await });
+        let ids: Vec<_> = (0..=CONCURRENT_ATTACHES).map(|i| format!("f{i}")).collect();
+        let mut iframes: Vec<_> = ids.iter().map(|id| (id.as_str(), "main")).collect();
+        iframes.extend([("inner", "f0"), ("innermost", "inner")]);
+        answer_discovery(&mut peer, &iframes, tree("main", &[])).await;
+        let mut attached = HashSet::new();
+        let all = async {
+            while attached.len() < iframes.len() {
+                let command = next_command(&mut peer).await;
+                if command["method"] == "Target.attachToTarget" {
+                    let target = command["params"]["targetId"].as_str().unwrap().to_owned();
+                    reply(
+                        &mut peer,
+                        &command,
+                        json!({"sessionId":format!("s-{target}")}),
+                    )
+                    .await;
+                    attached.insert(target);
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), all)
+            .await
+            .unwrap();
         frames.abort();
     }
 

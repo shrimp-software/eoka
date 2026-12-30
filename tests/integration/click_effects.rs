@@ -47,6 +47,11 @@ async fn plain_clicks_report_what_they_visibly_did() {
     page.wait_until(Expectation::visible("#noop"))
         .await
         .unwrap();
+    // A page's first input waits for its first paint, which can be late too.
+    page.eval("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        .discard()
+        .await
+        .unwrap();
 
     let (kind, outcome, elapsed) = effect(&page, "#noop").await;
     assert_eq!(
