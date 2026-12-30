@@ -7,11 +7,11 @@ permissions:
 jobs:
   loop:
     runs-on: macos-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3]
+        n: [1, 2, 1b]
         ref: [main]
     defaults:
       run:
@@ -33,66 +33,41 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/eoka-chrome"
           echo "EOKA_TEST_CHROME_PATH=$dir/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" >> "$GITHUB_ENV"
-          cat >> tests/integration/reliability.rs <<'EOF'
+          cat >> tests/integration/support/mod.rs <<'EOF'
 
           fn sh(cmd: &str) -> String {
               String::from_utf8_lossy(&std::process::Command::new("bash").args(["-c", cmd]).output().unwrap().stdout).into_owned()
           }
-          fn dump(what: &str, n: u32) {
-              println!("STALL {what} round {n} {}", sh("date +%T; uptime; sysctl -n vm.swapusage; vm_stat | head -4"));
-              // The processes of this test's own Chrome.
-              let me = std::process::id();
-              let tree = format!("b=$(pgrep -P {me} | head -1); echo \"$b $(pgrep -P $b | tr '\\n' ' ')\"");
-              let pids = sh(&tree);
-              for pid in pids.split_whitespace() {
-                  println!("PROC {}", sh(&format!("ps -o pid,ppid,stat,etime,time,wchan -p {pid} | tail -1; ps -o command= -p {pid} | grep -oE -- '--type=[a-z-]+|--utility-sub-type=[a-zA-Z._]+' | tr '\\n' ' '")));
-                  println!("SAMPLE {}", sh(&format!("sudo sample {pid} 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | grep -v '^$' | cut -c1-170 | head -70")));
-              }
-              println!("OTHERS {}", sh("ps -axo pcpu,pid,etime,comm -r | head -12"));
-          }
-
-          #[tokio::test]
-          #[ignore = "probe"]
-          async fn probe_silent_page() {
-              use std::time::{Duration, Instant};
-              let server = support::HttpFixture::html("<button id=go>Go</button>").await;
-              let until = Instant::now() + Duration::from_secs(900);
-              let (mut n, mut slowest) = (0u32, [Duration::ZERO; 2]);
-              while Instant::now() < until {
-                  n += 1;
-                  let started = Instant::now();
-                  let mut launch = Box::pin(support::browser());
-                  let mut told = false;
-                  let browser = loop {
-                      match tokio::time::timeout(Duration::from_secs(8), &mut launch).await {
-                          Ok(browser) => break browser,
-                          Err(_) if !told => { told = true; dump("launch", n); }
-                          Err(_) => println!("STILL launch {n} {:?}", started.elapsed()),
+          /// Tells what Chrome's processes do when a test fails because one is silent.
+          fn tell_on_silence() {
+              static ONCE: std::sync::Once = std::sync::Once::new();
+              ONCE.call_once(|| {
+                  let usual = std::panic::take_hook();
+                  std::panic::set_hook(Box::new(move |info| {
+                      usual(info);
+                      println!("DUMP {}", sh("date +%T; uptime; sysctl -n vm.swapusage; vm_stat | head -4; ps -axo pcpu,pid,ppid,stat,etime,comm -r | head -14"));
+                      let me = std::process::id();
+                      let pids = sh(&format!("for b in $(pgrep -P {me}); do echo $b $(pgrep -P $b); done"));
+                      for pid in pids.split_whitespace() {
+                          println!("PROC {}", sh(&format!("ps -o pid,ppid,stat,etime,time,wchan -p {pid} | tail -1; ps -o command= -p {pid} | grep -oE -- '--type=[a-z-]+|--utility-sub-type=[a-zA-Z._]+' | tr '\\n' ' '")));
+                          println!("SAMPLE {}", sh(&format!("sudo sample {pid} 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | grep -v '^$' | cut -c1-170 | head -90")));
                       }
-                  };
-                  slowest[0] = slowest[0].max(started.elapsed());
-                  if told { println!("ENDED launch {n} {:?}", started.elapsed()); }
-                  for _ in 0..3 {
-                      let started = Instant::now();
-                      let mut open = Box::pin(browser.new_page(&server.url));
-                      let mut told = false;
-                      let opened = loop {
-                          match tokio::time::timeout(Duration::from_secs(6), &mut open).await {
-                              Ok(opened) => break opened,
-                              Err(_) if !told => { told = true; dump("page", n); }
-                              Err(_) => println!("STILL page {n} {:?}", started.elapsed()),
-                          }
-                      };
-                      slowest[1] = slowest[1].max(started.elapsed());
-                      if told { println!("ENDED page {n} {:?} {:?}", started.elapsed(), opened.as_ref().err().map(|e| e.to_string())); }
-                  }
-                  browser.close().await.unwrap();
-              }
-              println!("ROUNDS {n} slowest {slowest:?}");
+                  }));
+              });
           }
           EOF
-          CARGO_TERM_COLOR=never cargo test --test integration --all-features --locked --no-run 2>&1 | tee build.txt
-          bin=$(sed -n 's/.*Executable.*(\(.*\))$/\1/p' build.txt); test -x "$bin"
-          for k in a b c; do "$bin" --ignored --exact reliability::probe_silent_page --nocapture > out.$k 2>&1 & done; wait || true
-          grep -hE '^(ROUNDS|ENDED)|panicked' -A1 out.*
-          for k in a b c; do echo "OUT $k"; head -c 150000 out.$k; done
+          python3 - <<'EOF'
+          import re
+          p='tests/integration/support/mod.rs'; s=open(p).read()
+          s,n=re.subn(r'(pub (?:async )?fn (?:launch|pinned)\b[^{]*\{\n)', r'\1    tell_on_silence();\n', s)
+          assert n>=1, n
+          open(p,'w').write(s)
+          EOF
+          git diff --stat
+          export NEXTEST_TEST_THREADS=2
+          k=${{ matrix.n }}; k=${k%b}
+          cargo nextest run --all-features --locked --run-ignored all --retries 0 --no-fail-fast --partition hash:$k/2 > out.txt 2>&1 || true
+          grep -aE 'FAIL|Summary' out.txt | sort -u | head -20
+          cargo nextest run --all-features --locked --run-ignored all --retries 0 --no-fail-fast --partition hash:$k/2 > out2.txt 2>&1 || true
+          grep -aE 'FAIL|Summary' out2.txt | sort -u | head -20
+          cat out.txt out2.txt | grep -avE ' PASS |Compiling' | head -c 900000
