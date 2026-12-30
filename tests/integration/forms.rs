@@ -759,6 +759,46 @@ async fn a_refill_whose_old_text_the_page_kept_is_typed_once_more() {
     browser.close().await.unwrap();
 }
 
+// A page that draws its form anew for the choice before, a moment later, takes
+// the field away while it is typed into and puts one with the old value there.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_drawn_anew_while_it_is_filled_is_filled_again() {
+    let (server, log) = logging(
+        "<div id=form></div><button onclick=\"send(document.querySelector('#zip').value)\">Save</button>\
+         <input id=shy><script>let left=0,typed=0;const draw=()=>{form.innerHTML='<input id=zip value=old>';\
+         form.firstChild.oninput=()=>{if(--left===0)draw()}};draw();\
+         shy.oninput=()=>{typed++;shy.blur()}</script>",
+    )
+    .await;
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        // The input event that has the form drawn anew.
+        for after in [1, 3] {
+            page.eval(&format!("draw(),left={after}"))
+                .discard()
+                .await
+                .unwrap();
+            let value = format!("1234{after}");
+            let filled = page.locator("#zip").fill(value.as_str()).await;
+            let receipt = filled.unwrap_or_else(|error| panic!("{after}: {error}"));
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Value));
+            page.locator("button").click().await.unwrap();
+            assert_eq!(received(&log, &value).await, [value.as_str()]);
+        }
+        // A field that gives the focus away each time is not typed into for ever.
+        let error = page.locator("#shy").fill("123").await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            eoka::ErrorCode::ActionabilityChanged,
+            "{error}"
+        );
+        assert!(page.eval::<u32>("typed").await.unwrap() <= 2);
+        browser.close().await.unwrap();
+    }
+}
+
 // A combo box completes the text and selects what it added. Only for words
 // that is what was asked for: a longer number or code is another value.
 #[tokio::test]

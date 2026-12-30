@@ -723,7 +723,9 @@ impl Page {
         if held["value"] == expected.as_str() {
             return Ok(Verification::Seen(Evidence::Value));
         }
-        if held["value"] == behind.as_str() {
+        // Both texts, or the old one, which a page that draws the form anew puts back.
+        let old = behind.strip_suffix(expected.as_str());
+        if held["value"] == behind.as_str() || held["value"].as_str() == old {
             dispatch.note("input dispatch");
             let typed = perform::retype(self, node, input, dispatch, &expected, mode);
             if let Err(error) = Box::pin(typed).await {

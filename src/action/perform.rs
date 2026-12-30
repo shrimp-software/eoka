@@ -124,6 +124,9 @@ const CHOICE: &str = concat!(
 );
 /// Whether the page still has the target.
 const CONNECTED: &str = "function(){return this.isConnected}";
+/// Whether the field was taken out of the document, or put back without the
+/// focus, which no other element has.
+const REDRAWN: &str = "function(){if(!this.isConnected)return true;const d=this.ownerDocument,a=d.activeElement;return(!a||a===d.body)&&!this.matches(':disabled')&&!this.readOnly}";
 /// Insert the next bulk text as one edit (`true`), or no longer (`false`).
 const INSERT_LINES: &str = include_str!("insert_lines.js");
 /// Whether the target is a file input that accepts `n` files. If so, notes
@@ -2192,7 +2195,8 @@ async fn fill(
             let typed = type_into(&boxes, input, dispatch, value, mode, Tab::Text).await;
             match typed {
                 Err(error) if boxes.untouched() => return untyped(node, dispatch, error).await,
-                typed => typed?,
+                Err(error) => return redrawn(node, error).await,
+                Ok(()) => {}
             }
         }
     }
@@ -2215,6 +2219,19 @@ async fn untyped(node: &Node, dispatch: &Dispatch, error: Error) -> Result<Verif
     if error.code() == ErrorCode::ActionabilityChanged
         && dispatch.state() != DispatchState::NotSent
         && matches!(node.call(CONNECTED, vec![]).await, Ok(Value::Bool(false)))
+    {
+        return Ok(Verification::StartOver(error));
+    }
+    Err(error)
+}
+
+/// What it means that a fill failed with `error` while it typed. A page that
+/// draws the form anew for the change before takes the field out of the
+/// document, and the focus goes to nothing. A fill replaces the whole value,
+/// so it starts over; a field that lost the focus to another does not.
+async fn redrawn(node: &Node, error: Error) -> Result<Verification> {
+    if error.code() == ErrorCode::ActionabilityChanged
+        && matches!(node.call(REDRAWN, vec![]).await, Ok(Value::Bool(true)))
     {
         return Ok(Verification::StartOver(error));
     }
