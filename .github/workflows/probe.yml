@@ -12,11 +12,14 @@ jobs:
       fail-fast: false
       matrix:
         n: [1, 2, 3, 4]
+        ref: [main, claude/project-thread-vif5g2-round26-all]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
       - uses: ./.github/actions/rust
         with:
           cache-key: browser
@@ -40,6 +43,6 @@ jobs:
           while [ $SECONDS -lt $end ]; do
             n=$((n+1))
             cargo nextest run --all-features --locked --run-ignored all --retries 0 --no-fail-fast --test-threads num-cpus \
-              -E '(test(/^fetch::/) or test(/^request_capture::/) or test(/^network_idle::/)) and not test(=fetch::fetch_bypasses_service_workers)' > out.txt 2>&1 || { bad=$((bad+1)); echo "=== round $n"; grep -aE "FAIL|panicked|JavaScript error|PROBE|net::" out.txt | cut -c1-400 | head -60; }
+              -E 'test(/^long_lists::/) or test(/^locators::/) or test(/^leaving_items::/) or test(/^number_fields::/)' > out.txt 2>&1 || { bad=$((bad+1)); echo "=== round $n"; grep -aE "FAIL|panicked|unresponsive|unwrap" out.txt | cut -c1-400 | head -60; }
           done
           echo "PROBE rounds=$n bad=$bad"
