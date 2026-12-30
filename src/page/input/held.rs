@@ -61,6 +61,8 @@ pub(crate) struct HeldInputState {
     last_press: Option<Press>,
     /// When an action for which the page may draw its form anew went through.
     pub(super) acted: Option<tokio::time::Instant>,
+    /// What is held is left from an action, and the caller pressed nothing since.
+    pub(super) leftover: bool,
     /// Pixels per wheel notch for the platform this target claims.
     wheel_notch: Option<f64>,
 }
@@ -161,6 +163,7 @@ impl HeldInputState {
         // Retain this reservation before dispatch. If the future is cancelled
         // while CDP is in flight, release_all_inputs can still send its up.
         self.mouse_buttons.insert(button, position);
+        self.leftover = false;
         if button == MouseButton::Left {
             self.left_named = None;
         }
@@ -248,6 +251,7 @@ impl HeldInputState {
         // As with mouse reservations, retain the key across cancellation so
         // the explicit async cleanup path can release it.
         self.keys.insert(id, key);
+        self.leftover = false;
         Ok(self.active_key_modifiers())
     }
 
@@ -261,6 +265,12 @@ impl HeldInputState {
         // `key_event` takes it out of its own key-up.
         let modifiers = self.active_key_modifiers() | held_key.combo_modifiers;
         Ok((held_key, modifiers))
+    }
+
+    pub(super) fn forget_held(&mut self) {
+        self.keys.clear();
+        self.mouse_buttons.clear();
+        self.html_drag = None;
     }
 
     pub(super) fn forget_key(&mut self, id: &HeldKeyId) {

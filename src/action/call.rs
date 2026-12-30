@@ -60,7 +60,10 @@ type ActionFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// - Held input (a pressed mouse button or key, a drag in progress) is
 ///   released by a background task, bounded to 5s, that keeps the page's
 ///   action gate until it ends, so the next action on that page waits for the
-///   release. If the release fails, later actions on the page fail with
+///   release. If the release fails, the next action tries it again. While that
+///   fails too, or once you have pressed something with
+///   [`Page::keyboard`](crate::Page::keyboard) or
+///   [`Page::mouse`](crate::Page::mouse), actions on the page fail with
 ///   `input_state` until [`Page::release_all_inputs`](crate::Page::release_all_inputs)
 ///   succeeds.
 /// - A navigation (`goto`) that Chrome has not answered yet is stopped with

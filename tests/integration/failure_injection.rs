@@ -64,31 +64,35 @@ async fn assert_transport_dead(
     assert!(!browser.is_connected());
 }
 
-/// The pid of the Chrome browser process this test process launched: the
-/// one child of ours without a `--type=` switch.
+/// The processes that `parent` started and that still run.
 #[cfg(target_os = "linux")]
-fn browser_pid() -> i32 {
-    let ours = std::process::id().to_string();
+fn children(parent: i32) -> Vec<i32> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
             continue;
         };
-        let (Ok(stat), Ok(cmdline)) = (
-            std::fs::read_to_string(entry.path().join("stat")),
-            std::fs::read(entry.path().join("cmdline")),
-        ) else {
-            continue;
-        };
+        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
         // The parent pid is the second field after the parenthesised name.
-        let parent = stat
+        let of = stat
             .rsplit_once(") ")
             .and_then(|(_, rest)| rest.split(' ').nth(1));
-        let child = !String::from_utf8_lossy(&cmdline).contains("--type=");
-        if parent == Some(ours.as_str()) && child {
+        if of == Some(parent.to_string().as_str()) {
             found.push(pid);
         }
     }
+    found
+}
+
+/// The pid of the Chrome browser process this test process launched: the
+/// one child of ours without a `--type=` switch.
+#[cfg(target_os = "linux")]
+fn browser_pid() -> i32 {
+    let mut found = children(i32::try_from(std::process::id()).unwrap());
+    found.retain(|pid| {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|cmdline| !String::from_utf8_lossy(&cmdline).contains("--type="))
+    });
     assert_eq!(
         found.len(),
         1,
@@ -987,4 +991,139 @@ async fn a_first_click_waits_for_a_slow_first_paint() {
         clicked.unwrap_or_else(|error| panic!("round {round}: {error:?}"));
         browser.close().await.unwrap();
     }
+}
+
+/// All of Chrome stands still, as on a computer that sleeps, until dropped.
+#[cfg(target_os = "linux")]
+struct Stopped(Vec<i32>);
+
+#[cfg(target_os = "linux")]
+impl Stopped {
+    fn chrome() -> Self {
+        let mut processes = vec![browser_pid()];
+        let mut next = 0;
+        while let Some(parent) = processes.get(next) {
+            processes.extend(children(*parent));
+            next += 1;
+        }
+        let stopped = Self(processes);
+        stopped.signal("-STOP");
+        stopped
+    }
+
+    fn signal(&self, signal: &str) {
+        // Fails for one that has ended meanwhile.
+        let kill = std::process::Command::new("kill")
+            .arg(signal)
+            .args(self.0.iter().map(i32::to_string))
+            .stderr(std::process::Stdio::null())
+            .status();
+        kill.unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        self.signal("-CONT");
+    }
+}
+
+/// Regression: a tab whose turn at the front of the window had ended took it
+/// for its own still, and the tabs hid one another until their deadline.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Chrome"]
+async fn tabs_of_one_window_click_soon_after_chrome_stood_still() {
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let fixture = HttpFixture::html("<button>Go</button>").await;
+    let mut pages = Vec::new();
+    for _ in 0..5 {
+        pages.push(browser.new_page(&fixture.url).await.unwrap());
+    }
+    // Each in its turn, so that eoka knows that they share the window.
+    for page in &pages {
+        page.locator("button").click().await.unwrap();
+    }
+    let went_on = tokio::sync::watch::Sender::new(false);
+    let mut clicks = tokio::task::JoinSet::new();
+    for page in pages {
+        let went_on = went_on.subscribe();
+        clicks.spawn(async move {
+            loop {
+                let last = *went_on.borrow();
+                if page.locator("button").click().await.is_ok() && last {
+                    break;
+                }
+            }
+        });
+    }
+    // In the middle of their first clicks.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let stopped = Stopped::chrome();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    drop(stopped);
+    went_on.send_replace(true);
+    let clicked = tokio::time::timeout(Duration::from_secs(15), clicks.join_all()).await;
+    assert!(clicked.is_ok(), "the tabs still hide one another");
+    browser.close().await.unwrap();
+}
+
+/// Regression: once the pipe to Chrome was full, eoka gave the browser up.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_chrome_that_stood_still_with_a_full_pipe_is_kept() {
+    let browser = support::launch(|c| c.cdp_timeout = Duration::from_secs(1)).await;
+    let page = browser.new_page("about:blank").await.unwrap();
+    let stopped = Stopped::chrome();
+    // More than a pipe holds.
+    let long = format!("'{}'.length", "x".repeat(1 << 20));
+    for _ in 0..2 {
+        assert!(page.eval::<u32>(&long).await.is_err());
+    }
+    drop(stopped);
+    let started = tokio::time::Instant::now();
+    while page.eval::<u32>(&long).await.ok() != Some(1 << 20) {
+        assert!(browser.is_connected(), "given up");
+        assert!(started.elapsed() < Duration::from_secs(20), "no answer");
+    }
+    browser.close().await.unwrap();
+}
+
+/// Regression: a key that a busy page let nobody release kept the tab from
+/// every later action. What the caller has pressed since is still theirs.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_action_releases_what_the_one_before_could_not() {
+    let browser = support::launch(|c| c.cdp_timeout = Duration::from_secs(1)).await;
+    let fixture = HttpFixture::html(
+        "<input id=busy><input id=next><script>let ups='';\
+         busy.onkeydown=()=>{const end=Date.now()+4000;while(Date.now()<end);};\
+         onkeyup=e=>ups+=e.key</script>",
+    )
+    .await;
+    for caller_presses in [false, true] {
+        let page = browser.new_page(&fixture.url).await.unwrap();
+        page.locator("#busy").focus().await.unwrap();
+        page.act(eoka::Action::press_key("a")).await.unwrap_err();
+        // Once the page answers again.
+        while page.eval::<()>("next.focus()").discard().await.is_err() {}
+        if caller_presses {
+            page.keyboard().down("b").await.unwrap();
+        }
+        let filled = page.locator("#next").fill("text").await;
+        if caller_presses {
+            let error = filled.unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InputState, "{error:?}");
+            assert!(!page.eval::<String>("ups").await.unwrap().contains('b'));
+            page.release_all_inputs().await.unwrap();
+            page.locator("#next").fill("text").await.unwrap();
+        } else {
+            filled.unwrap();
+        }
+        let ups: String = page.eval("ups").await.unwrap();
+        assert!(ups.contains('a'), "{ups}");
+    }
+    browser.close().await.unwrap();
 }

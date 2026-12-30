@@ -33,9 +33,16 @@ pub(crate) struct ActionState {
 }
 
 impl ActionState {
-    /// Take the per-target input gate, refusing while an earlier cleanup failed.
-    pub(crate) async fn admit(&self) -> crate::Result<OwnedMutexGuard<()>> {
+    /// Take the per-target input gate. What an earlier cleanup could not
+    /// release is tried again; refused while that fails too, or once the
+    /// caller has pressed something since.
+    pub(crate) async fn admit(&self, page: &crate::Page) -> crate::Result<OwnedMutexGuard<()>> {
         let gate = self.gate.clone().lock_owned().await;
+        if self.cleanup_failed.load(Ordering::Acquire) {
+            let release = page.release_leftover_inputs();
+            // The refusal below tells of a failure.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), release).await;
+        }
         if self.cleanup_failed.load(Ordering::Acquire) {
             return Err(crate::Error::input_state(
                 "Previous action input cleanup failed; release_all_inputs is required",

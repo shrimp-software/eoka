@@ -79,6 +79,9 @@ impl Drop for Cleanup {
                 tokio::time::timeout(Duration::from_secs(5), input.cleanup()).await,
                 Ok(Ok(()))
             );
+            if !succeeded {
+                input.note_leftover();
+            }
             state.cleanup_failed.store(!succeeded, Ordering::Release);
             drop(input);
             drop(gate);
@@ -288,7 +291,7 @@ impl Page {
                 "action requires an expected result",
             ));
         }
-        cleanup.gate = Some(cleanup.state.admit().await?);
+        cleanup.gate = Some(cleanup.state.admit(self).await?);
         let Some(expect) = &options.expect else {
             return Ok(None);
         };

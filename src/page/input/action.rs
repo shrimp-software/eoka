@@ -142,6 +142,11 @@ impl ActionInput {
         })
     }
 
+    /// The cleanup could not release what is still held.
+    pub(crate) fn note_leftover(&mut self) {
+        self.state.leftover = true;
+    }
+
     /// An action for which the page may draw its form anew went through.
     pub(crate) fn note_acted(&mut self) {
         self.state.acted = Some(tokio::time::Instant::now());
