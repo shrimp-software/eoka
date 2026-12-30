@@ -74,18 +74,6 @@ fn assert_not_sent(result: eoka::Result<eoka::ActionReceipt>, what: &str) {
 
 #[tokio::test]
 #[ignore = "requires Chrome; local action fixture"]
-async fn plain_click_dispatches_and_reports_an_unknown_outcome() {
-    let (_server, browser, page) = open().await;
-    let receipt = page.locator("#go").click().await.unwrap();
-    assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
-    assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
-    assert_eq!(receipt.verification, None);
-    assert_eq!(hits(&page).await, 1);
-    browser.close().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Chrome; local action fixture"]
 async fn expecting_proves_completion_for_page_and_element_calls() {
     let (_server, browser, page) = open().await;
     let receipt = page.locator("#go").click().expect(done()).await.unwrap();
@@ -95,6 +83,8 @@ async fn expecting_proves_completion_for_page_and_element_calls() {
     let element = page.locator("#noop").element().await.unwrap();
     let receipt = element.click().await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::OutcomeUnknown);
+    assert_eq!(receipt.dispatch, DispatchState::Acknowledged);
+    assert_eq!(receipt.verification, None);
     assert_eq!(hits(&page).await, 2);
     browser.close().await.unwrap();
 }

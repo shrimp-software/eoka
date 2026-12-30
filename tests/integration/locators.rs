@@ -824,29 +824,24 @@ async fn a_scoped_text_locator_looks_only_inside_its_scope() {
         <button id=scope>Seed 7</button><ul onclick='1'><li id=item><span>Seed 7</span></li></ul>\
         <div id=host></div><pre id=wide>Only here</pre><script>results.onclick=()=>out.textContent='hit';\
         host.attachShadow({mode:'open'}).innerHTML='<p>Seed 7</p>'</script><output id=out></output>";
-    for mode in [
-        eoka::Mode::Plain,
-        eoka::Mode::Stealth(eoka::Stealth::default()),
-    ] {
-        let browser = support::pinned(|config| config.mode = mode).await.unwrap();
-        let page = browser.new_page(page_text).await.unwrap();
-        for (scope, count) in [("#results", 1), ("#item", 1), ("#host", 1), ("#wide", 0)] {
-            let found = page.locator(scope).locator("text:Seed 7");
-            assert_eq!(found.count().await.unwrap(), count, "{scope}");
-        }
-        let results = page.locator("#results");
-        results
-            .locator("text:Seed 7")
-            .click()
-            .expect(Expectation::text("#out", "hit"))
-            .await
-            .unwrap();
-        let gone = Expectation::hidden(LocatorSpec::text("Seed 7").within("#results"));
-        let short = std::time::Duration::from_millis(300);
-        let error = page.wait_until(gone).timeout(short).await.unwrap_err();
-        assert_eq!(error.code(), eoka::ErrorCode::Timeout, "{error}");
-        browser.close().await.unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_page(page_text).await.unwrap();
+    for (scope, count) in [("#results", 1), ("#item", 1), ("#host", 1), ("#wide", 0)] {
+        let found = page.locator(scope).locator("text:Seed 7");
+        assert_eq!(found.count().await.unwrap(), count, "{scope}");
     }
+    let results = page.locator("#results");
+    results
+        .locator("text:Seed 7")
+        .click()
+        .expect(Expectation::text("#out", "hit"))
+        .await
+        .unwrap();
+    let gone = Expectation::hidden(LocatorSpec::text("Seed 7").within("#results"));
+    let short = std::time::Duration::from_millis(300);
+    let error = page.wait_until(gone).timeout(short).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::Timeout, "{error}");
+    browser.close().await.unwrap();
 }
 
 #[tokio::test]

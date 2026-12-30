@@ -8,17 +8,18 @@ const LONG: Duration = Duration::from_secs(600);
 
 pub(super) async fn paused_peer() -> (Transport, WebSocketStream<TcpStream>) {
     let connected = test_peer::connect(None, LONG, false).await;
-    pause_time();
+    pause_time(20);
     connected
 }
 
-pub(super) fn pause_time() {
+/// Pause time, and let it pass in steps of `step` milliseconds.
+pub(super) fn pause_time(step: u64) {
     tokio::time::pause();
     // Paused time jumps to the next timer without waiting for a frame on its
-    // way. Pace it, so a second takes 10ms and the sockets keep up.
-    tokio::spawn(async {
+    // way. Pace it, so that the sockets keep up.
+    tokio::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(step)).await;
             std::thread::sleep(Duration::from_micros(200));
         }
     });
