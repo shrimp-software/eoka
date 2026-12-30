@@ -110,6 +110,29 @@ async fn a_distant_chrome_sends_and_takes_far_fewer_bytes() {
     owner.close().await.unwrap();
 }
 
+/// The search script reaches a distant Chrome whole once: for later pages the
+/// compression refers back to it, which it can do for 32 KB.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_search_on_the_next_page_sends_little() {
+    let fixture = HttpFixture::html("<p id=name>Ada</p>").await;
+    let owner = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
+    let Tunnel { port, bytes, .. } = tunnel(address.to_owned()).await;
+    let browser = eoka::Browser::connect(port).await.unwrap();
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let mut sent = Vec::new();
+    for spec in ["css:#name", "css:#name", "text:Ada", "text:Ada"] {
+        page.goto(&fixture.url).await.unwrap();
+        bytes.store(0, Ordering::Relaxed);
+        assert!(page.locator(spec).exists().await.unwrap());
+        sent.push(bytes.load(Ordering::Relaxed));
+    }
+    assert!(sent[1] < 4000 && sent[3] < 4000, "{sent:?}");
+    browser.disconnect().await.unwrap();
+    owner.close().await.unwrap();
+}
+
 /// New rows push the end of an endless list away before a distant eoka could
 /// ask whether it is in view.
 #[tokio::test]
