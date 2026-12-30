@@ -428,7 +428,7 @@ async fn an_upload_that_submits_its_form_at_once_succeeds() {
     .await;
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    for round in 0..8 {
+    for round in 0..20 {
         // An observed action asks nothing more until the page has the files.
         let mut options = eoka::ActionOptions::default();
         if round % 2 == 1 {
@@ -645,18 +645,22 @@ async fn a_choice_that_submits_its_form_is_made_once_and_reported() {
         }
     })
     .await;
-    let browser = support::browser().await;
-    let page = browser.new_blank_page().await.unwrap();
-    for _ in 0..3 {
-        page.goto(&server.url).await.unwrap();
-        let receipt = page.locator("select").select(["price"]).await.unwrap();
-        assert_eq!(receipt.verification, Some(eoka::Evidence::Selected));
-        page.wait_until(eoka::Expectation::text("#out", "by=price"))
-            .await
-            .unwrap();
-        assert_eq!(received(&log, "by=price").await, ["by=price"]);
+    // The form may go before, during or after the read of the choice: several
+    // tries, at both paces.
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_blank_page().await.unwrap();
+        for _ in 0..8 {
+            page.goto(&server.url).await.unwrap();
+            let receipt = page.locator("select").select(["price"]).await.unwrap();
+            assert_eq!(receipt.verification, Some(eoka::Evidence::Selected));
+            page.wait_until(eoka::Expectation::text("#out", "by=price"))
+                .await
+                .unwrap();
+            assert_eq!(received(&log, "by=price").await, ["by=price"]);
+        }
+        browser.close().await.unwrap();
     }
-    browser.close().await.unwrap();
 }
 
 // The month list of a calendar: the page draws the whole calendar anew for
@@ -926,16 +930,20 @@ async fn a_menu_that_submits_its_form_and_goes_back_gets_a_choice_once() {
         }
     })
     .await;
-    let browser = support::browser().await;
-    let page = browser.new_blank_page().await.unwrap();
-    for _ in 0..3 {
-        page.goto(&server.url).await.unwrap();
-        let receipt = page.locator("select").select(["pay"]).await.unwrap();
-        assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown);
-        page.wait_until(eoka::Expectation::text("#out", "do=pay"))
-            .await
-            .unwrap();
-        assert_eq!(received(&log, "do=pay").await, ["do=pay"]);
+    // The form may go before, during or after the read of the choice: several
+    // tries, at both paces.
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_blank_page().await.unwrap();
+        for _ in 0..8 {
+            page.goto(&server.url).await.unwrap();
+            let receipt = page.locator("select").select(["pay"]).await.unwrap();
+            assert_eq!(receipt.outcome, eoka::ActionOutcome::OutcomeUnknown);
+            page.wait_until(eoka::Expectation::text("#out", "do=pay"))
+                .await
+                .unwrap();
+            assert_eq!(received(&log, "do=pay").await, ["do=pay"]);
+        }
+        browser.close().await.unwrap();
     }
-    browser.close().await.unwrap();
 }
