@@ -84,6 +84,19 @@ async fn probe() -> (Value, String) {
         .eval("document.querySelector('meta[name=al]').content")
         .await
         .unwrap();
+    // Chrome's own hidden pages, such as the address bar's, cost 25 MB or more.
+    let all: Value = page
+        .session()
+        .transport()
+        .send("Target.getTargets", &serde_json::json!({"filter": [{}]}))
+        .await
+        .unwrap();
+    for target in all["targetInfos"].as_array().unwrap() {
+        assert!(
+            ["page", "tab"].contains(&target["type"].as_str().unwrap()),
+            "{target}"
+        );
+    }
     browser.close().await.unwrap();
     eprintln!("signals: {signals:#}\naccept-language: {accept_language}");
     (signals, accept_language)
@@ -153,12 +166,8 @@ async fn default_launch_hides_automation_signals() {
         "WebGL vendor: {}",
         s["webglVendor"]
     );
-}
 
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn outer_window_is_larger_than_viewport() {
-    let (s, _) = probe().await;
+    // The window is larger than its viewport.
     let (outer, inner, screen) = (&s["outer"], &s["inner"], &s["screen"]);
     assert_eq!(inner, &serde_json::json!([1920, 1080]), "viewport");
     assert!(
@@ -177,12 +186,8 @@ async fn outer_window_is_larger_than_viewport() {
                 <= screen[1].as_u64().unwrap(),
         "window at {position} sized {outer} leaves screen {screen}"
     );
-}
 
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn webgl_renderer_is_not_software() {
-    let (s, _) = probe().await;
+    // The graphics card is not a software one.
     let renderer = s["webglRenderer"].as_str().unwrap_or_default();
     assert!(!renderer.is_empty(), "WebGL renderer missing");
     for software in ["SwiftShader", "llvmpipe"] {
