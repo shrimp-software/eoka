@@ -4,7 +4,9 @@
 // brings the field under the pointer, and pages do so with controls of their
 // own. The point is one whose notches scroll what they would scroll from the
 // field, or the nearest scroller around it that also holds `target`, if given.
-function wheelPlace(target, x, y, down) {
+// With a target, a box that would keep the notch to itself does harm too, and
+// so does a frame of another site once a notch was lost there (`stuck`).
+function wheelPlace(target, x, y, down, stuck) {
     // The roots around the target, to see into the closed ones.
     const roots = [];
     for (let root = target?.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) roots.push(root);
@@ -20,16 +22,6 @@ function wheelPlace(target, x, y, down) {
         }
         return [left, top];
     };
-    let field = document.activeElement;
-    for (let inner = field; inner; inner = rootOf(field)?.activeElement || field.contentDocument?.activeElement) field = inner;
-    if (!field) return null;
-    // What a frame of another site or a closed root has inside is not known.
-    const foreign = field.localName === 'iframe' || field.localName === 'frame';
-    const closed = !rootOf(field) && field.matches(':focus') && !field.isContentEditable
-        && (field.localName.includes('-') || (field.tabIndex < 0 && !field.hasAttribute('tabindex')));
-    // Without a target, a notch over a frame is meant to scroll the frame.
-    if (foreign ? !target : !closed && !field.matches('input[type="number"],input[type="range"],input[inputmode="decimal"],input[aria-roledescription],[role="spinbutton"],[role="slider"]')) return null;
-
     const scrolls = (el) => {
         const page = el.ownerDocument, style = getComputedStyle(el).overflowY;
         if (el === page.documentElement) {
@@ -50,6 +42,54 @@ function wheelPlace(target, x, y, down) {
         while (el && el !== outer) el = up(el);
         return !!el;
     };
+    const hitAt = (x, y) => {
+        let hit = document.elementFromPoint(x, y);
+        while (hit) {
+            const [dx, dy] = hit.contentDocument ? shift(hit.contentDocument.documentElement) : shift(hit);
+            const inner = (hit.contentDocument || rootOf(hit))?.elementFromPoint(x - dx, y - dy);
+            if (!inner || inner === hit) break;
+            hit = inner;
+        }
+        return hit;
+    };
+    const inView = (x, y) => x >= 4 && y >= 4 && x <= innerWidth - 20 && y <= innerHeight - 4;
+    const isFrame = (el) => /^i?frame$/.test(el.localName);
+    // Points all over the viewport, the nearest first.
+    const spread = () => {
+        const points = [];
+        for (let i = 0; i < 36; i++) points.push([(i % 6 + Math.random()) / 6 * innerWidth, (Math.floor(i / 6) + Math.random()) / 6 * innerHeight]);
+        const far = ([a, b]) => Math.hypot(a - x, b - y);
+        return points.sort((a, b) => far(a) - far(b));
+    };
+    const away = () => 4 + Math.random() * 24;
+    // Null, or a point beside the box or frame here that would keep the notch
+    // from the target's scrollers: a scroll often brings one under the pointer.
+    const beside = (harms = () => false) => {
+        const hit = target && hitAt(x, y);
+        if (!hit) return null;
+        const taker = isFrame(hit) ? stuck && hit : scroller(hit);
+        if (!taker || holds(taker, target)) return null;
+        const page = taker.ownerDocument, shown = taker === page.documentElement ? page.defaultView.frameElement : taker;
+        const box = shown.getBoundingClientRect(), [dx, dy] = shift(shown);
+        const past = down ? box.bottom + dy + away() : box.top + dy - away();
+        const places = [[box.right + dx + away(), y], [box.left + dx - away(), y], [x, past], ...spread()];
+        return places.find(([x, y]) => {
+            const hit = inView(x, y) && !harms(x, y) && hitAt(x, y);
+            const scrolled = hit && !isFrame(hit) && scroller(hit);
+            return scrolled && holds(scrolled, target);
+        }) || null;
+    };
+
+    let field = document.activeElement;
+    for (let inner = field; inner; inner = rootOf(field)?.activeElement || field.contentDocument?.activeElement) field = inner;
+    if (!field) return beside();
+    // What a frame of another site or a closed root has inside is not known.
+    const foreign = field.localName === 'iframe' || field.localName === 'frame';
+    const closed = !rootOf(field) && field.matches(':focus') && !field.isContentEditable
+        && (field.localName.includes('-') || (field.tabIndex < 0 && !field.hasAttribute('tabindex')));
+    // Without a target, a notch over a frame is meant to scroll the frame.
+    if (foreign ? !target : !closed && !field.matches('input[type="number"],input[type="range"],input[inputmode="decimal"],input[aria-roledescription],[role="spinbutton"],[role="slider"]')) return beside();
+
     let wanted = scroller(field);
     while (target && wanted && !holds(wanted, target)) wanted = scroller(up(wanted));
 
@@ -62,31 +102,17 @@ function wheelPlace(target, x, y, down) {
     // Going down, whatever moves comes up to the pointer from below it.
     const harms = (x, y) => x >= left && x <= right
         && (top <= y || (moves && down)) && (bottom >= y || (moves && !down));
-    if (!harms(x, y)) return null;
+    if (!harms(x, y)) return beside(harms);
     if (target && !wanted) return false;
 
-    const hitAt = (x, y) => {
-        let hit = document.elementFromPoint(x, y);
-        while (hit) {
-            const [dx, dy] = hit.contentDocument ? shift(hit.contentDocument.documentElement) : shift(hit);
-            const inner = (hit.contentDocument || rootOf(hit))?.elementFromPoint(x - dx, y - dy);
-            if (!inner || inner === hit) break;
-            hit = inner;
-        }
-        return hit;
-    };
     // Beside the field if possible, else at the nearest of some points all over.
-    const away = () => 4 + Math.random() * 24;
     const places = [[right + away(), y], [left - away(), y], [x, bottom + away()], [x, top - away()]];
-    const spread = [];
-    for (let i = 0; i < 36; i++) spread.push([(i % 6 + Math.random()) / 6 * innerWidth, (Math.floor(i / 6) + Math.random()) / 6 * innerHeight]);
-    const far = ([a, b]) => Math.hypot(a - x, b - y);
-    places.push(...spread.sort((a, b) => far(a) - far(b)));
+    places.push(...spread());
     const good = ([x, y]) => {
-        if (x < 4 || y < 4 || x > innerWidth - 20 || y > innerHeight - 4 || harms(x, y)) return false;
+        if (!inView(x, y) || harms(x, y)) return false;
         const hit = hitAt(x, y);
         // A frame of another site keeps the notch to itself.
-        return !!hit && !/^i?frame$/.test(hit.localName) && scroller(hit) === wanted;
+        return !!hit && !isFrame(hit) && scroller(hit) === wanted;
     };
     return places.find(good) || (closed && !target ? null : false);
 }
