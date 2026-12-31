@@ -35,6 +35,22 @@ where
         .map(|runtime| runtime.spawn(future))
 }
 
+/// [`spawn_detached`], after running the future up to its first wait. A command
+/// it sends is then queued ahead of whatever the caller sends next.
+pub(crate) fn spawn_started<F>(future: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let mut future = Box::pin(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    if future.as_mut().poll(&mut context).is_pending() {
+        spawn_detached(future);
+    }
+}
+
 /// `start + timeout`, saturating a timeout too large for an `Instant` to
 /// roughly 30 years, as `tokio::time::timeout` does.
 pub(crate) fn deadline_after(start: Instant, timeout: Duration) -> Instant {
@@ -155,6 +171,18 @@ mod tests {
         .join();
         assert!(mutex.is_poisoned());
         assert_eq!(*mutex.lock_unpoisoned(), 1);
+    }
+
+    #[tokio::test]
+    async fn spawn_started_runs_to_the_first_wait_at_once() {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        spawn_started(async move {
+            sender.send(1).unwrap();
+            tokio::task::yield_now().await;
+            sender.send(2).unwrap();
+        });
+        assert_eq!(receiver.try_recv(), Ok(1));
+        assert_eq!(receiver.recv().await, Some(2));
     }
 
     #[test]

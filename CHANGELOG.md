@@ -32,6 +32,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A `goto(..).headers(..)` that timed out on a silent server no longer locks the
+  tab: the next command waited 5 s and every one after it failed until the
+  headers were cleared by hand. After any timed-out `goto`, the next one is no
+  longer aborted by the late stop of the first.
 - `Page::restore_state` writes storage before the page's own scripts run, and loads
   the page once instead of twice. A page that writes its state back when it is left
   used to replace the restored session with an empty one, and a page with a hash in
