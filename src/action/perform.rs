@@ -1588,13 +1588,7 @@ pub(super) async fn perform(
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let node = required()?;
-            let local = frame_point(node, true).await?;
-            let mut start = shown_point(page, node, local, true, dispatch).await?;
-            if node.out_of_process(page) {
-                input.move_to(dispatch, start.0, start.1).await?;
-                reach(page, node, input, dispatch, start.0, start.1).await?;
-                start = point(page, node, true).await?;
-            }
+            let start = aim_press(page, node, input, dispatch, false).await?;
             let moves = || async {
                 match node.call(&ARM_MOVES, vec![]).await {
                     Ok(moves) if moves == "html" => HeldMoves::HtmlDrag {

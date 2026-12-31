@@ -519,3 +519,24 @@ async fn a_human_click_beside_the_middle_presses_nothing_else_in_the_target() {
     }
     browser.close().await.unwrap();
 }
+
+// Regression: a drag pressed where the target had been before the pointer
+// came, and dragged what lay there instead.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_drag_starts_on_a_target_that_moves_under_the_pointer() {
+    let server = HttpFixture::html(
+        "<!doctype html><style>#t{width:60px;height:40px;background:#8cf}</style><div id=t></div><p id=log></p>
+<script>t.onmouseover = () => { t.style.translate = '80px 0'; };
+onmousedown = e => { log.textContent = `${e.target.id} `; }; onmouseup = e => { log.append(e.clientX); };</script>",
+    )
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("#t")
+        .drag(30.0, 0.0)
+        .expect(Expectation::text("#log", "t 148"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
