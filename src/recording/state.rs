@@ -12,6 +12,9 @@ use crate::cdp::Transport;
 use crate::util::LockExt;
 use crate::Error;
 
+/// How long a change on the page takes to reach Chrome's recorder.
+const LAST_CHANGE: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Starting,
@@ -104,6 +107,13 @@ impl RecordingState {
         Ok(())
     }
 
+    /// Resolves once this recording is to be cleaned up.
+    pub(super) async fn cleanup_asked(&self) {
+        while !self.cleanup_requested.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub(super) fn check_operable(&self) -> Result<(), Error> {
         self.check_loss()?;
         if self.cleanup_requested.load(Ordering::Acquire) {
@@ -118,11 +128,23 @@ impl RecordingState {
         let mut events = transport.events();
         let weak = Arc::downgrade(state);
         tokio::spawn(async move {
+            let mut crashed = false;
             loop {
                 let event = tokio::time::timeout(Duration::from_millis(100), events.recv()).await;
                 let Some(state) = weak.upgrade() else { break };
                 if state.finished.load(Ordering::Acquire) {
                     break;
+                }
+                if let Ok(Ok(event)) = &event {
+                    if event.session_id.as_ref().map(crate::SessionId::as_str)
+                        == Some(state.session_id.as_str())
+                    {
+                        match event.method.as_str() {
+                            "Inspector.targetCrashed" => crashed = true,
+                            "Inspector.targetReloadedAfterCrash" => crashed = false,
+                            _ => {}
+                        }
+                    }
                 }
                 let error = if let Err(error) = state.check_loss() {
                     Some(error)
@@ -136,11 +158,13 @@ impl RecordingState {
                             && params["targetId"] == state.target_id)
                             || (method == "Target.detachedFromTarget"
                                 && params["sessionId"] == state.session_id)
-                            || (matches!(
-                                method.as_str(),
-                                "Inspector.detached" | "Inspector.targetCrashed"
-                            ) && session_id.as_ref().map(crate::SessionId::as_str)
-                                == Some(state.session_id.as_str())) =>
+                            // Chrome's browser process records, so a crashed tab
+                            // still has its video. Chrome detaches its inspector
+                            // later, but the session lives on.
+                            || (method == "Inspector.detached"
+                                && session_id.as_ref().map(crate::SessionId::as_str)
+                                    == Some(state.session_id.as_str())
+                                && !crashed) =>
                         {
                             Some(error::precondition(format!(
                                 "recording target lost: {method}"
@@ -171,6 +195,15 @@ impl RecordingState {
             .is_some_and(|state| std::ptr::eq(state.as_ref(), self))
         {
             *active = None;
+        }
+    }
+
+    /// Lets what the page showed last reach the video: Chrome drops the
+    /// pictures that are still on their way to its recorder at a stop.
+    pub(super) async fn show_last_change(&self, phase: Phase) {
+        if phase == Phase::Running {
+            let cleanup = std::pin::pin!(self.cleanup_asked());
+            let _ = tokio::time::timeout(LAST_CHANGE, cleanup).await;
         }
     }
 
