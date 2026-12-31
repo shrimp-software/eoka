@@ -712,6 +712,14 @@ impl Page {
             Verification::ClickLost => {
                 return Err(Error::coded(ErrorCode::TargetStale, perform::CLICK_LOST));
             }
+            // The page may listen to that input itself.
+            Verification::FilesLost if expect.is_some() => None,
+            Verification::FilesLost => {
+                return Err(Error::coded(
+                    ErrorCode::TargetStale,
+                    "the page replaced the file input as it got the files",
+                ));
+            }
             Verification::NoOption { error, .. } | Verification::StartOver(error) => {
                 return Err(error)
             }

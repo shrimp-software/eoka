@@ -605,6 +605,46 @@ async fn an_upload_of_a_link_keeps_the_name_of_the_link() {
     browser.close().await.unwrap();
 }
 
+/// Replaces the file input as eoka is about to send it the files.
+struct Redraw(eoka::Page);
+
+impl eoka::DispatchObserver for Redraw {
+    fn before_dispatch(&self, _: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        Box::pin(async {
+            let redraw = "document.body.innerHTML=document.body.innerHTML";
+            self.0.eval(redraw).discard().await?;
+            Ok(())
+        })
+    }
+}
+
+// The files went to an input that was no longer in the page, and it was
+// reported as done.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_upload_to_an_input_the_page_just_replaced_is_not_reported_as_done() {
+    let dir = support::Directory::new();
+    let file = dir.0.join("a.txt");
+    std::fs::write(&file, "test").unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input type=file id=f>'")
+        .discard()
+        .await
+        .unwrap();
+    let mut options = eoka::ActionOptions::default();
+    options.observer = Some(std::sync::Arc::new(Redraw(page.clone())));
+    let upload = page.locator("#f").upload([&file]).options(options);
+    let error = upload.await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::TargetStale);
+    let held: u32 = page
+        .eval("document.querySelector('#f').files.length")
+        .await
+        .unwrap();
+    assert_eq!(held, 0);
+    browser.close().await.unwrap();
+}
+
 // focus() is synchronous: an element that cannot take focus fails at once
 // rather than waiting out the action deadline in verification.
 #[tokio::test]
