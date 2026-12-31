@@ -1413,3 +1413,46 @@ async fn a_field_that_holds_the_text_already_gets_the_focus() {
     }
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_that_is_read_only_until_it_has_the_focus_is_filled() {
+    const FIELD: &str =
+        "<input id=t value=old readonly onfocus=\"this.removeAttribute('readonly')\">";
+    let browser = support::site_isolated_browser().await;
+    let inner = HttpFixture::html(FIELD).await;
+    let other = format!("http://other.test:{}/", inner.port());
+    let page = browser.new_page(&inner.url).await.unwrap();
+    let framed = format!("document.body.innerHTML='<iframe src=\"{other}\"></iframe>'");
+    for in_frame in [false, true] {
+        for human in [false, true] {
+            for (append, want) in [(false, "new"), (true, "oldnew")] {
+                page.goto(&inner.url).await.unwrap();
+                if in_frame {
+                    page.eval(&framed).discard().await.unwrap();
+                }
+                let field = page.locator("#t");
+                let call = if append {
+                    field.type_text("new")
+                } else {
+                    field.fill("new")
+                };
+                let call = if human { call.human() } else { call };
+                call.timeout(Duration::from_secs(10)).await.unwrap();
+                let held = field.element().await.unwrap().value().await.unwrap();
+                assert_eq!(held, want, "framed {in_frame}, human {human}");
+            }
+        }
+    }
+    // One that stays read-only is not typed into, and says why.
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=t value=old readonly>'")
+        .discard()
+        .await
+        .unwrap();
+    let locked = page.locator("#t").fill("new").human();
+    let error = locked.timeout(Duration::from_secs(3)).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ActionTimeout);
+    assert!(error.to_string().contains("readonly"), "{error}");
+    browser.close().await.unwrap();
+}

@@ -154,6 +154,8 @@ All notable changes to this project will be documented in this file.
 - `select` finds options that load only once the drop-down gets the focus.
 - `fill` with the text that a field holds already gives it the focus, so that the
   Enter pressed next reaches it. It went to whatever had the focus before.
+- `fill` and `type_text` work in a field that is read-only until it gets the focus,
+  a common way to keep password managers off. They ran into their deadline.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.

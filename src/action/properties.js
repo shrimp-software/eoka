@@ -32,7 +32,10 @@ function(by) {
         const owner = hit.parentElement && hit.parentElement.closest('[id]');
         if (owner && owner !== hit && owner !== document.body && owner !== document.documentElement) coveredBy += ' in ' + name(owner);
     }
-    return {connected:this.isConnected,boxed,visible,disabled,editable,editor:this.isContentEditable,input,fillMode,cell,receives,byLabel:taker === 'label',coveredBy,x,y,
+    // Many a page keeps password managers off with a field that is read-only
+    // until it gets the focus.
+    const opens = !editable && !disabled && fillMode === 'text' && this.readOnly && this.getAttribute('aria-readonly') !== 'true';
+    return {connected:this.isConnected,boxed,visible,disabled,editable,opens,editor:this.isContentEditable,input,fillMode,cell,receives,byLabel:taker === 'label',coveredBy,x,y,
         rect:[rect.left,rect.top,rect.width,rect.height],value:this.isContentEditable ? this.textContent : this.value,
         text:(this.innerText || this.textContent || '').normalize('NFC'),checked:typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true',
         selected:this.selectedOptions ? Array.from(this.selectedOptions,o=>o.value) : [],

@@ -394,6 +394,7 @@ pub(super) async fn prepare(
     }
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
+    let mut lock = Lock::default();
     // The same for a target found only among unusual elements.
     let mut unusual: Option<(Instant, u64)> = None;
     let mut leaving = None;
@@ -425,19 +426,13 @@ pub(super) async fn prepare(
         };
         missing = None;
         let mut props = pressable(&mut node, action).await?;
-        let upload = matches!(action, Action::Upload { .. });
-        let cell = is_cell(action, &props);
-        let editable = !cell && matches!(action, Action::Fill { .. } | Action::Type { .. });
+        let editable = is_typing(action) && !is_cell(action, &props);
         if editable {
             refuse_unsupported(action, &props)?;
         }
-        let pointer = needs_pointer(action, &props);
-        if props["connected"] != true
-            || (props["disabled"] == true
-                && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
-            || (!upload && props["boxed"] != true)
-            || (editable && props["editable"] != true)
-        {
+        let opens = editable && wait.is_some() && lock.may_open(page, &props);
+        let pointer = opens || needs_pointer(action, &props);
+        if unready(action, &props) || (editable && props["editable"] != true && !opens) {
             dispatch.note(not_actionable(&props));
             if wait.is_none() {
                 return Err(Error::element_not_visible("Action target"));
@@ -490,9 +485,79 @@ pub(super) async fn prepare(
         if leaves(page, dispatch, &mut leaving).await {
             continue;
         }
+        if opens {
+            open_field(page, &mut node, action, input, dispatch, &mut lock).await?;
+            *turn = held;
+            continue;
+        }
         dispatch.note("input dispatch");
         *turn = held;
         return Ok(Some(node));
+    }
+}
+
+/// Whether no action of this kind can start on a target with these properties.
+fn unready(action: &Action, props: &Value) -> bool {
+    let looks = matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. });
+    props["connected"] != true
+        || (props["disabled"] == true && !looks)
+        || (props["boxed"] != true && !matches!(action, Action::Upload { .. }))
+}
+
+/// How long a read-only field gets to take text by itself, as one does that is
+/// locked while its page loads, before it is clicked.
+const READ_ONLY_SETTLES: Duration = Duration::from_millis(300);
+
+/// A target that is a read-only field.
+#[derive(Default)]
+struct Lock {
+    /// When it has been one for long enough, and in which document.
+    settles: Option<(Instant, u64)>,
+    clicked: bool,
+}
+
+impl Lock {
+    /// Whether the field is still locked and a click might unlock it.
+    fn may_open(&mut self, page: &Page, props: &Value) -> bool {
+        props["opens"] == true
+            && !self.clicked
+            && overdue(&mut self.settles, page, READ_ONLY_SETTLES)
+    }
+}
+
+/// Clicks a read-only field, for a page that unlocks it when it is clicked or
+/// gets the focus. A script's `focus()` tells the page nothing in a window behind
+/// another. Whether this page does, the next look tells.
+async fn open_field(
+    page: &Page,
+    node: &mut Node,
+    action: &Action,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    lock: &mut Lock,
+) -> Result<()> {
+    lock.clicked = true;
+    if node.out_of_process(page) {
+        // For `reach`.
+        node.arm_hover().await?;
+    }
+    let human = is_human(action);
+    let props = node.properties().await?;
+    let append = matches!(action, Action::Type { .. }) && props["value"] != "";
+    let opened = async {
+        if append {
+            node.call(APPEND, vec![json!("arm")]).await?;
+        }
+        let (x, y) = aim_press(page, node, input, dispatch, human).await?;
+        input.click(dispatch, x, y, 1, human).await?;
+        if append {
+            put_caret_behind(page, node, input, dispatch).await?;
+        }
+        Ok::<_, Error>(())
+    };
+    match opened.await {
+        Err(error) if error.code() == ErrorCode::ActionabilityChanged => Ok(()),
+        opened => opened,
     }
 }
 
@@ -718,6 +783,10 @@ fn mode(input_mode: Option<crate::InputMode>) -> crate::InputMode {
     input_mode.unwrap_or(crate::InputMode::Sequential)
 }
 
+fn is_typing(action: &Action) -> bool {
+    matches!(action, Action::Fill { .. } | Action::Type { .. })
+}
+
 /// Whether `action` types into a grid's cell: a click selects the cell, and
 /// the first key opens its editor.
 fn is_cell(action: &Action, props: &Value) -> bool {
@@ -815,6 +884,17 @@ async fn focus_to_append(
     }
     // The hand goes back to the keyboard. Masks place the caret in a timer.
     crate::stealth::human::profile::after_click().await;
+    put_caret_behind(page, node, input, dispatch).await
+}
+
+/// Moves the caret from where a click put it to behind the field's text, with a
+/// key, unless the page placed it. [`APPEND`] was armed before the click.
+async fn put_caret_behind(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<()> {
     let replaced = |error| document_replaced(error, "during input");
     let key = node.call(APPEND, vec![json!("choose")]).await;
     let key = key.map_err(replaced)?;
