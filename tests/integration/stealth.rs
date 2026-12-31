@@ -572,7 +572,13 @@ async fn headed_launch_has_webgl() {
     let page = browser.new_page(&fixture.url).await.unwrap();
     let renderer: Value = page
         .eval(
-            "(() => { const gl = document.createElement('canvas').getContext('webgl'); \
+            // The first context waits until Chrome's graphics have started, which took
+            // a busy runner 11 s. A worker waits for that without holding the page.
+            "(async () => { \
+             const source = `new OffscreenCanvas(1, 1).getContext('webgl'); postMessage(1)`; \
+             const started = new Worker(URL.createObjectURL(new Blob([source]))); \
+             await new Promise(done => { started.onmessage = done; }); \
+             const gl = document.createElement('canvas').getContext('webgl'); \
              const d = gl && gl.getExtension('WEBGL_debug_renderer_info'); \
              return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : null; })()",
         )
