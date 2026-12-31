@@ -41,6 +41,7 @@ const RESTORE_STORAGE: &str = "(url, local, session, replace) => {
 struct StorageScript {
     session: crate::cdp::Session,
     identifier: Option<String>,
+    removing: bool,
     /// What the script leaves in its world, so that no other one's counts.
     mark: String,
 }
@@ -48,13 +49,12 @@ struct StorageScript {
 impl StorageScript {
     async fn install(session: &crate::cdp::Session, restore: &str) -> Result<Self> {
         let mark = format!("restored{:x}", fastrand::u64(..));
-        let before = Self::entry(session).await;
         // Chrome runs it in every document until it is removed, but a page that
-        // sends itself on, or reloads, may have changed what was restored.
+        // sends itself on, or reloads, may have changed what was restored. Only
+        // the first one, which follows `about:blank`, comes from no other.
         let source = format!(
             "if (window === window.top) {{ \
-             const from = globalThis.navigation?.activation?.from?.id ?? {before}; \
-             if (from === {before} && !document.referrer) {{ \
+             if (!globalThis.navigation?.activation?.from && !document.referrer) {{ \
              try {{ globalThis.{mark} = ({restore}).written; }} catch {{ globalThis.{mark} = false; }} }} }}"
         );
         let (sender, installed) = tokio::sync::oneshot::channel();
@@ -64,17 +64,12 @@ impl StorageScript {
             let script = session.add_document_script(&source).await.map(|id| Self {
                 session,
                 identifier: Some(id),
+                removing: false,
                 mark,
             });
             drop(sender.send(script));
         });
         installed.await.map_err(|_| Error::transport("closed"))?
-    }
-
-    /// The id of the page's history entry, as a JavaScript literal.
-    async fn entry(session: &crate::cdp::Session) -> String {
-        let id = Self::in_world(session, "globalThis.navigation?.currentEntry?.id").await;
-        serde_json::Value::from(id.as_ref().and_then(|id| id.as_str())).to_string()
     }
 
     async fn in_world(session: &crate::cdp::Session, source: &str) -> Option<serde_json::Value> {
@@ -121,7 +116,13 @@ impl StorageScript {
 
     async fn remove(&mut self) -> Result<()> {
         if let Some(identifier) = &self.identifier {
-            self.session.remove_document_script(identifier).await?;
+            let again = std::mem::replace(&mut self.removing, true);
+            let removed = self.session.remove_document_script(identifier).await;
+            // One given up while it waited, as the load ended, may be done:
+            // Chrome then knows no such script.
+            if !again {
+                removed?;
+            }
             self.identifier = None;
         }
         Ok(())
@@ -274,21 +275,16 @@ impl Page {
         })
     }
 
-    /// Loads a document that has `restore` run first. Returns whether that wrote
+    /// Loads `url`, with `restore` run first in its document. Returns whether that wrote
     /// storage, or `None` if no document was loaded.
-    async fn load_restoring(
-        &self,
-        restore: &str,
-        url: &str,
-        load: crate::Action,
-    ) -> Result<Option<bool>> {
+    async fn load_restoring(&self, restore: &str, url: &str) -> Result<Option<bool>> {
         use futures_util::future::{select, Either};
         let mut script = StorageScript::install(&self.session, restore).await?;
         let mut first = None;
         {
             let events = self.session.transport().events();
             let removed = script.remove_after_first(events);
-            let load = std::future::IntoFuture::into_future(self.act(load));
+            let load = std::future::IntoFuture::into_future(self.goto(url));
             match select(std::pin::pin!(removed), std::pin::pin!(load)).await {
                 Either::Left((origin, load)) => {
                     first = Some(origin?);
@@ -321,6 +317,7 @@ impl Page {
     /// Storage is written before the page's own scripts run, and only when the saved URL loads on its own origin. If it
     /// redirects elsewhere (to a login page, say) and there is storage to restore,
     /// this fails after restoring cookies and writes no storage.
+    /// A page that is still open in this tab is left for `about:blank` first.
     ///
     /// A different saved user agent is applied with matching client hints and
     /// this page's languages. Values the launch evasions installed, such as
@@ -350,14 +347,15 @@ impl Page {
 
         // Before the page's own scripts, which may otherwise act on empty
         // storage, or write what they found there back when the page reloads.
-        let load = crate::Action::navigate(&state.url);
-        let mut written = self.load_restoring(&restore, &state.url, load).await?;
-        if written.is_none() && state.url.contains('#') {
-            // The page was there already: Chrome then only scrolls to the hash.
-            let reload = crate::Action::reload();
-            written = self.load_restoring(&restore, &state.url, reload).await?;
+        //
+        // From an empty page: one still open may move on or change its URL
+        // meanwhile, and Chrome only scrolls where it has the saved URL already.
+        // One that a page made empty keeps that page's origin.
+        let empty = "location.href === 'about:blank' && origin === 'null'";
+        if !self.eval::<bool>(empty).await.unwrap_or(false) {
+            self.goto("about:blank").await?;
         }
-        if written == Some(true) {
+        if self.load_restoring(&restore, &state.url).await? == Some(true) {
             return Ok(());
         }
 

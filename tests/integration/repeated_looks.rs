@@ -245,3 +245,51 @@ async fn two_clients_of_one_page_keep_their_scripts_apart() {
     }
     counted.close().await;
 }
+
+/// Chrome's description of this page is about 2 MB. A search that finds nothing
+/// must not ask for it only to learn that no closed shadow root is left.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_miss_on_a_large_page_does_not_fetch_the_page() {
+    let fixture = HttpFixture::start(|request| async move {
+        let rows = "<div class=row><span title=x>a b</span><button>ok</button></div>".repeat(2_000);
+        let more = match request.target.as_str() {
+            "/closed" => "<div><template shadowrootmode=closed><b id=hidden>Hidden</b></template>",
+            // A field's own shadow tree, an open one and an iframe hide nothing.
+            _ => {
+                "<input value=x><iframe srcdoc='<p>in'></iframe>\
+                 <div><template shadowrootmode=open><p>open</p></template></div>"
+            }
+        };
+        Response::html(&format!("<!doctype html><body>{rows}{more}"))
+    })
+    .await;
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let counted = Counted::start(mode).await;
+        let page = counted.browser.new_page(&fixture.url).await.unwrap();
+        // The first look at a document carries the scripts.
+        assert!(look(&page, "css:.row span[title]:not(.row ~ .row *)")
+            .await
+            .unwrap());
+        let miss = async { Ok(!page.locator("#hidden").exists().await?) };
+        let bytes = counted.of(miss).await;
+        assert!(bytes < 100_000, "{bytes} bytes");
+
+        page.goto(format!("{}closed", fixture.url)).await.unwrap();
+        assert!(page.locator("#hidden").exists().await.unwrap());
+        // One that is attached later is found too.
+        page.goto(&fixture.url).await.unwrap();
+        assert!(!page.locator("#hidden").exists().await.unwrap());
+        page.eval::<()>(
+            "document.body.appendChild(document.createElement('div'))\
+             .attachShadow({mode:'closed'}).innerHTML = '<b id=hidden>Hidden</b>'",
+        )
+        .discard()
+        .await
+        .unwrap();
+        page.wait_until(Expectation::visible("#hidden"))
+            .await
+            .unwrap();
+        counted.close().await;
+    }
+}

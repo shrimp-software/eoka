@@ -6,6 +6,33 @@ use super::*;
 /// walked in more calls instead of failing.
 pub(super) const DESCRIBE_DEPTH: u32 = 40;
 
+/// The document or, on a page with many elements, its root element, which has
+/// the same shadow roots below it. Called off the prototype: an element named
+/// `getElementsByTagName` hides the document's own.
+const DOCUMENT: &str = "(all => all.length < 5000 ? document : all[0])\
+    (Document.prototype.getElementsByTagName.call(document, '*'))";
+
+/// How many nodes of the page a script can reach, open shadow roots and the
+/// documents of iframes included. 0 in an iframe: Chrome counts whole pages.
+const REACHABLE_NODES: &str = "(() => {
+    if (window.parent !== window) return 0;
+    let nodes = 0;
+    const count = (root, own) => {
+        const kinds = NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT
+            | NodeFilter.SHOW_CDATA_SECTION | NodeFilter.SHOW_COMMENT;
+        const walker = Document.prototype.createTreeWalker.call(document, root, kinds);
+        nodes += own;
+        for (let node = own ? root : walker.nextNode(); node; node = walker.nextNode()) {
+            nodes += node !== root;
+            if (node.shadowRoot instanceof ShadowRoot) count(node.shadowRoot, 0);
+            const inner = node instanceof HTMLIFrameElement && node.contentDocument;
+            if (inner && inner.documentElement) count(inner.documentElement, 1);
+        }
+    };
+    count(document.documentElement, 1);
+    return nodes;
+})()";
+
 /// Closed roots resolved into a world at a time.
 const CONCURRENT_RESOLVES: usize = 256;
 
@@ -65,9 +92,10 @@ pub(super) async fn closed_shadow_roots(
         .session
         .send(
             "Runtime.evaluate",
-            &json!({"expression":"document","contextId":world.context,"objectGroup":node.group}),
+            &json!({"expression":DOCUMENT,"contextId":world.context,"objectGroup":node.group}),
         )
         .await?;
+    let large = document["result"]["className"] == "HTMLHtmlElement";
     let Some(document) = document["result"]["objectId"].as_str() else {
         return Ok(None);
     };
@@ -80,8 +108,18 @@ pub(super) async fn closed_shadow_roots(
         ids
     } else {
         let started = Instant::now();
-        let ids = scan_closed_roots(node, document).await?;
-        let cost = started.elapsed();
+        let had = closed_scans()
+            .get(&key)
+            .is_some_and(|scan| !scan.ids.is_empty());
+        let counted = !had && large && no_hidden_nodes(node, world).await;
+        let ids = if counted {
+            Vec::new()
+        } else {
+            scan_closed_roots(node, document).await?
+        };
+        // Counting is about four times as cheap, but a wait need not look any
+        // more often for that.
+        let cost = started.elapsed() * if counted { 4 } else { 1 };
         let mut scans = closed_scans();
         if scans.len() >= 512 {
             scans.clear();
@@ -180,6 +218,61 @@ pub(super) type ClosedScans = HashMap<u64, ClosedScan>;
 pub(super) fn closed_scans() -> MutexGuard<'static, ClosedScans> {
     static SCANS: OnceLock<Mutex<ClosedScans>> = OnceLock::new();
     SCANS.get_or_init(Default::default).lock_unpoisoned()
+}
+
+/// Whether a script can reach every node Chrome knows of in the page, so that
+/// no closed shadow root holds any. Describing a page of 50,000 elements takes
+/// Chrome half a second and 17 MB; counting its nodes takes a tenth of that and
+/// sends a number. `false` when in doubt.
+///
+/// Counting needs the DOM domain, whose state callers may use on the page's own
+/// session, so it gets a session for itself. A task of its own ends that also
+/// when the search is given up.
+async fn no_hidden_nodes(node: &Node, world: &World) -> bool {
+    let transport = Arc::clone(node.session.transport());
+    let target = node.session.target_id().clone();
+    let reachable = json!({
+        "expression": REACHABLE_NODES, "contextId": world.context, "returnByValue": true,
+    });
+    let counted = tokio::spawn(async move {
+        let session = transport.attach_to_target(target.as_str()).await?;
+        let send = |method, params| {
+            let (transport, session) = (&transport, &session);
+            async move {
+                transport
+                    .send_to_session_str::<_, Value>(session, method, &params)
+                    .await
+            }
+        };
+        // Sent together, and answered in this order.
+        let counts = futures_util::future::try_join4(
+            send("DOM.enable", json!({})),
+            send("Runtime.evaluate", reachable.clone()),
+            // Every element, text and comment contains the empty text. Those
+            // in shadow trees of Chrome's own, as in a text field, are left out.
+            send("DOM.performSearch", json!({"query": ""})),
+            // The page may have changed in between.
+            send("Runtime.evaluate", reachable),
+        )
+        .await;
+        let detached = transport.detach_session(&session).await;
+        let (_, before, known, after) = counts?;
+        detached?;
+        let known = known["resultCount"].as_u64().filter(|known| *known > 0);
+        Ok::<_, Error>(
+            known.is_some()
+                && known == before["result"]["value"].as_u64()
+                && known == after["result"]["value"].as_u64(),
+        )
+    });
+    match counted.await {
+        Ok(Ok(none)) => none,
+        Ok(Err(error)) => {
+            tracing::debug!("could not count the page's nodes: {error}");
+            false
+        }
+        Err(_) => false,
+    }
 }
 
 /// Backend ids of the closed shadow roots under `document`, walked in
