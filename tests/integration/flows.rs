@@ -1,7 +1,9 @@
 //! What happens between actions: history, new tabs and downloads.
 
 use crate::support;
-use eoka::{Action, Destination, DownloadEvent, ErrorCode, Expectation, Page};
+use eoka::{
+    Action, ClickCount, Destination, DownloadEvent, ErrorCode, Expectation, LocatorSpec, Pace, Page,
+};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -166,5 +168,40 @@ async fn a_new_tab_does_not_decide_whether_the_network_is_idle() {
         .unwrap_err();
     assert_eq!(error.code(), ErrorCode::InvalidExpectation, "{error}");
     assert_eq!(browser.tabs().await.unwrap().len(), tabs);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_new_tab_counts_once_it_shows_something() {
+    let fixture = support::HttpFixture::start(|request| async move {
+        support::Response::html(match request.target.as_str() {
+            "/report" => "<p id=who>report</p>",
+            _ => "<button id=later onclick=\"const w = window.open('about:blank'); setTimeout(() => w.location = new window.URL('/report', location), 500)\">Later</button>
+                <button id=write onclick=\"const d = window.open('').document; d.write('<p id=who>receipt</p>'); d.close()\">Write</button>",
+        })
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    for (button, shown) in [("#later", "report"), ("#write", "receipt")] {
+        for expectation in [Expectation::DocumentReady, Expectation::hidden("#spinner")] {
+            let click = Action::Click {
+                target: LocatorSpec::from(button),
+                pace: Some(Pace::Native),
+                count: ClickCount::Single,
+            };
+            let receipt = page
+                .act(click)
+                .destination(Destination::NewTab)
+                .expect(expectation)
+                .timeout(Duration::from_secs(10))
+                .await
+                .unwrap();
+            let id = receipt.destination_target_id.unwrap();
+            let opened = browser.attach_page(&id).await.unwrap();
+            assert_eq!(who(&opened).await, shown);
+        }
+    }
     browser.close().await.unwrap();
 }

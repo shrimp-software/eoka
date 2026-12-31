@@ -102,7 +102,11 @@ returning any boxed error, which the action reports as a `transport` error whose
 A click that opens a new tab or popup window is verified there: with
 `.destination(Destination::NewTab)` the expectation must hold in the new
 page, and the receipt names it. (The default, `CurrentOrNew`, accepts the
-current page or one new child page; only a unique match counts.)
+current page or one new child page; only a unique match counts.) A new tab
+still on the empty `about:blank` that a script opened first does not count yet.
+`network_idle` cannot be told for a new tab, whose first requests went unseen:
+with `NewTab` it is refused before the click, and otherwise only the current page
+counts.
 
 ```rust
 let receipt = page.locator("text:Open report").click()
