@@ -21,6 +21,10 @@ All notable changes to this project will be documented in this file.
   `type_text` at machine speed take two answers of the page for each character
   instead of three, and `select` a third fewer. With 50 ms of work in each frame
   16 characters take 1.75 s instead of 2.7.
+- `fill` and `type_text` on a distant Chrome (20 ms or more away) take one round
+  trip for each character, not two at machine speed or three at a person's pace.
+  From 150 ms away, 100 characters missed the 30 s deadline; now they take 17 s
+  at machine speed.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.

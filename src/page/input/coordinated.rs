@@ -7,11 +7,14 @@ use std::time::Duration;
 use futures_util::future::{select, BoxFuture, Either};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use super::held::{combo_modifier, held_key_from_combo, typed_key, HeldInputState, HeldKey};
+use super::held::{
+    combo_modifier, held_key_from_combo, typed_key, HeldInputState, HeldKey, HeldKeyId,
+};
 use super::MouseButton;
 use crate::cdp::{MouseEventType, Session};
 use crate::error::Result;
 use crate::keyboard::{key_for_modifiers, key_text};
+use crate::stealth::human::profile;
 
 /// Keeps the moves of the held left button mouse moves, see the script.
 pub(crate) const MOUSE_DRAG: &str = include_str!("mouse_drag.js");
@@ -462,7 +465,6 @@ pub(super) async fn press_combo(
     hold: Option<std::time::Duration>,
 ) -> Result<()> {
     use crate::cdp::KeyEventType::{KeyDown, KeyUp};
-    use crate::stealth::human::profile;
     let mut down = state.active_key_modifiers();
     let (id, key) = held_key_from_combo(combo);
     state
@@ -553,7 +555,6 @@ pub(super) async fn type_char(
     hold: Option<std::time::Duration>,
 ) -> Result<()> {
     use crate::cdp::{modifiers::SHIFT, KeyEventType};
-    use crate::stealth::human::profile;
     let Some(hold) = hold else {
         return type_char_at_once(session, state, sink, ch).await;
     };
@@ -607,24 +608,34 @@ pub(super) async fn type_char(
     Ok(())
 }
 
-/// [`type_char`] at machine speed: all events of the key go out together, as
-/// those of a combination do in [`press_combo`]. A page that draws all the time
-/// answers once a frame, so waiting for each answer would cost a frame.
-async fn type_char_at_once(
-    session: &Session,
+/// The events that type a character, each with the pause after it.
+type Strokes = Vec<(crate::cdp::InputDispatchKeyEventFull, Duration)>;
+
+/// How many of the events that type `ch` are releases.
+pub(super) fn keyups(ch: char) -> u32 {
+    1 + u32::from(crate::keyboard::char_key(ch).2)
+}
+
+/// Reserves the keys that type `ch` in `state` and returns them with their
+/// events in order: Shift first and last if `ch` needs it. `hold` is
+/// [`type_char`]'s.
+fn char_strokes(
     state: &mut HeldInputState,
-    sink: Sink<'_>,
     ch: char,
-) -> Result<()> {
+    hold: Option<Duration>,
+) -> Result<(Vec<HeldKeyId>, Strokes)> {
     use crate::cdp::{modifiers::SHIFT, KeyEventType};
     let mut ids = Vec::new();
-    let (mut events, mut release) = (Vec::new(), None);
+    let (mut strokes, mut release) = (Vec::new(), None);
+    let lead = || hold.map_or(Duration::ZERO, |_| profile::shift_lead_time());
+    let trail = || hold.map_or(Duration::ZERO, |_| profile::shift_trail_time());
     if crate::keyboard::char_key(ch).2 && state.active_key_modifiers() & SHIFT == 0 {
         let (id, held) = held_key_from_combo("Shift");
         let modifiers = state
             .reserve_key_down(id.clone(), held.clone())
             .map_err(crate::Error::input_state)?;
-        events.push(key_event(&held, KeyEventType::KeyDown, modifiers));
+        let down = key_event(&held, KeyEventType::KeyDown, modifiers);
+        strokes.push((down, lead()));
         release = Some(key_event(&held, KeyEventType::KeyUp, modifiers));
         ids.push(id);
     }
@@ -634,8 +645,26 @@ async fn type_char_at_once(
         .reserve_key_down(id.clone(), held)
         .map_err(crate::Error::input_state)?;
     ids.push(id);
-    events.extend([down, up]);
-    events.extend(release);
+    strokes.push((down, hold.unwrap_or_default()));
+    if let Some(release) = release {
+        strokes.extend([(up, trail()), (release, Duration::ZERO)]);
+    } else {
+        strokes.push((up, Duration::ZERO));
+    }
+    Ok((ids, strokes))
+}
+
+/// [`type_char`] at machine speed: all events of the key go out together, as
+/// those of a combination do in [`press_combo`]. A page that draws all the time
+/// answers once a frame, so waiting for each answer would cost a frame.
+async fn type_char_at_once(
+    session: &Session,
+    state: &mut HeldInputState,
+    sink: Sink<'_>,
+    ch: char,
+) -> Result<()> {
+    let (ids, strokes) = char_strokes(state, ch, None)?;
+    let events = strokes.into_iter().map(|(event, _)| event).collect();
     let result = sink.send_keys(session, events, false).await;
     // An action releases on its own what a failed press may have left down.
     if result.is_ok() || matches!(sink, Sink::Direct) {
@@ -644,6 +673,54 @@ async fn type_char_at_once(
         }
     }
     result
+}
+
+/// [`type_char`] for a distant Chrome: every event goes out when it is due,
+/// answered or not. Once the last one is out `then` runs, while the answers
+/// come in; a failed event ends both. The keys stay reserved in `state` until
+/// every answer is in, so that cleanup can release them.
+pub(super) async fn type_char_then<T: Send>(
+    session: &Session,
+    state: &mut HeldInputState,
+    dispatch: &crate::action::dispatch::Dispatch,
+    ch: char,
+    hold: Option<Duration>,
+    then: impl Future<Output = T> + Send,
+) -> Result<()> {
+    let sink = Sink::Tracked(dispatch);
+    let (ids, strokes) = char_strokes(state, ch, hold)?;
+    let mut answers = FuturesUnordered::<BoxFuture<'_, Result<()>>>::new();
+    for (sent, (event, pause)) in strokes.into_iter().enumerate() {
+        dispatch.announce(false).await?;
+        answers.push(Box::pin(async move {
+            let send = sink.send_announced(session, "Input.dispatchKeyEvent", event, false);
+            let answer = send.await;
+            // The key before it may have closed the window.
+            if sent > 0 {
+                after_press(answer)
+            } else {
+                answer
+            }
+        }));
+        // The first wait for an answer writes the event.
+        let due = tokio::time::Instant::now() + pause;
+        while let Ok(Some(answer)) = tokio::time::timeout_at(due, answers.next()).await {
+            answer?;
+        }
+        tokio::time::sleep_until(due).await;
+    }
+    let answered = async {
+        while let Some(answer) = answers.next().await {
+            answer?;
+        }
+        Ok(())
+    };
+    let then = async { Ok::<_, crate::Error>(then.await) };
+    futures_util::future::try_join(answered, then).await?;
+    for id in &ids {
+        state.forget_key(id);
+    }
+    Ok(())
 }
 
 /// `nativeVirtualKeyCode` for a Windows virtual-key code. Chrome reads it as

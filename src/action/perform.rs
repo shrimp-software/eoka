@@ -1694,9 +1694,7 @@ async fn type_into(
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(boxes.page, boxes.node, text).await;
     }
-    input
-        .text(dispatch, text, mode, tab, || boxes.ready())
-        .await
+    input.text(dispatch, text, mode, tab, boxes).await
 }
 
 /// Moves the pointer to the target and returns the point to press.

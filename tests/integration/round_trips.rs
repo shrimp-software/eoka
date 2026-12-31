@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use eoka::{Browser, Expectation, LocatorSpec, Page};
+use eoka::{Action, Browser, Expectation, InputMode, LocatorSpec, Page};
 
 use crate::compression::tunnel;
 use crate::support::{self, HttpFixture, Response};
@@ -389,4 +389,80 @@ async fn a_stalled_link_is_no_idle_network() {
     assert!(idle.is_err(), "the page asks ten times a second");
     browser.disconnect().await.unwrap();
     owner.close().await.unwrap();
+}
+
+const TYPED: &str = "The fox, 1 of 2!";
+
+fn fill(value: &str, input_mode: InputMode) -> Action {
+    Action::Fill {
+        target: LocatorSpec::css("#field"),
+        value: value.to_owned(),
+        input_mode: Some(input_mode),
+    }
+}
+
+/// Every key event of the field and what it held then.
+const KEY_LOG: &str = "<textarea id=field></textarea><script>keys = [];
+    for (const type of ['keydown', 'keypress', 'input', 'keyup']) field.addEventListener(type,
+        event => keys.push([type, event.key ?? event.data, event.shiftKey ?? null, field.value]))</script>";
+
+// Regression: a character took two or three round trips, one after another.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_character_takes_one_round_trip_and_the_page_sees_the_same_keys() {
+    type Keys = Vec<(String, String, Option<bool>, String)>;
+    let fixture = HttpFixture::html(KEY_LOG).await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let near = distant.owner.new_page(&fixture.url).await.unwrap();
+    let page = open(&distant, &fixture).await;
+    let sequential = fill(TYPED, InputMode::Sequential);
+    let trips = distant
+        .trips(async || {
+            page.goto(&fixture.url).await?;
+            page.act(sequential.clone()).await
+        })
+        .await;
+    let characters = TYPED.chars().count();
+    assert!(trips < characters * 3 / 2 + 6, "{trips} round trips");
+    for mode in [InputMode::Sequential, InputMode::Human] {
+        let mut seen: Vec<Keys> = Vec::new();
+        for page in [&near, &page] {
+            page.goto(&fixture.url).await.unwrap();
+            page.act(fill(TYPED, mode)).await.unwrap();
+            seen.push(page.eval("keys").await.unwrap());
+        }
+        assert_eq!(seen[0], seen[1]);
+    }
+    distant.close().await;
+}
+
+// The look for the next character goes out with the keys of this one, and must
+// not be answered from before them.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_distant_fill_stops_at_once_when_the_page_moves_the_focus() {
+    let fixture = HttpFixture::start(|request| async move {
+        let event = request.target.trim_start_matches('/');
+        Response::html(&format!(
+            "<input id=field><input id=other><script>
+             field.addEventListener('{event}', () => {{
+                 for (const end = performance.now() + 30; performance.now() < end;);
+                 if (field.value.length === 6) other.focus();
+             }})</script>"
+        ))
+    })
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    for event in ["input", "keyup"] {
+        for mode in [InputMode::Sequential, InputMode::Human] {
+            let url = format!("{}{event}", fixture.url);
+            page.goto(url).await.unwrap();
+            let error = page.act(fill("abcdefghij", mode)).await.unwrap_err();
+            assert_eq!(error.code(), eoka::ErrorCode::ActionabilityChanged);
+            let held: (String, String) = page.eval("[field.value, other.value]").await.unwrap();
+            assert_eq!(held, ("abcdef".into(), String::new()), "{event} {mode:?}");
+        }
+    }
+    distant.close().await;
 }

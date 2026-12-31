@@ -1,13 +1,13 @@
 use super::held::HeldKeyId;
 use super::{
-    after_press, char_key_events, held_key_from_combo, key_event, mouse_event, press_combo,
-    release_held, type_char, typed_key, HeldInputState, MouseButton, MouseEventType, Moves,
-    Session, Sink,
+    after_press, char_key_events, held_key_from_combo, key_event, keyups, mouse_event, press_combo,
+    release_held, type_char, type_char_then, typed_key, HeldInputState, MouseButton,
+    MouseEventType, Moves, Session, Sink,
 };
 use crate::action::dispatch::Dispatch;
 use crate::error::Result;
 use crate::stealth::human::profile::{self, HumanSpeed, Steering};
-use futures_util::future::{select, Either};
+use futures_util::future::{join, select, Either};
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
@@ -35,6 +35,30 @@ const SHORTCUT: &str = if cfg!(target_os = "macos") {
 /// How long after the release a [`ActionInput::click_watched`] waits for its
 /// watch, which can miss the release on a busy page.
 const WATCH_WAIT: Duration = Duration::from_millis(250);
+
+/// What [`ActionInput::text`] asks before each character.
+pub(crate) trait Typist {
+    /// Whether the next character may be typed.
+    fn ready(&self) -> impl Future<Output = Result<()>> + Send;
+
+    /// For a distant Chrome: asked right after a character's keys went out, of
+    /// which `keyups` are releases, so that the next [`Self::ready`] need not
+    /// wait for another answer. It must not trust an answer from before those
+    /// keys reached the page.
+    fn look_ahead(&self, _keyups: u32) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
+impl<F, R> Typist for F
+where
+    F: Fn() -> R,
+    R: Future<Output = Result<()>> + Send,
+{
+    fn ready(&self) -> impl Future<Output = Result<()>> + Send {
+        self()
+    }
+}
 
 /// What becomes of a tab in typed text.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -578,37 +602,52 @@ impl ActionInput {
         Ok(())
     }
 
-    pub(crate) async fn text<F: std::future::Future<Output = Result<()>>>(
+    pub(crate) async fn text(
         &mut self,
         dispatch: &Dispatch,
         text: &str,
         mode: crate::InputMode,
         tab: Tab,
-        mut before_insert: impl FnMut() -> F,
+        typist: impl Typist,
     ) -> Result<()> {
         let text = &*crate::util::line_feeds(text);
+        // From afar each answer waited for is a round trip.
+        let distant = self.session.transport().distance().is_some();
+        let ahead = |ch, more| distant && more && !(ch == '\t' && tab == Tab::Text);
         if mode == crate::InputMode::Human && !text.is_empty() {
             let end = profile::typing_end(dispatch.deadline());
             let total = text.chars().count();
             for (typed, ch) in text.chars().enumerate() {
-                before_insert().await?;
+                typist.ready().await?;
                 // Asked again for each character: a host slower than expected
                 // gets shorter pauses instead of missing the deadline.
                 let pace = profile::fit_typing(total - typed, end);
                 let (hold, gap) = HUMAN_SPEED.keystroke();
                 let (hold, gap) = (hold.mul_f64(pace), gap.mul_f64(pace));
-                self.character(dispatch, ch, tab, Some(hold)).await?;
-                tokio::time::sleep(gap).await;
+                if ahead(ch, typed + 1 < total) {
+                    let look = typist.look_ahead(keyups(ch));
+                    let then = join(look, tokio::time::sleep(gap));
+                    self.character_then(dispatch, ch, Some(hold), then).await?;
+                } else {
+                    self.character(dispatch, ch, tab, Some(hold)).await?;
+                    tokio::time::sleep(gap).await;
+                }
             }
         } else if mode == crate::InputMode::Sequential && !text.is_empty() {
             // Real keystrokes at machine speed: a page sees keydown, keypress
             // and keyup around each input event, as it does from a keyboard.
-            for ch in text.chars() {
-                before_insert().await?;
-                self.character(dispatch, ch, tab, None).await?;
+            let mut rest = text.chars();
+            while let Some(ch) = rest.next() {
+                typist.ready().await?;
+                if ahead(ch, !rest.as_str().is_empty()) {
+                    let look = typist.look_ahead(keyups(ch));
+                    self.character_then(dispatch, ch, None, look).await?;
+                } else {
+                    self.character(dispatch, ch, tab, None).await?;
+                }
             }
         } else {
-            before_insert().await?;
+            typist.ready().await?;
             self.insert(dispatch, text).await?;
         }
         Ok(())
@@ -631,6 +670,18 @@ impl ActionInput {
         }
         let sink = Sink::Tracked(dispatch);
         type_char(&self.session, &mut self.state, sink, ch, hold).await
+    }
+
+    /// Type one character of a text without waiting for an answer before its
+    /// last key event is out, then wait for all of them and for `then`.
+    async fn character_then<T: Send>(
+        &mut self,
+        dispatch: &Dispatch,
+        ch: char,
+        hold: Option<Duration>,
+        then: impl Future<Output = T> + Send,
+    ) -> Result<()> {
+        type_char_then(&self.session, &mut self.state, dispatch, ch, hold, then).await
     }
 
     /// Insert `text` without key presses.
@@ -1092,6 +1143,47 @@ mod tests {
             assert!(gap(0) >= 25, "{}", gap(0));
             assert!(gap(1) >= 25, "{}", gap(1));
             assert!(gap(2) >= 15, "{}", gap(2));
+        }
+    }
+
+    // Regression: each answer cost a distant Chrome's round trip, and 100
+    // characters ran out the deadline.
+    #[tokio::test]
+    async fn a_distant_page_gets_the_keys_of_a_character_unanswered() {
+        for mode in [InputMode::Human, InputMode::Sequential] {
+            let (mut input, mut peer) = input().await;
+            let transport = input.session().transport();
+            transport.set_distance(Duration::from_millis(150));
+            let dispatch = Dispatch::new(None, std::time::Instant::now() + LONG);
+            let sent = async {
+                let mut sent = Vec::new();
+                while sent.len() < 4 {
+                    sent.push((next_command(&mut peer).await, Instant::now()));
+                }
+                sent
+            };
+            let ready = || async { Ok(()) };
+            let sent = tokio::select! {
+                _ = input.text(&dispatch, "Ab", mode, Tab::Key, ready) => {
+                    panic!("no event was answered")
+                }
+                sent = sent => sent,
+            };
+            assert_eq!(
+                keys(&sent),
+                [
+                    "keyDown Shift ShiftLeft 8",
+                    "keyDown A KeyA 8",
+                    "keyUp A KeyA 8",
+                    "keyUp Shift ShiftLeft null",
+                ]
+            );
+            if mode == InputMode::Human {
+                assert!(sent[2].1 - sent[1].1 >= Duration::from_millis(20));
+            }
+            // Nothing is known of them yet, and cleanup can release them.
+            assert_eq!(dispatch.state(), crate::DispatchState::MayHaveBeenSent);
+            assert!(input.has_held_input());
         }
     }
 

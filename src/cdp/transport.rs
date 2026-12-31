@@ -434,6 +434,14 @@ impl Transport {
         self.link.as_ref()?.distance()
     }
 
+    /// Take Chrome for one that is `distance` away.
+    #[cfg(test)]
+    pub(crate) fn set_distance(&self, distance: Duration) {
+        if let Some(link) = &self.link {
+            link.set_distant(distance);
+        }
+    }
+
     /// Attach to a target with a flattened session and return the session id.
     pub(crate) async fn attach_to_target(&self, target_id: &str) -> Result<String> {
         let attached: super::types::TargetAttachToTargetResult = self
