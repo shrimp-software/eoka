@@ -167,9 +167,31 @@ All notable changes to this project will be documented in this file.
   that takes the choice in a handler above the drop-down gets it once. A
   drop-down that is drawn anew and then holds something else is
   `OutcomeUnknown` too, not a success.
+- `select_by_label` picks the option with that label if others have the same value,
+  as in a list of dialling codes ("Canada" and "United States" are both `+1`). It
+  took the first or last one with the value and reported success. With several
+  labels, all options that had one of the values were chosen.
+- `select` by label finds an option by its `label` attribute, which is what Chrome
+  shows.
+- `select` finds options that load only once the drop-down gets the focus.
+- `fill` with the text that a field holds already gives it the focus, so that the
+  Enter pressed next reaches it. It went to whatever had the focus before.
+- `fill` and `type_text` work in a field that is read-only until it gets the focus,
+  a common way to keep password managers off. They ran into their deadline.
+- `type_text` puts its text behind the old one, not before it, in a window that is
+  not in front, at machine speed, and in an `<input autofocus>` that nobody has
+  touched.
+- An action on an `<input type=number>` that the page replaces meanwhile no longer
+  fails with `javascript_error`.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.
+- A click, or typing into a grid cell, no longer runs into its deadline when an
+  iframe loads a new page while the pointer is on its way there. Chrome never
+  answers that move; after 2 s the action now starts over in the new page.
+- The first click or fill on a page no longer waits up to 5 s for a module
+  preloaded for another medium (`<link rel=modulepreload media=print>`), which
+  Chrome never loads.
 
 ## [0.27.3] - 2026-12-29
 

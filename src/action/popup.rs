@@ -11,6 +11,15 @@ use super::{dispatch::Dispatch, locator::Node};
 use crate::{page::ActionInput, Result};
 use serde_json::{json, Value};
 
+/// The [`Way`] to the option with the given key; see `popup_route.js`.
+const WAY: &str = concat!(
+    "function(key){",
+    include_str!("option_key.js"),
+    "return (",
+    include_str!("popup_route.js"),
+    ").call(this,key)}"
+);
+
 /// Whether the target's popup is open.
 pub(super) async fn is_open(node: &Node) -> Result<bool> {
     let open = "function(){return this.matches(':open')}";
@@ -45,11 +54,9 @@ pub(super) struct Keys {
 }
 
 impl Way {
-    /// The way to the option valued `value`; see `popup_route.js`.
-    pub(super) async fn find(node: &Node, value: &str) -> Result<Option<Self>> {
-        let way = node
-            .call(include_str!("popup_route.js"), vec![json!(value)])
-            .await?;
+    /// The way to the option with this key; see `popup_route.js`.
+    pub(super) async fn find(node: &Node, key: &str) -> Result<Option<Self>> {
+        let way = node.call(WAY, vec![json!(key)]).await?;
         Ok(serde_json::from_value(way)?)
     }
 }

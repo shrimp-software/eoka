@@ -11,10 +11,10 @@ function(wanted) {
     globalThis.__eoka_choice?.stop(null);
     return new Promise(done => {
         const watch = globalThis.__eoka_choice = { picked: false, stop: null };
-        const before = this.value, types = ['input', 'change'];
+        const before = chosenKeys(this)[0], types = ['input', 'change'];
         let top;
         const chosen = event => {
-            if (event.isTrusted && event.composedPath().includes(this) && [wanted, before].includes(this.value)) watch.picked = true;
+            if (event.isTrusted && event.composedPath().includes(this) && [wanted, before].includes(chosenKeys(this)[0])) watch.picked = true;
         };
         watch.stop = answer => {
             for (const type of types) {

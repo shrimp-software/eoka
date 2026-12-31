@@ -1,4 +1,5 @@
-// How to pick the option valued `value` in an open native drop-down.
+// How to pick the option with the key `key` (see `option_key.js`) in an open
+// native drop-down.
 //
 // `steps`: how many arrow presses lead there from the current option
 // (negative: up), and `fromHome` and `fromEnd` from the first and last one.
@@ -9,7 +10,7 @@
 // `typed`, which lands on the option labelled `landing`, then `arrows` steps,
 // all from the option labelled `current`. Null if near, or if the page styles
 // the drop-down itself.
-function (value) {
+function (key) {
   // Up to this many arrows, one by one.
   const FEW = 5;
   // How far from the target typing may land, and how much to type.
@@ -32,7 +33,8 @@ function (value) {
     if (option === current || rendered(option)) stops.push(index);
   });
   const from = stops.indexOf(enabled.indexOf(current));
-  const to = stops.indexOf(enabled.findIndex((option) => option.value === value));
+  const keys = optionKeys(this);
+  const to = stops.indexOf(enabled.findIndex((option) => keys.get(option) === key));
   if (from < 0 || to < 0) return null;
   // An unrendered current option is no stop once left.
   const first = stops.findIndex((index) => rendered(enabled[index]));

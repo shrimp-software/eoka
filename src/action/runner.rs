@@ -807,7 +807,8 @@ impl Page {
         if properties["connected"] != true {
             return Ok(self.verify_redrawn(action, expected, document, until).await);
         }
-        if Node::property(&properties, Evidence::Selected.as_str()) == *expected {
+        let held = Node::property(&properties, Evidence::Selected.as_str());
+        if held == perform::option_values(expected) {
             return chosen;
         }
         let choice = match perform::choice_now(node).await {
@@ -860,8 +861,9 @@ impl Page {
         until: Instant,
     ) -> Result<Option<Evidence>> {
         let selected = Evidence::Selected.as_str();
+        let values = perform::option_values(expected);
         let shown =
-            self.past_navigation(|| verify_properties(self, action, node, selected, expected));
+            self.past_navigation(|| verify_properties(self, action, node, selected, &values));
         match back {
             Back::Prompt => return Ok(None),
             Back::Start => match tokio::time::timeout_at(until, shown).await {

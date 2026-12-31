@@ -511,7 +511,8 @@ pastes code. Trix gets it at once too, but not at a person's pace. An explicit
 
 `type_text` adds to what the field holds: it puts the caret behind the text
 first, at a person's pace with the End key. The caret stays where it is in a
-field that already has the focus, and where the page puts it when the field
+field that already has the focus (unless that is an `<input autofocus>` which
+nobody has touched, where it stands before the text), and where the page puts it when the field
 gets the focus. A page that selects the field's text then has it replaced, as it
 does for a person. In an input mask such as `(555) 1__-____` the text goes into
 the first blank.
@@ -522,6 +523,13 @@ is selected. The first key opens the cell's editor and replaces what the
 cell held, and a tab or line break goes on to the next cell. If the first key
 opens no editor and changes nothing, or the cell says that it is read-only, the
 action fails with `input_state`.
+
+A field that is read-only until it gets the focus, as some pages have it to keep
+password managers off, is clicked after 0.3s and then filled. One that
+stays read-only runs into the action's deadline.
+
+A `fill` with the text that the field holds already changes nothing, but leaves
+the focus there, so that a key pressed next goes to it.
 
 A tab in `type_text` presses the Tab key, which moves on to the next field. In a
 `fill` it is text and goes into the field.
@@ -729,6 +737,9 @@ page.locator("#tags").select(["rust", "cdp"]).await?;                 // a multi
 page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // any AsRef<Path>
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
+
+Two options may share a value, as countries do in a list of dialling codes: a
+label picks its own option, and a value the first enabled one that has it.
 
 A label need not hold the invisible characters of the option's text (soft
 hyphens, direction marks); any white space counts as one space, and accents

@@ -1,5 +1,5 @@
 use crate::support::{self, HttpFixture, Response};
-use eoka::{ActionOptions, DispatchState};
+use eoka::{Action, ActionOptions, DispatchState, ErrorCode, Evidence, Expectation};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -1293,5 +1293,185 @@ async fn a_file_name_in_any_script_survives_without_a_locale() {
     };
     assert_eq!(download.suggested_filename, "報告書 größe.txt");
     watch.stop().await.unwrap();
+    browser.close().await.unwrap();
+}
+
+const DIAL: &str = "<option value=''>Code</option><option value='+44'>United Kingdom</option><option value='+44'>Jersey</option><option value='+1' disabled>Unlisted</option><option value='+1'>United States</option><option value='+1'>Canada</option>";
+
+// A label names one option, whatever others have the same value.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_picks_the_labelled_option_among_some_with_one_value() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let far = (0..60).map(|i| format!("<option value='+{}'>Land {i}</option>", i / 2));
+    let far = far.collect::<Vec<_>>().concat();
+    let show = |kind: &str, options: &str| {
+        let html = format!("<select id=s {kind}>{options}</select>");
+        let html = serde_json::to_string(&html).unwrap();
+        let script =
+            format!("document.body.innerHTML={html};window.changes=0;s.onchange=()=>changes++;0");
+        let page = page.clone();
+        async move { page.eval(&script).discard().await.unwrap() }
+    };
+    let held = || async {
+        page.eval::<Vec<String>>("[...s.selectedOptions].map(o=>o.label).concat(String(changes))")
+            .await
+            .unwrap()
+    };
+    for (kind, options, labels, times) in [
+        ("", DIAL, vec!["Canada"], "1"),
+        ("", DIAL, vec!["United States"], "1"),
+        ("", DIAL, vec!["Jersey"], "1"),
+        ("", &far, vec!["Land 41"], "1"),
+        ("size=4", DIAL, vec!["Canada"], "1"),
+        ("multiple", DIAL, vec!["Jersey", "United States"], "1"),
+    ] {
+        show(kind, options).await;
+        let receipt = page.locator("#s").select_by_label(labels.clone()).await;
+        assert_eq!(receipt.unwrap().verification, Some(Evidence::Selected));
+        let want = [labels, vec![times]].concat();
+        assert_eq!(held().await, want, "{kind}");
+    }
+    show("", DIAL).await;
+    // From one to the other, and back by the value they share.
+    for (label, times) in [("United States", "1"), ("Canada", "2")] {
+        page.locator("#s").select_by_label([label]).await.unwrap();
+        assert_eq!(held().await, [label, times]);
+    }
+    let receipt = page.locator("#s").select(["+1"]).await.unwrap();
+    assert_eq!(receipt.verification, Some(Evidence::AlreadySatisfied));
+    page.locator("#s").select(["+44"]).await.unwrap();
+    assert_eq!(held().await, ["United Kingdom", "3"]);
+    // The page puts it back in place, and draws it anew.
+    for handler in [
+        "s.onchange=()=>{const at=s.selectedIndex;s.selectedIndex=0;setTimeout(()=>{s.selectedIndex=at;changes++;s.after('handled')},20)}",
+        "s.onchange=()=>{const at=s.selectedIndex;setTimeout(()=>{const n=s.cloneNode(true);s.replaceWith(n);n.selectedIndex=at;changes++;n.after('handled')})}",
+    ] {
+        show("", DIAL).await;
+        page.eval(handler).discard().await.unwrap();
+        page.locator("#s").select_by_label(["Canada"]).await.unwrap();
+        page.wait_until(Expectation::text_contains("body", "handled")).await.unwrap();
+        assert_eq!(held().await, ["Canada", "1"], "{handler}");
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_finds_an_option_by_its_label_attribute() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<select id=s><option value=a label=Alpha>one<option value=b label=Beta>two</select>'")
+        .discard()
+        .await
+        .unwrap();
+    for (label, value) in [("Beta", "b"), ("Alpha", "a"), ("two", "b")] {
+        page.locator("#s").select_by_label([label]).await.unwrap();
+        let held: String = page.eval("s.value").await.unwrap();
+        assert_eq!(held, value, "{label}");
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_waits_for_options_that_load_on_focus() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<select id=s><option>Choose</select>';window.loads=0;s.onfocus=()=>{loads++;setTimeout(()=>s.add(new Option('Beta','b')),100)};0")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("#s").select_by_label(["Beta"]).await.unwrap();
+    let held: (String, u32) = page.eval("[s.value,loads]").await.unwrap();
+    assert_eq!(held, ("b".into(), 1));
+    browser.close().await.unwrap();
+}
+
+// The next key is meant for the field, though there was nothing to fill.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_that_holds_the_text_already_gets_the_focus() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for human in [false, true] {
+        for (field, value) in [
+            ("<input id=t value=query>", "query"),
+            ("<input id=t type=date value=2024-02-29>", "2024-02-29"),
+        ] {
+            let html = format!("<form><input id=o autofocus>{field}<button>Go</button></form>");
+            let script = format!("document.body.innerHTML={html:?};window.sent=[];window.edits=0;document.forms[0].onsubmit=e=>{{e.preventDefault();sent.push(document.activeElement.id)}};t.oninput=()=>edits++;o.focus();0");
+            page.eval(&script).discard().await.unwrap();
+            let fill = page.locator("#t").fill(value);
+            let receipt = if human { fill.human() } else { fill }.await.unwrap();
+            assert_eq!(receipt.verification, Some(Evidence::AlreadySatisfied));
+            page.act(Action::press_key("Enter")).await.unwrap();
+            let sent: (Vec<String>, u32) = page.eval("[sent,edits]").await.unwrap();
+            assert_eq!(sent, (vec!["t".to_owned()], 0), "{field}");
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_that_is_read_only_until_it_has_the_focus_is_filled() {
+    const FIELD: &str =
+        "<input id=t value=old readonly onfocus=\"this.removeAttribute('readonly')\">";
+    let browser = support::site_isolated_browser().await;
+    let inner = HttpFixture::html(FIELD).await;
+    let other = format!("http://other.test:{}/", inner.port());
+    let page = browser.new_page(&inner.url).await.unwrap();
+    let framed = format!("document.body.innerHTML='<iframe src=\"{other}\"></iframe>'");
+    for in_frame in [false, true] {
+        for human in [false, true] {
+            for (append, want) in [(false, "new"), (true, "oldnew")] {
+                page.goto(&inner.url).await.unwrap();
+                if in_frame {
+                    page.eval(&framed).discard().await.unwrap();
+                }
+                let field = page.locator("#t");
+                let call = if append {
+                    field.type_text("new")
+                } else {
+                    field.fill("new")
+                };
+                let call = if human { call.human() } else { call };
+                call.timeout(Duration::from_secs(10)).await.unwrap();
+                let held = field.element().await.unwrap().value().await.unwrap();
+                assert_eq!(held, want, "framed {in_frame}, human {human}");
+            }
+        }
+    }
+    // One that stays read-only is not typed into, and says why.
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=t value=old readonly>'")
+        .discard()
+        .await
+        .unwrap();
+    let locked = page.locator("#t").fill("new").human();
+    let error = locked.timeout(Duration::from_secs(3)).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ActionTimeout);
+    assert!(error.to_string().contains("readonly"), "{error}");
+    browser.close().await.unwrap();
+}
+
+// A node without a style has no paddings to reckon with.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_number_field_replaced_on_focus_is_filled() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=t type=number value=12>';t.addEventListener('focus',()=>setTimeout(()=>{const n=t.cloneNode();t.replaceWith(n);n.focus()},30),{once:true});0")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("#t").fill("5").human().await.unwrap();
+    let held: String = page
+        .eval("document.querySelector('#t').value")
+        .await
+        .unwrap();
+    assert_eq!(held, "5");
     browser.close().await.unwrap();
 }
