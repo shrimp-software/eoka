@@ -12,6 +12,9 @@ use crate::cdp::Transport;
 use crate::util::LockExt;
 use crate::Error;
 
+/// How long a change on the page takes to reach Chrome's recorder.
+const LAST_CHANGE: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Starting,
@@ -192,6 +195,15 @@ impl RecordingState {
             .is_some_and(|state| std::ptr::eq(state.as_ref(), self))
         {
             *active = None;
+        }
+    }
+
+    /// Lets what the page showed last reach the video: Chrome drops the
+    /// pictures that are still on their way to its recorder at a stop.
+    pub(super) async fn show_last_change(&self, phase: Phase) {
+        if phase == Phase::Running {
+            let cleanup = std::pin::pin!(self.cleanup_asked());
+            let _ = tokio::time::timeout(LAST_CHANGE, cleanup).await;
         }
     }
 

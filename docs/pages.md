@@ -278,6 +278,11 @@ loss without waiting behind recording commands, and always ends: with the loss
 error (page close and browser exit included), or with `invalid_state` once the
 recording was closed or cancelled without a failure.
 
+A crashed tab keeps its recording: `stop()` and `read_chunk()` still give the
+video, and it goes on if you load the page again. A tab that closes takes the
+video with it, so stop first. `stop()` takes 100 ms more than Chrome needs, so
+that the last change on the page is in the video.
+
 Native recording needs the `recording` cargo feature (on by default).
 Recording failures are `Error`s whose codes distinguish `unsupported`,
 `precondition_failed`, `busy` (a recorder is already active), `invalid_argument`

@@ -93,11 +93,15 @@ fn schedule_cleanup(state: &Arc<RecordingState>, slot: &RecordingSlot, transport
 
 impl NativeRecording {
     /// Stop capture exactly once and make the native MP4 stream readable.
+    /// Takes 100 ms more, so that the video ends with what the page shows now.
+    /// A tab that crashed still gives its video; one that closed does not.
     /// Cancellation of this waiter does not cancel the owned native transition.
     pub async fn stop(&self) -> Result<(), Error> {
         let state = Arc::clone(&self.state);
         owned(async move {
             let mut lifecycle = state.lifecycle.lock().await;
+            state.check_operable()?;
+            state.show_last_change(lifecycle.phase).await;
             state.check_operable()?;
             state.stop_locked(&mut lifecycle).await?;
             state.check_loss()

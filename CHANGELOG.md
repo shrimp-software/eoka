@@ -40,6 +40,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
+  give the video, which goes on if the page is loaded again. It was lost before.
+- A recording ends with what the page shows when it is stopped. The last change,
+  such as the result of a click right before the stop, was often missing. The stop
+  takes 100 ms more.
+- `Page::start_recording` works while a JavaScript dialog is open; it waited 10
+  seconds and failed. Closing the tab or the browser no longer waits for a
+  recording that is still to start (up to 10 seconds).
 - A `goto(..).headers(..)` that timed out on a silent server no longer locks the
   tab: the next command waited 5 s and every one after it failed until the
   headers were cleared by hand. After any timed-out `goto`, the next one is no
