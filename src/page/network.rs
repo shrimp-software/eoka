@@ -282,21 +282,20 @@ impl Page {
         url: &str,
         load: crate::Action,
     ) -> Result<Option<bool>> {
+        use futures_util::future::{select, Either};
         let mut script = StorageScript::install(&self.session, restore).await?;
         let mut first = None;
         {
             let events = self.session.transport().events();
             let removed = script.remove_after_first(events);
             let load = std::future::IntoFuture::into_future(self.act(load));
-            tokio::pin!(removed, load);
-            loop {
-                tokio::select! {
-                    biased;
-                    origin = &mut removed, if first.is_none() => first = Some(origin?),
-                    loaded = &mut load => {
-                        loaded?;
-                        break;
-                    }
+            match select(std::pin::pin!(removed), std::pin::pin!(load)).await {
+                Either::Left((origin, load)) => {
+                    first = Some(origin?);
+                    load.await?;
+                }
+                Either::Right((loaded, _)) => {
+                    loaded?;
                 }
             }
         }

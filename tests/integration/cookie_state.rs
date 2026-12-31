@@ -423,12 +423,28 @@ async fn restored_storage_is_there_before_the_pages_scripts_run() {
     .await;
     for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
         let browser = support::launch(|c| c.mode = mode).await;
-        for (hash, visited) in [("", false), ("#/inbox", false), ("#/inbox", true)] {
+        let cases = [
+            ("", ""),
+            ("#/inbox", ""),
+            ("#/inbox", "goto"),
+            ("#/inbox", "link"),
+        ];
+        for (hash, visited) in cases {
             let url = format!("{}{hash}", server.url);
             let context = browser.new_context().await.unwrap();
             let page = context.new_blank_page().await.unwrap();
-            if visited {
+            if visited == "goto" {
                 page.goto(&url).await.unwrap();
+            }
+            if visited == "link" {
+                page.goto(format!("{}?start", server.url)).await.unwrap();
+                let follow = format!("location.href = {url:?}");
+                page.eval(&follow).discard().await.unwrap();
+                page.wait_until(eoka::Expectation::url_contains("#/inbox"))
+                    .await
+                    .unwrap();
+                let from: String = page.eval("document.referrer").await.unwrap();
+                assert!(from.contains("start"), "{from:?}");
             }
             let mut state = state_for(&url, vec![]);
             state.local_storage.insert("token".into(), "saved".into());
