@@ -35,11 +35,22 @@ All notable changes to this project will be documented in this file.
 - A search by role and name, label or text on a very large page reads only the
   elements that can show the name: with 50,000 elements a role locator takes about
   50 ms instead of 134, a label 58 ms instead of 217, and a text half of what it took.
+- Looking for something that is not there on a very large page no longer has Chrome
+  describe the whole page first: with 50,000 elements the first miss takes about
+  0.06 s instead of 0.35, and 3 KB instead of 12 MB.
 - Waiting for something to go from a page with closed shadow roots asks Chrome for
   each root once, not on every poll.
 
 ### Fixed
 
+- A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
+  give the video, which goes on if the page is loaded again. It was lost before.
+- A recording ends with what the page shows when it is stopped. The last change,
+  such as the result of a click right before the stop, was often missing. The stop
+  takes 100 ms more.
+- `Page::start_recording` works while a JavaScript dialog is open; it waited 10
+  seconds and failed. Closing the tab or the browser no longer waits for a
+  recording that is still to start (up to 10 seconds).
 - A `goto(..).headers(..)` that timed out on a silent server no longer locks the
   tab: the next command waited 5 s and every one after it failed until the
   headers were cleared by hand. After any timed-out `goto`, the next one is no
@@ -54,6 +65,10 @@ All notable changes to this project will be documented in this file.
   its URL (`/app#/inbox`) never saw it, both without an error.
   It writes storage once: a page that renews the saved login and then redirects or
   reloads itself keeps what it changed.
+  A tab that is still open on a page is emptied first (`about:blank`): one that kept
+  changing its URL could make the restore write nothing and still report success.
+  It no longer fails now and then with `Script not found` when the page has loaded
+  before eoka has cleaned up.
 - `Page::capture_state` and `restore_state` keep storage entries named like a member
   of the storage itself, such as `key`, `length` or `__proto__`.
 - A proxy that refuses its login gets it three times for an HTTPS request, not 32

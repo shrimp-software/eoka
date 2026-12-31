@@ -1,7 +1,9 @@
+use std::pin::pin;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::{select, Either};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -9,6 +11,7 @@ use super::handle::owned;
 use super::state::{Lifecycle, Phase};
 use super::{error, NativeRecording, NativeRecordingOptions, RecordingSlot, RecordingState};
 use crate::cdp::types::{RuntimeEvaluate, RuntimeEvaluateResult, ScreenRecordingResult};
+use crate::cdp::Transport;
 use crate::util::{deadline_after, LockExt};
 use crate::{Error, Page};
 
@@ -64,6 +67,19 @@ async fn wait_for_load(state: &RecordingState) -> Result<(), Error> {
     }
 }
 
+/// [`wait_for_load`], unless a dialog holds the page: Chrome records it all
+/// the same, and says itself when the page has not loaded. A start that is to
+/// be cleaned up, as at `Browser::close`, does not wait at all.
+async fn wait_until_ready(state: &RecordingState, transport: &Transport) -> Result<(), Error> {
+    let load = pin!(wait_for_load(state));
+    let dialog = pin!(transport.dialog_opened(&state.session_id));
+    let cleanup = pin!(state.cleanup_asked());
+    match select(select(dialog, cleanup), load).await {
+        Either::Left(_) => state.check_operable(),
+        Either::Right((loaded, _)) => loaded,
+    }
+}
+
 /// Cleans up a failed start; `error` stands unless cleanup fails too.
 async fn abandon(
     state: &RecordingState,
@@ -80,6 +96,7 @@ async fn abandon(
 impl Page {
     /// Start Chrome's native MP4 recorder on a ready, active top-level target.
     /// A document that is still loading gets up to 10 seconds to finish first.
+    /// An open JavaScript dialog is no obstacle.
     /// Options are validated before dispatch. This never falls back to screencast
     /// frames or an external encoder. A cancelled start still owns its cleanup.
     pub async fn start_recording(
@@ -116,7 +133,7 @@ impl Page {
                     "start was cancelled before native dispatch".into(),
                 ));
             }
-            let preflight = wait_for_load(&state).await;
+            let preflight = wait_until_ready(&state, &transport).await;
             if let Err(error) = preflight {
                 state.finish_locked(&mut lifecycle, &slot);
                 return Err(error);

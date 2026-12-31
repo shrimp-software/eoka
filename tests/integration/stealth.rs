@@ -570,14 +570,20 @@ async fn headed_launch_has_webgl() {
     let fixture = blank_fixture().await;
     let browser = launch(|c| c.launch.headless = false).await;
     let page = browser.new_page(&fixture.url).await.unwrap();
-    let renderer: Value = page
-        .eval(
-            "(() => { const gl = document.createElement('canvas').getContext('webgl'); \
-             const d = gl && gl.getExtension('WEBGL_debug_renderer_info'); \
-             return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : null; })()",
-        )
-        .await
-        .unwrap();
+    let probe = "(() => { const gl = document.createElement('canvas').getContext('webgl'); \
+         const d = gl && gl.getExtension('WEBGL_debug_renderer_info'); \
+         return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : null; })()";
+    // The first context holds the page until Chrome's graphics have started,
+    // which took a busy runner more than the 10 s after which a page counts as hung.
+    let started = std::time::Instant::now();
+    let renderer: Value = loop {
+        match page.eval(probe).await {
+            Err(error)
+                if error.code() == eoka::ErrorCode::Unresponsive
+                    && started.elapsed() < Duration::from_secs(60) => {}
+            renderer => break renderer.unwrap(),
+        }
+    };
     browser.close().await.unwrap();
     let renderer = renderer.as_str().expect("headed WebGL context");
     assert!(!renderer.contains("SwiftShader"), "{renderer}");

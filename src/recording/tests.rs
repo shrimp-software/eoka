@@ -461,7 +461,7 @@ async fn target_loss_health_signal_does_not_wait_for_native_command_completion()
     let request = command(&mut peer, "Page.stopScreenRecording").await;
     send_json(
         &mut peer,
-        json!({"method":"Inspector.targetCrashed","sessionId":"recording-session","params":{}}),
+        json!({"method":"Target.targetDestroyed","params":{"targetId":"recorded-target"}}),
     )
     .await;
     assert!(matches!(
@@ -480,6 +480,87 @@ async fn target_loss_health_signal_does_not_wait_for_native_command_completion()
     let request = command(&mut peer, "IO.close").await;
     reply(&mut peer, &request, json!({})).await;
     task.await.unwrap().unwrap();
+    connection.disconnect().await.unwrap();
+}
+
+/// Regression: the video of a crashed tab was given up, though Chrome's
+/// browser process still had it.
+#[tokio::test]
+async fn a_crashed_tab_still_gives_its_video() {
+    let (connection, page, mut peer) = fixture().await;
+    let recording = Arc::new(start(&page, &mut peer).await);
+    // Chrome detaches the inspector once it disposes of the dead renderer.
+    for method in ["Inspector.targetCrashed", "Inspector.detached"] {
+        send_json(
+            &mut peer,
+            json!({"method":method,"sessionId":"recording-session","params":{}}),
+        )
+        .await;
+    }
+    let failure = tokio::time::timeout(Duration::from_millis(300), recording.wait_for_failure());
+    assert!(failure.await.is_err(), "the recording goes on");
+    let stopping = Arc::clone(&recording);
+    let task = tokio::spawn(async move { stopping.stop().await });
+    let request = command(&mut peer, "Page.stopScreenRecording").await;
+    reply(&mut peer, &request, json!({"stream":"start-stream"})).await;
+    task.await.unwrap().unwrap();
+    let reading = Arc::clone(&recording);
+    let task = tokio::spawn(async move { reading.read_chunk().await });
+    let request = command(&mut peer, "IO.read").await;
+    reply(&mut peer, &request, json!({"data":"video","eof":true})).await;
+    assert_eq!(task.await.unwrap().unwrap().data, b"video");
+    let closing = Arc::clone(&recording);
+    let task = tokio::spawn(async move { closing.close().await });
+    let request = command(&mut peer, "IO.close").await;
+    reply(&mut peer, &request, json!({})).await;
+    task.await.unwrap().unwrap();
+    connection.disconnect().await.unwrap();
+}
+
+/// Regression: Chrome drops the pictures on their way to its recorder, so a
+/// click right before the stop was missing from the video.
+#[tokio::test]
+async fn a_stop_first_lets_the_last_change_reach_the_video() {
+    let (connection, page, mut peer) = fixture().await;
+    let recording = Arc::new(start(&page, &mut peer).await);
+    let asked = std::time::Instant::now();
+    let stopping = Arc::clone(&recording);
+    let task = tokio::spawn(async move { stopping.stop().await });
+    let request = command(&mut peer, "Page.stopScreenRecording").await;
+    assert!(asked.elapsed() >= Duration::from_millis(90));
+    reply(&mut peer, &request, json!({"stream":"start-stream"})).await;
+    task.await.unwrap().unwrap();
+    let closing = Arc::clone(&recording);
+    let task = tokio::spawn(async move { closing.close().await });
+    let request = command(&mut peer, "IO.close").await;
+    reply(&mut peer, &request, json!({})).await;
+    task.await.unwrap().unwrap();
+    connection.disconnect().await.unwrap();
+}
+
+/// Regression: the close waited until the page answered or 10 seconds passed.
+#[tokio::test]
+async fn closing_the_tab_gives_up_a_start_that_waits_for_the_page() {
+    let (connection, page, mut peer) = fixture().await;
+    let starting = page.clone();
+    let start = tokio::spawn(async move {
+        starting
+            .start_recording(NativeRecordingOptions::default())
+            .await
+    });
+    command(&mut peer, "Runtime.evaluate").await;
+    let closing = Arc::clone(&connection);
+    let close = tokio::spawn(async move { closing.close_target("recorded-target").await });
+    let request = tokio::time::timeout(
+        Duration::from_secs(4),
+        command(&mut peer, "Target.closeTarget"),
+    )
+    .await
+    .expect("the close waited for the page");
+    reply(&mut peer, &request, json!({"success":true})).await;
+    close.await.unwrap().unwrap();
+    let error = start.await.unwrap().map(drop).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidState);
     connection.disconnect().await.unwrap();
 }
 
