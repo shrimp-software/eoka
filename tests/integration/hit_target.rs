@@ -541,6 +541,38 @@ onmousedown = e => { log.textContent = `${e.target.id} `; }; onmouseup = e => { 
     browser.close().await.unwrap();
 }
 
+// Regression: a script asked the link, once the page had taken it out, for the
+// host of its shadow root and got that of its address.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_waits_for_a_link_that_the_page_keeps_replacing() {
+    let server = HttpFixture::html(
+        "<!doctype html><p id=log>0</p><p><a href='#x'>Next page</a></p><script>
+onclick = () => log.textContent++;
+const { port1, port2 } = new MessageChannel();
+let until = 0, frame = 0;
+port1.onmessage = () => { const link = document.querySelector('a'); link.replaceWith(link.cloneNode(true)); };
+const draw = () => { if (performance.now() < until && frame++ % 2) port2.postMessage(0); requestAnimationFrame(draw); };
+draw();</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for clicks in 1..=6 {
+        page.eval("until = performance.now() + 700")
+            .discard()
+            .await
+            .unwrap();
+        page.locator("a")
+            .click()
+            .human()
+            .expect(Expectation::text("#log", clicks.to_string()))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
 // Regression: Chrome lays out nothing in such an iframe until it is scrolled to,
 // so its button counted as hidden and nothing scrolled there.
 #[tokio::test]
@@ -584,5 +616,28 @@ async fn a_hover_goes_on_with_what_the_page_puts_in_place_of_its_target() {
     let receipt = page.locator("#row").hover().await.unwrap();
     assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
     assert!(page.locator("#row[data-drawn]").exists().await.unwrap());
+    browser.close().await.unwrap();
+}
+
+// Regression: once the page had taken out the target of a scroll at a person's
+// pace, a script failed on it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_scrolls_to_a_row_that_the_page_draws_anew_meanwhile() {
+    let server = HttpFixture::html(
+        "<!doctype html><p id=log></p><div style='height:6000px'></div><div id=row>Ann</div><div style='height:900px'></div>
+<script>row.onclick = () => { log.textContent = 'clicked'; };
+let left = 0; onwheel = () => { left ||= 30; };
+setInterval(() => { if (left > 1) { left--; const drawn = row.cloneNode(true); drawn.onclick = row.onclick; row.replaceWith(drawn); } }, 40);</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("#row")
+        .click()
+        .human()
+        .expect(Expectation::text("#log", "clicked"))
+        .await
+        .unwrap();
     browser.close().await.unwrap();
 }

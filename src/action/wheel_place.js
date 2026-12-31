@@ -68,7 +68,8 @@ function wheelPlace(target, x, y, down, stuck) {
         const hit = target && hitAt(x, y);
         if (!hit) return null;
         const taker = isFrame(hit) ? stuck && hit : scroller(hit);
-        if (!taker || holds(taker, target)) return null;
+        // Nothing is known to be in the way of a target that the page took out.
+        if (!taker || !target.isConnected || holds(taker, target)) return null;
         const page = taker.ownerDocument, shown = taker === page.documentElement ? page.defaultView.frameElement : taker;
         const box = shown.getBoundingClientRect(), [dx, dy] = shift(shown);
         const past = down ? box.bottom + dy + away() : box.top + dy - away();

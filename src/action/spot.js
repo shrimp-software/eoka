@@ -37,7 +37,9 @@ function spot(target, by, visible) {
         const root = node.assignedSlot ? null : roots.find(r => r.host === node.parentNode);
         return node.assignedSlot || (root && Array.from(root.querySelectorAll('slot')).find(slot => slot.assignedNodes().includes(node)));
     };
-    const up = (el) => slotOf(el) || el.parentElement || el.getRootNode().host;
+    // A link that the page took out is its own root, and its `host` is a string.
+    const shadowHost = (el) => el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null;
+    const up = (el) => slotOf(el) || el.parentElement || shadowHost(el);
     const takes = (hit) => {
         for (let el = hit; el; el = up(el)) {
             if (el === target) return 'target';

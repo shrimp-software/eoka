@@ -34,6 +34,9 @@ All notable changes to this project will be documented in this file.
   counted as hidden until the deadline.
 - `hover` at machine speed no longer fails with `target_stale` on a row that the
   page draws anew once the pointer is on it: it goes on with the new one, once.
+- A human click on what the page draws anew while the wheel turns, or a link that it
+  replaces just then, goes to the new one instead of failing with a JavaScript
+  error.
 - Clients that share one Chrome (`Browser::connect` with stealth) no longer keep a
   session on each other's pages. With 200 of them, closing a page kept Chrome busy
   for half a second, and every client with it; now 10 ms.
