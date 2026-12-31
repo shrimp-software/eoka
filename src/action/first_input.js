@@ -39,7 +39,7 @@ function scriptsPending() {
         const arrived = new Map(entries.map(e => [e.name, e.responseEnd]));
         const web = url => /^https?:/.test(url);
         for (const link of document.querySelectorAll('link[rel~="modulepreload" i]')) {
-            if (web(link.href) && !arrived.has(link.href)) return true;
+            if (web(link.href) && !arrived.has(link.href) && matchMedia(link.media).matches) return true;
         }
         if (complete) return false;
         // Only async scripts are left. Those of other sites (ads, analytics)

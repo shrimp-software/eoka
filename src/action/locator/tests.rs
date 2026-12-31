@@ -655,6 +655,30 @@ async fn a_miss_searches_child_frames_together_and_the_first_in_tree_order_wins(
     drop(page);
 }
 
+// Regression: each source held the search's own key, so a renderer compiled the
+// 28 KB anew for every frame and every page.
+#[tokio::test]
+async fn every_frame_is_searched_with_the_same_source() {
+    let (page, mut chrome) = FramedPeer::start(5).await;
+    let search = tokio::spawn(async move { page.locator("p").exists().await });
+    let (mut searched, mut sources) = (0, std::collections::HashSet::new());
+    while !search.is_finished() {
+        let next = crate::cdp::test_peer::next_command(&mut chrome.peer);
+        let Ok(command) = tokio::time::timeout(Duration::from_millis(50), next).await else {
+            continue;
+        };
+        let params = &command["params"];
+        if command["method"] == "Runtime.callFunctionOn" && !params["executionContextId"].is_null()
+        {
+            searched += 1;
+            sources.insert(params["functionDeclaration"].to_string());
+        }
+        chrome.answer(&command, &[]).await;
+    }
+    assert!(!search.await.unwrap().unwrap());
+    assert_eq!((searched, sources.len()), (6, 1));
+}
+
 #[tokio::test]
 async fn counting_matches_describes_none_of_them() {
     let (page, mut chrome) = FramedPeer::start(0).await;

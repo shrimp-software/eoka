@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     cdp::WindowTurn,
-    error::classify::document_gone,
+    error::classify::{document_gone, target_left},
     page::{
         classify_navigation, once_resized, ActionInput, Area, HeldMoves, NavigationStart, PathEnd,
         Tab, Unmapped, MOUSE_DRAG,
@@ -19,7 +19,7 @@ use crate::{
 };
 use futures_util::{future::try_join, FutureExt};
 use serde_json::{json, Value};
-use std::{sync::LazyLock, time::Duration};
+use std::{future::Future, sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 
 /// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
@@ -926,6 +926,41 @@ pub(super) async fn kept_focus(page: &Page, node: &Node, mut focused: Value) -> 
     }
 }
 
+/// How long a pointer may be on its way before the target is looked for: longer
+/// than any path at a person's pace takes.
+const MOVE_ANSWERS_SOON: Duration = Duration::from_secs(2);
+
+/// `moving`, a pointer move to the node, unless the node's document goes away
+/// meanwhile. Chrome never answers a move that a document took with it, as an
+/// iframe that loads anew does, and nothing has been pressed yet: the error lets
+/// the action start over in the new document.
+async fn unless_gone(
+    page: &Page,
+    node: &Node,
+    moving: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let gone = async {
+        loop {
+            tokio::time::sleep(MOVE_ANSWERS_SOON).await;
+            match node.call("function(){}", vec![]).await {
+                Err(error) if document_gone(&error) => return Err(error),
+                // Its iframe shows a page in another process now.
+                Err(error) if node.out_of_process(page) && target_left(&error) => {
+                    return Err(actionability_changed(
+                        "the target's iframe loaded a new page",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    };
+    let (moving, gone) = (std::pin::pin!(moving), std::pin::pin!(gone));
+    futures_util::future::select(moving, gone)
+        .await
+        .factor_first()
+        .0
+}
+
 /// How often the pointer goes after a target that moves before giving up.
 const FOLLOWS: u8 = 5;
 
@@ -958,7 +993,12 @@ async fn follow(
         let route = aim.route.map(|route| route.shifted(centre));
         let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
         let end = if press { PathEnd::Press } else { PathEnd::Move };
-        input.human_move(dispatch, x, y, size, end, route).await?;
+        unless_gone(
+            page,
+            node,
+            input.human_move(dispatch, x, y, size, end, route),
+        )
+        .await?;
         if press {
             reach(page, node, input, dispatch, x, y).await?;
             crate::stealth::human::profile::pre_press().await;
@@ -1615,7 +1655,7 @@ async fn aim_press(
     }
     let local = approach_point(node).await?;
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
-    input.move_to(dispatch, x, y).await?;
+    unless_gone(page, node, input.move_to(dispatch, x, y)).await?;
     reach(page, node, input, dispatch, x, y).await?;
     if !stayed(page, node, local, (x, y)).await? {
         return Err(moved());
