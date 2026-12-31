@@ -104,6 +104,13 @@ impl RecordingState {
         Ok(())
     }
 
+    /// Resolves once this recording is to be cleaned up.
+    pub(super) async fn cleanup_asked(&self) {
+        while !self.cleanup_requested.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub(super) fn check_operable(&self) -> Result<(), Error> {
         self.check_loss()?;
         if self.cleanup_requested.load(Ordering::Acquire) {
