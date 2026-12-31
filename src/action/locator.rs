@@ -1147,7 +1147,7 @@ async fn element(page: &Page, node: &Node, object: &str, document: u64) -> Resul
 }
 
 /// The backend node id of a remote object.
-async fn describe(session: &Session, object: &str) -> Result<i64> {
+pub(super) async fn describe(session: &Session, object: &str) -> Result<i64> {
     let described: Value = session
         .send(
             "DOM.describeNode",
@@ -1727,6 +1727,9 @@ pub(super) enum Pick {
     /// The only match, or the one at an index, to look at or search in: the box
     /// around a drawing for a text on its labels, on however many it is.
     Whole(Option<usize>),
+    /// The only match, or the one at an index, to upload files to: also a file
+    /// input that is hidden behind its label.
+    File(Option<usize>),
 }
 
 impl Pick {
@@ -2000,6 +2003,7 @@ async fn query_frame(
         Pick::Strict => json!({ "index": null }),
         Pick::Index(index) => json!({ "index": index }),
         Pick::Whole(index) => json!({ "index": index, "whole": true }),
+        Pick::File(index) => json!({ "index": index, "file": true }),
     };
     for closed in [false, true] {
         let Some(Reply {

@@ -642,6 +642,19 @@ async fn an_upload_to_an_input_the_page_just_replaced_is_not_reported_as_done() 
         .await
         .unwrap();
     assert_eq!(held, 0);
+
+    // The page hears of the files all the same if it listens to the old input.
+    let setup = format!(
+        "document.body.innerHTML='<input type=file id=f>';const f=document.querySelector('#f');{TAKE};f.onchange=()=>take(f)"
+    );
+    page.eval(&setup).discard().await.unwrap();
+    let mut options = eoka::ActionOptions::default();
+    options.observer = Some(std::sync::Arc::new(Redraw(page.clone())));
+    let upload = page.locator("#f").upload([&file]).options(options);
+    let receipt = upload.await.unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    let took: Vec<String> = page.eval("window.took").await.unwrap();
+    assert_eq!(took, ["a.txt:4"]);
     browser.close().await.unwrap();
 }
 
@@ -674,6 +687,21 @@ async fn a_label_finds_the_hidden_file_input_it_stands_for() {
         .unwrap();
     page.locator("label:Photo").fill("x").await.unwrap();
     assert!(!page.locator("label:Name").exists().await.unwrap());
+    // Only an upload has a use for it.
+    let photo = page.locator("label:Photo");
+    page.eval("document.body.innerHTML='<label>Photo<input type=file hidden></label>'.repeat(2)")
+        .discard()
+        .await
+        .unwrap();
+    assert_eq!(photo.count().await.unwrap(), 0);
+    let gone = eoka::Expectation::hidden("label:Photo");
+    page.wait_until(gone).await.unwrap();
+    // The field that comes later is the one to fill.
+    page.eval("{document.body.innerHTML='<label>Photo<input type=file hidden></label><p id=p></p>';setTimeout(()=>{document.querySelector('#p').innerHTML='<label>Photo<input id=t></label>'},300)}")
+        .discard()
+        .await
+        .unwrap();
+    photo.fill("x").await.unwrap();
     browser.close().await.unwrap();
 }
 

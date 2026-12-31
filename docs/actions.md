@@ -498,12 +498,15 @@ In `Mode::Stealth`, the default, a fill or typing with no `input_mode` types
 like a person (`InputMode::Human`): it clicks the field, then types about four
 characters a second (Dhakal et al. press-to-press timing, plus Shift for
 capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`),
-about 3ms a character. A fill of a textarea with over 200 line breaks that names
-no `input_mode` goes in at once there (`InputMode::Bulk`), without key presses.
+about 3ms a character. A fill of a textarea with over 200 line breaks or 5,000
+characters that names no `input_mode` goes in at once there (`InputMode::Bulk`),
+without key presses.
 `.human()` asks for a person's pace there too. Human typing shares the action's
 one deadline, 30s by default: text too long to type at a person's pace in time
 (past roughly 100 characters) types faster, down to machine speed, so it still
-finishes. Give long text a larger deadline to keep a person's pace, for example
+finishes. A fill of a textarea with a text that no typing can finish in time
+(past about 3,500 characters in 30s, fewer in a distant Chrome) clicks the field
+and puts the text in at once, as a person pastes it. Give long text a larger deadline to keep a person's pace, for example
 `.timeout(Duration::from_secs(120))`.
 
 In `Mode::Plain`, a `fill` of a rich-text or code editor with text of several
@@ -754,9 +757,10 @@ An upload succeeds once the input held exactly these files (names, sizes and
 count) as the page was told of them. The page may empty or replace the input
 right after, as upload widgets do. Whether it then accepts or sends the files is
 its own business: name an expectation for that. If the page had just put another
-input in its place, the upload fails with `target_stale`, or an expectation decides.
-A symbolic link is uploaded under its own name. `label:` finds a file input that
-is hidden behind its label.
+input in its place and does not listen to the old one itself, the upload fails
+with `target_stale`, or an expectation decides.
+A symbolic link is uploaded under its own name. For an upload `label:` also finds
+a file input that is hidden behind its label.
 
 ## Horizontal dragging and cleanup
 

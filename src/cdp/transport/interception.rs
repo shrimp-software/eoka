@@ -5,7 +5,7 @@ use crate::util::LockExt;
 use crate::Result;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -24,12 +24,45 @@ pub(super) enum EventAction {
 /// proxy needs no credentials, so the browser's must not leak to it.
 pub(super) type SessionAuth = Arc<std::sync::Mutex<HashMap<String, Option<(String, String)>>>>;
 
+/// How often one request's challenge gets the proxy's login. Some gateways
+/// refuse a good login once; a wrong one Chrome would try 32 times.
+const LOGIN_TRIES: u32 = 3;
+/// Requests whose tries are remembered; Chrome does not say when one ends.
+const REMEMBERED_LOGINS: usize = 1024;
+
+/// The login tries of the latest challenged requests, oldest first.
+type LoginTries = std::sync::Mutex<VecDeque<(String, u32)>>;
+
+/// Counts a login for `request`; false once it has had its tries.
+fn may_log_in(tries: &LoginTries, request: &str) -> bool {
+    let mut tries = tries.lock_unpoisoned();
+    if let Some((_, count)) = tries.iter_mut().rev().find(|(id, _)| id == request) {
+        *count += 1;
+        return *count <= LOGIN_TRIES;
+    }
+    if tries.len() == REMEMBERED_LOGINS {
+        tries.pop_front();
+    }
+    tries.push_back((request.to_owned(), 1));
+    true
+}
+
+/// Whether the proxy only passes the request's connection on. Such a request
+/// fails without a login; any other shows the proxy's own page as the site's.
+fn is_tunneled(params: &Value) -> bool {
+    params
+        .pointer("/request/url")
+        .and_then(Value::as_str)
+        .is_some_and(|url| url.starts_with("https:") || url.starts_with("wss:"))
+}
+
 #[derive(Default)]
 pub(super) struct FetchInterceptor {
     pub responses: ResponseRoutes,
     pub requests: RequestRoutes,
     pub proxy_auth: Option<(String, String)>,
     pub session_auth: SessionAuth,
+    pub login_tries: LoginTries,
     pub network_uses: crate::cdp::network_use::NetworkUses,
 }
 
@@ -87,7 +120,11 @@ impl FetchInterceptor {
             .pointer("/authChallenge/source")
             .and_then(Value::as_str)
             == Some("Proxy")
-        {
+            && (!is_tunneled(params)
+                || may_log_in(
+                    &self.login_tries,
+                    &format!("{} {request_id}", session.unwrap_or_default()),
+                )) {
             json!({"response":"ProvideCredentials", "username":username, "password":password})
         } else {
             json!({"response":"CancelAuth"})

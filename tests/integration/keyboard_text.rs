@@ -662,6 +662,57 @@ async fn a_timeout_among_machine_speed_capitals_leaves_no_key_down() {
     browser.close().await.unwrap();
 }
 
+// A plain fill of 15,000 characters, a key press each, missed the default deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_plain_fill_of_very_long_text_presses_no_keys() {
+    let browser = support::pinned(|config| config.mode = eoka::Mode::Plain)
+        .await
+        .unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<textarea id=e>old</textarea>';window.keys=0;e.onkeydown=()=>keys++")
+        .discard()
+        .await
+        .unwrap();
+    let text = "A paragraph, \u{e9} & <b>. ".repeat(300);
+    let receipt = page.locator("#e").fill(text.clone()).await.unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    let (keys, value): (usize, String) = page
+        .eval("[keys, document.querySelector('#e').value]")
+        .await
+        .unwrap();
+    assert_eq!(keys, 0);
+    assert_eq!(value, text);
+    browser.close().await.unwrap();
+}
+
+// At a person's pace, sped up to the machine's, it stopped at the deadline with
+// a part of the text in the field.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_text_that_cannot_be_typed_in_time_is_pasted_after_a_click() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<textarea id=e>old</textarea>';window.seen=[];e.onclick=()=>seen.push('click');e.onkeypress=()=>seen.push('key')")
+        .discard()
+        .await
+        .unwrap();
+    let text = "A paragraph, \u{e9} & <b>. ".repeat(500);
+    let fill = page.locator("#e").fill(text.clone());
+    let receipt = fill
+        .timeout(std::time::Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    let (seen, value): (Vec<String>, String) = page
+        .eval("[seen, document.querySelector('#e').value]")
+        .await
+        .unwrap();
+    assert_eq!(seen, ["click"]);
+    assert_eq!(value, text);
+    browser.close().await.unwrap();
+}
+
 // 800 lines of text, a key press per character, missed the default deadline.
 #[tokio::test]
 #[ignore = "requires Chrome"]

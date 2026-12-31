@@ -410,6 +410,82 @@ async fn restore_replaces_storage_of_the_saved_origin() {
     browser.close().await.unwrap();
 }
 
+/// Regression: the restore loaded the saved URL with empty storage first, and
+/// wrote only then. A page that keeps its state in memory wrote the empty one
+/// back when it was reloaded, and one with a hash in its URL was not reloaded.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn restored_storage_is_there_before_the_pages_scripts_run() {
+    let server = support::HttpFixture::html(
+        "<script>window.found = localStorage.getItem('token');\
+         addEventListener('pagehide', () => localStorage.setItem('token', String(found)));</script>",
+    )
+    .await;
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        for (hash, visited) in [("", false), ("#/inbox", false), ("#/inbox", true)] {
+            let url = format!("{}{hash}", server.url);
+            let context = browser.new_context().await.unwrap();
+            let page = context.new_blank_page().await.unwrap();
+            if visited {
+                page.goto(&url).await.unwrap();
+            }
+            let mut state = state_for(&url, vec![]);
+            state.local_storage.insert("token".into(), "saved".into());
+            state.session_storage.insert("tab".into(), "1".into());
+            page.restore_state(&state).await.unwrap();
+            let read =
+                "[window.found, localStorage.getItem('token'), sessionStorage.getItem('tab')]";
+            let found: Vec<Option<String>> = page.eval(read).await.unwrap();
+            let saved = ["saved", "saved", "1"].map(|value| Some(value.to_owned()));
+            assert_eq!(found, saved, "{hash:?}, visited: {visited}");
+
+            // The restore leaves nothing behind that writes storage again.
+            page.eval("window.found = 'later'").discard().await.unwrap();
+            page.act(eoka::Action::reload()).await.unwrap();
+            let found: Vec<Option<String>> = page.eval(read).await.unwrap();
+            assert_eq!(found[0].as_deref(), Some("later"));
+            context.close().await.unwrap();
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// Regression: a captured storage lacked the entries named like something a
+/// `Storage` object has itself, and a restored one the entry `__proto__`.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn storage_keeps_entries_named_like_its_own_members() {
+    let server = support::HttpFixture::html(PAGE).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let names = [
+        "key",
+        "length",
+        "clear",
+        "constructor",
+        "__proto__",
+        "plain",
+    ];
+    let write = format!(
+        "for (const name of {}) localStorage.setItem(name, `my ${{name}}`)",
+        json!(names)
+    );
+    page.eval(&write).discard().await.unwrap();
+    let state = page.capture_state().await.unwrap();
+    assert_eq!(state.local_storage.len(), names.len());
+
+    let context = browser.new_context().await.unwrap();
+    let page = context.new_blank_page().await.unwrap();
+    page.restore_state(&state).await.unwrap();
+    for name in names {
+        let read = format!("localStorage.getItem('{name}')");
+        let value: Option<String> = page.eval(&read).await.unwrap();
+        assert_eq!(value, Some(format!("my {name}")));
+    }
+    browser.close().await.unwrap();
+}
+
 async fn resolver_browser() -> eoka::Browser {
     support::launch(|c| {
         c.launch

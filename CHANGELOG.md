@@ -24,12 +24,29 @@ All notable changes to this project will be documented in this file.
   trip for each character instead of three. From 150 ms away, 100 characters missed
   the 30 s deadline; now they take 17 s at machine speed and 29 s at a person's pace.
   `select` takes a third fewer round trips there.
+  A key that is on its way when the page moves the focus is dropped instead of
+  going into the next field or pressing a button there.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.
 
 ### Fixed
 
+- `Page::restore_state` writes storage before the page's own scripts run, and loads
+  the page once instead of twice. A page that writes its state back when it is left
+  used to replace the restored session with an empty one, and a page with a hash in
+  its URL (`/app#/inbox`) never saw it, both without an error.
+- `Page::capture_state` and `restore_state` keep storage entries named like a member
+  of the storage itself, such as `key`, `length` or `__proto__`.
+- A proxy that refuses its login gets it three times for an HTTPS request, not 32
+  times. With 150 ms for each answer the load fails after 0.6 s instead of 4.9.
+- A `fill` of a textarea with a text that cannot be typed before the deadline (past
+  about 3,500 characters in 30 s, or 190 in a Chrome 150 ms away) clicks the field
+  and puts the text in at once, as a person pastes it. It used to fail with a part of
+  the text in the field.
+- In `Mode::Plain`, a `fill` of a textarea with more than 5,000 characters and no
+  `input_mode` puts the text in at once, as one with more than 200 line breaks did
+  already. 5,000 took 12 s of key presses, and 15,000 missed the 30 s deadline.
 - `type_text("a\tb")` on a locator types `b` into the field that the Tab key moved
   to. It used to press Tab and then fail with `actionability_changed`.
 - `fill` with a code into boxes of one character each works when they still hold
@@ -41,11 +58,12 @@ All notable changes to this project will be documented in this file.
   ended at Chrome's warning, and a service worker of such a site did not register.
 - An upload no longer counts as done when the page replaced the file input just before
   the files came. eoka now looks for the new input until the files go out, and
-  fails with `target_stale` if the page is still faster, unless an expectation holds.
+  fails with `target_stale` if the page is still faster, unless an expectation holds
+  or the page listens to the input it replaced.
 - An upload of a symbolic link gives the page the link's own name, as a file picker does,
   not that of the file behind it (`photo.png`, not `blob-7f3a`).
-- `label:` finds a file input that the page hides behind its styled label.
-  An upload to it failed after 5 s.
+- An upload to `label:` finds a file input that the page hides behind its styled
+  label. It failed after 5 s.
 - `Expectation::network_idle` no longer holds because the link to a distant Chrome
   stood still for that long while the page went on asking. eoka now has Chrome
   confirm it, for one more round trip.

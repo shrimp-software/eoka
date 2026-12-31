@@ -466,3 +466,55 @@ async fn a_distant_fill_stops_at_once_when_the_page_moves_the_focus() {
     }
     distant.close().await;
 }
+
+// Regression: the key that was on its way when a timer of the page moved the
+// focus went into the other field, or pressed the button there.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
+    let fixture = HttpFixture::html(
+        "<input id=field><input id=other><button>Go</button><script>
+         let clicks = 0, next = 'input + input';
+         document.querySelector('button').onclick = () => clicks++;
+         let after = 3;
+         field.oninput = () => field.value.length === after
+             && setTimeout(() => document.querySelector(next).focus(), 20)</script>",
+    )
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    for (next, after) in [("input + input", "abc"), ("button", "abc"), ("button", "a")] {
+        for mode in [InputMode::Sequential, InputMode::Human] {
+            page.goto(&fixture.url).await.unwrap();
+            let set = format!("next = '{next}'; after = {}", after.len());
+            page.eval(&set).discard().await.unwrap();
+            let error = page
+                .act(fill(&format!("{after}  de"), mode))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), eoka::ErrorCode::ActionabilityChanged);
+            let held: (String, String, u32) = page
+                .eval("[field.value, other.value, clicks]")
+                .await
+                .unwrap();
+            assert_eq!(held, (after.into(), String::new(), 0), "{next} {mode:?}");
+            // The field takes the same key again, and so do others.
+            page.locator("#field").fill(" ").await.unwrap();
+            page.locator("#other").fill(" x").await.unwrap();
+            let held: (String, String) = page.eval("[field.value, other.value]").await.unwrap();
+            assert_eq!(held, (" ".into(), " x".into()));
+        }
+    }
+    // The focus moves between the press of the third key and its text.
+    let script = "field.oninput = null; onkeydown = event => { if (event.key === 'c') queueMicrotask(() => document.querySelector('input + input').focus()) }";
+    page.goto(&fixture.url).await.unwrap();
+    page.eval(script).discard().await.unwrap();
+    let error = page
+        .act(fill("abcd", InputMode::Sequential))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionabilityChanged);
+    let held: (String, String) = page.eval("[field.value, other.value]").await.unwrap();
+    assert_eq!(held, ("ab".into(), String::new()));
+    distant.close().await;
+}
