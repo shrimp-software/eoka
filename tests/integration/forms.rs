@@ -282,6 +282,100 @@ async fn select_sends_the_page_no_key_of_its_popup() {
     browser.close().await.unwrap();
 }
 
+/// Closes the open popup of `page` as its `at`th input goes out: by a click in
+/// `other`, a window of its own, or else by a script of the page.
+struct ClosePopup {
+    at: usize,
+    sent: std::sync::atomic::AtomicUsize,
+    page: eoka::Page,
+    other: Option<eoka::Page>,
+}
+
+impl eoka::DispatchObserver for ClosePopup {
+    fn before_dispatch(&self, phase: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        Box::pin(async move {
+            let input = phase == eoka::DispatchPhase::Input;
+            if input && self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == self.at {
+                match &self.other {
+                    Some(other) => other.locator("#b").click().await.map(drop)?,
+                    None => self.page.eval("t.blur()").discard().await?,
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+async fn select_as_its_popup_closes(headless: bool) {
+    let browser = support::pinned(|config| config.launch.headless = headless)
+        .await
+        .unwrap();
+    let context = browser.new_context().await.unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    let other = context
+        .new_page("data:text/html,<button id=b>b</button>")
+        .await
+        .unwrap();
+    // The press, its release, then two events for each of four arrows and one
+    // for the Enter. A popup that closes before the Enter is on "e" already.
+    for at in 2..11 {
+        page.goto(
+            "data:text/html,<form onsubmit='log.push([`submit`]);return false'><select id=t>\
+             <option>a<option>b<option>c<option>d<option>e<option>f</select><button>Go</button></form>\
+             <script>window.log=[];for(const k of ['input','change','keydown','keyup'])\
+             document.addEventListener(k,e=>log.push([k,t.value,e.key||'']),true)</script>",
+        )
+        .await
+        .unwrap();
+        let mut options = ActionOptions::default();
+        options.observer = Some(Arc::new(ClosePopup {
+            at,
+            sent: Default::default(),
+            page: page.clone(),
+            other: (!headless).then(|| other.clone()),
+        }));
+        let receipt = page.locator("#t").select(["e"]).options(options);
+        assert_eq!(
+            receipt.await.unwrap().outcome,
+            eoka::ActionOutcome::VerifiedComplete
+        );
+        let log: serde_json::Value = page.eval("log").await.unwrap();
+        assert_eq!(
+            log,
+            serde_json::json!([["input", "e", ""], ["change", "e", ""]]),
+            "closed at input {at}"
+        );
+        // The next key is the page's again.
+        page.eval("t.focus()").discard().await.unwrap();
+        page.act(Action::press_key("ArrowDown")).await.unwrap();
+        assert_eq!(
+            page.eval::<Vec<Vec<String>>>("log.slice(2,5)")
+                .await
+                .unwrap(),
+            [
+                ["keydown", "e", "ArrowDown"],
+                ["input", "f", ""],
+                ["change", "f", ""]
+            ]
+        );
+    }
+    browser.close().await.unwrap();
+}
+
+// A click in another window closes a popup, and the arrows left chose one option
+// after another in the closed list, each with its own `change`.
+#[tokio::test]
+#[ignore = "requires headed Chrome and DISPLAY"]
+async fn select_reports_no_other_option_when_another_window_closes_its_popup() {
+    select_as_its_popup_closes(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_reports_no_other_option_when_the_page_closes_its_popup() {
+    select_as_its_popup_closes(true).await;
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn test_fill_range_dispatches_events_and_rejects_invalid_values() {

@@ -133,12 +133,12 @@ const SELECT_VALUES: &str = concat!(
 /// The [`Choice`] once the page has handled the next `change` that picks the
 /// option with the given key; see `next_choice.js`.
 const NEXT_CHOICE: &str = concat!(
-    "function(wanted){",
+    "function(wanted,patience){",
     include_str!("option_key.js"),
     include_str!("choice.js"),
     "return (",
     include_str!("next_choice.js"),
-    ").call(this,wanted)}"
+    ").call(this,wanted,patience)}"
 );
 /// The [`Choice`] now. Ends [`NEXT_CHOICE`].
 const CHOICE: &str = concat!(
@@ -2218,6 +2218,10 @@ async fn uncover(
     Ok(false)
 }
 
+/// How long after the press at most the page is kept from keys and choices that
+/// go astray as a popup closes. A cancelled action does not end it.
+const POPUP_WATCHED: Duration = Duration::from_secs(10);
+
 /// How far [`pick_from_popup`] got.
 enum Picked {
     /// The page got the choice, and left the control like this.
@@ -2269,7 +2273,8 @@ async fn pick_from_popup(
     let pressed_here = page.document() == document && !node.in_child_frame(page);
     // Asked now, so that it listens by the time of the Enter: a page may leave
     // for the choice before the next question. `is_open` answers after it listens.
-    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, vec![json!(value)]));
+    let watch = vec![json!(value), json!(POPUP_WATCHED.as_millis())];
+    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, watch));
     let refused = noted.as_mut().now_or_never();
     match is_open(node).await {
         Ok(true) => {}
@@ -2278,14 +2283,22 @@ async fn pick_from_popup(
         Err(error) if pressed_here && document_gone(&error) => return Ok(Picked::Gone),
         Err(error) => return Err(error),
     }
-    let there = if let Some(route) = route {
-        route.follow(input, dispatch).await?
-    } else {
-        input.popup_keys(dispatch, None, "", steps).await?;
-        true
+    let keys = async {
+        let there = if let Some(route) = route {
+            route.follow(input, dispatch).await?
+        } else {
+            input.popup_keys(dispatch, None, "", steps).await?;
+            true
+        };
+        if there {
+            input.popup_enter(dispatch).await?;
+        }
+        Ok(())
     };
-    if there {
-        input.popup_enter(dispatch).await?;
+    if let Err(error) = keys.await {
+        // The next keys are the caller's own.
+        let _ = node.call(CHOICE, vec![]).await;
+        return Err(error);
     }
     // Asked without an Enter too: a popup that the page closes picks the option
     // it is on.
