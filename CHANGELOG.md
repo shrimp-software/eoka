@@ -35,6 +35,8 @@ All notable changes to this project will be documented in this file.
   fails with `target_stale` if the page is still faster, unless an expectation holds.
 - An upload of a symbolic link gives the page the link's own name, as a file picker does,
   not that of the file behind it (`photo.png`, not `blob-7f3a`).
+- `label:` finds a file input that the page hides behind its styled label.
+  An upload to it failed after 5 s.
 - `Expectation::network_idle` no longer holds because the link to a distant Chrome
   stood still for that long while the page went on asking. eoka now has Chrome
   confirm it, for one more round trip.

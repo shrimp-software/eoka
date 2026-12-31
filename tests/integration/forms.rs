@@ -645,6 +645,38 @@ async fn an_upload_to_an_input_the_page_just_replaced_is_not_reported_as_done() 
     browser.close().await.unwrap();
 }
 
+// Pages hide the file input and style its label as a button.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_label_finds_the_hidden_file_input_it_stands_for() {
+    let dir = support::Directory::new();
+    let file = dir.0.join("a.txt");
+    std::fs::write(&file, "test").unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for html in [
+        "<label>Choose photo<input type=file id=f style=display:none></label>",
+        "<label for=f>Choose photo</label><input type=file id=f hidden>",
+        "<div id=h></div>",
+    ] {
+        let script = format!(
+            "document.body.innerHTML=`{html}`;const h=document.querySelector('#h');if(h){{h.attachShadow({{mode:'closed'}}).innerHTML='<label for=f>Choose photo</label><input type=file id=f hidden>'}}"
+        );
+        page.eval(&format!("{{{script}}}")).discard().await.unwrap();
+        let upload = page.locator("label:Choose photo").upload([&file]);
+        let receipt = upload.await.unwrap();
+        assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    }
+    // A control that shows comes first, and other hidden ones stay unseen.
+    page.eval("document.body.innerHTML='<input type=file aria-label=Photo hidden><input id=t aria-label=Photo><input aria-label=Name hidden>'")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("label:Photo").fill("x").await.unwrap();
+    assert!(!page.locator("label:Name").exists().await.unwrap());
+    browser.close().await.unwrap();
+}
+
 // focus() is synchronous: an element that cannot take focus fails at once
 // rather than waiting out the action deadline in verification.
 #[tokio::test]
