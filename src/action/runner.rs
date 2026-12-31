@@ -43,6 +43,10 @@ const TIMERS_SET: &str = "() => { const id = setTimeout(() => {}); clearTimeout(
 /// one, because a script on it navigates or writes the document anew.
 const CUT_OFF_GRACE: Duration = Duration::from_millis(500);
 
+/// How often back and forward look whether the tab is at their history entry,
+/// which may be one that an iframe made.
+const ENTRY_CHECK: Duration = Duration::from_millis(150);
+
 /// The phase of a `select` that waits for its option to load.
 const OPTION_MISSING: &str = "preparation: option not in the drop-down";
 
@@ -675,10 +679,11 @@ impl Page {
                     },
                 ));
             }
-            Verification::Navigation { loader } => {
+            Verification::Navigation { loader, entry } => {
                 self.await_navigation(
                     events,
                     loader.as_deref(),
+                    entry,
                     main_frame.loader.as_deref(),
                     &main_frame.id,
                 )
@@ -951,16 +956,38 @@ impl Page {
     /// Waits for the main frame to commit the navigation that `loader` (or,
     /// without one, the next commit) identifies, then for the new document
     /// to be ready. A document whose response broke off never is: that fails
-    /// after [`CUT_OFF_GRACE`] and leaves the page as it is.
+    /// after [`CUT_OFF_GRACE`] and leaves the page as it is. Going to the history
+    /// entry `entry` may move an iframe only: then the page stays as it is.
     async fn await_navigation(
         &self,
         events: &mut Events,
         loader: Option<&str>,
+        entry: Option<i64>,
         previous_loader: Option<&str>,
         main_frame: &str,
     ) -> Result<()> {
+        let mut was_there = false;
+        let mut check_at = Instant::now() + ENTRY_CHECK;
         loop {
-            let event = match events.recv().await {
+            let event = match entry {
+                Some(entry) => {
+                    let Ok(event) = tokio::time::timeout_at(check_at, events.recv()).await else {
+                        // Twice, since the commit's own event may be on its way.
+                        check_at = Instant::now() + ENTRY_CHECK;
+                        let there = !self.is_leaving()
+                            && !self.navigation_pending()
+                            && perform::current_entry(self).await? == Some(entry);
+                        if there && was_there {
+                            break;
+                        }
+                        was_there = there;
+                        continue;
+                    };
+                    event
+                }
+                None => events.recv().await,
+            };
+            let event = match event {
                 Ok(event) => event,
                 // Busy pages can outrun the shared event buffer.
                 // The commit may be among the dropped events, so

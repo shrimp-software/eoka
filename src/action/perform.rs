@@ -254,6 +254,8 @@ pub(super) enum Verification {
     },
     Navigation {
         loader: Option<String>,
+        /// The history entry it goes to, for back and forward.
+        entry: Option<i64>,
     },
     /// Chrome answered `net::ERR_ABORTED`: the navigation became a download
     /// or another navigation replaced it, so no commit will follow.
@@ -1934,7 +1936,10 @@ pub(super) async fn perform(
             dispatch
                 .send(page.session(), "Page.reload", json!({}), false)
                 .await?;
-            Ok(Verification::Navigation { loader: None })
+            Ok(Verification::Navigation {
+                loader: None,
+                entry: None,
+            })
         }
         Action::History { delta } => navigate_history(page, dispatch, i64::from(*delta)).await,
     }
@@ -2797,14 +2802,12 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
     }
     Ok(Verification::Navigation {
         loader: result["loaderId"].as_str().map(str::to_owned),
+        entry: None,
     })
 }
 
 async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Result<Verification> {
-    let history: Value = page
-        .session()
-        .send("Page.getNavigationHistory", &json!({}))
-        .await?;
+    let history = history(page).await?;
     let index = history["currentIndex"]
         .as_i64()
         .ok_or_else(|| Error::cdp_msg("Invalid history index"))?
@@ -2827,7 +2830,25 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
             false,
         )
         .await?;
-    Ok(Verification::Navigation { loader: None })
+    Ok(Verification::Navigation {
+        loader: None,
+        entry: entry["id"].as_i64(),
+    })
+}
+
+/// The tab's history.
+async fn history(page: &Page) -> Result<Value> {
+    page.session()
+        .send("Page.getNavigationHistory", &json!({}))
+        .await
+}
+
+/// The id of the history entry that the tab shows or is on its way to.
+pub(super) async fn current_entry(page: &Page) -> Result<Option<i64>> {
+    let history = history(page).await?;
+    let index = history["currentIndex"].as_u64().map(usize::try_from);
+    let entry = index.and_then(|index| history["entries"].get(index.ok()?));
+    Ok(entry.and_then(|entry| entry["id"].as_i64()))
 }
 
 #[cfg(test)]

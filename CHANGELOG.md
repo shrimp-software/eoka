@@ -27,6 +27,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `back` and `forward` no longer run into the deadline when the history entry they
+  go to was made by an iframe: Chrome moves that iframe, and the page stays.
 - A `DownloadWatch` that stops or is dropped no longer silences the watches of other
   contexts of the same browser. Their downloads were never reported.
 - A click on a link that wraps no longer goes between its lines when there is less
