@@ -29,13 +29,12 @@ All notable changes to this project will be documented in this file.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.
-- Finding elements on a very large page that stays as it is takes a tenth of the
-  time from the second look on, and about half on the first: with 50,000 elements
-  1 to 4 ms for a CSS locator, was 10 to 50. Each poll of a wait is such a look.
+- Finding elements on a very large page that stays as it is takes about a third of
+  the time from the second look on: with 50,000 elements 3 to 5 ms for a CSS
+  locator, was 11 to 15. Each poll of a wait is such a look.
 - A search by role and name, label or text on a very large page reads only the
-  elements that can show the name: with 25,000 buttons a role locator takes about
-  60 ms instead of 250, a label among 16,000 fields 30 ms instead of 190, and a
-  text half of what it took.
+  elements that can show the name: with 50,000 elements a role locator takes about
+  50 ms instead of 134, a label 58 ms instead of 217, and a text half of what it took.
 - Waiting for something to go from a page with closed shadow roots asks Chrome for
   each root once, not on every poll.
 
