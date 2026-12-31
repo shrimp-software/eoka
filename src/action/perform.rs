@@ -871,8 +871,7 @@ async fn follow(
         let centre = shown_point(page, node, local, press, dispatch).await?;
         // An offset is the same in the target's own frame.
         let from = input.pointer().map(|(x, y)| (x - centre.0, y - centre.1));
-        let (aim, before) =
-            futures_util::future::try_join(aim(node, from), node.properties()).await?;
+        let (aim, before) = try_join(aim(node, from), node.properties()).await?;
         let (x, y) = (centre.0 + aim.offset.0, centre.1 + aim.offset.1);
         let route = aim.route.map(|route| route.shifted(centre));
         let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
@@ -882,7 +881,11 @@ async fn follow(
             reach(page, node, input, dispatch, x, y).await?;
             crate::stealth::human::profile::pre_press().await;
         }
-        if unmoved(page, node, press, &before, centre).await? {
+        // The middle is where it is; anywhere else a button may have shown up.
+        let clear =
+            async { Ok(!press || aim.offset == (0.0, 0.0) || node.still_clear(aim.offset).await?) };
+        let (still, clear) = try_join(unmoved(page, node, press, &before, centre), clear).await?;
+        if still && clear {
             dispatch.note_blocker(None);
             dispatch.note("input dispatch");
             return Ok(Some((x, y)));

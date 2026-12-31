@@ -615,6 +615,36 @@ onmousedown = e => { log.textContent = `${e.target.id} `; }; onmouseup = e => { 
     browser.close().await.unwrap();
 }
 
+// Regression: a click at a person's pace pressed a button that the card shows
+// only once the pointer is on it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_presses_no_button_that_its_hover_shows() {
+    let server = HttpFixture::html(
+        "<!doctype html><style>#card{position:relative;width:260px;height:180px;background:#eee}
+#card button{display:none;position:absolute;width:30px;height:18px;padding:0}#card:hover button{display:block}</style>
+<div id=card></div><p id=away>Away</p><p id=count>0</p><p id=wrong></p><script>
+for (let i = 0; i < 42; i++) if (i !== 17 && i !== 24) card.insertAdjacentHTML('beforeend',
+  `<button style='left:${5 + i % 7 * 37}px;top:${8 + Math.floor(i / 7) * 30}px'></button>`);
+card.onclick = e => { count.textContent++; if (e.target !== card) wrong.append(`${e.clientX},${e.clientY} `); };</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for clicks in 1..=12 {
+        page.locator("#card")
+            .click()
+            .human()
+            .expect(Expectation::text("#count", clicks.to_string()))
+            .await
+            .unwrap();
+        let wrong = page.eval::<String>("wrong.textContent").await.unwrap();
+        assert_eq!(wrong, "", "after {clicks}");
+        page.mouse().move_to(150.0, 400.0).await.unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
 // Regression: a script asked the link, once the page had taken it out, for the
 // host of its shadow root and got that of its address.
 #[tokio::test]
