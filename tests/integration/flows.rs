@@ -280,6 +280,30 @@ async fn a_read_during_a_navigation_never_reports_a_lost_context() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn new_page_keeps_the_history_a_page_adds_while_it_loads() {
+    let fixture = support::HttpFixture::start(|_| async {
+        support::Response::html(
+            "<p id=who></p><script>\
+             const show = () => who.textContent = location.pathname; onpopstate = show;\
+             if (location.pathname == '/list') history.pushState(0, '', '/list/first'); show()\
+             </script>",
+        )
+    })
+    .await;
+    let browser = support::browser().await;
+    let url = |path: &str| format!("{}{path}", fixture.url);
+    let page = browser.new_page(&url("list")).await.unwrap();
+    assert_eq!(who(&page).await, "/list/first");
+    page.act(Action::back()).await.unwrap();
+    assert_eq!(who(&page).await, "/list");
+    // A page that adds nothing looks like one opened from a link.
+    let page = browser.new_page(&url("plain")).await.unwrap();
+    assert_eq!(page.eval::<u32>("history.length").await.unwrap(), 1);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn back_to_an_iframe_that_goes_on_by_itself_ends() {
     let fixture = support::HttpFixture::start(|request| async move {
         support::Response::html(match request.target.as_str() {
@@ -290,19 +314,14 @@ async fn back_to_an_iframe_that_goes_on_by_itself_ends() {
     })
     .await;
     let browser = support::browser().await;
-    let page = browser.new_page(&fixture.url).await.unwrap();
+    // Not `new_page`, which may drop the entry of an iframe that is this quick.
+    let page = browser.new_blank_page().await.unwrap();
+    page.goto(&fixture.url).await.unwrap();
     let there = Expectation::visible("#two");
     page.wait_until(there.clone()).await.unwrap();
     // The iframe goes back, and on again before eoka looks.
     let quick = Duration::from_secs(10);
-    if let Err(error) = page.act(Action::back()).timeout(quick).await {
-        // Once on a Windows runner the tab had no entry to go back to.
-        let session = page.session();
-        let history = session
-            .send::<_, serde_json::Value>("Page.getNavigationHistory", &serde_json::json!({}))
-            .await;
-        panic!("{error}; the history now: {history:?}");
-    }
+    page.act(Action::back()).timeout(quick).await.unwrap();
     page.wait_until(there).await.unwrap();
     assert_eq!(who(&page).await, "outer");
     browser.close().await.unwrap();
