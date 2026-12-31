@@ -54,9 +54,13 @@ impl TreeNode {
 }
 
 /// The closed shadow roots of the world's document, nested ones included,
-/// as objects in the world (and the node's object group). Child frames'
-/// documents are left to their own worlds.
-pub(super) async fn closed_shadow_roots(node: &Node, world: &World) -> Result<Vec<String>> {
+/// by backend id and as objects in the world (and the node's object group), but
+/// for those that `resolve.js` keeps there from an earlier look. `None` when the
+/// document has none. Child frames' documents are left to their own worlds.
+pub(super) async fn closed_shadow_roots(
+    node: &Node,
+    world: &World,
+) -> Result<Option<Vec<(i64, String)>>> {
     let document: Value = node
         .session
         .send(
@@ -65,7 +69,7 @@ pub(super) async fn closed_shadow_roots(node: &Node, world: &World) -> Result<Ve
         )
         .await?;
     let Some(document) = document["result"]["objectId"].as_str() else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let key = world.number;
     let cached = closed_scans()
@@ -77,20 +81,37 @@ pub(super) async fn closed_shadow_roots(node: &Node, world: &World) -> Result<Ve
     } else {
         let started = Instant::now();
         let ids = scan_closed_roots(node, document).await?;
-        let scan = ClosedScan {
-            finished: Instant::now(),
-            cost: started.elapsed(),
-            ids: ids.clone(),
-        };
+        let cost = started.elapsed();
         let mut scans = closed_scans();
         if scans.len() >= 512 {
             scans.clear();
         }
+        let mut handed = scans.remove(&key).map(|scan| scan.handed);
+        if let Some(handed) = &mut handed {
+            let present: HashSet<_> = ids.iter().collect();
+            handed.retain(|id| present.contains(id));
+        }
+        let scan = ClosedScan {
+            finished: Instant::now(),
+            cost,
+            ids: ids.clone(),
+            handed: handed.unwrap_or_default(),
+        };
         scans.insert(key, scan);
         ids
     };
-    let mut roots = Vec::with_capacity(ids.len());
-    for ids in ids.chunks(CONCURRENT_RESOLVES) {
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let new: Vec<i64> = {
+        let scans = closed_scans();
+        let handed = scans.get(&key).map(|scan| &scan.handed);
+        ids.into_iter()
+            .filter(|id| !handed.is_some_and(|handed| handed.contains(id)))
+            .collect()
+    };
+    let mut roots = Vec::with_capacity(new.len());
+    for ids in new.chunks(CONCURRENT_RESOLVES) {
         let resolved = futures_util::future::join_all(ids.iter().map(|id| async move {
             node.session
                 .send::<_, Value>(
@@ -100,16 +121,30 @@ pub(super) async fn closed_shadow_roots(node: &Node, world: &World) -> Result<Ve
                 .await
         }))
         .await;
-        for root in resolved {
+        for (id, root) in ids.iter().zip(resolved) {
             match root {
-                Ok(root) => roots.extend(root["object"]["objectId"].as_str().map(str::to_owned)),
+                Ok(root) => roots.extend(
+                    root["object"]["objectId"]
+                        .as_str()
+                        .map(|object| (*id, object.to_owned())),
+                ),
                 Err(error) if classify::is_stale_world(&error) => return Err(error),
                 // A root removed since the scan.
                 Err(_) => {}
             }
         }
     }
-    Ok(roots)
+    Ok(Some(roots))
+}
+
+/// Remember that `world` now holds `roots`, which a search was called with.
+pub(super) fn note_handed(world: &World, roots: &[(i64, String)]) {
+    if roots.is_empty() {
+        return;
+    }
+    if let Some(scan) = closed_scans().get_mut(&world.number) {
+        scan.handed.extend(roots.iter().map(|(id, _)| id));
+    }
 }
 
 /// One scan of a world's document for closed shadow roots.
@@ -125,6 +160,8 @@ pub(super) struct ClosedScan {
     pub(super) finished: Instant,
     pub(super) cost: Duration,
     pub(super) ids: Vec<i64>,
+    /// Those that the world holds already; see [`note_handed`].
+    pub(super) handed: HashSet<i64>,
 }
 
 pub(super) const CLOSED_SCAN_SLOW: Duration = Duration::from_millis(20);

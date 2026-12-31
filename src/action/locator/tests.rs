@@ -432,7 +432,10 @@ async fn closed_roots_resolve_together_in_document_order() {
             number: u64::MAX,
             kept: Kept::default(),
         };
-        closed_shadow_roots(&node, &world).await
+        let roots = closed_shadow_roots(&node, &world).await.unwrap().unwrap();
+        // What a search was called with is not resolved again.
+        note_handed(&world, &roots);
+        (roots, closed_shadow_roots(&node, &world).await)
     });
     let command = next_command(&mut peer).await;
     send_json(
@@ -478,7 +481,36 @@ async fn closed_roots_resolve_together_in_document_order() {
         };
         send_json(&mut peer, reply).await;
     }
-    assert_eq!(roots.await.unwrap().unwrap(), ["root-11", "root-13"]);
+    let command = next_command(&mut peer).await;
+    assert_eq!(command["method"], "Runtime.evaluate");
+    send_json(
+        &mut peer,
+        json!({"id":command["id"],"result":{"result":{"objectId":"document"}}}),
+    )
+    .await;
+    let command = next_command(&mut peer).await;
+    assert_eq!(command["method"], "DOM.describeNode");
+    let mut children = children;
+    children.remove(1);
+    children.push(json!({"backendNodeId":114,"shadowRoots":[
+        {"backendNodeId":14,"shadowRootType":"closed","children":[]}
+    ],"children":[]}));
+    send_json(
+        &mut peer,
+        json!({"id":command["id"],"result":{"node":{"backendNodeId":1,"children":children}}}),
+    )
+    .await;
+    let command = next_command(&mut peer).await;
+    assert_eq!(command["method"], "DOM.resolveNode");
+    assert_eq!(command["params"]["backendNodeId"], 14);
+    send_json(
+        &mut peer,
+        json!({"id":command["id"],"result":{"object":{"objectId":"root-14"}}}),
+    )
+    .await;
+    let (first, second) = roots.await.unwrap();
+    assert_eq!(first, [(11, "root-11".into()), (13, "root-13".into())]);
+    assert_eq!(second.unwrap().unwrap(), [(14, "root-14".into())]);
 }
 
 #[test]

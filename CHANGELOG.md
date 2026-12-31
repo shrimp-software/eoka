@@ -36,6 +36,8 @@ All notable changes to this project will be documented in this file.
   elements that can show the name: with 25,000 buttons a role locator takes about
   60 ms instead of 250, a label among 16,000 fields 30 ms instead of 190, and a
   text half of what it took.
+- Waiting for something to go from a page with closed shadow roots asks Chrome for
+  each root once, not on every poll.
 
 ### Fixed
 

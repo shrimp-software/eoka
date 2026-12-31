@@ -1,7 +1,11 @@
 function(query, pick, scope, ...closed) {
     // Closed shadow roots, which this world cannot reach from their hosts,
-    // come in from CDP; open roots are read from their hosts.
-    const closedOf = new Map(closed.map(root => [root.host, root]));
+    // come in from CDP; open roots are read from their hosts. One that came in
+    // stays its host's for good, so a later look (`query.closed`) brings only new ones.
+    const kept = globalThis.eokaClosedRoots ??= new WeakMap();
+    for (const root of closed) kept.set(root.host, root);
+    const withClosed = Boolean(closed.length || query.closed);
+    const closedOf = withClosed ? kept : new WeakMap();
     const shadowOf = el => el.shadowRoot || closedOf.get(el);
     // Every element of a document or shadow root, in order. Wrapping each for
     // this world is most of what a look at a large page costs, so those of a
@@ -40,7 +44,7 @@ function(query, pick, scope, ...closed) {
                 const shadow = elements[i].shadowRoot;
                 if (shadow) hosts.push([i, shadow]);
             }
-            if (closed.length) {
+            if (withClosed) {
                 for (let i = 0; i < elements.length; i++) {
                     const shadow = closedOf.get(elements[i]);
                     if (shadow) hosts.push([i, shadow]);
