@@ -48,14 +48,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
+  give the video, which goes on if the page is loaded again. It was lost before.
 - `new_page` and `new_blank_page` close their tab when the caller gives up on
   them, with a `tokio::time::timeout` for example. Each one left a tab open that
   the caller had no handle to.
 - A GET or HEAD `fetch` whose future is dropped, by a `tokio::time::timeout` for
   example, is aborted in Chrome. It held one of Chrome's six connections to the
   site for up to 25 s, so a few pages that never answer held up all others there.
-- A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
-  give the video, which goes on if the page is loaded again. It was lost before.
 - A recording ends with what the page shows when it is stopped. The last change,
   such as the result of a click right before the stop, was often missing. The stop
   takes 100 ms more.
