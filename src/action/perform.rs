@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     cdp::WindowTurn,
-    error::classify::document_gone,
+    error::classify::{between_documents, document_gone, target_left},
     page::{
         classify_navigation, once_resized, ActionInput, Area, HeldMoves, NavigationStart, PathEnd,
         Tab, Unmapped, MOUSE_DRAG,
@@ -19,7 +19,7 @@ use crate::{
 };
 use futures_util::{future::try_join, FutureExt};
 use serde_json::{json, Value};
-use std::{sync::LazyLock, time::Duration};
+use std::{future::Future, sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 
 /// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
@@ -102,40 +102,48 @@ static SETTLED: LazyLock<String> = LazyLock::new(|| {
 /// For each entry of `v`, the enabled options matching it by value (with
 /// `byValue`), else by exact trimmed label, else by a label that looks the same
 /// (as text locators compare: composed accents, any white space as one space, no
-/// invisible characters): how many, and the value of the first. Null when there
-/// is none.
-const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}let like;const squash=s=>s.normalize('NFC').replace(/[\\u00AD\\u061C\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]/g,'').replace(/\\s+/g,' ').trim();const alike=t=>{if(!like){like=new Map();for(const [label,[count,value]] of labels){const key=squash(label),found=like.get(key);if(found)found[0]+=count;else like.set(key,[count,value])}}return like.get(squash(t))};return v.map(t=>values.get(t)||labels.get(t)||alike(t)||null)}";
+/// invisible characters), else by the text that a `label` attribute hides: how
+/// many, and the key of the first (see `option_key.js`). Null when there is none.
+const SELECT_LOOKUP: &str = concat!("function(v,byValue){", include_str!("option_key.js"), "const values=new Map(),labels=new Map(),texts=new Map();const add=(map,key,option)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,option])};for(const [o,key] of optionKeys(this)){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,key);add(labels,o.label.trim(),key);if(o.text!==o.label)add(texts,o.text.trim(),key)}let like;const squash=s=>s.normalize('NFC').replace(/[\\u00AD\\u061C\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]/g,'').replace(/\\s+/g,' ').trim();const alike=t=>{if(!like){like=new Map();for(const [label,[count,option]] of labels){const key=squash(label),found=like.get(key);if(found)found[0]+=count;else like.set(key,[count,option])}}return like.get(squash(t))};return v.map(t=>values.get(t)||labels.get(t)||alike(t)||texts.get(t)||null)}");
 /// The labels of a select's enabled options (at most 20), or null for an
 /// element that is not a select.
-const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
+const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.label.trim())}";
 /// Whether the document has loaded, for a select that lacks some entry of `v`
 /// (values with `byValue`, labels with `byLabel`). Null if more options would
 /// not help: the element is not a select, takes one option only, or has two
 /// with the label.
-const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof HTMLSelectElement)||(v.length>1&&!this.multiple))return null;const values=new Set(),labels=new Map();for(const o of Array.from(this.options)){if(o.disabled||o.closest('optgroup[disabled]'))continue;values.add(o.value);const label=o.text.trim();labels.set(label,(labels.get(label)||0)+1)}if(byLabel&&v.some(t=>!(byValue&&values.has(t))&&labels.get(t)>1))return null;return this.ownerDocument.readyState==='complete'}";
-/// Whether a select can take every value in `v`, each an enabled option.
-const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
+const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof HTMLSelectElement)||(v.length>1&&!this.multiple))return null;const values=new Set(),labels=new Map();for(const o of Array.from(this.options)){if(o.disabled||o.closest('optgroup[disabled]'))continue;values.add(o.value);const label=o.label.trim();labels.set(label,(labels.get(label)||0)+1)}if(byLabel&&v.some(t=>!(byValue&&values.has(t))&&labels.get(t)>1))return null;return this.ownerDocument.readyState==='complete'}";
+/// The keys of the options a select holds (see `option_key.js`), if it can take
+/// every one in `v`, each an enabled option. Else null.
+const SELECT_HELD: &str = concat!(
+    "function(v){",
+    include_str!("option_key.js"),
+    "if(!(this instanceof HTMLSelectElement)||(!this.multiple&&v.length>1))return null;const keys=optionKeys(this);const enabled=new Set();for(const [o,key] of keys)if(!o.disabled&&!o.closest('optgroup[disabled]'))enabled.add(key);return v.every(x=>enabled.has(x))?chosenKeys(this,keys):null}"
+);
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
 /// events. Changes nothing if the page has replaced the select (null) or taken
 /// one of the options out of it (false). Else the [`Choice`] once the page has
 /// handled the events.
 const SELECT_VALUES: &str = concat!(
     "function(v){",
+    include_str!("option_key.js"),
     include_str!("choice.js"),
-    "if(!this.isConnected)return null;const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;globalThis.__eoka_choice?.stop(null);const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return choice(this,true)}"
+    "if(!this.isConnected)return null;const keys=optionKeys(this);const present=new Set(keys.values());if(!v.every(x=>present.has(x)))return false;globalThis.__eoka_choice?.stop(null);const wanted=new Set(v);for(const o of this.options)o.selected=wanted.has(keys.get(o));this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return choice(this,true)}"
 );
 /// The [`Choice`] once the page has handled the next `change` that picks the
-/// given value; see `next_choice.js`.
+/// option with the given key; see `next_choice.js`.
 const NEXT_CHOICE: &str = concat!(
-    "function(wanted){",
+    "function(wanted,patience){",
+    include_str!("option_key.js"),
     include_str!("choice.js"),
     "return (",
     include_str!("next_choice.js"),
-    ").call(this,wanted)}"
+    ").call(this,wanted,patience)}"
 );
 /// The [`Choice`] now. Ends [`NEXT_CHOICE`].
 const CHOICE: &str = concat!(
     "function(){",
+    include_str!("option_key.js"),
     include_str!("choice.js"),
     "const watch=globalThis.__eoka_choice;delete globalThis.__eoka_choice;watch?.stop(null);return choice(this,!!watch?.picked)}"
 );
@@ -188,7 +196,7 @@ const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
 pub(super) struct Choice {
     /// The page got the event for the wanted option.
     picked: bool,
-    /// The values it holds.
+    /// The keys of the options it holds; see `option_key.js`.
     pub(super) selected: Vec<String>,
     /// It holds none, or an option that is none, such as "Actions...".
     prompt: bool,
@@ -246,6 +254,8 @@ pub(super) enum Verification {
     },
     Navigation {
         loader: Option<String>,
+        /// The history entry it goes to, for back and forward.
+        entry: Option<i64>,
     },
     /// Chrome answered `net::ERR_ABORTED`: the navigation became a download
     /// or another navigation replaced it, so no commit will follow.
@@ -281,7 +291,8 @@ pub(super) enum Verification {
         loaded: bool,
     },
     /// The page replaced the target as it was pressed, before anything was
-    /// chosen or typed, so the action may start over.
+    /// chosen or typed, or as the pointer came to it for a hover, so the action
+    /// may start over.
     StartOver(Error),
     /// The text went one character each into boxes, the target first.
     Boxes {
@@ -386,9 +397,11 @@ pub(super) async fn prepare(
     }
     // When to give up on a missing target, and in which document it went missing.
     let mut missing: Option<(Instant, u64)> = None;
+    let mut lock = Lock::default();
     // The same for a target found only among unusual elements.
     let mut unusual: Option<(Instant, u64)> = None;
     let mut leaving = None;
+    let mut frame_shown = false;
     let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
@@ -417,23 +430,14 @@ pub(super) async fn prepare(
         };
         missing = None;
         let mut props = pressable(&mut node, action).await?;
-        let upload = matches!(action, Action::Upload { .. });
-        let cell = is_cell(action, &props);
-        let editable = !cell && matches!(action, Action::Fill { .. } | Action::Type { .. });
+        let editable = is_typing(action) && !is_cell(action, &props);
         if editable {
             refuse_unsupported(action, &props)?;
         }
-        let pointer = needs_pointer(action, &props);
-        if props["connected"] != true
-            || (props["disabled"] == true
-                && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
-            || (!upload && props["boxed"] != true)
-            || (editable && props["editable"] != true)
-        {
-            dispatch.note(not_actionable(&props));
-            if wait.is_none() {
-                return Err(Error::element_not_visible("Action target"));
-            }
+        let opens = editable && wait.is_some() && lock.may_open(page, &props);
+        let pointer = opens || needs_pointer(action, &props);
+        if unready(action, &props) || (editable && props["editable"] != true && !opens) {
+            not_ready(page, &node, &props, dispatch, wait, &mut frame_shown).await?;
             pause().await;
             continue;
         }
@@ -482,9 +486,100 @@ pub(super) async fn prepare(
         if leaves(page, dispatch, &mut leaving).await {
             continue;
         }
+        if opens {
+            open_field(page, &mut node, action, input, dispatch, &mut lock).await?;
+            *turn = held;
+            continue;
+        }
         dispatch.note("input dispatch");
         *turn = held;
         return Ok(Some(node));
+    }
+}
+
+/// Says what the target lacks, an error if the action does not wait for it. A
+/// target without a box may be in an iframe that Chrome skips: shows that, once.
+async fn not_ready(
+    page: &Page,
+    node: &Node,
+    props: &Value,
+    dispatch: &Dispatch,
+    wait: Option<Duration>,
+    frame_shown: &mut bool,
+) -> Result<()> {
+    dispatch.note(not_actionable(props));
+    if wait.is_none() {
+        return Err(Error::element_not_visible("Action target"));
+    }
+    if props["boxed"] != true && !std::mem::replace(frame_shown, true) {
+        dispatch.prepare().await?;
+        node.show_frame(page).await;
+    }
+    Ok(())
+}
+
+/// Whether no action of this kind can start on a target with these properties.
+fn unready(action: &Action, props: &Value) -> bool {
+    let looks = matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. });
+    props["connected"] != true
+        || (props["disabled"] == true && !looks)
+        || (props["boxed"] != true && !matches!(action, Action::Upload { .. }))
+}
+
+/// How long a read-only field gets to take text by itself, as one does that is
+/// locked while its page loads, before it is clicked.
+const READ_ONLY_SETTLES: Duration = Duration::from_millis(300);
+
+/// A target that is a read-only field.
+#[derive(Default)]
+struct Lock {
+    /// When it has been one for long enough, and in which document.
+    settles: Option<(Instant, u64)>,
+    clicked: bool,
+}
+
+impl Lock {
+    /// Whether the field is still locked and a click might unlock it.
+    fn may_open(&mut self, page: &Page, props: &Value) -> bool {
+        props["opens"] == true
+            && !self.clicked
+            && overdue(&mut self.settles, page, READ_ONLY_SETTLES)
+    }
+}
+
+/// Clicks a read-only field, for a page that unlocks it when it is clicked or
+/// gets the focus. A script's `focus()` tells the page nothing in a window behind
+/// another. Whether this page does, the next look tells.
+async fn open_field(
+    page: &Page,
+    node: &mut Node,
+    action: &Action,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    lock: &mut Lock,
+) -> Result<()> {
+    lock.clicked = true;
+    if node.out_of_process(page) {
+        // For `reach`.
+        node.arm_hover().await?;
+    }
+    let human = is_human(action);
+    let props = node.properties().await?;
+    let append = matches!(action, Action::Type { .. }) && props["value"] != "";
+    let opened = async {
+        if append {
+            node.call(APPEND, vec![json!("arm")]).await?;
+        }
+        let (x, y) = aim_press(page, node, input, dispatch, human).await?;
+        input.click(dispatch, x, y, 1, human).await?;
+        if append {
+            put_caret_behind(page, node, input, dispatch).await?;
+        }
+        Ok::<_, Error>(())
+    };
+    match opened.await {
+        Err(error) if error.code() == ErrorCode::ActionabilityChanged => Ok(()),
+        opened => opened,
     }
 }
 
@@ -710,6 +805,10 @@ fn mode(input_mode: Option<crate::InputMode>) -> crate::InputMode {
     input_mode.unwrap_or(crate::InputMode::Sequential)
 }
 
+fn is_typing(action: &Action) -> bool {
+    matches!(action, Action::Fill { .. } | Action::Type { .. })
+}
+
 /// Whether `action` types into a grid's cell: a click selects the cell, and
 /// the first key opens its editor.
 fn is_cell(action: &Action, props: &Value) -> bool {
@@ -803,10 +902,22 @@ async fn focus_to_append(
         return Ok(());
     }
     if !click_to_focus(page, node, input, dispatch, true).await? {
+        node.call(APPEND, vec![json!("kept")]).await?;
         return Ok(());
     }
     // The hand goes back to the keyboard. Masks place the caret in a timer.
     crate::stealth::human::profile::after_click().await;
+    put_caret_behind(page, node, input, dispatch).await
+}
+
+/// Moves the caret from where a click put it to behind the field's text, with a
+/// key, unless the page placed it. [`APPEND`] was armed before the click.
+async fn put_caret_behind(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+) -> Result<()> {
     let replaced = |error| document_replaced(error, "during input");
     let key = node.call(APPEND, vec![json!("choose")]).await;
     let key = key.map_err(replaced)?;
@@ -837,6 +948,41 @@ pub(super) async fn kept_focus(page: &Page, node: &Node, mut focused: Value) -> 
     }
 }
 
+/// How long a pointer may be on its way before the target is looked for: longer
+/// than any path at a person's pace takes.
+const MOVE_ANSWERS_SOON: Duration = Duration::from_secs(2);
+
+/// `moving`, a pointer move to the node, unless the node's document goes away
+/// meanwhile. Chrome never answers a move that a document took with it, as an
+/// iframe that loads anew does, and nothing has been pressed yet: the error lets
+/// the action start over in the new document.
+async fn unless_gone(
+    page: &Page,
+    node: &Node,
+    moving: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let gone = async {
+        loop {
+            tokio::time::sleep(MOVE_ANSWERS_SOON).await;
+            match node.call("function(){}", vec![]).await {
+                Err(error) if document_gone(&error) => return Err(error),
+                // Its iframe shows a page in another process now.
+                Err(error) if node.out_of_process(page) && target_left(&error) => {
+                    return Err(actionability_changed(
+                        "the target's iframe loaded a new page",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    };
+    let (moving, gone) = (std::pin::pin!(moving), std::pin::pin!(gone));
+    futures_util::future::select(moving, gone)
+        .await
+        .factor_first()
+        .0
+}
+
 /// How often the pointer goes after a target that moves before giving up.
 const FOLLOWS: u8 = 5;
 
@@ -863,18 +1009,26 @@ async fn follow(
         let centre = shown_point(page, node, local, press, dispatch).await?;
         // An offset is the same in the target's own frame.
         let from = input.pointer().map(|(x, y)| (x - centre.0, y - centre.1));
-        let (aim, before) =
-            futures_util::future::try_join(aim(node, from), node.properties()).await?;
+        let (aim, before) = try_join(aim(node, from), node.properties()).await?;
         let (x, y) = (centre.0 + aim.offset.0, centre.1 + aim.offset.1);
         let route = aim.route.map(|route| route.shifted(centre));
         let size = before["rect"][2].as_f64().zip(before["rect"][3].as_f64());
         let end = if press { PathEnd::Press } else { PathEnd::Move };
-        input.human_move(dispatch, x, y, size, end, route).await?;
+        unless_gone(
+            page,
+            node,
+            input.human_move(dispatch, x, y, size, end, route),
+        )
+        .await?;
         if press {
             reach(page, node, input, dispatch, x, y).await?;
             crate::stealth::human::profile::pre_press().await;
         }
-        if unmoved(page, node, press, &before, centre).await? {
+        // The middle is where it is; anywhere else a button may have shown up.
+        let clear =
+            async { Ok(!press || aim.offset == (0.0, 0.0) || node.still_clear(aim.offset).await?) };
+        let (still, clear) = try_join(unmoved(page, node, press, &before, centre), clear).await?;
+        if still && clear {
             dispatch.note_blocker(None);
             dispatch.note("input dispatch");
             return Ok(Some((x, y)));
@@ -1389,6 +1543,13 @@ fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() <= 0.5 && (a.1 - b.1).abs() <= 0.5
 }
 
+/// The values of the options with these keys; see `option_key.js`.
+pub(super) fn option_values(keys: &Value) -> Value {
+    let keys = keys.as_array().into_iter().flatten();
+    keys.filter_map(|key| key.as_str()?.split('\0').next())
+        .collect()
+}
+
 /// `values` sorted and deduplicated, the form a select's `selected`
 /// property is compared in.
 pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
@@ -1519,7 +1680,7 @@ async fn aim_press(
     }
     let local = approach_point(node).await?;
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
-    input.move_to(dispatch, x, y).await?;
+    unless_gone(page, node, input.move_to(dispatch, x, y)).await?;
     reach(page, node, input, dispatch, x, y).await?;
     if !stayed(page, node, local, (x, y)).await? {
         return Err(moved());
@@ -1588,13 +1749,7 @@ pub(super) async fn perform(
                 return Err(Error::invalid_argument("drag offset must be finite"));
             }
             let node = required()?;
-            let local = frame_point(node, true).await?;
-            let mut start = shown_point(page, node, local, true, dispatch).await?;
-            if node.out_of_process(page) {
-                input.move_to(dispatch, start.0, start.1).await?;
-                reach(page, node, input, dispatch, start.0, start.1).await?;
-                start = point(page, node, true).await?;
-            }
+            let start = aim_press(page, node, input, dispatch, false).await?;
             let moves = || async {
                 match node.call(&ARM_MOVES, vec![]).await {
                     Ok(moves) if moves == "html" => HeldMoves::HtmlDrag {
@@ -1681,7 +1836,7 @@ pub(super) async fn perform(
                         && !dispatch.prepared()
                         && dispatch.state() == DispatchState::NotSent =>
                 {
-                    missing_option(node, values, *by, error).await
+                    missing_option(node, dispatch, values, *by, error).await
                 }
                 result => result,
             }
@@ -1724,6 +1879,17 @@ pub(super) async fn perform(
             {
                 pause().await;
                 input.hover(dispatch, x, y).await?;
+            }
+            // Many a list draws the row under the pointer anew.
+            let now = node.properties().await.unwrap_or_default();
+            if now["connected"] == false {
+                return Ok(Verification::StartOver(Error::coded(
+                    ErrorCode::TargetStale,
+                    "the page replaced the target as the pointer came to it",
+                )));
+            }
+            if now["hovered"] == true {
+                return Ok(Verification::Seen(Evidence::Hovered));
             }
             Ok(property(Evidence::Hovered, json!(true)))
         }
@@ -1770,7 +1936,10 @@ pub(super) async fn perform(
             dispatch
                 .send(page.session(), "Page.reload", json!({}), false)
                 .await?;
-            Ok(Verification::Navigation { loader: None })
+            Ok(Verification::Navigation {
+                loader: None,
+                entry: None,
+            })
         }
         Action::History { delta } => navigate_history(page, dispatch, i64::from(*delta)).await,
     }
@@ -1845,24 +2014,27 @@ async fn select_values(
             _ => Ok(None),
         }
     };
-    let (valid, props, way) = Box::pin(futures_util::future::join3(
-        node.call(SELECT_VALID, vec![json!(values)]),
+    let (held, props, way) = Box::pin(futures_util::future::join3(
+        node.call(SELECT_HELD, vec![json!(values)]),
         node.properties(),
         way,
     ))
     .await;
-    if valid? != true {
+    let held: Option<Vec<String>> = serde_json::from_value(held?)?;
+    let Some(mut existing) = held else {
         if let [value] = values.as_slice() {
             return Err(no_option(node, value, by, 0).await);
         }
         return Err(options_unavailable());
-    }
+    };
     dispatch.note_blocker(None);
     let expected = normalized_values(&values);
     let props = props?;
-    let mut existing: Vec<String> = serde_json::from_value(props["selected"].clone())?;
     existing.sort();
-    if existing == expected {
+    // Asked for by its value, any option that has it will do.
+    let satisfied =
+        by == OptionMatch::Value && Node::property(&props, "selected") == json!(expected);
+    if existing == expected || satisfied {
         return Ok(Verification::Noop);
     }
     let picked = match (values.as_slice(), way?) {
@@ -1942,7 +2114,11 @@ pub(super) async fn redrawn_choice(
     let Some(node) = resolve(page, target, None).await? else {
         return Ok(None);
     };
-    if node.call(SELECT_VALID, vec![wanted.clone()]).await? != true {
+    if node
+        .call(SELECT_HELD, vec![wanted.clone()])
+        .await?
+        .is_null()
+    {
         return Ok(None);
     }
     choice_now(&node).await.map(Some)
@@ -1966,6 +2142,7 @@ fn options_unavailable() -> Error {
 /// do once a country is chosen. If not, `error` is the answer.
 async fn missing_option(
     node: &Node,
+    dispatch: &Dispatch,
     entries: &[String],
     by: OptionMatch,
     error: Error,
@@ -1976,7 +2153,15 @@ async fn missing_option(
         json!(by != OptionMatch::Value),
     ];
     match node.call(OPTIONS_LOADED, args).await? {
-        Value::Bool(loaded) => Ok(Verification::NoOption { error, loaded }),
+        Value::Bool(loaded) => {
+            // Some lists load once they get the focus. One that has it notices
+            // nothing.
+            if loaded {
+                dispatch.announce(true).await?;
+                node.call(TAKE_FOCUS, vec![json!(false)]).await?;
+            }
+            Ok(Verification::NoOption { error, loaded })
+        }
         _ => Err(error),
     }
 }
@@ -2033,6 +2218,10 @@ async fn uncover(
     Ok(false)
 }
 
+/// How long after the press at most the page is kept from keys and choices that
+/// go astray as a popup closes. A cancelled action does not end it.
+const POPUP_WATCHED: Duration = Duration::from_secs(10);
+
 /// How far [`pick_from_popup`] got.
 enum Picked {
     /// The page got the choice, and left the control like this.
@@ -2084,7 +2273,8 @@ async fn pick_from_popup(
     let pressed_here = page.document() == document && !node.in_child_frame(page);
     // Asked now, so that it listens by the time of the Enter: a page may leave
     // for the choice before the next question. `is_open` answers after it listens.
-    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, vec![json!(value)]));
+    let watch = vec![json!(value), json!(POPUP_WATCHED.as_millis())];
+    let mut noted = std::pin::pin!(node.call(NEXT_CHOICE, watch));
     let refused = noted.as_mut().now_or_never();
     match is_open(node).await {
         Ok(true) => {}
@@ -2093,14 +2283,22 @@ async fn pick_from_popup(
         Err(error) if pressed_here && document_gone(&error) => return Ok(Picked::Gone),
         Err(error) => return Err(error),
     }
-    let there = if let Some(route) = route {
-        route.follow(input, dispatch).await?
-    } else {
-        input.popup_keys(dispatch, None, "", steps).await?;
-        true
+    let keys = async {
+        let there = if let Some(route) = route {
+            route.follow(input, dispatch).await?
+        } else {
+            input.popup_keys(dispatch, None, "", steps).await?;
+            true
+        };
+        if there {
+            input.popup_enter(dispatch).await?;
+        }
+        Ok(())
     };
-    if there {
-        input.popup_enter(dispatch).await?;
+    if let Err(error) = keys.await {
+        // The next keys are the caller's own.
+        let _ = node.call(CHOICE, vec![]).await;
+        return Err(error);
     }
     // Asked without an Enter too: a popup that the page closes picks the option
     // it is on.
@@ -2187,6 +2385,12 @@ async fn fill(
         // The page may have changed it since.
         props = node.properties().await?;
         if holds(node, &props, &expected).await? {
+            // The next key is meant for this field all the same.
+            if props["fillMode"] == "native" {
+                take_focus(node, dispatch, false, true).await?;
+            } else {
+                focus_to_append(page, node, input, dispatch, false).await?;
+            }
             return Ok(Verification::Noop);
         }
     }
@@ -2611,14 +2815,12 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
     }
     Ok(Verification::Navigation {
         loader: result["loaderId"].as_str().map(str::to_owned),
+        entry: None,
     })
 }
 
 async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Result<Verification> {
-    let history: Value = page
-        .session()
-        .send("Page.getNavigationHistory", &json!({}))
-        .await?;
+    let history = history(page).await?;
     let index = history["currentIndex"]
         .as_i64()
         .ok_or_else(|| Error::cdp_msg("Invalid history index"))?
@@ -2641,7 +2843,33 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
             false,
         )
         .await?;
-    Ok(Verification::Navigation { loader: None })
+    Ok(Verification::Navigation {
+        loader: None,
+        entry: entry["id"].as_i64(),
+    })
+}
+
+/// The tab's history. Chrome refuses to tell for the moment in which a new
+/// document replaces the page's.
+async fn history(page: &Page) -> Result<Value> {
+    loop {
+        let history = page
+            .session()
+            .send("Page.getNavigationHistory", &json!({}))
+            .await;
+        match history {
+            Err(error) if between_documents(&error) => pause().await,
+            history => return history,
+        }
+    }
+}
+
+/// The id of the history entry that the tab shows or is on its way to.
+pub(super) async fn current_entry(page: &Page) -> Result<Option<i64>> {
+    let history = history(page).await?;
+    let index = history["currentIndex"].as_u64().map(usize::try_from);
+    let entry = index.and_then(|index| history["entries"].get(index.ok()?));
+    Ok(entry.and_then(|entry| entry["id"].as_i64()))
 }
 
 #[cfg(test)]
@@ -2776,5 +3004,34 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn history_waits_out_the_moment_between_two_documents() {
+        use crate::cdp::{test_peer, Connection};
+        use std::{sync::Arc, time::Duration};
+        let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(5), true).await;
+        let connection = Connection::new(transport);
+        let attach = connection.attach_to_target("tab");
+        let answer = async {
+            let command = test_peer::next_command(&mut peer).await;
+            let reply = json!({"id": command["id"], "result": {"sessionId": "tab-session"}});
+            test_peer::send_json(&mut peer, reply).await;
+        };
+        let (session, ()) = tokio::join!(attach, answer);
+        let page = crate::Page::new(session.unwrap(), Arc::default());
+        let answers = async {
+            let refused = json!({"code": -32000, "message": "Not attached to an active page"});
+            let command = test_peer::next_command(&mut peer).await;
+            let reply = json!({"id": command["id"], "error": refused});
+            test_peer::send_json(&mut peer, reply).await;
+            let command = test_peer::next_command(&mut peer).await;
+            assert_eq!(command["method"], "Page.getNavigationHistory");
+            let history = json!({"currentIndex": 1, "entries": [{"id": 4}, {"id": 7}]});
+            let reply = json!({"id": command["id"], "result": history});
+            test_peer::send_json(&mut peer, reply).await;
+        };
+        let (entry, ()) = tokio::join!(super::current_entry(&page), answers);
+        assert_eq!(entry.unwrap(), Some(7));
     }
 }

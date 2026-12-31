@@ -3,6 +3,9 @@
 //! The first call in a world carries the function's source and leaves the
 //! function in the world. Once Chrome has answered it, later calls there name
 //! the function instead, so a repeated look at a page sends a few hundred bytes.
+//!
+//! What differs from call to call is an argument, never part of the source:
+//! a renderer compiles a source that it has had before, in any frame, only once.
 
 use crate::util::LockExt;
 use std::borrow::Cow;
@@ -67,50 +70,48 @@ impl Kept {
     /// argument is the world's token and the rest `function`'s. It throws
     /// [`WORLD_MISMATCH`], leaving nothing behind, in any other world.
     pub(in crate::action) fn checked(&self, function: &'static str) -> String {
-        self.checked_then(function, "return found")
+        self.checked_then(function, "", "return found")
     }
 
     /// [`Self::checked`], which holds what `function` returns for the one call
-    /// of [`Self::on_held`] that names the same `key`.
-    pub(in crate::action) fn checked_and_held(&self, function: &'static str, key: &str) -> String {
-        let hold = format!("globalThis.{}_held=['{key}',found];return found", mark());
-        self.checked_then(function, &hold)
+    /// of [`Self::on_held`] with the same key, the argument after the token.
+    pub(in crate::action) fn checked_and_held(&self, function: &'static str) -> String {
+        let hold = format!("globalThis.{}_held=[key,found];return found", mark());
+        self.checked_then(function, "key,", &hold)
     }
 
     /// [`Self::checked`], which remembers a node that `function` returns under
-    /// `key` for [`Self::on_remembered`], without keeping it alive.
-    pub(in crate::action) fn checked_and_remembered(
-        &self,
-        function: &'static str,
-        key: &str,
-    ) -> String {
+    /// a key, the argument after the token, for [`Self::on_remembered`], without
+    /// keeping it alive.
+    pub(in crate::action) fn checked_and_remembered(&self, function: &'static str) -> String {
         let remember = format!(
             "if(found?.nodeType){{const nodes=globalThis.{mark}_nodes??=new Map();\
              if(nodes.size>={REMEMBERED})nodes.delete(nodes.keys().next().value);\
-             nodes.set('{key}',new WeakRef(found))}}return found",
+             nodes.set(key,new WeakRef(found))}}return found",
             mark = mark()
         );
-        self.checked_then(function, &remember)
+        self.checked_then(function, "key,", &remember)
     }
 
     /// The declaration of a call by context id that runs `function` on the node
-    /// remembered under `key` and returns its result in an array: null if this
+    /// remembered under a key and returns its result in an array: null if this
     /// is not eoka's world, or no longer has the node in its document. The
-    /// arguments are the world's token and `function`'s.
-    pub(in crate::action) fn on_remembered(&self, function: &'static str, key: &str) -> String {
+    /// arguments are the world's token, the key and `function`'s.
+    pub(in crate::action) fn on_remembered(&self, function: &'static str) -> String {
         format!(
-            "function(token,...args){{\
-             const node=globalThis.{mark}===token&&globalThis.{mark}_nodes?.get('{key}')?.deref();\
+            "function(token,key,...args){{\
+             const node=globalThis.{mark}===token&&globalThis.{mark}_nodes?.get(key)?.deref();\
              return node&&node.ownerDocument===document?[{function}.apply(node,args)]:null}}",
             function = self.expression(function),
             mark = mark()
         )
     }
 
-    fn checked_then(&self, function: &'static str, then: &str) -> String {
+    /// `key` is "key," if an argument of that name comes after the token.
+    fn checked_then(&self, function: &'static str, key: &str, then: &str) -> String {
         let function = self.expression(function);
         format!(
-            "function(token,...args){{{claim}\
+            "function(token,{key}...args){{{claim}\
              const run=globalThis.{mark}===token&&{function};\
              if(!run)throw new Error('{WORLD_MISMATCH}');\
              const found=run(...args);{then}}}",
@@ -120,14 +121,14 @@ impl Kept {
     }
 
     /// The declaration of a call by context id that runs `function` on the node
-    /// held under `key`, and returns its result in an array: null if there is
+    /// held under a key, and returns its result in an array: null if there is
     /// none, as when another lookup came between. The arguments are the world's
-    /// token and `function`'s.
-    pub(in crate::action) fn on_held(&self, function: &'static str, key: &str) -> String {
+    /// token, the key and `function`'s.
+    pub(in crate::action) fn on_held(&self, function: &'static str) -> String {
         format!(
-            "function(token,...args){{\
-             const [key,node]=globalThis.{mark}===token&&globalThis.{mark}_held||[];\
-             if(key!=='{key}')return null;\
+            "function(token,key,...args){{\
+             const [held,node]=globalThis.{mark}===token&&globalThis.{mark}_held||[];\
+             if(held!==key)return null;\
              delete globalThis.{mark}_held;\
              return node?.nodeType?[{function}.apply(node,args)]:null}}",
             function = self.expression(function),

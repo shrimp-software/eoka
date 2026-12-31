@@ -679,7 +679,9 @@ impl ActionInput {
         F: Future<Output = HeldMoves>,
         D: Future<Output = bool>,
     {
-        self.move_to(dispatch, x, y).await?;
+        if self.state.pointer != Some((x, y)) {
+            self.move_to(dispatch, x, y).await?;
+        }
         self.press_left(dispatch, (x, y), 1).await?;
         let moves = moves().await;
         let button = (moves != HeldMoves::Unnamed).then_some(MouseButton::Left);

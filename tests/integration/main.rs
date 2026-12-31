@@ -39,6 +39,7 @@ mod edge_cases;
 mod editors;
 mod failure_injection;
 mod fetch;
+mod flows;
 mod forms;
 mod frame_response_capture;
 mod frame_scroll;

@@ -3,7 +3,7 @@
     // into, unless the page has put it, or a selection, somewhere itself.
     // `select.modify` tells the page no more than that the selection changed.
     //
-    // 'focus': focuses the field and does so. 'arm': before the click that
+    // 'kept': for a field that has the focus. 'focus': focuses the field and does so. 'arm': before the click that
     // focuses it, notes the text and where the click puts the caret. 'choose':
     // after that click. 'check': after the key it asked for. Answers with the
     // key to press: 'line' or 'document' for the end of either, else null; or
@@ -26,15 +26,22 @@
     // An editor has a caret of its own, which follows the keyboard. A part of
     // a date is `contenteditable` too, but End sets it to its highest value.
     const editorKey = () => text && role !== 'spinbutton' ? 'document' : null;
+    // The caret of an `<input autofocus>` stands before its text until somebody
+    // touches the page. In a larger field that may be the place for a reply.
+    const untouched = () => el instanceof HTMLInputElement && text && !navigator.userActivation.hasBeenActive
+        && (caret() === 0 || (caret() === null && !select.toString()));
+
+    if (step === 'kept') return untouched() ? toEnd() : null;
 
     if (step === 'focus') {
         // The <body> of a frame is its active element without any focus.
         const had = focused(el) ?? el !== el.ownerDocument.body;
         const before = caret();
         el.focus();
-        if (had && active(el)) return null;
-        // A sandboxed frame takes no focus from a script without a gesture.
-        if (!el.ownerDocument.hasFocus()) return 'ignored';
+        if (had && active(el)) return untouched() ? toEnd() : null;
+        // A sandboxed frame takes no focus from a script without a gesture. A
+        // window behind another has none either, but its fields take text.
+        if (!el.ownerDocument.hasFocus() && !active(el)) return 'ignored';
         if (editor) return editorKey();
         if (!active(el) || !text || el.value !== text || caret() !== before) return null;
         // `select()` leaves no trace but this in a field without positions.

@@ -145,6 +145,16 @@ impl Expectation {
         }
     }
 
+    /// Whether [`Self::NetworkIdle`] is part of it. Only a page whose requests
+    /// were followed from the start can tell, so a new tab cannot.
+    pub(crate) fn needs_idle(&self) -> bool {
+        match self {
+            Self::NetworkIdle { .. } => true,
+            Self::All { conditions } => conditions.iter().any(Self::needs_idle),
+            _ => false,
+        }
+    }
+
     /// `target` is rendered.
     pub fn visible(target: impl Into<LocatorSpec>) -> Self {
         Self::Visible {

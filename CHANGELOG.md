@@ -27,6 +27,51 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `back` and `forward` right after a click that navigates no longer fail with "Not
+  attached to an active page".
+- `Locator::element` and the reads of an `Element` no longer fail with Chrome's
+  "Cannot find context with specified id" when a navigation overtakes them: the
+  locator looks again in the new page, and the handle is `target_stale`.
+- `Expectation::all` holds only if its conditions do in one document. With
+  `document_ready` and a URL, the first could be the old page's and the second the
+  new one's, which was still loading.
+- `document_ready` and `hidden` no longer hold in a new tab while it is still the
+  empty `about:blank` that a script opened before it knew the address.
+- A click with `Expectation::network_idle` that opens a new tab no longer fails after
+  the click with "Network idle monitoring is not initialized": the current page alone
+  decides. With `Destination::NewTab` it is refused before the click.
+- `reload`, `back` and `forward` fail with `navigation_failed` when the page does not
+  load and the tab shows Chrome's error page. They were reported as done.
+- `back` and `forward` no longer run into the deadline when the history entry they
+  go to was made by an iframe: Chrome moves that iframe, and the page stays.
+- A `DownloadWatch` that stops or is dropped no longer silences the watches of other
+  contexts of the same browser. Their downloads were never reported.
+- `select` no longer sends the page options that it was not asked for when the
+  drop-down closes while keys are on their way to it, as a click in another
+  headed window makes it. The page got the keys and a `change` for each option on
+  the way: 1 in 9 selects with eight windows at once.
+- A click on a link that wraps no longer goes between its lines when there is less
+  than a pixel between them and their middle is there. The page got the click
+  beside the link, and it was reported as sent: 8 of 150 links of random size.
+- A click at a human pace no longer presses a button that a card or row shows only
+  once the pointer is on it, unless it shows in the very middle.
+- `drag` presses the target where it is once the pointer has come to it. One that
+  moved aside on hover was missed, and what lay there was dragged instead.
+- A click, hover or drag reaches a target whose middle is covered or cut off: a
+  region of a map, a slice of a ring chart, a pin half behind another, a row wider
+  than its list. It waited until the deadline. Now it goes to the free place
+  nearest to the middle, after half a second.
+- A link with `display: contents`, or one that holds only floats or a layer over
+  its card, no longer counts as hidden: role locators find it, clicks and hovers go
+  to what it shows, and `state` and `Expectation::visible` tell whether that shows.
+- An action on a CSS locator scrolls to the iframe of its target if that is inside a
+  section with `content-visibility: auto` which has not been on screen. The target
+  counted as hidden until the deadline.
+- `hover` at machine speed no longer fails with `target_stale` on a row that the
+  page draws anew once the pointer is on it: it goes on with the new one, once.
+- A human click on what the page draws anew while the wheel turns, or a link that it
+  replaces just then, goes to the new one instead of failing with a JavaScript
+  error.
 - Clients that share one Chrome (`Browser::connect` with stealth) no longer keep a
   session on each other's pages. With 200 of them, closing a page kept Chrome busy
   for half a second, and every client with it; now 10 ms.
@@ -145,9 +190,31 @@ All notable changes to this project will be documented in this file.
   that takes the choice in a handler above the drop-down gets it once. A
   drop-down that is drawn anew and then holds something else is
   `OutcomeUnknown` too, not a success.
+- `select_by_label` picks the option with that label if others have the same value,
+  as in a list of dialling codes ("Canada" and "United States" are both `+1`). It
+  took the first or last one with the value and reported success. With several
+  labels, all options that had one of the values were chosen.
+- `select` by label finds an option by its `label` attribute, which is what Chrome
+  shows.
+- `select` finds options that load only once the drop-down gets the focus.
+- `fill` with the text that a field holds already gives it the focus, so that the
+  Enter pressed next reaches it. It went to whatever had the focus before.
+- `fill` and `type_text` work in a field that is read-only until it gets the focus,
+  a common way to keep password managers off. They ran into their deadline.
+- `type_text` puts its text behind the old one, not before it, in a window that is
+  not in front, at machine speed, and in an `<input autofocus>` that nobody has
+  touched.
+- An action on an `<input type=number>` that the page replaces meanwhile no longer
+  fails with `javascript_error`.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.
+- A click, or typing into a grid cell, no longer runs into its deadline when an
+  iframe loads a new page while the pointer is on its way there. Chrome never
+  answers that move; after 2 s the action now starts over in the new page.
+- The first click or fill on a page no longer waits up to 5 s for a module
+  preloaded for another medium (`<link rel=modulepreload media=print>`), which
+  Chrome never loads.
 
 ## [0.27.3] - 2026-12-29
 

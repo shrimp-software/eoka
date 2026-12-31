@@ -519,3 +519,276 @@ async fn a_human_click_beside_the_middle_presses_nothing_else_in_the_target() {
     }
     browser.close().await.unwrap();
 }
+
+/// Links of two lines with less than a pixel between them, only those whose
+/// middle is on the link while the whole pixel next to it is not.
+const NARROW_GAPS: &str = "<!doctype html><style>body{margin:0}p{position:absolute;left:20px;width:190px;margin:0}</style>
+<p id=missed style='top:0'></p><script>
+let top_ = 30;
+for (const size of [13, 14, 15, 16, 17, 18]) for (const line of [1.2, 1.25, 1.3, 1.4]) for (let part = 0; part < 1; part += 0.125) {
+  const p = document.createElement('p');
+  p.style.cssText = `font:${size}px/${line} sans-serif;top:${top_ + part}px`;
+  p.innerHTML = '<a href=#x>Orders of the winter season and spring</a> and more';
+  document.body.append(p);
+  const { x, y, width, height } = p.firstChild.getBoundingClientRect(), at = [x + width / 2, y + height / 2];
+  const on = (x, y) => document.elementFromPoint(x, y) === p.firstChild;
+  if (top_ < 500 && on(...at) && !on(...at.map(Math.round))) top_ += 60; else p.remove();
+}
+addEventListener('mousedown', e => { if (e.target.localName !== 'a') missed.append(`${e.clientX},${e.clientY} `); });</script>";
+
+// Regression: the press went between the lines, and the click was a success.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_click_on_a_link_of_two_lines_does_not_go_between_them() {
+    let server = HttpFixture::html(NARROW_GAPS).await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let links = page.locator("a").all().await.unwrap();
+    assert!(!links.is_empty());
+    for link in links {
+        link.click().await.unwrap();
+    }
+    let missed = page.eval::<String>("missed.textContent").await.unwrap();
+    assert_eq!(missed, "");
+    browser.close().await.unwrap();
+}
+
+/// Links without a box of their own, and two boxes that show nothing.
+const WITHOUT_BOX: &str = "<!doctype html><style>.card{position:relative;width:240px;height:60px;background:#def}</style>
+<div style='height:2000px'></div>
+<a id=contents href=#1 style='display:contents'><span hidden>New</span><span style='display:block;width:200px;height:30px'>First report</span></a>
+<div class=card><a id=layer href=#2 aria-label='Second report'><span style='position:absolute;inset:0'></span></a><button style='position:absolute;right:0'>Save</button></div>
+<a id=floats href=#3><b style='float:left;width:60px;height:40px'>Third</b><b style='float:right;width:60px;height:40px'>report</b></a>
+<x-go id=host style='display:contents'></x-go>
+<a id=gone href=#5 style='display:contents'><span hidden>Fifth report</span></a>
+<div id=closed style='height:0;overflow:hidden'><p>Sixth report</p></div><p id=log></p>
+<script>host.attachShadow({ mode: 'open' }).innerHTML = '<button>Fourth report</button>';
+addEventListener('click', e => { log.textContent = e.target.closest('[id]').id; });</script>";
+
+// Regression: these counted as hidden, so nothing pressed them.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_link_that_only_its_content_shows_is_pressed_there() {
+    let server = HttpFixture::html(WITHOUT_BOX).await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (target, id) in [
+        ("#contents", "contents"),
+        ("role:link:Second report", "layer"),
+        ("role:link:First report", "contents"),
+        ("#floats", "floats"),
+        ("text:First report", "contents"),
+        ("#host", "host"),
+    ] {
+        page.locator(target)
+            .click()
+            .expect(Expectation::text("#log", id))
+            .await
+            .unwrap_or_else(|error| panic!("{target}: {error}"));
+        page.locator(target).hover().await.unwrap();
+    }
+    for (id, visible) in [("contents", true), ("gone", false), ("closed", false)] {
+        let state = page.locator(format!("#{id}").as_str()).state().await;
+        assert_eq!(state.unwrap().unwrap().visible, visible, "{id}");
+    }
+    browser.close().await.unwrap();
+}
+
+/// A slice of a ring, a pin half behind another, a row wider than its list, a
+/// card half under a panel with a button beside its middle, and a button whose
+/// middle is covered for a moment.
+const PARTS: &str = "<!doctype html><style>body{margin:0}.pin{position:absolute;width:30px;height:40px;background:red}</style>
+<svg width=200 height=200 style='display:block'><rect width=200 height=200 fill=#eee /><path id=slice d='M100 10A90 90 0 1 1 10 100L40 100A60 60 0 1 0 100 40Z' fill=#48c /></svg>
+<div style='position:relative;height:60px'><i id=pin class=pin style='left:20px'></i><i class=pin style='left:32px'></i></div>
+<div style='width:220px;overflow:auto'><div id=row style='width:2500px;height:30px;background:#def'>src/action/perform.rs</div></div>
+<div style='position:relative;width:300px;height:90px'><div id=card style='height:90px;background:#dfd'><button style='position:absolute;left:120px;top:20px;width:20px;height:50px'></button></div>
+<div style='position:absolute;left:140px;top:0;width:160px;height:90px;background:#999'></div></div>
+<div style='position:relative;width:200px;height:40px'><button id=late style='width:200px;height:40px'>Send</button><div id=toast style='position:absolute;left:80px;top:0;width:120px;height:40px;background:#fd8'></div></div>
+<p id=log></p><script>addEventListener('click', e => { log.textContent = `${e.target.id} ${e.clientX}`; });</script>";
+
+// Regression: only the middle and the lines of a target were tried, so these
+// counted as covered until the deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_target_whose_middle_is_covered_is_pressed_beside_it() {
+    let server = HttpFixture::html(PARTS).await;
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
+        let native = matches!(mode, eoka::Mode::Plain);
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for id in ["slice", "pin", "row", "card"] {
+            page.locator(format!("#{id}").as_str())
+                .click()
+                .expect(Expectation::text_contains("#log", id))
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+        }
+        // What leaves soon is waited for.
+        page.eval("setTimeout(() => toast.remove(), 150)")
+            .discard()
+            .await
+            .unwrap();
+        page.locator("#late")
+            .click()
+            .expect(Expectation::text_contains("#log", "late"))
+            .await
+            .unwrap();
+        if native {
+            let log = page.eval::<String>("log.textContent").await.unwrap();
+            assert_eq!(log, "late 100");
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+// Regression: a drag pressed where the target had been before the pointer
+// came, and dragged what lay there instead.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_drag_starts_on_a_target_that_moves_under_the_pointer() {
+    let server = HttpFixture::html(
+        "<!doctype html><style>#t{width:60px;height:40px;background:#8cf}</style><div id=t></div><p id=log></p>
+<script>t.onmouseover = () => { t.style.translate = '80px 0'; };
+onmousedown = e => { log.textContent = `${e.target.id} `; }; onmouseup = e => { log.append(e.clientX); };</script>",
+    )
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("#t")
+        .drag(30.0, 0.0)
+        .expect(Expectation::text("#log", "t 148"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+// Regression: a click at a person's pace pressed a button that the card shows
+// only once the pointer is on it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_presses_no_button_that_its_hover_shows() {
+    let server = HttpFixture::html(
+        "<!doctype html><style>#card{position:relative;width:260px;height:180px;background:#eee}
+#card button{display:none;position:absolute;width:30px;height:18px;padding:0}#card:hover button{display:block}</style>
+<div id=card></div><p id=away>Away</p><p id=count>0</p><p id=wrong></p><script>
+for (let i = 0; i < 42; i++) if (i !== 17 && i !== 24) card.insertAdjacentHTML('beforeend',
+  `<button style='left:${5 + i % 7 * 37}px;top:${8 + Math.floor(i / 7) * 30}px'></button>`);
+card.onclick = e => { count.textContent++; if (e.target !== card) wrong.append(`${e.clientX},${e.clientY} `); };</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for clicks in 1..=12 {
+        page.locator("#card")
+            .click()
+            .human()
+            .expect(Expectation::text("#count", clicks.to_string()))
+            .await
+            .unwrap();
+        let wrong = page.eval::<String>("wrong.textContent").await.unwrap();
+        assert_eq!(wrong, "", "after {clicks}");
+        page.mouse().move_to(150.0, 400.0).await.unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+// Regression: a script asked the link, once the page had taken it out, for the
+// host of its shadow root and got that of its address.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_waits_for_a_link_that_the_page_keeps_replacing() {
+    let server = HttpFixture::html(
+        "<!doctype html><p id=log>0</p><p><a href='#x'>Next page</a></p><script>
+onclick = () => log.textContent++;
+const { port1, port2 } = new MessageChannel();
+let until = 0, frame = 0;
+port1.onmessage = () => { const link = document.querySelector('a'); link.replaceWith(link.cloneNode(true)); };
+const draw = () => { if (performance.now() < until && frame++ % 2) port2.postMessage(0); requestAnimationFrame(draw); };
+draw();</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for clicks in 1..=6 {
+        page.eval("until = performance.now() + 700")
+            .discard()
+            .await
+            .unwrap();
+        page.locator("a")
+            .click()
+            .human()
+            .expect(Expectation::text("#log", clicks.to_string()))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+// Regression: Chrome lays out nothing in such an iframe until it is scrolled to,
+// so its button counted as hidden and nothing scrolled there.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_target_in_an_iframe_that_chrome_skips_is_scrolled_to() {
+    let server = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        Response::html(&match request.target.as_str() {
+            "/inner" => "<button onclick='textContent=`Paid`'>Pay</button>".to_owned(),
+            host => format!("<!doctype html><div style='height:9000px'></div>
+<div style='content-visibility:auto;contain-intrinsic-size:auto 300px'><iframe src=http:/{host}:{port}/inner></iframe></div>"),
+        })
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for host in ["/127.0.0.1", "/other.test"] {
+        let url = format!("{}{host}", server.url.trim_end_matches('/'));
+        page.goto(url).await.unwrap();
+        page.locator("button")
+            .click()
+            .expect(Expectation::visible("text:Paid"))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
+// Regression: a hover at machine speed failed on a row that the page draws anew
+// once the pointer is on it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_hover_goes_on_with_what_the_page_puts_in_place_of_its_target() {
+    let server = HttpFixture::html(
+        "<!doctype html><div id=row>Ann</div><script>row.onmouseover = () => {
+  const drawn = row.cloneNode(true); drawn.dataset.drawn = 1; row.replaceWith(drawn); };</script>",
+    )
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let receipt = page.locator("#row").hover().await.unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert!(page.locator("#row[data-drawn]").exists().await.unwrap());
+    browser.close().await.unwrap();
+}
+
+// Regression: once the page had taken out the target of a scroll at a person's
+// pace, a script failed on it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_human_click_scrolls_to_a_row_that_the_page_draws_anew_meanwhile() {
+    let server = HttpFixture::html(
+        "<!doctype html><p id=log></p><div style='height:6000px'></div><div id=row>Ann</div><div style='height:900px'></div>
+<script>row.onclick = () => { log.textContent = 'clicked'; };
+let left = 0; onwheel = () => { left ||= 30; };
+setInterval(() => { if (left > 1) { left--; const drawn = row.cloneNode(true); drawn.onclick = row.onclick; row.replaceWith(drawn); } }, 40);</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("#row")
+        .click()
+        .human()
+        .expect(Expectation::text("#log", "clicked"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}

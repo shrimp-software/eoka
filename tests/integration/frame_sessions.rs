@@ -80,6 +80,24 @@ async fn frame(page: &Page, host: &str, path: &str) -> FrameId {
         .unwrap_or_else(|_| panic!("no frame on {host}"))
 }
 
+/// Waits until the pages around `frame` have given it a place. One that hangs
+/// before then never does, and nothing in the frame is visible.
+async fn laid_out(page: &Page, frame: &FrameId) {
+    let wait = async {
+        while !page
+            .eval::<bool>("document.querySelector('#host').getClientRects().length > 0")
+            .frame(Frame::Id(frame.clone()))
+            .await
+            .is_ok_and(|placed| placed)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("the frame was never laid out");
+}
+
 async fn element(page: &Page, frame: &FrameId, selector: &str) -> Element {
     page.locator(selector)
         .in_frame(frame.clone())
@@ -528,7 +546,8 @@ async fn nested_iframes_of_a_process_that_hangs_cost_one_wait() {
     .await;
     for browser in browsers().await {
         let page = browser.new_page(&hanging.url()).await.unwrap();
-        frame(&page, "c.test", "/deep?").await;
+        let innermost = frame(&page, "c.test", "/deep?").await;
+        laid_out(&page, &innermost).await;
         let stuck = frame(&page, "b.test", "/deep?d,b,d,b,c").await;
         hanging.hang(&page, &stuck, "").await;
 
@@ -537,10 +556,13 @@ async fn nested_iframes_of_a_process_that_hangs_cost_one_wait() {
         assert!(!missing.unwrap());
         let took = started.elapsed();
         assert!(took < Duration::from_secs(7), "{took:?}");
-        // Those of other sites inside them are searched.
+        // Those of other sites inside them are searched. A busy machine may have
+        // held up one of these too, and then a single look goes past it.
         for host in ["c.test", "d.test"] {
-            let found = page.locator(LocatorSpec::text(host).nth(0));
-            assert!(found.exists().await.unwrap(), "{host}");
+            page.wait_until(Expectation::visible(LocatorSpec::text(host).nth(0)))
+                .timeout(Duration::from_secs(20))
+                .await
+                .unwrap();
         }
         hanging.answer.notify_one();
         page.wait_until(Expectation::visible(LocatorSpec::text("b.test").nth(0)))
@@ -1314,4 +1336,50 @@ async fn a_page_that_stands_still_in_a_drag_gets_every_move_of_it() {
     // One more or less where the pointer came from.
     assert!(moves[0].abs_diff(moves[1]) <= 1, "{moves:?}");
     browser.close().await.unwrap();
+}
+
+/// The iframe's page is replaced by another site's while it handles the pointer
+/// that is on its way to press the button in it. Regression: Chrome never
+/// answers that move, and the click waited for it until its deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_click_goes_on_in_the_page_that_replaces_its_iframes_page() {
+    let moved = Arc::new(Notify::new());
+    let fixture = HttpFixture::start(move |request| {
+        let moved = Arc::clone(&moved);
+        async move {
+            let port = request.headers["host"].rsplit(':').next().unwrap();
+            Response::html(&match request.target.as_str() {
+                "/" => format!(
+                    "<iframe id=f src='http://b.test:{port}/busy' style='width:400px;height:120px'></iframe>\
+                     <script>fetch('/wait').then(()=>{{f.src='http://c.test:{port}/form'}})</script>"
+                ),
+                "/busy" => format!(
+                    "{FORM}<script>addEventListener('mousemove',()=>{{\
+                     const never=new XMLHttpRequest();never.open('GET','/moved',false);never.send()}})</script>"
+                ),
+                "/moved" => {
+                    moved.notify_one();
+                    std::future::pending().await
+                }
+                "/wait" => {
+                    moved.notified().await;
+                    String::new()
+                }
+                _ => FORM.to_owned(),
+            })
+        }
+    })
+    .await;
+    for browser in browsers().await {
+        let page = browser.new_blank_page().await.unwrap();
+        let url = format!("http://a.test:{}/", fixture.port());
+        page.goto(url).await.unwrap();
+        frame(&page, "b.test", "busy").await;
+        let click = page.locator("#go").click();
+        click.timeout(Duration::from_secs(12)).await.unwrap();
+        let after = frame(&page, "c.test", "form").await;
+        assert_eq!(text(&page, &after, "#n").await.unwrap(), "1");
+        browser.close().await.unwrap();
+    }
 }

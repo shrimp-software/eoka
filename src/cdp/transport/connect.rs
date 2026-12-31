@@ -233,6 +233,7 @@ impl Transport {
 
         Ok(Self {
             target_discovery: tokio::sync::OnceCell::new(),
+            download_watches: tokio::sync::Mutex::default(),
             child: std::sync::Mutex::new(child),
             runtime: std::sync::Mutex::new(runtime),
             browser_endpoint,

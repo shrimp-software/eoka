@@ -544,6 +544,19 @@ struct OwnerElement {
 }
 
 impl FrameRoute {
+    /// Scrolls to every iframe on the way, the outermost first.
+    pub(crate) async fn show(&self) -> Result<()> {
+        for owner in self.0.iter().rev().filter_map(|level| level.owner.as_ref()) {
+            let scroll = json!({
+                "objectId": owner.object_id,
+                "functionDeclaration": "function(){this.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}",
+            });
+            let call = owner.session.send("Runtime.callFunctionOn", &scroll);
+            let _: Value = call.await?;
+        }
+        Ok(())
+    }
+
     async fn find(path: Vec<PathFrame>) -> Result<Self> {
         let found = path.iter().enumerate().map(|(level, frame)| {
             let parent = path.get(level + 1);

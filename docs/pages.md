@@ -24,7 +24,9 @@ page.act(Action::forward()).await?;
 ```
 
 `back` and `forward` fail with `history_unavailable` when there is no entry to
-go to; nothing is dispatched.
+go to; nothing is dispatched. An entry that only an iframe made moves that iframe
+and leaves the page as it is. A reload, `back` or `forward` that ends at Chrome's
+error page (the server is gone) fails with `navigation_failed`, as `goto` does.
 
 Until a navigation commits, Chrome holds every command the page's renderer
 answers. Actions and `wait_until` wait for a slow server until their own
@@ -174,6 +176,11 @@ Stealth sessions apply `BrowserConfig::viewport` (`width`, `height`,
 explicitly changed. Overrides persist across navigation. `set_viewport(None)` clears emulation
 and restores native window content dimensions/device scale; it does not resize
 the window or restore the configured launch override.
+
+Set the scale here or in `BrowserConfig::viewport`, not with
+`--force-device-scale-factor` or `--screen-info` in `extra_args`: at a fractional
+one such as 1.25, headless Chrome 159 can hang for good as a native `<select>`
+opens.
 
 Fractional host display scaling can quantize effective CSS dimensions and DPR.
 Use measured DOM layout as the authority; Eoka does not mask those native values.

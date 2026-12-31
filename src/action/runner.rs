@@ -43,6 +43,10 @@ const TIMERS_SET: &str = "() => { const id = setTimeout(() => {}); clearTimeout(
 /// one, because a script on it navigates or writes the document anew.
 const CUT_OFF_GRACE: Duration = Duration::from_millis(500);
 
+/// How often back and forward look whether the tab is at their history entry,
+/// which may be one that an iframe made.
+const ENTRY_CHECK: Duration = Duration::from_millis(150);
+
 /// The phase of a `select` that waits for its option to load.
 const OPTION_MISSING: &str = "preparation: option not in the drop-down";
 
@@ -310,7 +314,15 @@ impl Page {
                 "choose a condition that proves a new result",
             ));
         }
-        if options.destination == Destination::Current
+        let idle = expect.needs_idle();
+        if idle && options.destination == Destination::NewTab {
+            return Err(Error::coded(
+                ErrorCode::InvalidExpectation,
+                "network_idle cannot be observed in a new tab, whose first requests went unseen",
+            ));
+        }
+        if idle
+            || options.destination == Destination::Current
             || matches!(expect, Expectation::DownloadStarted)
         {
             return Ok(None);
@@ -675,10 +687,11 @@ impl Page {
                     },
                 ));
             }
-            Verification::Navigation { loader } => {
+            Verification::Navigation { loader, entry } => {
                 self.await_navigation(
                     events,
                     loader.as_deref(),
+                    entry,
                     main_frame.loader.as_deref(),
                     &main_frame.id,
                 )
@@ -807,7 +820,8 @@ impl Page {
         if properties["connected"] != true {
             return Ok(self.verify_redrawn(action, expected, document, until).await);
         }
-        if Node::property(&properties, Evidence::Selected.as_str()) == *expected {
+        let held = Node::property(&properties, Evidence::Selected.as_str());
+        if held == perform::option_values(expected) {
             return chosen;
         }
         let choice = match perform::choice_now(node).await {
@@ -860,8 +874,9 @@ impl Page {
         until: Instant,
     ) -> Result<Option<Evidence>> {
         let selected = Evidence::Selected.as_str();
+        let values = perform::option_values(expected);
         let shown =
-            self.past_navigation(|| verify_properties(self, action, node, selected, expected));
+            self.past_navigation(|| verify_properties(self, action, node, selected, &values));
         match back {
             Back::Prompt => return Ok(None),
             Back::Start => match tokio::time::timeout_at(until, shown).await {
@@ -949,16 +964,38 @@ impl Page {
     /// Waits for the main frame to commit the navigation that `loader` (or,
     /// without one, the next commit) identifies, then for the new document
     /// to be ready. A document whose response broke off never is: that fails
-    /// after [`CUT_OFF_GRACE`] and leaves the page as it is.
+    /// after [`CUT_OFF_GRACE`] and leaves the page as it is. Going to the history
+    /// entry `entry` may move an iframe only: then the page stays as it is.
     async fn await_navigation(
         &self,
         events: &mut Events,
         loader: Option<&str>,
+        entry: Option<i64>,
         previous_loader: Option<&str>,
         main_frame: &str,
     ) -> Result<()> {
+        let mut was_there = false;
+        let mut check_at = Instant::now() + ENTRY_CHECK;
         loop {
-            let event = match events.recv().await {
+            let event = match entry {
+                Some(entry) => {
+                    let Ok(event) = tokio::time::timeout_at(check_at, events.recv()).await else {
+                        // Twice, since the commit's own event may be on its way.
+                        check_at = Instant::now() + ENTRY_CHECK;
+                        let there = !self.is_leaving()
+                            && !self.navigation_pending()
+                            && perform::current_entry(self).await? == Some(entry);
+                        if there && was_there {
+                            break;
+                        }
+                        was_there = there;
+                        continue;
+                    };
+                    event
+                }
+                None => events.recv().await,
+            };
+            let event = match event {
                 Ok(event) => event,
                 // Busy pages can outrun the shared event buffer.
                 // The commit may be among the dropped events, so
@@ -999,6 +1036,11 @@ impl Page {
                     && loader.is_none()
                     && params["frameId"] == main_frame)
             {
+                if let Some(url) = params["frame"]["unreachableUrl"].as_str() {
+                    return Err(Error::navigation(format!(
+                        "{url} did not load, so the tab shows Chrome's error page"
+                    )));
+                }
                 break;
             }
         }
@@ -1069,6 +1111,24 @@ impl Page {
         Ok(ready == Value::Bool(true) || self.session().document_left_open().await)
     }
 
+    /// Whether `conditions` hold in one document. Callers validate first, so
+    /// there is at least one.
+    async fn observe_all(&self, conditions: &[Expectation], since: Instant) -> Result<Observed> {
+        let document = self.document();
+        for condition in conditions {
+            let observed = Box::pin(self.observe_expectation(condition, since)).await?;
+            if !observed.holds {
+                return Ok(observed);
+            }
+        }
+        // Each may have held in another document: the old one was ready, and
+        // the URL is the new one's.
+        Ok(Observed::new(
+            self.document() == document,
+            "the page navigated during the check",
+        ))
+    }
+
     /// Checks an expectation and describes what the page showed, so a
     /// verification timeout can say what was there instead. A form value is
     /// described only by its length.
@@ -1083,19 +1143,7 @@ impl Page {
                 let holds = self.document_ready().await?;
                 return Ok(Observed::new(holds, "the document was still loading"));
             }
-            // Callers validate first, so `conditions` is never empty.
-            Expectation::All { conditions } => {
-                for condition in conditions {
-                    let observed = Box::pin(self.observe_expectation(condition, since)).await?;
-                    if !observed.holds {
-                        return Ok(observed);
-                    }
-                }
-                return Ok(Observed {
-                    holds: true,
-                    seen: None,
-                });
-            }
+            Expectation::All { conditions } => return self.observe_all(conditions, since).await,
             Expectation::Enabled { target, enabled } => {
                 (target, "disabled", Value::Bool(!enabled), false)
             }

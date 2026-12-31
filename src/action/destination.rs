@@ -136,6 +136,8 @@ impl DestinationWatch {
             }
             if let Some(page) = page {
                 match observe(page, expect, None, since).await? {
+                    // The blank page a script opens first and sends on later.
+                    Observation::Matches if still_blank(page).await => {}
                     Observation::Matches => matches.push(id.clone()),
                     Observation::Closed => closed.push(id.clone()),
                     Observation::Pending => {}
@@ -152,6 +154,16 @@ impl DestinationWatch {
             ));
         }
         Ok(matches.pop())
+    }
+}
+
+/// Whether a new tab shows nothing yet: `about:blank`, and no script has
+/// written a document into it. If the page is leaving, that decides.
+async fn still_blank(page: &Page) -> bool {
+    let blank = "() => location.href === 'about:blank' && !document.body?.childNodes.length";
+    match super::call_in_top_world(page.session(), blank, &[]).await {
+        Ok(blank) => blank == Value::Bool(true),
+        Err(error) => is_navigation_race(&error),
     }
 }
 

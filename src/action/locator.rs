@@ -418,6 +418,14 @@ macro_rules! with_helpers {
         )
     };
 }
+/// Where a person's pointer goes on its target; see `aim.js`.
+const AIM: &str = concat!(
+    "function(...args){",
+    include_str!("hover_route.js"),
+    "return (",
+    with_helpers!("aim.js"),
+    ").apply(this,args)}"
+);
 
 /// [`Node::properties`], and whether the node's document still has scripts to
 /// run before its first input.
@@ -762,6 +770,20 @@ impl Node {
             .await
     }
 
+    /// Whether a press at `offset`, which [`Self::aim`] gave, would still go to
+    /// the target and to no control that has shown up inside it since.
+    pub(super) async fn still_clear(&self, offset: (f64, f64)) -> Result<bool> {
+        let none = Value::Null;
+        let args = vec![
+            json!(self.press.name()),
+            json!(0),
+            json!(0),
+            none,
+            json!(offset),
+        ];
+        Ok(self.call(AIM, args).await? == true)
+    }
+
     /// What `aim.js` gives for these fractions of the target's half-size and
     /// a pointer that is `from` away from the target's point.
     pub(super) async fn aim(
@@ -770,13 +792,6 @@ impl Node {
         fy: f64,
         from: Option<(f64, f64)>,
     ) -> Result<super::perform::Aim> {
-        const AIM: &str = concat!(
-            "function(...args){",
-            include_str!("hover_route.js"),
-            "return (",
-            with_helpers!("aim.js"),
-            ").apply(this,args)}"
-        );
         let args = vec![json!(self.press.name()), json!(fx), json!(fy), json!(from)];
         Ok(serde_json::from_value(self.call(AIM, args).await?)?)
     }
@@ -847,6 +862,18 @@ impl Node {
             if let Err(error) = self.route(page, frame).await {
                 tracing::debug!("the way from frame {frame} is not known yet: {error}");
             }
+        }
+    }
+
+    /// Scrolls to the iframe the node is in, if any. Chrome lays nothing out in
+    /// one in a part of the page it skips (`content-visibility: auto`).
+    pub(super) async fn show_frame(&self, page: &Page) {
+        let Some(frame) = &self.frame_id else {
+            return;
+        };
+        let shown = async { self.route(page, frame).await?.show().await };
+        if let Err(error) = shown.await {
+            tracing::debug!("frame {frame} was not scrolled to: {error}");
         }
     }
 
@@ -987,10 +1014,10 @@ async fn call_on_remembered(
     if world.fresh {
         return Ok(None);
     }
-    let mut arguments = vec![json!({ "value": world.token })];
+    let mut arguments = vec![json!({ "value": world.token }), json!({ "value": key })];
     arguments.extend(args.iter().map(|arg| json!({ "value": arg })));
     let params = json!({
-        "functionDeclaration":world.kept.on_remembered(body, key),
+        "functionDeclaration":world.kept.on_remembered(body),
         "arguments":arguments,
         "executionContextId":world.context,
         "returnByValue":true,
@@ -1031,8 +1058,9 @@ pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Opti
 
 /// Runs `find` with the page's document count until the count is the same
 /// after it, so a handle is never pinned to a count from before a navigation
-/// that committed while it was being found. After three tries the last result
-/// stands: its handles fail with `target_stale` rather than guess.
+/// that committed while it was being found, and again if the document went away
+/// under it. After three tries the last result stands: its handles fail with
+/// `target_stale` rather than guess, and so does a search whose document went.
 async fn in_one_document<T, F, Fut>(page: &Page, find: F) -> Result<T>
 where
     F: Fn(u64) -> Fut,
@@ -1041,10 +1069,17 @@ where
     let mut tries = 0;
     loop {
         let document = page.document();
-        let found = find(document).await?;
+        let found = find(document).await;
         tries += 1;
-        if tries == 3 || page.document() == document {
-            return Ok(found);
+        let left = match &found {
+            Ok(_) => page.document() != document,
+            Err(error) => classify::is_navigation_race(error),
+        };
+        if !left {
+            return found;
+        }
+        if tries == 3 {
+            return found.map_err(|_| super::stale());
         }
     }
 }
@@ -2078,20 +2113,20 @@ async fn run_query(
         || json!({ "value": null }),
         |object| json!({ "objectId": object }),
     );
-    let mut arguments = vec![
-        json!({"value":world.token}),
-        json!({"value":query}),
-        json!({"value":pick}),
-        scope,
-    ];
+    let mut arguments = vec![json!({ "value": world.token })];
+    if !by_value {
+        // What the declarations below keep the node under.
+        arguments.push(json!({ "value": node.group }));
+    }
+    arguments.extend([json!({ "value": query }), json!({ "value": pick }), scope]);
     arguments.extend(roots.iter().map(|root| json!({"objectId":root})));
     let look = node.look.as_ref().filter(|_| !by_value);
     let declaration = if look.is_some() {
-        world.kept.checked_and_held(function, &node.group)
+        world.kept.checked_and_held(function)
     } else if by_value {
         world.kept.checked(function)
     } else {
-        world.kept.checked_and_remembered(function, &node.group)
+        world.kept.checked_and_remembered(function)
     };
     let params = json!({
         "functionDeclaration":declaration,
@@ -2130,10 +2165,13 @@ async fn run_query(
 /// `None` if there is none, or if the look failed: [`Node::look`] then asks
 /// again, and reports why.
 async fn look_at_held(node: &Node, world: &World, look: &Look) -> Option<Value> {
-    let mut arguments = vec![json!({ "value": world.token })];
+    let mut arguments = vec![
+        json!({ "value": world.token }),
+        json!({ "value": node.group }),
+    ];
     arguments.extend(look.args.iter().map(|arg| json!({ "value": arg })));
     let params = json!({
-        "functionDeclaration":world.kept.on_held(look.script, &node.group),
+        "functionDeclaration":world.kept.on_held(look.script),
         "arguments":arguments,
         "executionContextId":world.context,
         "returnByValue":true,

@@ -102,7 +102,11 @@ returning any boxed error, which the action reports as a `transport` error whose
 A click that opens a new tab or popup window is verified there: with
 `.destination(Destination::NewTab)` the expectation must hold in the new
 page, and the receipt names it. (The default, `CurrentOrNew`, accepts the
-current page or one new child page; only a unique match counts.)
+current page or one new child page; only a unique match counts.) A new tab
+still on the empty `about:blank` that a script opened first does not count yet.
+`network_idle` cannot be told for a new tab, whose first requests went unseen:
+with `NewTab` it is refused before the click, and otherwise only the current page
+counts.
 
 ```rust
 let receipt = page.locator("text:Open report").click()
@@ -369,7 +373,10 @@ are. `ActionOptions::fail_fast()`
 (`wait_for_target: false` on the wire) fails at once.
 
 A press goes where the target takes it: on a link that wraps, to one of its
-lines. A control's own `<label>` does not count as covering it for a click,
+lines; on one without a box of its own (`display: contents`), to the first piece
+of its content that shows. If the middle stays covered or cut off for half a
+second after scrolling, the press goes to the free place nearest to it, never on
+another control inside the target. A control's own `<label>` does not count as covering it for a click,
 fill or typing. A click on a checkbox or radio button that the page hides to
 draw its own goes to the visible part of its label, never to a link or another
 control in that label. With no such part to press, it waits like any hidden
@@ -508,7 +515,8 @@ pastes code. Trix gets it at once too, but not at a person's pace. An explicit
 
 `type_text` adds to what the field holds: it puts the caret behind the text
 first, at a person's pace with the End key. The caret stays where it is in a
-field that already has the focus, and where the page puts it when the field
+field that already has the focus (unless that is an `<input autofocus>` which
+nobody has touched, where it stands before the text), and where the page puts it when the field
 gets the focus. A page that selects the field's text then has it replaced, as it
 does for a person. In an input mask such as `(555) 1__-____` the text goes into
 the first blank.
@@ -519,6 +527,13 @@ is selected. The first key opens the cell's editor and replaces what the
 cell held, and a tab or line break goes on to the next cell. If the first key
 opens no editor and changes nothing, or the cell says that it is read-only, the
 action fails with `input_state`.
+
+A field that is read-only until it gets the focus, as some pages have it to keep
+password managers off, is clicked after 0.3s and then filled. One that
+stays read-only runs into the action's deadline.
+
+A `fill` with the text that the field holds already changes nothing, but leaves
+the focus there, so that a key pressed next goes to it.
 
 A tab in `type_text` presses the Tab key, which moves on to the next field. In a
 `fill` it is text and goes into the field.
@@ -726,6 +741,9 @@ page.locator("#tags").select(["rust", "cdp"]).await?;                 // a multi
 page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // any AsRef<Path>
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
+
+Two options may share a value, as countries do in a list of dialling codes: a
+label picks its own option, and a value the first enabled one that has it.
 
 A label need not hold the invisible characters of the option's text (soft
 hyphens, direction marks); any white space counts as one space, and accents
