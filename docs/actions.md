@@ -508,7 +508,8 @@ pastes code. Trix gets it at once too, but not at a person's pace. An explicit
 
 `type_text` adds to what the field holds: it puts the caret behind the text
 first, at a person's pace with the End key. The caret stays where it is in a
-field that already has the focus, and where the page puts it when the field
+field that already has the focus (unless that is an `<input autofocus>` which
+nobody has touched, where it stands before the text), and where the page puts it when the field
 gets the focus. A page that selects the field's text then has it replaced, as it
 does for a person. In an input mask such as `(555) 1__-____` the text goes into
 the first blank.

@@ -247,3 +247,61 @@ async fn a_fill_accepts_the_same_text_in_another_encoding() {
     }
     browser.close().await.unwrap();
 }
+
+// Chrome puts the caret of an autofocused input before its text.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn typed_text_goes_behind_that_of_an_autofocused_input() {
+    let browser = support::browser().await;
+    for (html, text, want) in [
+        ("<input id=t value=query autofocus>", "X", "queryX"),
+        ("<input id=t type=number value=12 autofocus>", "9", "129"),
+        (
+            "<input id=t type=email value='a@b' autofocus>",
+            ".co",
+            "a@b.co",
+        ),
+        // The place for a reply.
+        (
+            "<textarea id=t autofocus>&gt; quoted</textarea>",
+            "X",
+            "X> quoted",
+        ),
+    ] {
+        let site = support::HttpFixture::html(html).await;
+        for mode in MODES {
+            // Its own page: Chrome counts input to one before it as a touch.
+            let page = browser.new_page(&site.url).await.unwrap();
+            let focused = "(async()=>{while(!document.activeElement.id)await new Promise(requestAnimationFrame);window.t=document.activeElement})()";
+            run(&page, focused).await;
+            type_text(&page, text, mode).await;
+            assert_eq!(held(&page).await, want, "{mode:?} {html}");
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+// Only one window has the focus of the system.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn typed_text_goes_behind_the_old_in_a_window_behind_another() {
+    let browser = support::launch(|c| c.launch.headless = false).await;
+    let (first, second) = (browser.new_context(), browser.new_context());
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    let pages = [
+        first.new_blank_page().await.unwrap(),
+        second.new_blank_page().await.unwrap(),
+    ];
+    for page in &pages {
+        for framed in [false, true] {
+            show(page, "<input id=t value=old>").await;
+            if framed {
+                show(page, "<iframe srcdoc='<input id=t value=old>'></iframe>").await;
+                run(page, "(async()=>{const find=()=>frames[0].document.querySelector('#t');while(!find())await new Promise(done=>setTimeout(done,10));window.t=find()})()").await;
+            }
+            type_text(page, "X", InputMode::Sequential).await;
+            assert_eq!(held(page).await, "oldX", "framed: {framed}");
+        }
+    }
+    browser.close().await.unwrap();
+}

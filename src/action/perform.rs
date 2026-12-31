@@ -880,6 +880,7 @@ async fn focus_to_append(
         return Ok(());
     }
     if !click_to_focus(page, node, input, dispatch, true).await? {
+        node.call(APPEND, vec![json!("kept")]).await?;
         return Ok(());
     }
     // The hand goes back to the keyboard. Masks place the caret in a timer.
