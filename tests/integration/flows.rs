@@ -245,3 +245,35 @@ async fn conditions_together_hold_in_one_document() {
     }
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_read_during_a_navigation_never_reports_a_lost_context() {
+    let fixture = support::HttpFixture::start(|_| async {
+        support::Response::html(
+            "<p id=who>here</p><script>setTimeout(() => location.reload(), 15)</script>",
+        )
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let mut read = 0;
+    for _ in 0..600 {
+        let text = async { page.locator("#who").element().await?.text().await };
+        match text.await {
+            Ok(text) => {
+                assert_eq!(text, "here");
+                read += 1;
+            }
+            Err(error) => assert!(
+                matches!(
+                    error.code(),
+                    ErrorCode::TargetStale | ErrorCode::ElementNotFound
+                ),
+                "{error}"
+            ),
+        }
+    }
+    assert!(read > 0);
+    browser.close().await.unwrap();
+}

@@ -1058,8 +1058,9 @@ pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Opti
 
 /// Runs `find` with the page's document count until the count is the same
 /// after it, so a handle is never pinned to a count from before a navigation
-/// that committed while it was being found. After three tries the last result
-/// stands: its handles fail with `target_stale` rather than guess.
+/// that committed while it was being found, and again if the document went away
+/// under it. After three tries the last result stands: its handles fail with
+/// `target_stale` rather than guess.
 async fn in_one_document<T, F, Fut>(page: &Page, find: F) -> Result<T>
 where
     F: Fn(u64) -> Fut,
@@ -1068,10 +1069,14 @@ where
     let mut tries = 0;
     loop {
         let document = page.document();
-        let found = find(document).await?;
+        let found = find(document).await;
         tries += 1;
-        if tries == 3 || page.document() == document {
-            return Ok(found);
+        let left = match &found {
+            Ok(_) => page.document() != document,
+            Err(error) => classify::is_navigation_race(error),
+        };
+        if tries == 3 || !left {
+            return found;
         }
     }
 }

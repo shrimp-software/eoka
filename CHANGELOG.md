@@ -27,6 +27,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Locator::element` and the reads of an `Element` no longer fail with Chrome's
+  "Cannot find context with specified id" when a navigation overtakes them: the
+  locator looks again in the new page, and the handle is `target_stale`.
 - `Expectation::all` holds only if its conditions do in one document. With
   `document_ready` and a URL, the first could be the old page's and the second the
   new one's, which was still loading.

@@ -3,7 +3,7 @@
 //! DOM element wrapper and its bounding box type.
 
 use crate::action::ActionCall;
-use crate::error::{Error, Result};
+use crate::error::{classify::is_navigation_race, Error, Result};
 use crate::page::Page;
 use crate::{Action, LocatorQuery, LocatorSpec};
 use serde_json::{json, Value};
@@ -77,11 +77,14 @@ impl Element {
     }
 
     /// `result`, unless the page changed documents while it was produced:
-    /// Chrome sends the navigation event before any later reply.
+    /// Chrome sends the navigation event before any later reply, but may drop
+    /// the document that was asked, which fails the call, before that event.
     fn still_live<T>(&self, result: Result<T>) -> Result<T> {
-        let value = result?;
-        self.live()?;
-        Ok(value)
+        match result {
+            Err(error) if !is_navigation_race(&error) => Err(error),
+            Ok(value) if self.live().is_ok() => Ok(value),
+            _ => Err(crate::action::stale()),
+        }
     }
 
     fn action(&self, action: Action) -> ActionCall {
