@@ -48,6 +48,16 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Page::set_user_agent` also applies to iframes of other sites and to workers, those
+  there are and those that start later. Before, what such an iframe or a worker loaded
+  went out with the old user agent. `Page::set_javascript_enabled` also applies to
+  iframes of other sites. In plain mode, eoka attaches to a page's iframes and workers
+  from the first of these calls on. An iframe that hangs holds up the first such call
+  by 2 s and later ones by 0.25.
+- `new_page` keeps the history entries that a page adds while it loads, with
+  `history.pushState` for example. They were dropped, so going back failed.
+- The docs of `Page::set_extra_headers` say who does not send the headers: iframes of
+  other sites and workers.
 - A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
   give the video, which goes on if the page is loaded again. It was lost before.
 - `new_page` and `new_blank_page` close their tab when the caller gives up on

@@ -397,7 +397,8 @@ impl Page {
             .await
     }
 
-    /// Set extra HTTP headers sent with every subsequent request from this page.
+    /// Set extra HTTP headers sent with every subsequent request of this page itself.
+    /// Iframes of other sites and workers do not send them.
     ///
     /// An empty map clears them, and also retries a failed cleanup of a
     /// navigation's temporary headers ([`ActionCall::headers`](crate::ActionCall::headers))

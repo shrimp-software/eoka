@@ -610,7 +610,8 @@ page.delete_cookie("name", None).await?;
 page.clear_all_cookies().await?;
 page.set_cookies(every_site).await?;
 
-// Persistent extra headers for every request from this tab.
+// Extra headers for every request of the page itself. Iframes of other sites and
+// workers do not send them.
 page.set_extra_headers(headers).await?;
 page.set_extra_headers(std::collections::HashMap::new()).await?;   // clear
 
@@ -628,7 +629,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:63
+docs/network.md:64
 
 ```rust,no_run
 #![allow(unused)]
@@ -643,7 +644,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:77
+docs/network.md:78
 
 ```rust,no_run
 #![allow(unused)]
@@ -659,7 +660,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/network.md:107
+docs/network.md:108
 
 ```rust,no_run
 #![allow(unused)]

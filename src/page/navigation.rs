@@ -56,13 +56,13 @@ impl Page {
         self.session.set_bypass_csp(enabled).await
     }
 
-    /// Enable or disable JavaScript execution for the current page.
+    /// Enable or disable JavaScript execution for the current page and its iframes.
     /// Must be called before navigation to take effect.
     pub async fn set_javascript_enabled(&self, enabled: bool) -> Result<()> {
         self.session.set_script_execution_disabled(!enabled).await
     }
 
-    /// Override the User-Agent string for this page.
+    /// Override the User-Agent string for this page, its iframes and its workers.
     pub async fn set_user_agent(&self, user_agent: &str) -> Result<()> {
         if user_agent.chars().any(char::is_control) {
             return Err(crate::Error::invalid_argument(
@@ -195,12 +195,24 @@ impl Page {
     /// Drop the about:blank entry a new tab opened on, so a page that opened
     /// with a URL has `history.length` 1, as a tab opened on a link or a
     /// typed address does. Best effort: a failure leaves the entry.
+    ///
+    /// Chrome can only drop every entry but the current one, so a page that has
+    /// added entries of its own while it loaded keeps them, and the blank one.
     pub(crate) async fn forget_blank_entry(&self) {
-        if let Err(error) = self
-            .session()
-            .send::<_, serde_json::Value>("Page.resetNavigationHistory", &serde_json::json!({}))
-            .await
-        {
+        let nothing = serde_json::json!({});
+        let forgotten = async {
+            let history: serde_json::Value = self
+                .session()
+                .send("Page.getNavigationHistory", &nothing)
+                .await?;
+            if history["entries"].as_array().map(Vec::len) == Some(2) {
+                self.session()
+                    .send::<_, serde_json::Value>("Page.resetNavigationHistory", &nothing)
+                    .await?;
+            }
+            Ok::<_, crate::Error>(())
+        };
+        if let Err(error) = forgotten.await {
             tracing::debug!("could not reset the new tab's history: {error}");
         }
     }
