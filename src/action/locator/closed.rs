@@ -111,12 +111,15 @@ pub(super) async fn closed_shadow_roots(
         let had = closed_scans()
             .get(&key)
             .is_some_and(|scan| !scan.ids.is_empty());
-        let ids = if !had && large && no_hidden_nodes(node, world).await {
+        let counted = !had && large && no_hidden_nodes(node, world).await;
+        let ids = if counted {
             Vec::new()
         } else {
             scan_closed_roots(node, document).await?
         };
-        let cost = started.elapsed();
+        // Counting is about four times as cheap, but a wait need not look any
+        // more often for that.
+        let cost = started.elapsed() * if counted { 4 } else { 1 };
         let mut scans = closed_scans();
         if scans.len() >= 512 {
             scans.clear();
