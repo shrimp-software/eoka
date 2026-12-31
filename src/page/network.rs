@@ -393,13 +393,12 @@ impl Page {
             fingerprint.languages = languages;
         }
         self.session
-            .replace_user_agent(crate::browser::ua_override_for(&fingerprint, None))
+            .set_user_agent_full(crate::browser::ua_override_for(&fingerprint, None))
             .await
     }
 
-    /// Set extra HTTP headers sent with every subsequent request from this page,
-    /// its iframes and its workers, whatever site it goes to. Shared workers and
-    /// the pages it opens do not send them.
+    /// Set extra HTTP headers sent with every subsequent request of this page itself.
+    /// Iframes of other sites and workers do not send them.
     ///
     /// An empty map clears them, and also retries a failed cleanup of a
     /// navigation's temporary headers ([`ActionCall::headers`](crate::ActionCall::headers))

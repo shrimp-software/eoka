@@ -215,11 +215,14 @@ async fn sent(page: &eoka::Page) -> Vec<String> {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn headers_and_user_agent_reach_iframes_of_other_sites_and_workers() {
+async fn a_user_agent_reaches_iframes_of_other_sites_and_workers_and_headers_do_not() {
     let fixture = family().await;
     let url = format!("http://a.test:{}/page", fixture.port());
     for browser in support::site_isolated_modes() {
         let browser = browser.await.unwrap();
+        let only_page = |value: &str| {
+            [value, "absent", "absent", "absent"].map(|header| format!("{header} Agent/{value}"))
+        };
         // Set before there is an iframe or a worker, and after.
         for early in [true, false] {
             let page = browser.new_blank_page().await.unwrap();
@@ -234,40 +237,16 @@ async fn headers_and_user_agent_reach_iframes_of_other_sites_and_workers() {
             }
             page.goto(&url).await.unwrap();
             if early {
-                assert_eq!(sent(&page).await, ["first Agent/first"; 4]);
+                assert_eq!(sent(&page).await, only_page("first"));
             } else {
                 sent(&page).await;
             }
             set("second").await;
-            assert_eq!(sent(&page).await, ["second Agent/second"; 4]);
+            assert_eq!(sent(&page).await, only_page("second"));
             page.goto(&url).await.unwrap();
-            assert_eq!(sent(&page).await, ["second Agent/second"; 4]);
+            assert_eq!(sent(&page).await, only_page("second"));
             page.set_extra_headers([].into()).await.unwrap();
             assert_eq!(sent(&page).await, ["absent Agent/second"; 4]);
-        }
-        browser.close().await.unwrap();
-    }
-}
-
-/// A navigation's own headers may hold a secret for its site. They end the
-/// page's earlier ones, also for its iframes and workers.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn headers_of_one_navigation_stay_with_the_page() {
-    let fixture = family().await;
-    let url = format!("http://a.test:{}/page", fixture.port());
-    for browser in support::site_isolated_modes() {
-        let browser = browser.await.unwrap();
-        let page = browser.new_page(&url).await.unwrap();
-        let lasting = [("X-Extra".into(), "lasting".into())].into();
-        page.set_extra_headers(lasting).await.unwrap();
-        page.goto(&url)
-            .headers([("X-Extra", "secret")])
-            .await
-            .unwrap();
-        assert!(page.text().await.unwrap().starts_with("secret "));
-        for request in sent(&page).await {
-            assert!(request.starts_with("absent "), "{request}");
         }
         browser.close().await.unwrap();
     }
@@ -298,15 +277,14 @@ async fn scripts_are_off_in_iframes_of_other_sites_too() {
 /// lets it go. A caller that gives up halfway must not leave them held.
 #[tokio::test]
 #[ignore = "requires Chrome"]
-async fn workers_run_after_set_extra_headers_was_given_up() {
+async fn workers_run_after_set_user_agent_was_given_up() {
     let fixture = family().await;
     let url = format!("http://a.test:{}/frame", fixture.port());
     let [_, plain] = support::site_isolated_modes();
     let browser = plain.await.unwrap();
     for polls in 1.. {
         let page = browser.new_page("about:blank").await.unwrap();
-        let headers = [("X-Extra".into(), "given up".into())].into();
-        let mut set = Box::pin(page.set_extra_headers(headers));
+        let mut set = Box::pin(page.set_user_agent("Agent/given-up"));
         let mut left = polls;
         let finished = std::future::poll_fn(|context| {
             left -= 1;
@@ -341,13 +319,16 @@ async fn an_iframe_that_hangs_holds_up_one_setting_only() {
     in_iframe(&page, hang).await;
     let started = std::time::Instant::now();
     for round in 0..8 {
-        let headers = [("X-Extra".into(), round.to_string())].into();
-        page.set_extra_headers(headers).await.unwrap();
+        let agent = format!("Agent/{round}");
+        page.set_user_agent(&agent).await.unwrap();
     }
     // The iframe is waited for once, 2 s; eight times would be 16.
     let took = started.elapsed();
     assert!(took < Duration::from_secs(10), "{took:?}");
     let answers: Vec<String> = page.eval("ask('/ask')").await.unwrap();
-    assert!(answers.iter().all(|a| a.starts_with("7 ")), "{answers:?}");
+    assert!(
+        answers.iter().all(|a| a.ends_with(" Agent/7")),
+        "{answers:?}"
+    );
     browser.close().await.unwrap();
 }

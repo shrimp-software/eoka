@@ -1,6 +1,6 @@
 //! Network commands on a CDP session.
 
-use super::{page::EXTRA_HEADERS, Session};
+use super::Session;
 use crate::cdp::network_idle::{NetworkMonitor, TOO_MUCH};
 use crate::cdp::network_use::{NetworkUse, AFTER_CAPTURE};
 use crate::cdp::types::*;
@@ -16,30 +16,13 @@ impl Session {
         headers: std::collections::HashMap<String, String>,
     ) -> Result<()> {
         let _scope = self.target.headers.lock().await?;
-        let none = headers.is_empty();
-        let params = serde_json::json!({ "headers": headers });
-        crate::cdp::headers::set_headers(&self.transport, self.session_id.as_str(), headers)
-            .await?;
-        if none {
-            return self.clear_childrens_headers().await;
-        }
-        self.tell_children(EXTRA_HEADERS, params).await
+        crate::cdp::headers::set_headers(&self.transport, self.session_id.as_str(), headers).await
     }
 
-    /// Headers for one navigation, which only the page's own session gets. They
-    /// end the headers set before them, so its iframes and workers lose those.
     pub(crate) async fn temporary_headers(&self) -> Result<crate::cdp::headers::TemporaryHeaders> {
-        let scope = self
-            .target
+        self.target
             .headers
             .temporary(self.transport.clone(), self.session_id.as_str())
-            .await?;
-        self.clear_childrens_headers().await?;
-        Ok(scope)
-    }
-
-    async fn clear_childrens_headers(&self) -> Result<()> {
-        self.reset_children(EXTRA_HEADERS, serde_json::json!({ "headers": {} }))
             .await
     }
 
@@ -48,8 +31,7 @@ impl Session {
         self.target
             .headers
             .clear(self.transport.clone(), self.session_id.as_str())
-            .await?;
-        self.clear_childrens_headers().await
+            .await
     }
 
     /// Clear all browser cookies for this context.

@@ -1,6 +1,6 @@
 //! Page commands on a CDP session.
 
-use futures_util::future::{join, join3, join_all};
+use futures_util::future::{join3, join_all};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
@@ -273,12 +273,15 @@ impl Session {
             &EmulationSetScriptExecutionDisabled { value: disabled },
         )
         .await?;
-        let params = serde_json::json!({ "value": disabled });
-        if disabled {
-            self.tell_children(SCRIPTS_OFF, params).await
-        } else {
-            self.reset_children(SCRIPTS_OFF, params).await
+        let given = {
+            let children = self.target.child_frames.lock_unpoisoned();
+            children.settings.contains_key(SCRIPTS_OFF)
+        };
+        if disabled || given {
+            let params = serde_json::json!({ "value": disabled });
+            self.tell_children(SCRIPTS_OFF, params).await?;
         }
+        Ok(())
     }
 
     pub(crate) async fn set_viewport(
@@ -424,11 +427,7 @@ impl Session {
     /// Give a setting of this page to its out-of-process iframes and workers
     /// too, those there are and those to come. Without child setup, as in plain
     /// mode, this starts to attach to them.
-    pub(super) async fn tell_children(
-        &self,
-        method: &'static str,
-        params: serde_json::Value,
-    ) -> Result<()> {
+    async fn tell_children(&self, method: &'static str, params: serde_json::Value) -> Result<()> {
         let unheard = {
             let mut children = self.target.child_frames.lock_unpoisoned();
             children.settings.insert(method, Arc::new(params.clone()));
@@ -470,23 +469,6 @@ impl Session {
             }
         }))
         .await;
-        Ok(())
-    }
-
-    /// Take a setting back from this page's iframes and workers, if it was given.
-    pub(super) async fn reset_children(
-        &self,
-        method: &'static str,
-        params: serde_json::Value,
-    ) -> Result<()> {
-        let given = {
-            let children = self.target.child_frames.lock_unpoisoned();
-            let given = children.settings.get(method);
-            given.is_some_and(|given| **given != params)
-        };
-        if given {
-            self.tell_children(method, params).await?;
-        }
         Ok(())
     }
 
@@ -774,7 +756,6 @@ struct ChildFrame {
     ready: bool,
 }
 
-pub(super) const EXTRA_HEADERS: &str = "Network.setExtraHTTPHeaders";
 const SCRIPTS_OFF: &str = "Emulation.setScriptExecutionDisabled";
 const USER_AGENT: &str = "Emulation.setUserAgentOverride";
 
@@ -794,23 +775,8 @@ async fn tell_child(
     params: &serde_json::Value,
 ) {
     let method = match (kind, method) {
-        (ChildKind::Iframe | ChildKind::Worker, EXTRA_HEADERS)
-            if params["headers"] != serde_json::json!({}) =>
-        {
-            // Queued with the headers: a paused worker answers neither yet.
-            let network = transport.network_use(session);
-            let (enabled, set) = join(
-                network.for_headers(transport, session),
-                transport.send_to_session_str::<_, serde_json::Value>(session, method, params),
-            )
-            .await;
-            if let Err(error) = enabled.and(set) {
-                tracing::debug!("{} did not take headers: {error}", kind.name());
-            }
-            return;
-        }
         (ChildKind::Worker, USER_AGENT) => "Network.setUserAgentOverride",
-        (ChildKind::Iframe, _) | (ChildKind::Worker, EXTRA_HEADERS) => method,
+        (ChildKind::Iframe, _) => method,
         _ => return,
     };
     if let Err(error) = transport
