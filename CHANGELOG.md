@@ -24,6 +24,8 @@ All notable changes to this project will be documented in this file.
   trip for each character instead of three. From 150 ms away, 100 characters missed
   the 30 s deadline; now they take 17 s at machine speed and 29 s at a person's pace.
   `select` takes a third fewer round trips there.
+  A key that is on its way when the page moves the focus is dropped instead of
+  going into the next field or pressing a button there.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.

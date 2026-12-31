@@ -24,13 +24,16 @@ const FOLLOW: &str = concat!(
     ",typed,followed)}"
 );
 /// `TAKES_TEXT`, and how many trusted key releases the document's window has
-/// seen, which no page can tell was asked.
+/// seen, which no page can tell was asked. With `key`, the key of the next
+/// character, it also watches over that, see `stray_key.js`.
 const TAKES_TEXT: &str = concat!(
-    "function(){",
+    "function(key){",
     include_str!("focus.js"),
-    "return JSON.stringify([(",
+    include_str!("stray_key.js"),
+    "const takes=(",
     include_str!("input_target.js"),
-    ").call(this),performance.eventCounts?.get('keyup')??null])}"
+    ").call(this);watchKey(this,takes===false?null:key);",
+    "return JSON.stringify([takes,performance.eventCounts?.get('keyup')??null])}"
 );
 /// What the `count` boxes from this one on hold together.
 const HELD: &str = concat!(
@@ -129,7 +132,16 @@ impl<'a> Boxes<'a> {
     /// What `focus.js` answers for the current box, and the key releases seen.
     async fn look(&self, at: &At) -> Result<(Value, Option<u64>)> {
         let object = at.followed.as_ref().unwrap_or(&self.node.object);
-        let answer = self.node.call_at(object, TAKES_TEXT, vec![]).await?;
+        // To a near page the next key is on its way at once.
+        let distant = self.node.session.transport().distance().is_some();
+        let key = self.text.get(at.typed).filter(|_| distant);
+        let key = match key {
+            Some('\n') => json!("Enter"),
+            // It may go in without a key.
+            None | Some('\t') => Value::Null,
+            Some(ch) => json!(ch.to_string()),
+        };
+        let answer = self.node.call_at(object, TAKES_TEXT, vec![key]).await?;
         Ok(serde_json::from_str(
             answer["value"].as_str().unwrap_or_default(),
         )?)
