@@ -2218,6 +2218,12 @@ async fn fill(
         // The page may have changed it since.
         props = node.properties().await?;
         if holds(node, &props, &expected).await? {
+            // The next key is meant for this field all the same.
+            if props["fillMode"] == "native" {
+                take_focus(node, dispatch, false, true).await?;
+            } else {
+                focus_to_append(page, node, input, dispatch, false).await?;
+            }
             return Ok(Verification::Noop);
         }
     }

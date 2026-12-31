@@ -1388,3 +1388,28 @@ async fn select_waits_for_options_that_load_on_focus() {
     assert_eq!(held, ("b".into(), 1));
     browser.close().await.unwrap();
 }
+
+// The next key is meant for the field, though there was nothing to fill.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_field_that_holds_the_text_already_gets_the_focus() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for human in [false, true] {
+        for (field, value) in [
+            ("<input id=t value=query>", "query"),
+            ("<input id=t type=date value=2024-02-29>", "2024-02-29"),
+        ] {
+            let html = format!("<form><input id=o autofocus>{field}<button>Go</button></form>");
+            let script = format!("document.body.innerHTML={html:?};window.sent=[];window.edits=0;document.forms[0].onsubmit=e=>{{e.preventDefault();sent.push(document.activeElement.id)}};t.oninput=()=>edits++;o.focus();0");
+            page.eval(&script).discard().await.unwrap();
+            let fill = page.locator("#t").fill(value);
+            let receipt = if human { fill.human() } else { fill }.await.unwrap();
+            assert_eq!(receipt.verification, Some(Evidence::AlreadySatisfied));
+            page.act(Action::press_key("Enter")).await.unwrap();
+            let sent: (Vec<String>, u32) = page.eval("[sent,edits]").await.unwrap();
+            assert_eq!(sent, (vec!["t".to_owned()], 0), "{field}");
+        }
+    }
+    browser.close().await.unwrap();
+}

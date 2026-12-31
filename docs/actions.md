@@ -519,6 +519,8 @@ is selected. The first key opens the cell's editor and replaces what the
 cell held, and a tab or line break goes on to the next cell. If the first key
 opens no editor and changes nothing, or the cell says that it is read-only, the
 action fails with `input_state`.
+A `fill` with the text that the field holds already changes nothing, but leaves
+the focus there, so that a key pressed next goes to it.
 
 A tab in `type_text` presses the Tab key, which moves on to the next field. In a
 `fill` it is text and goes into the field.

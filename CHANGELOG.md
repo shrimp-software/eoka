@@ -152,6 +152,8 @@ All notable changes to this project will be documented in this file.
 - `select` by label finds an option by its `label` attribute, which is what Chrome
   shows.
 - `select` finds options that load only once the drop-down gets the focus.
+- `fill` with the text that a field holds already gives it the focus, so that the
+  Enter pressed next reaches it. It went to whatever had the focus before.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.
