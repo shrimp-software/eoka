@@ -31,14 +31,18 @@ pub(super) const fn record() {}
 #[cfg(target_os = "macos")]
 fn print_stacks() {
     // Chrome is this process's child, and its helpers are Chrome's. The first
-    // sample takes half a minute, so a few processes have to do.
+    // sample takes half a minute, so a few processes have to do. All threads of
+    // Chrome's own are kept: its main one has been seen waiting for a lock
+    // (`_pthread_rwlock_lock_slow`) that another must hold.
     const SCRIPT: &str = r#"
 date; uptime; sysctl -n vm.swapusage
 ps -axo pcpu,pid,ppid,stat,etime,comm -r | cut -c1-150 | head -12
 for chrome in $(pgrep -P "$1"); do
+  lines=1500
   for pid in $chrome $(pgrep -P $chrome | head -8); do
     echo "== $(ps -o pid=,stat=,etime=,time= -p $pid) $(ps -o command= -p $pid | grep -oE -- '--(utility-sub-)?type=[A-Za-z._-]+' | tr '\n' ' ')"
-    sudo -n sample $pid 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-160 | head -80
+    sudo -n sample $pid 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | sed -E 's/^[ +:|!]*[0-9]+ //' | cut -c1-160 | head -$lines
+    lines=80
   done
 done"#;
     let recorded = std::process::Command::new("bash")
