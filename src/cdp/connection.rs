@@ -37,7 +37,7 @@ struct TargetState {
     monitor: tokio::sync::Mutex<Option<Arc<super::network_idle::NetworkMonitor>>>,
     viewport: Arc<tokio::sync::Mutex<page::ViewportState>>,
     recording: crate::recording::RecordingSlot,
-    child_frames: Arc<Mutex<page::ChildFrames>>,
+    child_frames: Arc<Mutex<page::Children>>,
     silent_frames: Mutex<crate::page::SilentFrames>,
     /// The window this tab takes turns in, once it had to.
     window: tokio::sync::OnceCell<super::window_turns::Window>,

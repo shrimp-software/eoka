@@ -423,7 +423,7 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     );
     // A mouse never reports a move without movement; paths used to repeat
     // their starting point. eoka never sends one pixel twice in a row, but
-    // Chrome on macOS sometimes adds its own zero-movement move where the
+    // Chrome sometimes adds its own zero-movement move where the
     // pointer pauses at the overshoot's turn, so allow one after the start.
     assert!(
         first.2 != 0.0 || first.3 != 0.0,
@@ -476,9 +476,10 @@ async fn a_human_click_follows_the_shared_profile_from_the_pointer() {
     .unwrap();
     let moves: Vec<(f64, f64, f64, f64)> = page.eval("moves").await.unwrap();
     // The first move may be Chrome's own: it can report the resting pointer
-    // once more after the clicks above.
+    // once more after the clicks above. So may one at the overshoot's turn.
+    let still = moves.iter().skip(1).filter(|m| m.2 == 0.0 && m.3 == 0.0);
     assert!(
-        moves.iter().skip(1).all(|m| m.2 != 0.0 || m.3 != 0.0),
+        still.count() <= 1,
         "zero-movement mousemove on hover: {moves:?}"
     );
     browser.close().await.unwrap();

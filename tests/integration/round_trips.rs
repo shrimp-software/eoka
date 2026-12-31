@@ -467,6 +467,53 @@ async fn a_distant_fill_stops_at_once_when_the_page_moves_the_focus() {
     distant.close().await;
 }
 
+// The look for the next character goes out with the keys of this one. If it came
+// first, it lifted the watch over them, and a space pressed the focused button.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_look_that_overtakes_a_key_leaves_it_watched() {
+    let fixture = HttpFixture::html(
+        "<input id=field><button onclick='clicks++'>Go</button><script>let clicks = 0</script>",
+    )
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let script = concat!(
+        include_str!("../../src/action/focus.js"),
+        include_str!("../../src/action/stray_key.js"),
+        "globalThis.watchKey = watchKey"
+    );
+    let watch = format!("(() => {{{script}}})()");
+    page.eval(&watch).discard().await.unwrap();
+    // The later look saw the focus go, or came just before it went.
+    for later in [
+        "go(); watchKey(field, null, true)",
+        "watchKey(field, 'd', true); go()",
+    ] {
+        let looks = format!(
+            "field.focus(); watchKey(field, ' ');
+             {{ const go = () => document.querySelector('button').focus(); {later} }}"
+        );
+        page.eval(&looks).discard().await.unwrap();
+        page.keyboard().press("Space").await.unwrap();
+        assert_eq!(page.eval::<u32>("clicks").await.unwrap(), 0, "{later}");
+        // The watch was over that one press only.
+        page.keyboard().press("Space").await.unwrap();
+        let clicks = page.eval::<u32>("[clicks, clicks = 0][0]");
+        assert_eq!(clicks.await.unwrap(), 1, "{later}");
+    }
+    // A field that types the text itself gets no keypress; its key has come too.
+    let masked = "field.onkeydown = event => event.preventDefault();
+                  field.focus(); watchKey(field, ' ')";
+    page.eval(masked).discard().await.unwrap();
+    page.keyboard().press("Space").await.unwrap();
+    let next = "watchKey(field, ' ', true); document.querySelector('button').focus()";
+    page.eval(next).discard().await.unwrap();
+    page.keyboard().press("Space").await.unwrap();
+    assert_eq!(page.eval::<u32>("clicks").await.unwrap(), 0);
+    browser.close().await.unwrap();
+}
+
 // Regression: the key that was on its way when a timer of the page moved the
 // focus went into the other field, or pressed the button there.
 #[tokio::test]
