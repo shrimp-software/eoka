@@ -37,7 +37,7 @@ All notable changes to this project will be documented in this file.
   50 ms instead of 134, a label 58 ms instead of 217, and a text half of what it took.
 - Looking for something that is not there on a very large page no longer has Chrome
   describe the whole page first: with 50,000 elements the first miss takes about
-  0.1 s instead of 0.5, and 3 KB instead of 12 MB.
+  0.06 s instead of 0.35, and 3 KB instead of 12 MB.
 - Waiting for something to go from a page with closed shadow roots asks Chrome for
   each root once, not on every poll.
 
