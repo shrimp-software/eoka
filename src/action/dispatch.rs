@@ -23,6 +23,8 @@ pub(crate) struct Dispatch {
     /// view, moving), kept across the frame wait between checks.
     blocker: Mutex<Option<String>>,
     missing_option: Mutex<Option<String>>,
+    /// Whether the target was not where the pointer went to press it.
+    missed: AtomicBool,
     /// When the action's deadline passes.
     deadline: Instant,
 }
@@ -38,6 +40,7 @@ impl Dispatch {
             context: Mutex::new("queue admission"),
             blocker: Mutex::new(None),
             missing_option: Mutex::new(None),
+            missed: AtomicBool::new(false),
         }
     }
 
@@ -93,6 +96,12 @@ impl Dispatch {
 
     pub(crate) fn missing_option(&self) -> Option<String> {
         self.missing_option.lock_unpoisoned().clone()
+    }
+
+    /// The target was not where the pointer went to press it. Returns whether
+    /// that happened to this action before.
+    pub(crate) fn missed_again(&self) -> bool {
+        self.missed.swap(true, Ordering::Relaxed)
     }
 
     pub(crate) async fn send(

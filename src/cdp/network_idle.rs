@@ -727,12 +727,22 @@ impl NetworkMonitor {
         }
     }
 
-    /// See [`Filter::caught_up`].
+    /// Waits until every event that a distant Chrome has sent so far has been
+    /// counted, since a link that stalls looks like a quiet page. False for a near
+    /// one, whose events are here at once.
     pub(crate) async fn caught_up(&self) -> Result<bool> {
-        match &self.state.filter {
-            Some(filter) => filter.caught_up().await,
-            None => Ok(false),
+        let Some(filter) = &self.state.filter else {
+            return Ok(false);
+        };
+        if !filter.caught_up().await? {
+            // Answers come in the order Chrome sends them, behind the events.
+            let transport = self.transport.upgrade();
+            transport
+                .ok_or_else(|| Error::transport("Network idle transport disconnected"))?
+                .send::<_, Value>("Browser.getVersion", &json!({}))
+                .await?;
         }
+        Ok(true)
     }
 
     /// See [`IdleState::wait_but_for_stuck_load`].

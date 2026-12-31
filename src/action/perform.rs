@@ -1,5 +1,5 @@
 use super::{
-    code_boxes::Boxes,
+    code_boxes::{self, Boxes},
     dispatch::Dispatch,
     locator::{
         is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Pick, Press,
@@ -19,7 +19,7 @@ use crate::{
 };
 use futures_util::{future::try_join, FutureExt};
 use serde_json::{json, Value};
-use std::{future::Future, sync::LazyLock, time::Duration};
+use std::{future::Future, path::Path, sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 
 /// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
@@ -254,8 +254,8 @@ pub(super) enum Verification {
     },
     Navigation {
         loader: Option<String>,
-        /// The history entry it goes to, for back and forward.
-        entry: Option<i64>,
+        /// Where in the tab's history it goes, for back and forward.
+        step: Option<HistoryStep>,
     },
     /// Chrome answered `net::ERR_ABORTED`: the navigation became a download
     /// or another navigation replaced it, so no commit will follow.
@@ -284,6 +284,8 @@ pub(super) enum Verification {
     Noop,
     /// The page replaced the target while the button was down.
     ClickLost,
+    /// The page had replaced the file input when the files came to it.
+    FilesLost,
     /// Nothing was sent: the drop-down lacks a requested option, as `error`
     /// says, but may still get it. `loaded`: its document has finished loading.
     NoOption {
@@ -1027,8 +1029,11 @@ async fn follow(
         // The middle is where it is; anywhere else a button may have shown up.
         let clear =
             async { Ok(!press || aim.offset == (0.0, 0.0) || node.still_clear(aim.offset).await?) };
-        let (still, clear) = try_join(unmoved(page, node, press, &before, centre), clear).await?;
-        if still && clear {
+        let ((still, drift), clear) =
+            try_join(drifted(page, node, press, &before, centre), clear).await?;
+        if (still && clear)
+            || (press && attempt > 0 && stays_under(node, aim.offset, drift).await?)
+        {
             dispatch.note_blocker(None);
             dispatch.note("input dispatch");
             return Ok(Some((x, y)));
@@ -1071,18 +1076,19 @@ async fn human_click(
 /// target's size away from its edges, so the pointer is still on it.
 const DRIFT: f64 = 2.0;
 
-/// Whether the target still takes input where it did: at the point its
-/// properties `before` name in its own frame, and at `centre` on the page. Its
-/// own place is read last, one round trip before the press.
-async fn unmoved(
+/// How far the target has moved from where it took input: from the point its
+/// properties `before` name in its own frame, and from `centre` on the page. And
+/// whether that is little enough. Its own place is read last, one round trip
+/// before the press.
+async fn drifted(
     page: &Page,
     node: &Node,
     require_enabled: bool,
     before: &Value,
     centre: (f64, f64),
-) -> Result<bool> {
+) -> Result<(bool, (f64, f64))> {
     let Some(local) = before["x"].as_f64().zip(before["y"].as_f64()) else {
-        return Ok(false);
+        return Ok((false, (f64::NAN, f64::NAN)));
     };
     let (on_page, now) = match read_together(node, local, require_enabled).await? {
         Some(read) => read,
@@ -1092,7 +1098,25 @@ async fn unmoved(
         ),
     };
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= DRIFT;
-    Ok(near(local, now) && near(centre, on_page))
+    let drift = (
+        now.0 - local.0 + on_page.0 - centre.0,
+        now.1 - local.1 + on_page.1 - centre.1,
+    );
+    Ok((near(local, now) && near(centre, on_page), drift))
+}
+
+/// Whether a press at `offset` from where the target was will hit it although it
+/// has moved by `drift` since, and goes on while the press is on its way. Without
+/// this a target that slides slowly is never pressed in a distant Chrome, where
+/// each look and move takes a round trip.
+async fn stays_under(node: &Node, offset: (f64, f64), drift: (f64, f64)) -> Result<bool> {
+    if !(drift.0.is_finite() && drift.1.is_finite()) {
+        return Ok(false);
+    }
+    let behind = |times: f64| (offset.0 - times * drift.0, offset.1 - times * drift.1);
+    let (now, then) =
+        try_join(node.still_clear(behind(1.0)), node.still_clear(behind(2.0))).await?;
+    Ok(now && then)
 }
 
 /// How long a press waits for pointer input to reach a cross-site frame.
@@ -1465,13 +1489,25 @@ async fn read_together(
     .await
 }
 
-/// Whether the target still takes a press where it did: at `local` in its own
-/// frame, and at `centre` on the page.
-async fn stayed(page: &Page, node: &Node, local: (f64, f64), centre: (f64, f64)) -> Result<bool> {
-    Ok(match read_together(node, local, true).await? {
-        Some((on_page, now)) => same_point(local, now) && same_point(centre, on_page),
-        None => same_point(centre, point(page, node, true).await?),
-    })
+/// How far the target has moved from where it took a press: from `local` in its
+/// own frame, and from `centre` on the page. `None` if it has not.
+async fn moved_by(
+    page: &Page,
+    node: &Node,
+    local: (f64, f64),
+    centre: (f64, f64),
+) -> Result<Option<(f64, f64)>> {
+    let Some((on_page, now)) = read_together(node, local, true).await? else {
+        let now = point(page, node, true).await?;
+        let drift = (now.0 - centre.0, now.1 - centre.1);
+        return Ok((!same_point(centre, now)).then_some(drift));
+    };
+    let same = same_point(local, now) && same_point(centre, on_page);
+    let drift = (
+        on_page.0 - centre.0 + now.0 - local.0,
+        on_page.1 - centre.1 + now.1 - local.1,
+    );
+    Ok((!same).then_some(drift))
 }
 
 /// How long the documents around a cross-site frame get to follow a scroll
@@ -1660,9 +1696,7 @@ async fn type_into(
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(boxes.page, boxes.node, text).await;
     }
-    input
-        .text(dispatch, text, mode, tab, || boxes.ready())
-        .await
+    input.text(dispatch, text, mode, tab, boxes).await
 }
 
 /// Moves the pointer to the target and returns the point to press.
@@ -1682,8 +1716,10 @@ async fn aim_press(
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     unless_gone(page, node, input.move_to(dispatch, x, y)).await?;
     reach(page, node, input, dispatch, x, y).await?;
-    if !stayed(page, node, local, (x, y)).await? {
-        return Err(moved());
+    if let Some(drift) = moved_by(page, node, local, (x, y)).await? {
+        if !dispatch.missed_again() || !stays_under(node, (0.0, 0.0), drift).await? {
+            return Err(moved());
+        }
     }
     Ok((x, y))
 }
@@ -1816,8 +1852,14 @@ pub(super) async fn perform(
             }
             let human = mode == crate::InputMode::Human;
             focus_to_append(page, node, input, dispatch, human).await?;
-            let boxes = Boxes::new(page, node, text);
-            type_into(&boxes, input, dispatch, text, mode, Tab::Key).await?;
+            let (here, rest) = match mode {
+                // Inserted at once, a tab presses no key.
+                crate::InputMode::Bulk => (&**text, ""),
+                _ => super::typed_focus::split_at_tab(text),
+            };
+            let boxes = Boxes::new(page, node, here);
+            type_into(&boxes, input, dispatch, here, mode, Tab::Key).await?;
+            super::typed_focus::type_on(page, input, dispatch, rest, mode).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
@@ -1938,10 +1980,10 @@ pub(super) async fn perform(
                 .await?;
             Ok(Verification::Navigation {
                 loader: None,
-                entry: None,
+                step: None,
             })
         }
-        Action::History { delta } => navigate_history(page, dispatch, i64::from(*delta)).await,
+        Action::History { delta } => navigate_history(page, dispatch, *delta).await,
     }
 }
 
@@ -2400,6 +2442,9 @@ async fn fill(
             mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
         }
     } else {
+        if may_be_full_box(&props, value) {
+            code_boxes::empty(page, node, input, dispatch, value).await?;
+        }
         if mode == crate::InputMode::Human {
             if let Err(error) = click_to_focus(page, node, input, dispatch, false).await {
                 return untyped(node, dispatch, error).await;
@@ -2449,6 +2494,17 @@ async fn fill(
         });
     }
     Ok(refilled(&props, expected, mode))
+}
+
+/// Whether the field may be one of a row of boxes for `value` of which some
+/// hold a character; only then is it worth asking the page.
+fn may_be_full_box(props: &Value, value: &str) -> bool {
+    const LONGEST_CODE: usize = 16;
+    let narrow = props["rect"][2].as_f64().is_some_and(|width| width <= 80.0);
+    let held = props["value"].as_str().map_or(0, str::len);
+    props["input"] == true
+        && (held == 1 || (held == 0 && narrow))
+        && (2..=LONGEST_CODE).contains(&value.chars().count())
 }
 
 /// What it means that a fill failed with `error` before it typed a character.
@@ -2617,22 +2673,27 @@ async fn clear_editor(
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {
-    let valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
-    if valid != true {
-        return Err(Error::coded(
-            ErrorCode::UnsupportedInput,
-            "target does not accept these files",
-        ));
-    }
     let paths = files.to_vec();
-    let (files, expected) = tokio::task::spawn_blocking(move || inspect_upload_files(paths))
+    // Ahead of the look at the input, which the page may replace meanwhile.
+    let inspected = tokio::task::spawn_blocking(move || inspect_upload_files(paths))
         .await
         .map_err(|error| {
             Error::transport_io(
                 "Upload inspection task failed",
                 std::io::Error::other(error),
             )
-        })??;
+        })?;
+    let valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
+    if valid.is_null() {
+        return Err(actionability_changed("the page replaced the file input"));
+    }
+    if valid != true {
+        return Err(Error::coded(
+            ErrorCode::UnsupportedInput,
+            "target does not accept these files",
+        ));
+    }
+    let (files, expected) = inspected?;
     let sent = dispatch.send(
         &node.session,
         "DOM.setFileInputFiles",
@@ -2655,6 +2716,9 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
         Ok(files) if !files.is_null() => files,
         _ => left.map_err(|error| document_replaced(error, "after dispatch"))?,
     };
+    if received == "replaced" {
+        return Ok(Verification::FilesLost);
+    }
     if received == expected {
         return Ok(Verification::Seen(Evidence::Files));
     }
@@ -2664,24 +2728,30 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
     })
 }
 
-/// Canonicalizes upload paths (regular UTF-8 files only) and returns them with
-/// the `{name, size}` list the input's `files` must report afterwards.
+/// Makes upload paths absolute (regular UTF-8 files only) and returns them with
+/// the `{name, size}` list the input's `files` must report afterwards. A link
+/// keeps its own name, as in a file picker: what it leads to may have another.
 fn inspect_upload_files(paths: Vec<String>) -> Result<(Vec<String>, Value)> {
     let mut paths_out = Vec::new();
     let mut evidence = Vec::new();
     let not_utf8 = || Error::invalid_argument("upload path is not UTF-8");
     for path in paths {
-        let path = std::fs::canonicalize(path)?;
-        let metadata = path.metadata()?;
+        let metadata = std::fs::metadata(&path)?;
         if !metadata.is_file() {
             return Err(Error::invalid_argument("upload requires regular files"));
         }
-        let path = path
+        let path = Path::new(&path);
+        let mut absolute = std::fs::canonicalize(match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        })?;
+        absolute.push(path.file_name().ok_or_else(not_utf8)?);
+        let path = absolute
             .into_os_string()
             .into_string()
             .map_err(|_| not_utf8())?;
         // A component of a UTF-8 path is UTF-8 too.
-        let name = std::path::Path::new(&path)
+        let name = Path::new(&path)
             .file_name()
             .ok_or_else(not_utf8)?
             .to_string_lossy();
@@ -2815,21 +2885,18 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
     }
     Ok(Verification::Navigation {
         loader: result["loaderId"].as_str().map(str::to_owned),
-        entry: None,
+        step: None,
     })
 }
 
-async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Result<Verification> {
+async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i32) -> Result<Verification> {
     let history = history(page).await?;
-    let index = history["currentIndex"]
-        .as_i64()
-        .ok_or_else(|| Error::cdp_msg("Invalid history index"))?
-        + offset;
-    let entry = usize::try_from(index)
+    let (entries, index) = entry_ids(&history)?;
+    let entry = isize::try_from(offset)
         .ok()
-        .and_then(|i| history["entries"].get(i));
+        .and_then(|offset| entries.get(index.checked_add_signed(offset)?));
     // Nothing to navigate to: fail before dispatch rather than claim success.
-    let Some(entry) = entry else {
+    let (Some(&from), Some(&to)) = (entries.get(index), entry) else {
         return Err(Error::coded(
             ErrorCode::HistoryUnavailable,
             format!("no history entry at offset {offset}"),
@@ -2839,13 +2906,13 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
         .send(
             page.session(),
             "Page.navigateToHistoryEntry",
-            json!({"entryId":entry["id"]}),
+            json!({"entryId":to}),
             false,
         )
         .await?;
     Ok(Verification::Navigation {
         loader: None,
-        entry: entry["id"].as_i64(),
+        step: Some(HistoryStep { from, to }),
     })
 }
 
@@ -2864,12 +2931,45 @@ async fn history(page: &Page) -> Result<Value> {
     }
 }
 
-/// The id of the history entry that the tab shows or is on its way to.
-pub(super) async fn current_entry(page: &Page) -> Result<Option<i64>> {
-    let history = history(page).await?;
+/// The ids of the tab's history entries, and the index of the one that the tab
+/// shows or is on its way to.
+fn entry_ids(history: &Value) -> Result<(Vec<i64>, usize)> {
+    let entries = history["entries"].as_array().into_iter().flatten();
     let index = history["currentIndex"].as_u64().map(usize::try_from);
-    let entry = index.and_then(|index| history["entries"].get(index.ok()?));
-    Ok(entry.and_then(|entry| entry["id"].as_i64()))
+    let Some(Ok(index)) = index else {
+        return Err(Error::cdp_msg("Invalid history index"));
+    };
+    Ok((
+        entries.filter_map(|entry| entry["id"].as_i64()).collect(),
+        index,
+    ))
+}
+
+/// A step through the tab's history, by entry ids.
+#[derive(Clone, Copy)]
+pub(super) struct HistoryStep {
+    from: i64,
+    to: i64,
+}
+
+impl HistoryStep {
+    /// Whether the tab is at the entry it goes to, or has been: see [`Self::done_in`].
+    pub(super) async fn is_done(self, page: &Page) -> Result<bool> {
+        let (entries, index) = entry_ids(&history(page).await?)?;
+        Ok(self.done_in(&entries, index))
+    }
+
+    /// What loads at the entry, such as an iframe that redirects, may have added
+    /// others behind it by now. One that the page added before it went is behind
+    /// the entry it left.
+    fn done_in(self, entries: &[i64], index: usize) -> bool {
+        entries
+            .iter()
+            .take(index + 1)
+            .rev()
+            .take_while(|&&id| id != self.from)
+            .any(|&id| id == self.to)
+    }
 }
 
 #[cfg(test)]
@@ -2997,6 +3097,19 @@ mod tests {
         assert_eq!(paths, [canonical.to_str().unwrap()]);
         assert_eq!(evidence, json!([{"name": "a.txt", "size": 3}]));
 
+        #[cfg(unix)]
+        {
+            let link = directory.join("photo.png");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            let (paths, evidence) =
+                inspect_upload_files(vec![link.to_str().unwrap().into()]).unwrap();
+            assert_eq!(
+                paths,
+                [canonical.with_file_name("photo.png").to_str().unwrap()]
+            );
+            assert_eq!(evidence, json!([{"name": "photo.png", "size": 3}]));
+        }
+
         let error = inspect_upload_files(vec![directory.to_str().unwrap().into()]).unwrap_err();
         assert!(error.to_string().contains("upload requires regular files"));
         assert!(
@@ -3031,7 +3144,25 @@ mod tests {
             let reply = json!({"id": command["id"], "result": history});
             test_peer::send_json(&mut peer, reply).await;
         };
-        let (entry, ()) = tokio::join!(super::current_entry(&page), answers);
-        assert_eq!(entry.unwrap(), Some(7));
+        let step = super::HistoryStep { from: 4, to: 7 };
+        let (done, ()) = tokio::join!(step.is_done(&page), answers);
+        assert!(done.unwrap());
+    }
+
+    #[test]
+    fn a_history_step_is_done_once_the_tab_was_at_its_entry() {
+        let back = super::HistoryStep { from: 5, to: 4 };
+        assert!(back.done_in(&[3, 4, 5], 1));
+        // An iframe there went on, which dropped the entry left.
+        assert!(back.done_in(&[3, 4, 6], 2));
+        assert!(back.done_in(&[3, 4, 6, 7], 3));
+        // The page has not gone yet, and may have added an entry of its own.
+        assert!(!back.done_in(&[3, 4, 5], 2));
+        assert!(!back.done_in(&[3, 4, 5, 6], 3));
+        let forward = super::HistoryStep { from: 4, to: 5 };
+        assert!(forward.done_in(&[4, 5], 1));
+        assert!(forward.done_in(&[4, 5, 6], 2));
+        assert!(!forward.done_in(&[4, 5], 0));
+        assert!(!forward.done_in(&[4, 6], 1));
     }
 }

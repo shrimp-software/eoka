@@ -291,7 +291,8 @@ pub struct BrowserConfig {
     pub cdp_timeout: Duration,
     /// Ignore TLS certificate errors on every page from creation, before the
     /// first navigation, such as self-signed certificates on the very first
-    /// load. Defaults to false.
+    /// load. A launched Chrome ignores them in popups and service workers too;
+    /// one that eoka only connects to refuses those. Defaults to false.
     pub ignore_cert_errors: bool,
 }
 

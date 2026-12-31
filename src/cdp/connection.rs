@@ -8,7 +8,9 @@ mod capture;
 mod network;
 pub(crate) use capture::LastPicture;
 mod page;
-pub(crate) use page::{set_up_shared_workers, ChildSetup, PopupTargets};
+pub(crate) use page::{
+    ignore_cert_errors_everywhere, set_up_shared_workers, ChildSetup, PopupTargets,
+};
 
 use futures_util::{
     future::{select, Either},

@@ -687,11 +687,11 @@ impl Page {
                     },
                 ));
             }
-            Verification::Navigation { loader, entry } => {
+            Verification::Navigation { loader, step } => {
                 self.await_navigation(
                     events,
                     loader.as_deref(),
-                    entry,
+                    step,
                     main_frame.loader.as_deref(),
                     &main_frame.id,
                 )
@@ -711,6 +711,14 @@ impl Page {
             Verification::Explicit => None,
             Verification::ClickLost => {
                 return Err(Error::coded(ErrorCode::TargetStale, perform::CLICK_LOST));
+            }
+            // The page may listen to that input itself.
+            Verification::FilesLost if expect.is_some() => None,
+            Verification::FilesLost => {
+                return Err(Error::coded(
+                    ErrorCode::TargetStale,
+                    "the page replaced the file input as it got the files",
+                ));
             }
             Verification::NoOption { error, .. } | Verification::StartOver(error) => {
                 return Err(error)
@@ -964,27 +972,27 @@ impl Page {
     /// Waits for the main frame to commit the navigation that `loader` (or,
     /// without one, the next commit) identifies, then for the new document
     /// to be ready. A document whose response broke off never is: that fails
-    /// after [`CUT_OFF_GRACE`] and leaves the page as it is. Going to the history
-    /// entry `entry` may move an iframe only: then the page stays as it is.
+    /// after [`CUT_OFF_GRACE`] and leaves the page as it is. The history
+    /// step `step` may move an iframe only: then the page stays as it is.
     async fn await_navigation(
         &self,
         events: &mut Events,
         loader: Option<&str>,
-        entry: Option<i64>,
+        step: Option<perform::HistoryStep>,
         previous_loader: Option<&str>,
         main_frame: &str,
     ) -> Result<()> {
         let mut was_there = false;
         let mut check_at = Instant::now() + ENTRY_CHECK;
         loop {
-            let event = match entry {
-                Some(entry) => {
+            let event = match step {
+                Some(step) => {
                     let Ok(event) = tokio::time::timeout_at(check_at, events.recv()).await else {
                         // Twice, since the commit's own event may be on its way.
                         check_at = Instant::now() + ENTRY_CHECK;
                         let there = !self.is_leaving()
                             && !self.navigation_pending()
-                            && perform::current_entry(self).await? == Some(entry);
+                            && step.is_done(self).await?;
                         if there && was_there {
                             break;
                         }

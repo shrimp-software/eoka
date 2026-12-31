@@ -277,3 +277,26 @@ async fn a_read_during_a_navigation_never_reports_a_lost_context() {
     assert!(read > 0);
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn back_to_an_iframe_that_goes_on_by_itself_ends() {
+    let fixture = support::HttpFixture::start(|request| async move {
+        support::Response::html(match request.target.as_str() {
+            "/one" => "<script>onload = () => setTimeout(() => location = '/two', 20)</script>",
+            "/two" => "<p id=two>two</p>",
+            _ => "<p id=who>outer</p><iframe src=/one></iframe>",
+        })
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let there = Expectation::visible("#two");
+    page.wait_until(there.clone()).await.unwrap();
+    // The iframe goes back, and on again before eoka looks.
+    let quick = Duration::from_secs(10);
+    page.act(Action::back()).timeout(quick).await.unwrap();
+    page.wait_until(there).await.unwrap();
+    assert_eq!(who(&page).await, "outer");
+    browser.close().await.unwrap();
+}

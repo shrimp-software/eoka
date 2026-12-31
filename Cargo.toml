@@ -33,7 +33,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 
 # Logging
 tracing = "0.1"

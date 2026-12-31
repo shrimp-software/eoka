@@ -17,16 +17,42 @@ All notable changes to this project will be documented in this file.
 - A launched Chrome no longer keeps a hidden page for the address bar's AI Mode
   box (`WebUIOmniboxAimPopup`): with one tab open it takes about 35 MB less
   memory, with seven about 100 MB less.
-- On a page that draws all the time, and on a distant Chrome, `fill` and
-  `type_text` at machine speed take two answers of the page for each character
-  instead of three, and `select` a third fewer. With 50 ms of work in each frame
-  16 characters take 1.75 s instead of 2.7.
+- On a page that draws all the time, `fill` and `type_text` at machine speed take
+  two answers of the page for each character instead of three, and `select` a third
+  fewer. With 50 ms of work in each frame 16 characters take 1.75 s instead of 2.7.
+- `fill` and `type_text` on a distant Chrome (20 ms or more away) take one round
+  trip for each character instead of three. From 150 ms away, 100 characters missed
+  the 30 s deadline; now they take 17 s at machine speed and 29 s at a person's pace.
+  `select` takes a third fewer round trips there.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.
 
 ### Fixed
 
+- `type_text("a\tb")` on a locator types `b` into the field that the Tab key moved
+  to. It used to press Tab and then fail with `actionability_changed`.
+- `fill` with a code into boxes of one character each works when they still hold
+  an earlier code. It empties them first; it used to stop after one character.
+- Numbers with 16 or 17 digits arrive from the page, and reach it, as they were.
+  The last digit of every tenth such number was wrong (`Math.random()`, sums of prices).
+- `BrowserConfig::ignore_cert_errors` works in pop-ups and service workers of a
+  launched Chrome too. A link that opened a tab with a self-signed certificate
+  ended at Chrome's warning, and a service worker of such a site did not register.
+- An upload no longer counts as done when the page replaced the file input just before
+  the files came. eoka now looks for the new input until the files go out, and
+  fails with `target_stale` if the page is still faster, unless an expectation holds.
+- An upload of a symbolic link gives the page the link's own name, as a file picker does,
+  not that of the file behind it (`photo.png`, not `blob-7f3a`).
+- `label:` finds a file input that the page hides behind its styled label.
+  An upload to it failed after 5 s.
+- `Expectation::network_idle` no longer holds because the link to a distant Chrome
+  stood still for that long while the page went on asking. eoka now has Chrome
+  confirm it, for one more round trip.
+- A click or drag presses a target that slides slowly, such as a marquee's link or
+  a floating button, in a distant Chrome too. Each look and move takes a round trip
+  there, the target was never quite where the pointer went, and the action ran into
+  its deadline: always at 50 ms and 7 pixels a second.
 - `back` and `forward` right after a click that navigates no longer fail with "Not
   attached to an active page".
 - `Locator::element` and the reads of an `Element` no longer fail with Chrome's
@@ -43,7 +69,9 @@ All notable changes to this project will be documented in this file.
 - `reload`, `back` and `forward` fail with `navigation_failed` when the page does not
   load and the tab shows Chrome's error page. They were reported as done.
 - `back` and `forward` no longer run into the deadline when the history entry they
-  go to was made by an iframe: Chrome moves that iframe, and the page stays.
+  go to was made by an iframe: Chrome moves that iframe, and the page stays. That
+  holds too when the iframe goes on by itself before eoka looks, as one that
+  redirects does to a Chrome 150 ms away.
 - A `DownloadWatch` that stops or is dropped no longer silences the watches of other
   contexts of the same browser. Their downloads were never reported.
 - `select` no longer sends the page options that it was not asked for when the

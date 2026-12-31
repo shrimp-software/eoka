@@ -228,8 +228,9 @@ impl RequestCapture {
     /// Body of a request on this page, by
     /// [`CapturedRequest::request_id`](crate::CapturedRequest::request_id),
     /// available once its response is complete. Any capture on the page reads
-    /// any of its requests' bodies, including ones another capture saw; Chrome
-    /// evicts bodies under memory pressure.
+    /// any of its requests' bodies, including ones another capture saw. Chrome
+    /// drops the bodies of a document once the page leaves it, and evicts others
+    /// under memory pressure, so read them before you navigate.
     pub async fn response_body(&self, request_id: &RequestId) -> Result<ResponseBody> {
         let (body, base64_encoded) = self
             .page

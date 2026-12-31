@@ -576,6 +576,107 @@ async fn an_upload_that_cannot_be_proven_is_not_reported_as_done() {
     browser.close().await.unwrap();
 }
 
+// A site checks the name, and the file behind a link may have no ending at all.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_upload_of_a_link_keeps_the_name_of_the_link() {
+    let dir = support::Directory::new();
+    let link = dir.0.join("photo.png");
+    std::fs::write(dir.0.join("blob-7f3a"), "test").unwrap();
+    std::os::unix::fs::symlink("blob-7f3a", &link).unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval(&format!(
+        "document.body.innerHTML='<input type=file id=f>';const f=document.querySelector('#f');{TAKE};f.onchange=async()=>{{take(f);took.push(await f.files[0].text())}}"
+    ))
+    .discard()
+    .await
+    .unwrap();
+    page.locator("#f").upload([&link]).await.unwrap();
+    page.wait_until(eoka::Expectation::value("#f", "C:\\fakepath\\photo.png"))
+        .await
+        .unwrap();
+    let took: Vec<String> = page
+        .eval("new Promise(done=>{const look=()=>took.length>1?done(took):setTimeout(look,5);look()})")
+        .await
+        .unwrap();
+    assert_eq!(took, ["photo.png:4", "test"]);
+    browser.close().await.unwrap();
+}
+
+/// Replaces the file input as eoka is about to send it the files.
+struct Redraw(eoka::Page);
+
+impl eoka::DispatchObserver for Redraw {
+    fn before_dispatch(&self, _: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        Box::pin(async {
+            let redraw = "document.body.innerHTML=document.body.innerHTML";
+            self.0.eval(redraw).discard().await?;
+            Ok(())
+        })
+    }
+}
+
+// The files went to an input that was no longer in the page, and it was
+// reported as done.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_upload_to_an_input_the_page_just_replaced_is_not_reported_as_done() {
+    let dir = support::Directory::new();
+    let file = dir.0.join("a.txt");
+    std::fs::write(&file, "test").unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input type=file id=f>'")
+        .discard()
+        .await
+        .unwrap();
+    let mut options = eoka::ActionOptions::default();
+    options.observer = Some(std::sync::Arc::new(Redraw(page.clone())));
+    let upload = page.locator("#f").upload([&file]).options(options);
+    let error = upload.await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::TargetStale);
+    let held: u32 = page
+        .eval("document.querySelector('#f').files.length")
+        .await
+        .unwrap();
+    assert_eq!(held, 0);
+    browser.close().await.unwrap();
+}
+
+// Pages hide the file input and style its label as a button.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_label_finds_the_hidden_file_input_it_stands_for() {
+    let dir = support::Directory::new();
+    let file = dir.0.join("a.txt");
+    std::fs::write(&file, "test").unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for html in [
+        "<label>Choose photo<input type=file id=f style=display:none></label>",
+        "<label for=f>Choose photo</label><input type=file id=f hidden>",
+        "<div id=h></div>",
+    ] {
+        let script = format!(
+            "document.body.innerHTML=`{html}`;const h=document.querySelector('#h');if(h){{h.attachShadow({{mode:'closed'}}).innerHTML='<label for=f>Choose photo</label><input type=file id=f hidden>'}}"
+        );
+        page.eval(&format!("{{{script}}}")).discard().await.unwrap();
+        let upload = page.locator("label:Choose photo").upload([&file]);
+        let receipt = upload.await.unwrap();
+        assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    }
+    // A control that shows comes first, and other hidden ones stay unseen.
+    page.eval("document.body.innerHTML='<input type=file aria-label=Photo hidden><input id=t aria-label=Photo><input aria-label=Name hidden>'")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("label:Photo").fill("x").await.unwrap();
+    assert!(!page.locator("label:Name").exists().await.unwrap());
+    browser.close().await.unwrap();
+}
+
 // focus() is synchronous: an element that cannot take focus fails at once
 // rather than waiting out the action deadline in verification.
 #[tokio::test]

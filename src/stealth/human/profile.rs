@@ -334,13 +334,23 @@ pub(crate) fn key_hold() -> Duration {
 }
 
 /// Between Shift going down and the key it modifies.
+pub(crate) fn shift_lead_time() -> Duration {
+    SHIFT_LEAD.duration()
+}
+
+/// Waits for [`shift_lead_time`].
 pub(crate) async fn shift_lead() {
-    sleep(SHIFT_LEAD.duration()).await;
+    sleep(shift_lead_time()).await;
 }
 
 /// Between a shifted key's release and Shift's.
+pub(crate) fn shift_trail_time() -> Duration {
+    SHIFT_TRAIL.duration()
+}
+
+/// Waits for [`shift_trail_time`].
 pub(crate) async fn shift_trail() {
-    sleep(SHIFT_TRAIL.duration()).await;
+    sleep(shift_trail_time()).await;
 }
 
 /// Plays a [`HumanSpeed::motion`] on the clock: each position is due after

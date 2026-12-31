@@ -1,7 +1,7 @@
 //! Text typed into a field that already holds some, and text that a field
 //! keeps in another form than it was given.
 
-use crate::support;
+use crate::support::{self, HttpFixture};
 use eoka::{Action, ActionOutcome, ClickEffect, ErrorCode, InputMode, LocatorSpec, Page, Result};
 use std::time::Duration;
 
@@ -303,5 +303,32 @@ async fn typed_text_goes_behind_the_old_in_a_window_behind_another() {
             assert_eq!(held(page).await, "oldX", "framed: {framed}");
         }
     }
+    browser.close().await.unwrap();
+}
+
+// Regression: the Tab moved the focus on, as it should, and the fill then failed
+// with `actionability_changed` because the first field had lost it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_tab_takes_the_rest_of_the_text_to_the_next_field() {
+    const FORM: &str =
+        "<input id=t value=1><input id=b value=old><button onclick=pressed++>Go</button>
+        <input id=c><button onclick=pressed++>End</button><script>pressed = 0</script>";
+    let fixture = HttpFixture::html(FORM).await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let held = "[t.value, b.value, c.value, String(pressed)]";
+    for mode in [InputMode::Sequential, InputMode::Human] {
+        page.goto(&fixture.url).await.unwrap();
+        type_text(&page, "2\tx y\t\tz", mode).await;
+        let now: [String; 4] = page.eval(held).await.unwrap();
+        assert_eq!(now, ["12", "x y", "z", "0"], "{mode:?}");
+    }
+    // Text never goes to a button, where a space would press it.
+    page.goto(&fixture.url).await.unwrap();
+    let typed = page.locator("#t").type_text("2\tx\t y").await;
+    assert_eq!(typed.unwrap_err().code(), eoka::ErrorCode::InputState);
+    let now: [String; 4] = page.eval(held).await.unwrap();
+    assert_eq!(now, ["12", "x", "", "0"]);
     browser.close().await.unwrap();
 }

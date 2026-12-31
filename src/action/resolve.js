@@ -291,13 +291,19 @@ function(query, pick, scope, ...closed) {
             }
             case 'label': {
                 const controls = deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
-                    .filter(el => !(el.localName === 'input' && el.type === 'hidden') && !hidden(el));
+                    .filter(el => !(el.localName === 'input' && el.type === 'hidden'));
+                const shown = controls.filter(el => !hidden(el));
                 const letters = s => squash(s).toLowerCase().replace(/\s/g, '');
                 const spelled = label => spelledIn(label, letters(query.text), letters).length
                     && same(drawn(label), query.text, query.exact);
-                wider = () => controls.filter(el => [...labelsFor(el), ...referencedBy(el, 'aria-labelledby')].some(spelled));
-                return controls.filter(el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
-                    .some(name => squash(name) && same(name, query.text, query.exact)));
+                const named = el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
+                    .some(name => squash(name) && same(name, query.text, query.exact));
+                wider = () => {
+                    const found = shown.filter(el => [...labelsFor(el), ...referencedBy(el, 'aria-labelledby')].some(spelled));
+                    // Pages hide a file input behind its styled label.
+                    return found.length ? found : controls.filter(el => el.type === 'file' && named(el));
+                };
+                return shown.filter(named);
             }
             case 'text': {
                 const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains', scope ? inside : undefined);
