@@ -352,7 +352,7 @@ impl Page {
         // meanwhile, and Chrome only scrolls where it has the saved URL already.
         // One that a page made empty keeps that page's origin.
         let empty = "location.href === 'about:blank' && origin === 'null'";
-        if !self.eval::<bool>(empty).await? {
+        if !self.eval::<bool>(empty).await.unwrap_or(false) {
             self.goto("about:blank").await?;
         }
         if self.load_restoring(&restore, &state.url).await? == Some(true) {
