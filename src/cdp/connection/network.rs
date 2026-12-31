@@ -16,9 +16,13 @@ impl Session {
         headers: std::collections::HashMap<String, String>,
     ) -> Result<()> {
         let _scope = self.target.headers.lock().await?;
+        let none = headers.is_empty();
         let params = serde_json::json!({ "headers": headers });
         crate::cdp::headers::set_headers(&self.transport, self.session_id.as_str(), headers)
             .await?;
+        if none {
+            return self.clear_childrens_headers().await;
+        }
         self.tell_children(EXTRA_HEADERS, params).await
     }
 
