@@ -508,6 +508,34 @@ async fn a_restore_writes_storage_only_once_when_the_page_goes_on() {
     }
 }
 
+/// Regression: a page of the site that changed its URL while it was left made
+/// the restore take the saved URL's document for a later one: it reported
+/// success and wrote no storage.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_restore_leaves_a_page_that_keeps_changing_its_url() {
+    let server = support::HttpFixture::html("<p>page</p>").await;
+    let browser = support::browser().await;
+    for change in ["pushState", "replaceState"] {
+        let context = browser.new_context().await.unwrap();
+        let page = context.new_blank_page().await.unwrap();
+        page.goto(format!("{}?open", server.url)).await.unwrap();
+        // The last one comes as the page is left, whatever the speed.
+        let busy = format!(
+            "{{ const change = () => history.{change}(0, '', '?' + Math.random()); \
+             setInterval(change, 1); addEventListener('visibilitychange', change); }}"
+        );
+        page.eval(&busy).discard().await.unwrap();
+        let mut state = state_for(&server.url, vec![]);
+        state.local_storage.insert("token".into(), "saved".into());
+        page.restore_state(&state).await.unwrap();
+        let found: Option<String> = page.eval("localStorage.getItem('token')").await.unwrap();
+        assert_eq!(found.as_deref(), Some("saved"), "{change}");
+        context.close().await.unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
 /// Regression: a captured storage lacked the entries named like something a
 /// `Storage` object has itself, and a restored one the entry `__proto__`.
 #[tokio::test]
