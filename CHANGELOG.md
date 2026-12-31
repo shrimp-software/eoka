@@ -27,6 +27,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `back` and `forward` right after a click that navigates no longer fail with "Not
+  attached to an active page".
 - `Locator::element` and the reads of an `Element` no longer fail with Chrome's
   "Cannot find context with specified id" when a navigation overtakes them: the
   locator looks again in the new page, and the handle is `target_stale`.

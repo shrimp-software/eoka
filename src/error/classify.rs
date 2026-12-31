@@ -101,6 +101,12 @@ pub(crate) fn frame_discovery_raced(error: &Error) -> bool {
     )
 }
 
+/// Whether Chrome refused a call because the page's old document has left and
+/// the new one is not there yet. A tab that closed reads differently.
+pub(crate) fn between_documents(error: &Error) -> bool {
+    cdp_message_contains(error, &["Not attached to an active page"])
+}
+
 /// Whether a session no longer serves the frame it was asked about: the frame
 /// went away or moved to another process.
 pub(crate) fn frame_left_session(error: &Error) -> bool {

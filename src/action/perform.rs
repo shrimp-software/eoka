@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     cdp::WindowTurn,
-    error::classify::{document_gone, target_left},
+    error::classify::{between_documents, document_gone, target_left},
     page::{
         classify_navigation, once_resized, ActionInput, Area, HeldMoves, NavigationStart, PathEnd,
         Tab, Unmapped, MOUSE_DRAG,
@@ -2836,11 +2836,19 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
     })
 }
 
-/// The tab's history.
+/// The tab's history. Chrome refuses to tell for the moment in which a new
+/// document replaces the page's.
 async fn history(page: &Page) -> Result<Value> {
-    page.session()
-        .send("Page.getNavigationHistory", &json!({}))
-        .await
+    loop {
+        let history = page
+            .session()
+            .send("Page.getNavigationHistory", &json!({}))
+            .await;
+        match history {
+            Err(error) if between_documents(&error) => pause().await,
+            history => return history,
+        }
+    }
 }
 
 /// The id of the history entry that the tab shows or is on its way to.
@@ -2983,5 +2991,34 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn history_waits_out_the_moment_between_two_documents() {
+        use crate::cdp::{test_peer, Connection};
+        use std::{sync::Arc, time::Duration};
+        let (transport, mut peer) = test_peer::connect(None, Duration::from_secs(5), true).await;
+        let connection = Connection::new(transport);
+        let attach = connection.attach_to_target("tab");
+        let answer = async {
+            let command = test_peer::next_command(&mut peer).await;
+            let reply = json!({"id": command["id"], "result": {"sessionId": "tab-session"}});
+            test_peer::send_json(&mut peer, reply).await;
+        };
+        let (session, ()) = tokio::join!(attach, answer);
+        let page = crate::Page::new(session.unwrap(), Arc::default());
+        let answers = async {
+            let refused = json!({"code": -32000, "message": "Not attached to an active page"});
+            let command = test_peer::next_command(&mut peer).await;
+            let reply = json!({"id": command["id"], "error": refused});
+            test_peer::send_json(&mut peer, reply).await;
+            let command = test_peer::next_command(&mut peer).await;
+            assert_eq!(command["method"], "Page.getNavigationHistory");
+            let history = json!({"currentIndex": 1, "entries": [{"id": 4}, {"id": 7}]});
+            let reply = json!({"id": command["id"], "result": history});
+            test_peer::send_json(&mut peer, reply).await;
+        };
+        let (entry, ()) = tokio::join!(super::current_entry(&page), answers);
+        assert_eq!(entry.unwrap(), Some(7));
     }
 }
