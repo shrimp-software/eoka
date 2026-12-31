@@ -205,3 +205,43 @@ async fn a_new_tab_counts_once_it_shows_something() {
     }
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn conditions_together_hold_in_one_document() {
+    let fixture = support::HttpFixture::start(|request| async move {
+        let body = if request.target == "/new" {
+            "<p id=who>new</p><script src=/slow></script><p id=end>end</p>"
+        } else {
+            "<p id=who>old</p>"
+        };
+        if request.target == "/slow" {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        support::Response::html(body)
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    // The old document is ready. The URL is then told once the new one, which
+    // is not, has committed.
+    for delay in 0..60 {
+        page.goto(&fixture.url).await.unwrap();
+        page.eval(&format!(
+            "setTimeout(() => location.href = '/new', {delay})"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        page.wait_until(Expectation::All {
+            conditions: vec![
+                Expectation::DocumentReady,
+                Expectation::url_contains("/new"),
+            ],
+        })
+        .await
+        .unwrap();
+        assert!(page.locator("#end").exists().await.unwrap());
+    }
+    browser.close().await.unwrap();
+}

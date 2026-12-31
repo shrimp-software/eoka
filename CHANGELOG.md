@@ -27,6 +27,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Expectation::all` holds only if its conditions do in one document. With
+  `document_ready` and a URL, the first could be the old page's and the second the
+  new one's, which was still loading.
 - `document_ready` and `hidden` no longer hold in a new tab while it is still the
   empty `about:blank` that a script opened before it knew the address.
 - A click with `Expectation::network_idle` that opens a new tab no longer fails after

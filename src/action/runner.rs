@@ -1111,6 +1111,24 @@ impl Page {
         Ok(ready == Value::Bool(true) || self.session().document_left_open().await)
     }
 
+    /// Whether `conditions` hold in one document. Callers validate first, so
+    /// there is at least one.
+    async fn observe_all(&self, conditions: &[Expectation], since: Instant) -> Result<Observed> {
+        let document = self.document();
+        for condition in conditions {
+            let observed = Box::pin(self.observe_expectation(condition, since)).await?;
+            if !observed.holds {
+                return Ok(observed);
+            }
+        }
+        // Each may have held in another document: the old one was ready, and
+        // the URL is the new one's.
+        Ok(Observed::new(
+            self.document() == document,
+            "the page navigated during the check",
+        ))
+    }
+
     /// Checks an expectation and describes what the page showed, so a
     /// verification timeout can say what was there instead. A form value is
     /// described only by its length.
@@ -1125,19 +1143,7 @@ impl Page {
                 let holds = self.document_ready().await?;
                 return Ok(Observed::new(holds, "the document was still loading"));
             }
-            // Callers validate first, so `conditions` is never empty.
-            Expectation::All { conditions } => {
-                for condition in conditions {
-                    let observed = Box::pin(self.observe_expectation(condition, since)).await?;
-                    if !observed.holds {
-                        return Ok(observed);
-                    }
-                }
-                return Ok(Observed {
-                    holds: true,
-                    seen: None,
-                });
-            }
+            Expectation::All { conditions } => return self.observe_all(conditions, since).await,
             Expectation::Enabled { target, enabled } => {
                 (target, "disabled", Value::Bool(!enabled), false)
             }
