@@ -178,13 +178,14 @@ async fn calls_can_move_to_another_task_and_do_nothing_until_awaited() {
 async fn handle_defaults_apply_to_shorthand_and_found_elements() {
     let (_server, browser, page) = open().await;
     let quick = page.with_action_defaults(
-        // Room for the human pointer path a stealth page's click takes.
-        eoka::ActionDefaults::default().with_timeout(Duration::from_secs(2)),
+        // Room for the human pointer path a stealth page's click takes: a slow
+        // runner once needed more than 2 s for it.
+        eoka::ActionDefaults::default().with_timeout(Duration::from_secs(5)),
     );
     let started = std::time::Instant::now();
     assert!(quick.locator("#missing").click().await.is_err());
     assert!(quick.locator("#missing").fill("x").await.is_err());
-    assert!(started.elapsed() < std::time::Duration::from_secs(8));
+    assert!(started.elapsed() < std::time::Duration::from_secs(25));
 
     let element = quick.locator("#noop").element().await.unwrap();
     let receipt = element.click().await.unwrap();
