@@ -43,7 +43,9 @@ All notable changes to this project will be documented in this file.
 - `reload`, `back` and `forward` fail with `navigation_failed` when the page does not
   load and the tab shows Chrome's error page. They were reported as done.
 - `back` and `forward` no longer run into the deadline when the history entry they
-  go to was made by an iframe: Chrome moves that iframe, and the page stays.
+  go to was made by an iframe: Chrome moves that iframe, and the page stays. That
+  holds too when the iframe goes on by itself before eoka looks, as one that
+  redirects does to a Chrome 150 ms away.
 - A `DownloadWatch` that stops or is dropped no longer silences the watches of other
   contexts of the same browser. Their downloads were never reported.
 - `select` no longer sends the page options that it was not asked for when the

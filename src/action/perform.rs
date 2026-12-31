@@ -254,8 +254,8 @@ pub(super) enum Verification {
     },
     Navigation {
         loader: Option<String>,
-        /// The history entry it goes to, for back and forward.
-        entry: Option<i64>,
+        /// Where in the tab's history it goes, for back and forward.
+        step: Option<HistoryStep>,
     },
     /// Chrome answered `net::ERR_ABORTED`: the navigation became a download
     /// or another navigation replaced it, so no commit will follow.
@@ -1938,10 +1938,10 @@ pub(super) async fn perform(
                 .await?;
             Ok(Verification::Navigation {
                 loader: None,
-                entry: None,
+                step: None,
             })
         }
-        Action::History { delta } => navigate_history(page, dispatch, i64::from(*delta)).await,
+        Action::History { delta } => navigate_history(page, dispatch, *delta).await,
     }
 }
 
@@ -2815,21 +2815,18 @@ async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Ver
     }
     Ok(Verification::Navigation {
         loader: result["loaderId"].as_str().map(str::to_owned),
-        entry: None,
+        step: None,
     })
 }
 
-async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Result<Verification> {
+async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i32) -> Result<Verification> {
     let history = history(page).await?;
-    let index = history["currentIndex"]
-        .as_i64()
-        .ok_or_else(|| Error::cdp_msg("Invalid history index"))?
-        + offset;
-    let entry = usize::try_from(index)
+    let (entries, index) = entry_ids(&history)?;
+    let entry = isize::try_from(offset)
         .ok()
-        .and_then(|i| history["entries"].get(i));
+        .and_then(|offset| entries.get(index.checked_add_signed(offset)?));
     // Nothing to navigate to: fail before dispatch rather than claim success.
-    let Some(entry) = entry else {
+    let (Some(&from), Some(&to)) = (entries.get(index), entry) else {
         return Err(Error::coded(
             ErrorCode::HistoryUnavailable,
             format!("no history entry at offset {offset}"),
@@ -2839,13 +2836,13 @@ async fn navigate_history(page: &Page, dispatch: &Dispatch, offset: i64) -> Resu
         .send(
             page.session(),
             "Page.navigateToHistoryEntry",
-            json!({"entryId":entry["id"]}),
+            json!({"entryId":to}),
             false,
         )
         .await?;
     Ok(Verification::Navigation {
         loader: None,
-        entry: entry["id"].as_i64(),
+        step: Some(HistoryStep { from, to }),
     })
 }
 
@@ -2864,12 +2861,45 @@ async fn history(page: &Page) -> Result<Value> {
     }
 }
 
-/// The id of the history entry that the tab shows or is on its way to.
-pub(super) async fn current_entry(page: &Page) -> Result<Option<i64>> {
-    let history = history(page).await?;
+/// The ids of the tab's history entries, and the index of the one that the tab
+/// shows or is on its way to.
+fn entry_ids(history: &Value) -> Result<(Vec<i64>, usize)> {
+    let entries = history["entries"].as_array().into_iter().flatten();
     let index = history["currentIndex"].as_u64().map(usize::try_from);
-    let entry = index.and_then(|index| history["entries"].get(index.ok()?));
-    Ok(entry.and_then(|entry| entry["id"].as_i64()))
+    let Some(Ok(index)) = index else {
+        return Err(Error::cdp_msg("Invalid history index"));
+    };
+    Ok((
+        entries.filter_map(|entry| entry["id"].as_i64()).collect(),
+        index,
+    ))
+}
+
+/// A step through the tab's history, by entry ids.
+#[derive(Clone, Copy)]
+pub(super) struct HistoryStep {
+    from: i64,
+    to: i64,
+}
+
+impl HistoryStep {
+    /// Whether the tab is at the entry it goes to, or has been: see [`Self::done_in`].
+    pub(super) async fn is_done(self, page: &Page) -> Result<bool> {
+        let (entries, index) = entry_ids(&history(page).await?)?;
+        Ok(self.done_in(&entries, index))
+    }
+
+    /// What loads at the entry, such as an iframe that redirects, may have added
+    /// others behind it by now. One that the page added before it went is behind
+    /// the entry it left.
+    fn done_in(self, entries: &[i64], index: usize) -> bool {
+        entries
+            .iter()
+            .take(index + 1)
+            .rev()
+            .take_while(|&&id| id != self.from)
+            .any(|&id| id == self.to)
+    }
 }
 
 #[cfg(test)]
@@ -3031,7 +3061,25 @@ mod tests {
             let reply = json!({"id": command["id"], "result": history});
             test_peer::send_json(&mut peer, reply).await;
         };
-        let (entry, ()) = tokio::join!(super::current_entry(&page), answers);
-        assert_eq!(entry.unwrap(), Some(7));
+        let step = super::HistoryStep { from: 4, to: 7 };
+        let (done, ()) = tokio::join!(step.is_done(&page), answers);
+        assert!(done.unwrap());
+    }
+
+    #[test]
+    fn a_history_step_is_done_once_the_tab_was_at_its_entry() {
+        let back = super::HistoryStep { from: 5, to: 4 };
+        assert!(back.done_in(&[3, 4, 5], 1));
+        // An iframe there went on, which dropped the entry left.
+        assert!(back.done_in(&[3, 4, 6], 2));
+        assert!(back.done_in(&[3, 4, 6, 7], 3));
+        // The page has not gone yet, and may have added an entry of its own.
+        assert!(!back.done_in(&[3, 4, 5], 2));
+        assert!(!back.done_in(&[3, 4, 5, 6], 3));
+        let forward = super::HistoryStep { from: 4, to: 5 };
+        assert!(forward.done_in(&[4, 5], 1));
+        assert!(forward.done_in(&[4, 5, 6], 2));
+        assert!(!forward.done_in(&[4, 5], 0));
+        assert!(!forward.done_in(&[4, 6], 1));
     }
 }
