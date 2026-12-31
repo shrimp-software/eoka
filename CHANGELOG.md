@@ -35,6 +35,18 @@ All notable changes to this project will be documented in this file.
   to. It used to press Tab and then fail with `actionability_changed`.
 - `fill` with a code into boxes of one character each works when they still hold
   an earlier code. It empties them first; it used to stop after one character.
+- Numbers with 16 or 17 digits arrive from the page, and reach it, as they were.
+  The last digit of every tenth such number was wrong (`Math.random()`, sums of prices).
+- `BrowserConfig::ignore_cert_errors` works in pop-ups and service workers of a
+  launched Chrome too. A link that opened a tab with a self-signed certificate
+  ended at Chrome's warning, and a service worker of such a site did not register.
+- An upload no longer counts as done when the page replaced the file input just before
+  the files came. eoka now looks for the new input until the files go out, and
+  fails with `target_stale` if the page is still faster, unless an expectation holds.
+- An upload of a symbolic link gives the page the link's own name, as a file picker does,
+  not that of the file behind it (`photo.png`, not `blob-7f3a`).
+- `label:` finds a file input that the page hides behind its styled label.
+  An upload to it failed after 5 s.
 - `Expectation::network_idle` no longer holds because the link to a distant Chrome
   stood still for that long while the page went on asking. eoka now has Chrome
   confirm it, for one more round trip.

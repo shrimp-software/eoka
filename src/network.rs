@@ -26,7 +26,8 @@ pub struct CapturedRequest {
     pub method: String,
     /// Request headers.
     pub headers: HashMap<String, String>,
-    /// Request body, if present.
+    /// Request body as text. `None` also for one over 64 KiB, a `Blob` or a form with
+    /// files, which Chrome leaves out.
     pub post_data: Option<String>,
     /// Resource type (e.g. "Document", "XHR", "Script").
     pub resource_type: Option<String>,

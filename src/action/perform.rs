@@ -19,7 +19,7 @@ use crate::{
 };
 use futures_util::{future::try_join, FutureExt};
 use serde_json::{json, Value};
-use std::{future::Future, sync::LazyLock, time::Duration};
+use std::{future::Future, path::Path, sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 
 /// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
@@ -284,6 +284,8 @@ pub(super) enum Verification {
     Noop,
     /// The page replaced the target while the button was down.
     ClickLost,
+    /// The page had replaced the file input when the files came to it.
+    FilesLost,
     /// Nothing was sent: the drop-down lacks a requested option, as `error`
     /// says, but may still get it. `loaded`: its document has finished loading.
     NoOption {
@@ -2671,22 +2673,27 @@ async fn clear_editor(
 }
 
 async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Verification> {
-    let valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
-    if valid != true {
-        return Err(Error::coded(
-            ErrorCode::UnsupportedInput,
-            "target does not accept these files",
-        ));
-    }
     let paths = files.to_vec();
-    let (files, expected) = tokio::task::spawn_blocking(move || inspect_upload_files(paths))
+    // Ahead of the look at the input, which the page may replace meanwhile.
+    let inspected = tokio::task::spawn_blocking(move || inspect_upload_files(paths))
         .await
         .map_err(|error| {
             Error::transport_io(
                 "Upload inspection task failed",
                 std::io::Error::other(error),
             )
-        })??;
+        })?;
+    let valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
+    if valid.is_null() {
+        return Err(actionability_changed("the page replaced the file input"));
+    }
+    if valid != true {
+        return Err(Error::coded(
+            ErrorCode::UnsupportedInput,
+            "target does not accept these files",
+        ));
+    }
+    let (files, expected) = inspected?;
     let sent = dispatch.send(
         &node.session,
         "DOM.setFileInputFiles",
@@ -2709,6 +2716,9 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
         Ok(files) if !files.is_null() => files,
         _ => left.map_err(|error| document_replaced(error, "after dispatch"))?,
     };
+    if received == "replaced" {
+        return Ok(Verification::FilesLost);
+    }
     if received == expected {
         return Ok(Verification::Seen(Evidence::Files));
     }
@@ -2718,24 +2728,30 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
     })
 }
 
-/// Canonicalizes upload paths (regular UTF-8 files only) and returns them with
-/// the `{name, size}` list the input's `files` must report afterwards.
+/// Makes upload paths absolute (regular UTF-8 files only) and returns them with
+/// the `{name, size}` list the input's `files` must report afterwards. A link
+/// keeps its own name, as in a file picker: what it leads to may have another.
 fn inspect_upload_files(paths: Vec<String>) -> Result<(Vec<String>, Value)> {
     let mut paths_out = Vec::new();
     let mut evidence = Vec::new();
     let not_utf8 = || Error::invalid_argument("upload path is not UTF-8");
     for path in paths {
-        let path = std::fs::canonicalize(path)?;
-        let metadata = path.metadata()?;
+        let metadata = std::fs::metadata(&path)?;
         if !metadata.is_file() {
             return Err(Error::invalid_argument("upload requires regular files"));
         }
-        let path = path
+        let path = Path::new(&path);
+        let mut absolute = std::fs::canonicalize(match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        })?;
+        absolute.push(path.file_name().ok_or_else(not_utf8)?);
+        let path = absolute
             .into_os_string()
             .into_string()
             .map_err(|_| not_utf8())?;
         // A component of a UTF-8 path is UTF-8 too.
-        let name = std::path::Path::new(&path)
+        let name = Path::new(&path)
             .file_name()
             .ok_or_else(not_utf8)?
             .to_string_lossy();
@@ -3080,6 +3096,19 @@ mod tests {
         let (paths, evidence) = inspect_upload_files(vec![path.to_str().unwrap().into()]).unwrap();
         assert_eq!(paths, [canonical.to_str().unwrap()]);
         assert_eq!(evidence, json!([{"name": "a.txt", "size": 3}]));
+
+        #[cfg(unix)]
+        {
+            let link = directory.join("photo.png");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            let (paths, evidence) =
+                inspect_upload_files(vec![link.to_str().unwrap().into()]).unwrap();
+            assert_eq!(
+                paths,
+                [canonical.with_file_name("photo.png").to_str().unwrap()]
+            );
+            assert_eq!(evidence, json!([{"name": "photo.png", "size": 3}]));
+        }
 
         let error = inspect_upload_files(vec![directory.to_str().unwrap().into()]).unwrap_err();
         assert!(error.to_string().contains("upload requires regular files"));

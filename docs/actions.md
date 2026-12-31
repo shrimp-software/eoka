@@ -753,7 +753,10 @@ fails.
 An upload succeeds once the input held exactly these files (names, sizes and
 count) as the page was told of them. The page may empty or replace the input
 right after, as upload widgets do. Whether it then accepts or sends the files is
-its own business: name an expectation for that.
+its own business: name an expectation for that. If the page had just put another
+input in its place, the upload fails with `target_stale`, or an expectation decides.
+A symbolic link is uploaded under its own name. `label:` finds a file input that
+is hidden behind its label.
 
 ## Horizontal dragging and cleanup
 
