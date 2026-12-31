@@ -27,6 +27,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A click with `Expectation::network_idle` that opens a new tab no longer fails after
+  the click with "Network idle monitoring is not initialized": the current page alone
+  decides. With `Destination::NewTab` it is refused before the click.
 - `reload`, `back` and `forward` fail with `navigation_failed` when the page does not
   load and the tab shows Chrome's error page. They were reported as done.
 - `back` and `forward` no longer run into the deadline when the history entry they

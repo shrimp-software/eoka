@@ -314,7 +314,15 @@ impl Page {
                 "choose a condition that proves a new result",
             ));
         }
-        if options.destination == Destination::Current
+        let idle = expect.needs_idle();
+        if idle && options.destination == Destination::NewTab {
+            return Err(Error::coded(
+                ErrorCode::InvalidExpectation,
+                "network_idle cannot be observed in a new tab, whose first requests went unseen",
+            ));
+        }
+        if idle
+            || options.destination == Destination::Current
             || matches!(expect, Expectation::DownloadStarted)
         {
             return Ok(None);

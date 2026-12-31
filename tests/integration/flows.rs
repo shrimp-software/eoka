@@ -1,7 +1,7 @@
 //! What happens between actions: history, new tabs and downloads.
 
 use crate::support;
-use eoka::{Action, DownloadEvent, ErrorCode, Expectation, Page};
+use eoka::{Action, Destination, DownloadEvent, ErrorCode, Expectation, Page};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -134,5 +134,37 @@ async fn reload_and_back_fail_on_a_page_that_does_not_load() {
     down.store(true, Ordering::SeqCst);
     let error = page.act(Action::back()).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::NavigationFailed, "{error}");
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_new_tab_does_not_decide_whether_the_network_is_idle() {
+    let fixture =
+        support::HttpFixture::html("<a id=open target=_blank href=/report>Report</a>").await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let idle = Expectation::network_idle(Duration::from_millis(200));
+    let receipt = page
+        .locator("#open")
+        .click()
+        .expect(idle.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt.destination_target_id.as_ref(),
+        Some(page.target_id())
+    );
+    let tabs = browser.tabs().await.unwrap().len();
+    // Its first requests went unseen: refused before the click, not after.
+    let error = page
+        .locator("#open")
+        .click()
+        .destination(Destination::NewTab)
+        .expect(Expectation::all([Expectation::DocumentReady, idle]))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidExpectation, "{error}");
+    assert_eq!(browser.tabs().await.unwrap().len(), tabs);
     browser.close().await.unwrap();
 }
