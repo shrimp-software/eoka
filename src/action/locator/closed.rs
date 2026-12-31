@@ -255,9 +255,15 @@ async fn no_hidden_nodes(node: &Node, world: &World) -> bool {
             send("Runtime.evaluate", reachable),
         )
         .await;
-        let detached = transport.detach_session(&session).await;
+        // Nothing depends on its end, a round trip away on a distant Chrome.
+        let leaving = Arc::clone(&transport);
+        let left = session.clone();
+        tokio::spawn(async move {
+            if let Err(error) = leaving.detach_session(&left).await {
+                tracing::debug!("could not end the counting session: {error}");
+            }
+        });
         let (_, before, known, after) = counts?;
-        detached?;
         let known = known["resultCount"].as_u64().filter(|known| *known > 0);
         Ok::<_, Error>(
             known.is_some()
