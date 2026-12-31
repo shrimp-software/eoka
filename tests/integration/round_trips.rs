@@ -505,5 +505,16 @@ async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
             assert_eq!(held, (" ".into(), " x".into()));
         }
     }
+    // The focus moves between the press of the third key and its text.
+    let script = "field.oninput = null; onkeydown = event => { if (event.key === 'c') queueMicrotask(() => document.querySelector('input + input').focus()) }";
+    page.goto(&fixture.url).await.unwrap();
+    page.eval(script).discard().await.unwrap();
+    let error = page
+        .act(fill("abcd", InputMode::Sequential))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionabilityChanged);
+    let held: (String, String) = page.eval("[field.value, other.value]").await.unwrap();
+    assert_eq!(held, ("ab".into(), String::new()));
     distant.close().await;
 }
