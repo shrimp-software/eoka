@@ -435,14 +435,7 @@ pub(super) async fn prepare(
         let opens = editable && wait.is_some() && lock.may_open(page, &props);
         let pointer = opens || needs_pointer(action, &props);
         if unready(action, &props) || (editable && props["editable"] != true && !opens) {
-            dispatch.note(not_actionable(&props));
-            if wait.is_none() {
-                return Err(Error::element_not_visible("Action target"));
-            }
-            if props["boxed"] != true && !std::mem::replace(&mut frame_shown, true) {
-                dispatch.prepare().await?;
-                node.show_frame(page).await;
-            }
+            not_ready(page, &node, &props, dispatch, wait, &mut frame_shown).await?;
             pause().await;
             continue;
         }
@@ -500,6 +493,27 @@ pub(super) async fn prepare(
         *turn = held;
         return Ok(Some(node));
     }
+}
+
+/// Says what the target lacks, an error if the action does not wait for it. A
+/// target without a box may be in an iframe that Chrome skips: shows that, once.
+async fn not_ready(
+    page: &Page,
+    node: &Node,
+    props: &Value,
+    dispatch: &Dispatch,
+    wait: Option<Duration>,
+    frame_shown: &mut bool,
+) -> Result<()> {
+    dispatch.note(not_actionable(props));
+    if wait.is_none() {
+        return Err(Error::element_not_visible("Action target"));
+    }
+    if props["boxed"] != true && !std::mem::replace(frame_shown, true) {
+        dispatch.prepare().await?;
+        node.show_frame(page).await;
+    }
+    Ok(())
 }
 
 /// Whether no action of this kind can start on a target with these properties.
