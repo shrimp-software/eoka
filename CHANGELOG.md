@@ -29,6 +29,9 @@ All notable changes to this project will be documented in this file.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.
+- Finding elements on a very large page that stays as it is takes a tenth of the
+  time from the second look on, and about half on the first: with 50,000 elements
+  1 to 4 ms for a CSS locator, was 10 to 50. Each poll of a wait is such a look.
 
 ### Fixed
 

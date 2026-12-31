@@ -3,23 +3,77 @@ function(query, pick, scope, ...closed) {
     // come in from CDP; open roots are read from their hosts.
     const closedOf = new Map(closed.map(root => [root.host, root]));
     const shadowOf = el => el.shadowRoot || closedOf.get(el);
-    // Whether the document has no shadow roots, looked up once.
-    let light = null;
-    const unshadowed = () => light ??= !closed.length
-        && !Array.prototype.some.call(document.querySelectorAll('*'), el => el.shadowRoot);
+    // Every element of a document or shadow root, in order. Wrapping each for
+    // this world is most of what a look at a large page costs, so those of a
+    // large root are held until anything in it is added, removed or moved.
+    // Adding a shadow root is no such change: `treeOf` asks the elements again.
+    const elementsIn = root => {
+        const held = globalThis.eokaElements ??= new WeakMap();
+        const last = held.get(root);
+        if (last) {
+            if (!last.observer.takeRecords().length && last.elements[0] === root.firstElementChild) return last.elements;
+            last.drop();
+        }
+        const list = root.querySelectorAll('*');
+        const elements = [];
+        for (let i = 0, count = list.length; i < count; i++) elements.push(list[i]);
+        if (elements.length >= 2000) {
+            const drop = () => {
+                observer.disconnect();
+                held.delete(root);
+            };
+            const observer = new MutationObserver(drop);
+            observer.observe(root, { childList: true, subtree: true });
+            held.set(root, { elements, observer, drop });
+        }
+        return elements;
+    };
+    // The elements of a root and, as [index, shadow root], its shadow hosts,
+    // looked up once.
+    const trees = new Map();
+    const treeOf = root => {
+        let tree = trees.get(root);
+        if (!tree) {
+            const elements = elementsIn(root);
+            const hosts = [];
+            for (let i = 0, count = elements.length; i < count; i++) {
+                const shadow = elements[i].shadowRoot;
+                if (shadow) hosts.push([i, shadow]);
+            }
+            if (closed.length) {
+                for (let i = 0; i < elements.length; i++) {
+                    const shadow = closedOf.get(elements[i]);
+                    if (shadow) hosts.push([i, shadow]);
+                }
+                hosts.sort(([a], [b]) => a - b);
+            }
+            trees.set(root, tree = { elements, hosts });
+        }
+        return tree;
+    };
+    const unshadowed = () => !treeOf(document).hosts.length;
     // Every element matching `selector` in the document and its shadow
     // roots, in composed order: a host's shadow matches follow the host.
     const deepAll = selector => {
-        if (unshadowed()) {
-            return Array.from(document.querySelectorAll(selector));
-        }
+        // What these stand for depends on where the search starts.
+        const relative = /[&\\]|:(scope|host)/i.test(selector) && !unshadowed();
         const out = [];
         const walk = root => {
-            for (const el of root.querySelectorAll('*')) {
-                if (el.matches(selector)) out.push(el);
-                const shadow = shadowOf(el);
-                if (shadow) walk(shadow);
+            const { elements, hosts } = treeOf(root);
+            const found = selector === '*' ? elements
+                : relative ? elements.filter(el => el.matches(selector)) : root.querySelectorAll(selector);
+            const count = found.length;
+            let next = 0;
+            let at = 0;
+            for (const [host, shadow] of hosts) {
+                for (; next < count; next++) {
+                    while (at <= host && elements[at] !== found[next]) at++;
+                    if (at > host) break;
+                    out.push(found[next]);
+                }
+                walk(shadow);
             }
+            for (; next < count; next++) out.push(found[next]);
         };
         walk(document);
         return out;
@@ -29,13 +83,7 @@ function(query, pick, scope, ...closed) {
     // The document and every shadow root in it, outer ones first.
     const allRoots = () => {
         const roots = [document];
-        if (unshadowed()) return roots;
-        for (const root of roots) {
-            for (const el of root.querySelectorAll('*')) {
-                const shadow = shadowOf(el);
-                if (shadow) roots.push(shadow);
-            }
-        }
+        for (const root of roots) roots.push(...treeOf(root).hosts.map(([, shadow]) => shadow));
         return roots;
     };
     UNSEEN_TEXT;

@@ -253,6 +253,77 @@ async fn a_text_search_does_not_read_the_page_once_per_wrapper() {
     browser.close().await.unwrap();
 }
 
+/// Listing a large page costs more than the search, and a wait searches on every
+/// poll. The list is used again until the page changes, and never after.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_large_page_is_listed_once_until_it_changes() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page("data:text/html,<!doctype html><body>")
+        .await
+        .unwrap();
+    let current = current();
+    let looks: Value = page
+        .eval(&format!(
+            "(() => {{
+                document.body.innerHTML = '<p>Item</p>'.repeat(3000) + '<div id=host></div><p class=t id=last></p>';
+                const query = Document.prototype.querySelectorAll;
+                let listed = 0;
+                Document.prototype.querySelectorAll = function (selector) {{
+                    listed += selector === '*';
+                    return query.call(this, selector);
+                }};
+                const search = {current};
+                const look = (...closed) => {{
+                    listed = 0;
+                    const found = search({{ kind: 'css', selector: '.t' }}, null, null, ...closed) || [];
+                    return [listed, found.map(el => el.id).join(' ')];
+                }};
+                const looks = [look(), look()];
+                const make = id => Object.assign(document.createElement('section'), {{ id, className: 't' }});
+                const host = document.getElementById('host');
+                const root = host.attachShadow({{ mode: 'open' }});
+                looks.push(look());
+                root.append(make('inner'));
+                looks.push(look());
+                const inner = root.firstChild.attachShadow({{ mode: 'closed' }});
+                inner.append(make('closed'));
+                looks.push(look(), look(inner));
+                document.body.prepend(make('first'));
+                looks.push(look(), look());
+                document.body.append(host);
+                looks.push(look());
+                document.getElementById('first').remove();
+                looks.push(look());
+                document.open();
+                document.write('<b class=t id=new></b>');
+                document.close();
+                looks.push(look());
+                return looks;
+            }})()"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        looks,
+        serde_json::json!([
+            [1, "last"],
+            [0, "last"],
+            [0, "last"],
+            [0, "inner last"],
+            [0, "inner last"],
+            [0, "inner closed last"],
+            [1, "first inner last"],
+            [0, "first inner last"],
+            [1, "first last inner"],
+            [1, "last inner"],
+            [1, "new"],
+        ])
+    );
+    browser.close().await.unwrap();
+}
+
 /// The ids of what `text:` finds, in order.
 async fn ids(page: &eoka::Page, text: &str) -> Vec<String> {
     let mut ids = Vec::new();
