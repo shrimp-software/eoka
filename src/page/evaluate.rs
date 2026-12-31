@@ -398,6 +398,18 @@ pub(super) fn decode_lenient<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
 
+    // Regression: serde_json's fast reading of numbers got the last digit of
+    // every tenth one wrong.
+    #[test]
+    fn numbers_arrive_with_every_digit() {
+        for sent in ["2.208722311793201e-14", "374.92541465588806"] {
+            let object = format!(r#"{{"type":"number","value":{sent}}}"#);
+            let remote = serde_json::from_str(&object).unwrap();
+            let read: f64 = serde_json::from_value(evaluated_value(remote).unwrap()).unwrap();
+            assert_eq!(read.to_bits(), sent.parse::<f64>().unwrap().to_bits());
+        }
+    }
+
     #[test]
     fn explicit_null_is_a_value_but_undefined_is_not() {
         let remote = serde_json::from_value(

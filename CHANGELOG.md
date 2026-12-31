@@ -27,6 +27,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Numbers with 16 or 17 digits arrive from the page, and reach it, as they were.
+  The last digit of every tenth such number was wrong (`Math.random()`, sums of prices).
 - `BrowserConfig::ignore_cert_errors` works in pop-ups and service workers of a
   launched Chrome too. A link that opened a tab with a self-signed certificate
   ended at Chrome's warning, and a service worker of such a site did not register.
