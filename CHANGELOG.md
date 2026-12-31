@@ -24,6 +24,11 @@ All notable changes to this project will be documented in this file.
   trip for each character instead of three. From 150 ms away, 100 characters missed
   the 30 s deadline; now they take 17 s at machine speed and 29 s at a person's pace.
   `select` takes a third fewer round trips there.
+  A `select` with a `DispatchObserver` sends its keys without waiting for each
+  answer too, still asking the observer about one after another: from 150 ms away
+  one that types ten characters takes 3.3 s instead of 6.9.
+- `Locator::all` on a distant Chrome takes three round trips instead of four when
+  there are few matches.
   A key that is on its way when the page moves the focus is dropped instead of
   going into the next field or pressing a button there.
 - Reading an element that `Locator::element` returned (`text`, `value`,

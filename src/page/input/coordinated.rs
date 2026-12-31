@@ -860,7 +860,7 @@ impl Sink<'_> {
     }
 
     /// [`Self::send`] for an event its observer has been asked about.
-    async fn send_announced(
+    pub(super) async fn send_announced(
         self,
         session: &Session,
         method: &str,

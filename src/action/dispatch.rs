@@ -49,11 +49,6 @@ impl Dispatch {
         self.deadline
     }
 
-    /// Whether an observer accepts each command before it is sent.
-    pub(crate) fn observed(&self) -> bool {
-        self.observer.is_some()
-    }
-
     pub(crate) fn state(&self) -> DispatchState {
         let tokens = self.tokens.lock_unpoisoned();
         if !tokens.iter().any(|(token, _)| token.may_have_been_sent()) {
