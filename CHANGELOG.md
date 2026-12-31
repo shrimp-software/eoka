@@ -48,7 +48,8 @@ All notable changes to this project will be documented in this file.
   an iframe or a worker loaded went out without the headers and with the old user
   agent. `Page::set_javascript_enabled` also applies to iframes of other sites. In
   plain mode, eoka attaches to a page's iframes and workers from the first of these
-  calls on. The headers of one `goto` still stay with the page itself.
+  calls on. The headers of one `goto` still stay with the page itself. An iframe that
+  hangs holds up the first such call by 2 s and later ones by 0.25.
 - A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
   give the video, which goes on if the page is loaded again. It was lost before.
 - A recording ends with what the page shows when it is stopped. The last change,
