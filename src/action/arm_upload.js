@@ -1,5 +1,5 @@
-function(n) {
-    if (!this.isConnected) return null;
+function(n, anyway) {
+    if (!this.isConnected && !anyway) return null;
     if (!(this instanceof HTMLInputElement) || this.type !== 'file' || (n > 1 && !this.multiple)) return false;
     globalThis.eokaUpload?.stop();
     const noted = { files: null };
@@ -8,7 +8,7 @@ function(n) {
         if (!event.isTrusted || noted.files || (event.currentTarget !== this && event.composedPath()[0] !== this)) return;
         noted.files = Array.from(this.files, f => ({ name: f.name, size: f.size }));
         // The page put another input here meanwhile, and may not hear this one.
-        if (!event.composedPath().includes(this.ownerDocument)) noted.files = 'replaced';
+        if (!event.composedPath().includes(this.ownerDocument)) noted.files = { replaced: noted.files };
         noted.arrive(noted.files);
     };
     // The window hears it before the page's own handlers; it cannot tell

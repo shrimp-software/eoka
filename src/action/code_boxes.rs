@@ -149,7 +149,10 @@ impl<'a> Boxes<'a> {
     /// What `focus.js` answers for the current box, and the key releases seen.
     async fn look(&self, at: &At) -> Result<(Value, Option<u64>)> {
         let object = at.followed.as_ref().unwrap_or(&self.node.object);
-        let answer = self.node.call_at(object, TAKES_TEXT, vec![self.next_key(at)]).await?;
+        let answer = self
+            .node
+            .call_at(object, TAKES_TEXT, vec![self.next_key(at)])
+            .await?;
         Ok(serde_json::from_str(
             answer["value"].as_str().unwrap_or_default(),
         )?)

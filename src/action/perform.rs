@@ -619,6 +619,7 @@ async fn look_up(
     }
     let pick = match action {
         Action::ScrollIntoView { .. } => Pick::whole(target),
+        Action::Upload { .. } => Pick::File(target.index),
         _ => Pick::one(target),
     };
     resolve_settled(page, target, pick, &look, &Unread::default(), || {
@@ -2683,9 +2684,14 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
                 std::io::Error::other(error),
             )
         })?;
-    let valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
+    let mut valid = node.call(ARM_UPLOAD, vec![json!(files.len())]).await?;
     if valid.is_null() {
-        return Err(actionability_changed("the page replaced the file input"));
+        // A page that keeps drawing it anew is always ahead of a distant eoka.
+        if !dispatch.missed_again() || !takes_files_itself(node).await {
+            return Err(actionability_changed("the page replaced the file input"));
+        }
+        let args = vec![json!(files.len()), json!(true)];
+        valid = node.call(ARM_UPLOAD, args).await?;
     }
     if valid != true {
         return Err(Error::coded(
@@ -2712,12 +2718,15 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
         },
     )
     .await?;
-    let received = match arrived {
+    let mut received = match arrived {
         Ok(files) if !files.is_null() => files,
         _ => left.map_err(|error| document_replaced(error, "after dispatch"))?,
     };
-    if received == "replaced" {
-        return Ok(Verification::FilesLost);
+    if let Some(files) = received.get_mut("replaced").map(Value::take) {
+        if !takes_files_itself(node).await {
+            return Ok(Verification::FilesLost);
+        }
+        received = files;
     }
     if received == expected {
         return Ok(Verification::Seen(Evidence::Files));
@@ -2725,6 +2734,33 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
     Ok(Verification::Properties {
         field: Evidence::Files,
         expected,
+    })
+}
+
+/// Whether the page listens to the file input itself, and so hears of files even
+/// if it has put another input in its place. Most frameworks listen to what is
+/// around it and do not.
+async fn takes_files_itself(node: &Node) -> bool {
+    let listeners = async {
+        // Seen from eoka's own world, it has none of the page's listeners.
+        let id = super::locator::describe(&node.session, &node.object).await?;
+        let group = "eoka-upload";
+        let page_side = json!({ "backendNodeId": id, "objectGroup": group });
+        let resolved: Value = node.session.send("DOM.resolveNode", &page_side).await?;
+        let target = json!({ "objectId": resolved["object"]["objectId"] });
+        let session = &node.session;
+        let found: Value = session
+            .send("DOMDebugger.getEventListeners", &target)
+            .await?;
+        let group = json!({ "objectGroup": group });
+        let _: Value = session.send("Runtime.releaseObjectGroup", &group).await?;
+        Ok::<_, Error>(found)
+    };
+    listeners.await.is_ok_and(|found| {
+        found["listeners"].as_array().is_some_and(|all| {
+            all.iter()
+                .any(|one| one["type"] == "change" || one["type"] == "input")
+        })
     })
 }
 

@@ -488,10 +488,15 @@ async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
             page.goto(&fixture.url).await.unwrap();
             let set = format!("next = '{next}'; after = {}", after.len());
             page.eval(&set).discard().await.unwrap();
-            let error = page.act(fill(&format!("{after}  de"), mode)).await.unwrap_err();
+            let error = page
+                .act(fill(&format!("{after}  de"), mode))
+                .await
+                .unwrap_err();
             assert_eq!(error.code(), eoka::ErrorCode::ActionabilityChanged);
-            let held: (String, String, u32) =
-                page.eval("[field.value, other.value, clicks]").await.unwrap();
+            let held: (String, String, u32) = page
+                .eval("[field.value, other.value, clicks]")
+                .await
+                .unwrap();
             assert_eq!(held, (after.into(), String::new(), 0), "{next} {mode:?}");
             // The field takes the same key again, and so do others.
             page.locator("#field").fill(" ").await.unwrap();

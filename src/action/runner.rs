@@ -717,7 +717,8 @@ impl Page {
             Verification::FilesLost => {
                 return Err(Error::coded(
                     ErrorCode::TargetStale,
-                    "the page replaced the file input as it got the files",
+                    "the page replaced the file input as it got the files, so it may not have \
+                     noticed them: look at what it shows before you upload them again",
                 ));
             }
             Verification::NoOption { error, .. } | Verification::StartOver(error) => {

@@ -301,7 +301,7 @@ function(query, pick, scope, ...closed) {
                 wider = () => {
                     const found = shown.filter(el => [...labelsFor(el), ...referencedBy(el, 'aria-labelledby')].some(spelled));
                     // Pages hide a file input behind its styled label.
-                    return found.length ? found : controls.filter(el => el.type === 'file' && named(el));
+                    return found.length || !pick?.file ? found : controls.filter(el => el.type === 'file' && named(el));
                 };
                 return shown.filter(named);
             }
