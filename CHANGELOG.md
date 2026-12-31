@@ -145,6 +145,12 @@ All notable changes to this project will be documented in this file.
   that takes the choice in a handler above the drop-down gets it once. A
   drop-down that is drawn anew and then holds something else is
   `OutcomeUnknown` too, not a success.
+- `select_by_label` picks the option with that label if others have the same value,
+  as in a list of dialling codes ("Canada" and "United States" are both `+1`). It
+  took the first or last one with the value and reported success. With several
+  labels, all options that had one of the values were chosen.
+- `select` by label finds an option by its `label` attribute, which is what Chrome
+  shows.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.

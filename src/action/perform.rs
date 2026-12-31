@@ -102,32 +102,39 @@ static SETTLED: LazyLock<String> = LazyLock::new(|| {
 /// For each entry of `v`, the enabled options matching it by value (with
 /// `byValue`), else by exact trimmed label, else by a label that looks the same
 /// (as text locators compare: composed accents, any white space as one space, no
-/// invisible characters): how many, and the value of the first. Null when there
-/// is none.
-const SELECT_LOOKUP: &str = "function(v,byValue){const values=new Map(),labels=new Map();const add=(map,key,value)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,value])};for(const o of Array.from(this.options || [])){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,o.value);add(labels,o.text.trim(),o.value)}let like;const squash=s=>s.normalize('NFC').replace(/[\\u00AD\\u061C\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]/g,'').replace(/\\s+/g,' ').trim();const alike=t=>{if(!like){like=new Map();for(const [label,[count,value]] of labels){const key=squash(label),found=like.get(key);if(found)found[0]+=count;else like.set(key,[count,value])}}return like.get(squash(t))};return v.map(t=>values.get(t)||labels.get(t)||alike(t)||null)}";
+/// invisible characters), else by the text that a `label` attribute hides: how
+/// many, and the key of the first (see `option_key.js`). Null when there is none.
+const SELECT_LOOKUP: &str = concat!("function(v,byValue){", include_str!("option_key.js"), "const values=new Map(),labels=new Map(),texts=new Map();const add=(map,key,option)=>{const found=map.get(key);if(found)found[0]++;else map.set(key,[1,option])};for(const [o,key] of optionKeys(this)){if(o.disabled||o.closest('optgroup[disabled]'))continue;if(byValue)add(values,o.value,key);add(labels,o.label.trim(),key);if(o.text!==o.label)add(texts,o.text.trim(),key)}let like;const squash=s=>s.normalize('NFC').replace(/[\\u00AD\\u061C\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]/g,'').replace(/\\s+/g,' ').trim();const alike=t=>{if(!like){like=new Map();for(const [label,[count,option]] of labels){const key=squash(label),found=like.get(key);if(found)found[0]+=count;else like.set(key,[count,option])}}return like.get(squash(t))};return v.map(t=>values.get(t)||labels.get(t)||alike(t)||texts.get(t)||null)}");
 /// The labels of a select's enabled options (at most 20), or null for an
 /// element that is not a select.
-const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.text.trim())}";
+const SELECT_LABELS: &str = "function(){if(!(this instanceof HTMLSelectElement))return null;return Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).slice(0,20).map(o=>o.label.trim())}";
 /// Whether the document has loaded, for a select that lacks some entry of `v`
 /// (values with `byValue`, labels with `byLabel`). Null if more options would
 /// not help: the element is not a select, takes one option only, or has two
 /// with the label.
-const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof HTMLSelectElement)||(v.length>1&&!this.multiple))return null;const values=new Set(),labels=new Map();for(const o of Array.from(this.options)){if(o.disabled||o.closest('optgroup[disabled]'))continue;values.add(o.value);const label=o.text.trim();labels.set(label,(labels.get(label)||0)+1)}if(byLabel&&v.some(t=>!(byValue&&values.has(t))&&labels.get(t)>1))return null;return this.ownerDocument.readyState==='complete'}";
-/// Whether a select can take every value in `v`, each an enabled option.
-const SELECT_VALID: &str = "function(v){return this instanceof HTMLSelectElement && (this.multiple || v.length<=1) && (enabled=>v.every(x=>enabled.has(x)))(new Set(Array.from(this.options).filter(o=>!o.disabled&&!o.closest('optgroup[disabled]')).map(o=>o.value)))}";
+const OPTIONS_LOADED: &str = "function(v,byValue,byLabel){if(!(this instanceof HTMLSelectElement)||(v.length>1&&!this.multiple))return null;const values=new Set(),labels=new Map();for(const o of Array.from(this.options)){if(o.disabled||o.closest('optgroup[disabled]'))continue;values.add(o.value);const label=o.label.trim();labels.set(label,(labels.get(label)||0)+1)}if(byLabel&&v.some(t=>!(byValue&&values.has(t))&&labels.get(t)>1))return null;return this.ownerDocument.readyState==='complete'}";
+/// The keys of the options a select holds (see `option_key.js`), if it can take
+/// every one in `v`, each an enabled option. Else null.
+const SELECT_HELD: &str = concat!(
+    "function(v){",
+    include_str!("option_key.js"),
+    "if(!(this instanceof HTMLSelectElement)||(!this.multiple&&v.length>1))return null;const keys=optionKeys(this);const enabled=new Set();for(const [o,key] of keys)if(!o.disabled&&!o.closest('optgroup[disabled]'))enabled.add(key);return v.every(x=>enabled.has(x))?chosenKeys(this,keys):null}"
+);
 /// Select exactly the options in `v` and dispatch bubbling `input` and `change`
 /// events. Changes nothing if the page has replaced the select (null) or taken
 /// one of the options out of it (false). Else the [`Choice`] once the page has
 /// handled the events.
 const SELECT_VALUES: &str = concat!(
     "function(v){",
+    include_str!("option_key.js"),
     include_str!("choice.js"),
-    "if(!this.isConnected)return null;const options=Array.from(this.options);const present=new Set(options.map(o=>o.value));if(!v.every(x=>present.has(x)))return false;globalThis.__eoka_choice?.stop(null);const wanted=new Set(v);for(const o of options)o.selected=wanted.has(o.value);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return choice(this,true)}"
+    "if(!this.isConnected)return null;const keys=optionKeys(this);const present=new Set(keys.values());if(!v.every(x=>present.has(x)))return false;globalThis.__eoka_choice?.stop(null);const wanted=new Set(v);for(const o of this.options)o.selected=wanted.has(keys.get(o));this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return choice(this,true)}"
 );
 /// The [`Choice`] once the page has handled the next `change` that picks the
-/// given value; see `next_choice.js`.
+/// option with the given key; see `next_choice.js`.
 const NEXT_CHOICE: &str = concat!(
     "function(wanted){",
+    include_str!("option_key.js"),
     include_str!("choice.js"),
     "return (",
     include_str!("next_choice.js"),
@@ -136,6 +143,7 @@ const NEXT_CHOICE: &str = concat!(
 /// The [`Choice`] now. Ends [`NEXT_CHOICE`].
 const CHOICE: &str = concat!(
     "function(){",
+    include_str!("option_key.js"),
     include_str!("choice.js"),
     "const watch=globalThis.__eoka_choice;delete globalThis.__eoka_choice;watch?.stop(null);return choice(this,!!watch?.picked)}"
 );
@@ -188,7 +196,7 @@ const DROP_EFFECT: &str = "function(){return globalThis.__eoka_drop}";
 pub(super) struct Choice {
     /// The page got the event for the wanted option.
     picked: bool,
-    /// The values it holds.
+    /// The keys of the options it holds; see `option_key.js`.
     pub(super) selected: Vec<String>,
     /// It holds none, or an option that is none, such as "Actions...".
     prompt: bool,
@@ -1389,6 +1397,13 @@ fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() <= 0.5 && (a.1 - b.1).abs() <= 0.5
 }
 
+/// The values of the options with these keys; see `option_key.js`.
+pub(super) fn option_values(keys: &Value) -> Value {
+    let keys = keys.as_array().into_iter().flatten();
+    keys.filter_map(|key| key.as_str()?.split('\0').next())
+        .collect()
+}
+
 /// `values` sorted and deduplicated, the form a select's `selected`
 /// property is compared in.
 pub(super) fn normalized_values(values: &[String]) -> Vec<String> {
@@ -1845,24 +1860,27 @@ async fn select_values(
             _ => Ok(None),
         }
     };
-    let (valid, props, way) = Box::pin(futures_util::future::join3(
-        node.call(SELECT_VALID, vec![json!(values)]),
+    let (held, props, way) = Box::pin(futures_util::future::join3(
+        node.call(SELECT_HELD, vec![json!(values)]),
         node.properties(),
         way,
     ))
     .await;
-    if valid? != true {
+    let held: Option<Vec<String>> = serde_json::from_value(held?)?;
+    let Some(mut existing) = held else {
         if let [value] = values.as_slice() {
             return Err(no_option(node, value, by, 0).await);
         }
         return Err(options_unavailable());
-    }
+    };
     dispatch.note_blocker(None);
     let expected = normalized_values(&values);
     let props = props?;
-    let mut existing: Vec<String> = serde_json::from_value(props["selected"].clone())?;
     existing.sort();
-    if existing == expected {
+    // Asked for by its value, any option that has it will do.
+    let satisfied =
+        by == OptionMatch::Value && Node::property(&props, "selected") == json!(expected);
+    if existing == expected || satisfied {
         return Ok(Verification::Noop);
     }
     let picked = match (values.as_slice(), way?) {
@@ -1942,7 +1960,11 @@ pub(super) async fn redrawn_choice(
     let Some(node) = resolve(page, target, None).await? else {
         return Ok(None);
     };
-    if node.call(SELECT_VALID, vec![wanted.clone()]).await? != true {
+    if node
+        .call(SELECT_HELD, vec![wanted.clone()])
+        .await?
+        .is_null()
+    {
         return Ok(None);
     }
     choice_now(&node).await.map(Some)

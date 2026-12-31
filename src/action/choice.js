@@ -14,5 +14,5 @@ const choice = (select, picked) => {
     const back = !select.multiple && !wrong && select.selectedIndex <= 0;
     const prompt = back && (select.selectedIndex < 0 || titled);
     const counts = number && others.some(o => /\d/.test(o.label));
-    return { picked, selected: Array.from(select.selectedOptions, o => o.value), prompt, first: back && !counts };
+    return { picked, selected: chosenKeys(select), prompt, first: back && !counts };
 };

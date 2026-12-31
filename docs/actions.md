@@ -727,6 +727,9 @@ page.locator("input[type='file']").upload(["/path/to/file.pdf"]).await?;   // an
 page.locator("input[type='file']").upload(["/a.pdf", "/b.pdf"]).await?;
 ```
 
+Two options may share a value, as countries do in a list of dialling codes: a
+label picks its own option, and a value the first enabled one that has it.
+
 A label need not hold the invisible characters of the option's text (soft
 hyphens, direction marks); any white space counts as one space, and accents
 match however they are composed. If two options match only that way, `select`

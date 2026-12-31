@@ -1,5 +1,5 @@
 use crate::support::{self, HttpFixture, Response};
-use eoka::{ActionOptions, DispatchState};
+use eoka::{Action, ActionOptions, DispatchState, ErrorCode, Evidence, Expectation};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -1293,5 +1293,83 @@ async fn a_file_name_in_any_script_survives_without_a_locale() {
     };
     assert_eq!(download.suggested_filename, "報告書 größe.txt");
     watch.stop().await.unwrap();
+    browser.close().await.unwrap();
+}
+
+const DIAL: &str = "<option value=''>Code</option><option value='+44'>United Kingdom</option><option value='+44'>Jersey</option><option value='+1' disabled>Unlisted</option><option value='+1'>United States</option><option value='+1'>Canada</option>";
+
+// A label names one option, whatever others have the same value.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_picks_the_labelled_option_among_some_with_one_value() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    let far = (0..60).map(|i| format!("<option value='+{}'>Land {i}</option>", i / 2));
+    let far = far.collect::<Vec<_>>().concat();
+    let show = |kind: &str, options: &str| {
+        let html = format!("<select id=s {kind}>{options}</select>");
+        let html = serde_json::to_string(&html).unwrap();
+        let script =
+            format!("document.body.innerHTML={html};window.changes=0;s.onchange=()=>changes++;0");
+        let page = page.clone();
+        async move { page.eval(&script).discard().await.unwrap() }
+    };
+    let held = || async {
+        page.eval::<Vec<String>>("[...s.selectedOptions].map(o=>o.label).concat(String(changes))")
+            .await
+            .unwrap()
+    };
+    for (kind, options, labels, times) in [
+        ("", DIAL, vec!["Canada"], "1"),
+        ("", DIAL, vec!["United States"], "1"),
+        ("", DIAL, vec!["Jersey"], "1"),
+        ("", &far, vec!["Land 41"], "1"),
+        ("size=4", DIAL, vec!["Canada"], "1"),
+        ("multiple", DIAL, vec!["Jersey", "United States"], "1"),
+    ] {
+        show(kind, options).await;
+        let receipt = page.locator("#s").select_by_label(labels.clone()).await;
+        assert_eq!(receipt.unwrap().verification, Some(Evidence::Selected));
+        let want = [labels, vec![times]].concat();
+        assert_eq!(held().await, want, "{kind}");
+    }
+    show("", DIAL).await;
+    // From one to the other, and back by the value they share.
+    for (label, times) in [("United States", "1"), ("Canada", "2")] {
+        page.locator("#s").select_by_label([label]).await.unwrap();
+        assert_eq!(held().await, [label, times]);
+    }
+    let receipt = page.locator("#s").select(["+1"]).await.unwrap();
+    assert_eq!(receipt.verification, Some(Evidence::AlreadySatisfied));
+    page.locator("#s").select(["+44"]).await.unwrap();
+    assert_eq!(held().await, ["United Kingdom", "3"]);
+    // The page puts it back in place, and draws it anew.
+    for handler in [
+        "s.onchange=()=>{const at=s.selectedIndex;s.selectedIndex=0;setTimeout(()=>{s.selectedIndex=at;changes++;s.after('handled')},20)}",
+        "s.onchange=()=>{const at=s.selectedIndex;setTimeout(()=>{const n=s.cloneNode(true);s.replaceWith(n);n.selectedIndex=at;changes++;n.after('handled')})}",
+    ] {
+        show("", DIAL).await;
+        page.eval(handler).discard().await.unwrap();
+        page.locator("#s").select_by_label(["Canada"]).await.unwrap();
+        page.wait_until(Expectation::text_contains("body", "handled")).await.unwrap();
+        assert_eq!(held().await, ["Canada", "1"], "{handler}");
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_finds_an_option_by_its_label_attribute() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<select id=s><option value=a label=Alpha>one<option value=b label=Beta>two</select>'")
+        .discard()
+        .await
+        .unwrap();
+    for (label, value) in [("Beta", "b"), ("Alpha", "a"), ("two", "b")] {
+        page.locator("#s").select_by_label([label]).await.unwrap();
+        let held: String = page.eval("s.value").await.unwrap();
+        assert_eq!(held, value, "{label}");
+    }
     browser.close().await.unwrap();
 }

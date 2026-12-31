@@ -298,7 +298,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:753
+docs/actions.md:756
 
 ```rust,no_run
 #![allow(unused)]
@@ -317,7 +317,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:792
+docs/actions.md:795
 
 ```rust,no_run
 #![allow(unused)]
