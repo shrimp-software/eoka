@@ -148,6 +148,9 @@ All notable changes to this project will be documented in this file.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.
+- A click, or typing into a grid cell, no longer runs into its deadline when an
+  iframe loads a new page while the pointer is on its way there. Chrome never
+  answers that move; after 2 s the action now starts over in the new page.
 
 ## [0.27.3] - 2026-12-29
 
