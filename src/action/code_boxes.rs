@@ -13,15 +13,18 @@ use serde_json::{json, Value};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::Instant;
 
+/// See `code_boxes.js`, and `stray_key.js` for the `key` of the next character.
 const FOLLOW: &str = concat!(
-    "function(typed,followed){",
+    "function(typed,followed,key){",
     include_str!("focus.js"),
+    include_str!("stray_key.js"),
     include_str!("box_row.js"),
-    "return ",
+    "const next=",
     include_str!("code_boxes.js"),
     "(this,",
     include_str!("input_target.js"),
-    ",typed,followed)}"
+    ",typed,followed);",
+    "watchKey(this,next===true?key:null);return next}"
 );
 /// `TAKES_TEXT`, and how many trusted key releases the document's window has
 /// seen, which no page can tell was asked. With `key`, the key of the next
@@ -129,19 +132,24 @@ impl<'a> Boxes<'a> {
         Ok(())
     }
 
-    /// What `focus.js` answers for the current box, and the key releases seen.
-    async fn look(&self, at: &At) -> Result<(Value, Option<u64>)> {
-        let object = at.followed.as_ref().unwrap_or(&self.node.object);
-        // To a near page the next key is on its way at once.
-        let distant = self.node.session.transport().distance().is_some();
-        let key = self.text.get(at.typed).filter(|_| distant);
-        let key = match key {
+    /// The key of the next character, for a page so far away that the focus may
+    /// move while that key is under way.
+    fn next_key(&self, at: &At) -> Value {
+        if self.node.session.transport().distance().is_none() {
+            return Value::Null;
+        }
+        match self.text.get(at.typed) {
             Some('\n') => json!("Enter"),
             // It may go in without a key.
             None | Some('\t') => Value::Null,
             Some(ch) => json!(ch.to_string()),
-        };
-        let answer = self.node.call_at(object, TAKES_TEXT, vec![key]).await?;
+        }
+    }
+
+    /// What `focus.js` answers for the current box, and the key releases seen.
+    async fn look(&self, at: &At) -> Result<(Value, Option<u64>)> {
+        let object = at.followed.as_ref().unwrap_or(&self.node.object);
+        let answer = self.node.call_at(object, TAKES_TEXT, vec![self.next_key(at)]).await?;
         Ok(serde_json::from_str(
             answer["value"].as_str().unwrap_or_default(),
         )?)
@@ -174,7 +182,7 @@ impl<'a> Boxes<'a> {
         let moved = at.followed.is_some();
         let until = Instant::now() + FOCUS_MOVE;
         loop {
-            let args = vec![json!(typed.to_string()), json!(moved)];
+            let args = vec![json!(typed.to_string()), json!(moved), self.next_key(at)];
             let answer = self.node.call_at(object, FOLLOW, args).await;
             let answer = answer.map_err(replaced)?;
             if let Some(next) = answer["objectId"].as_str() {
