@@ -88,8 +88,28 @@ function(query, pick, scope, ...closed) {
     };
     UNSEEN_TEXT;
     SPELLED_IN;
-    // As text_candidates.js: one space per whitespace run, NFC, nothing unseen.
-    const squash = s => (s || '').replace(unseen, '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    // One space per whitespace run, NFC, nothing unseen. Most text is printable
+    // ASCII with single spaces already, which stays as it is.
+    const squash = s => !s || /^[!-~]+(?: [!-~]+)*$/.test(s) ? s || ''
+        : s.replace(unseen, '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    // Whether what an element shows cannot hold `wanted`, by its `textContent`,
+    // which costs far less than `innerText`: that leaves out what is not shown and
+    // changes case and spaces, but keeps the order of the letters. Other letters
+    // than ASCII, which CSS and Unicode write in more than one way, rule nothing out.
+    const lacking = wanted => {
+        const letters = squash(wanted).toLowerCase().replace(/ /g, '');
+        if (!/^[!-~]+$/.test(letters)) return () => false;
+        return content => {
+            if (/[^\x00-\x7F]/.test(content)) return false;
+            const held = content.toLowerCase();
+            let at = -1;
+            for (const letter of letters) {
+                at = held.indexOf(letter, at + 1);
+                if (at < 0) return true;
+            }
+            return false;
+        };
+    };
     // `innerText` leaves out what a <slot> shows, the light text of the shadow
     // host, so an element that holds slots is read as it is drawn.
     const slotted = el => el.getRootNode() instanceof ShadowRoot && el.querySelector('slot') !== null;
@@ -135,6 +155,7 @@ function(query, pick, scope, ...closed) {
         return shown !== null && !shown.checkVisibility({ visibilityProperty: true });
     };
     const referencedBy = (el, attribute) => {
+        if (!el.hasAttribute(attribute)) return [];
         const ids = (el.getAttribute(attribute) || '').split(/\s+/).filter(Boolean);
         const root = el.getRootNode();
         return ids.map(id => root.getElementById?.(id) || document.getElementById(id)).filter(Boolean);
@@ -232,7 +253,8 @@ function(query, pick, scope, ...closed) {
         'option', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'treeitem', 'tooltip']);
     // A simplified accessible name: labelledby, aria-label, <label>s, the
     // element's own alternatives, its text for name-from-content roles, title.
-    const nameOf = (el, role) => {
+    // With `lacks`, from `lacking`, a name that it rules out may read as none.
+    const nameOf = (el, role, lacks) => {
         const labelledby = referenced(el, 'aria-labelledby');
         if (labelledby) return labelledby;
         const label = squash(el.getAttribute('aria-label'));
@@ -254,6 +276,7 @@ function(query, pick, scope, ...closed) {
             if (child) return textOf(child);
         }
         if (fromContent.has(role)) {
+            if (lacks && !el.hasAttribute('title') && !slotted(el) && lacks(el.textContent)) return '';
             const text = textOf(el);
             if (text) return text;
         }
@@ -332,26 +355,33 @@ function(query, pick, scope, ...closed) {
             case 'placeholder': return deepAll('[placeholder]').filter(el => el.getAttribute('placeholder') === query.text);
             case 'role': {
                 const role = query.role.trim().toLowerCase();
-                const found = everything().filter(el => roleOf(el) === role && !hidden(el)
-                    && (query.name == null || same(nameOf(el, role), query.name, query.exact)));
+                const lacks = lacking(query.name);
+                const found = everything().filter(el => roleOf(el) === role
+                    && (query.name == null || same(nameOf(el, role, lacks), query.name, query.exact)) && !hidden(el));
                 wider = () => (EXPOSED_NAMES)(role, query.name, query.exact);
                 return query.name == null ? found : withoutInner(found);
             }
             case 'label': {
                 const controls = deepAll('input,textarea,select,button,meter,output,progress,[aria-label],[aria-labelledby]')
                     .filter(el => !(el.localName === 'input' && el.type === 'hidden'));
-                const shown = controls.filter(el => !hidden(el));
+                const lacks = lacking(query.text);
+                const rulesOut = labels => !labels.some(slotted) && lacks(labels.map(label => label.textContent).join(' '));
                 const letters = s => squash(s).toLowerCase().replace(/\s/g, '');
                 const spelled = label => spelledIn(label, letters(query.text), letters).length
                     && same(drawn(label), query.text, query.exact);
-                const named = el => [labelsOf(el), el.getAttribute('aria-label'), referenced(el, 'aria-labelledby')]
-                    .some(name => squash(name) && same(name, query.text, query.exact));
+                const names = [el => rulesOut(labelsFor(el)) ? '' : labelsOf(el),
+                    el => el.getAttribute('aria-label'), el => referenced(el, 'aria-labelledby')];
+                const named = el => names.some(read => {
+                    const name = squash(read(el));
+                    return name && same(name, query.text, query.exact);
+                });
                 wider = () => {
-                    const found = shown.filter(el => [...labelsFor(el), ...referencedBy(el, 'aria-labelledby')].some(spelled));
+                    const found = controls.filter(el =>
+                        [...labelsFor(el), ...referencedBy(el, 'aria-labelledby')].some(spelled) && !hidden(el));
                     // Pages hide a file input behind its styled label.
                     return found.length || !pick?.file ? found : controls.filter(el => el.type === 'file' && named(el));
                 };
-                return shown.filter(named);
+                return controls.filter(el => named(el) && !hidden(el));
             }
             case 'text': {
                 const text = (TEXT_CANDIDATES)(query.text, query.exact ? 'exact' : 'contains', scope ? inside : undefined);

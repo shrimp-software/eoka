@@ -22,8 +22,6 @@ function(text, mode, inScope = () => true) {
     // Composed and decomposed accents compare equal, and soft hyphens, zero-width
     // spaces and direction marks (`unseen`) are not text. Most text is printable ASCII with single
     // spaces already, which stays as it is.
-    const squash = s => /^[!-~]+(?: [!-~]+)*$/.test(s) ? s
-        : s.replace(unseen, '').normalize('NFC').replace(/\s+/g, ' ').trim();
     const needle = mode === 'exact' ? squash(text) : squash(text).toLowerCase();
     const read = (el, inner = el.innerText) => shownText(el, squash(String(inner || el.textContent || el.value || '')), inner);
     const texts = new Map();
@@ -104,6 +102,7 @@ function(text, mode, inScope = () => true) {
         + (CSS.supports('selector(select:open)') ? ',select:open option' : '');
     const USUAL = CONTROL + ',' + STATIC + ',' + LISTED;
     const candidates = deepAll(USUAL);
+    const lacks = lacking(text);
     // The text of a web component is its host's, shown by a <slot> in the
     // control or label of its shadow root, whose own `innerText` lacks it.
     // Not where a host is a candidate itself: that one has the text.
@@ -124,6 +123,11 @@ function(text, mode, inScope = () => true) {
     // (`shown`), or else any text (`held`), since an element that renders none
     // is matched by its `textContent`.
     const probed = new Map();
+    const ruledOut = new Map();
+    const rulesOut = top => {
+        if (!ruledOut.has(top)) ruledOut.set(top, lacks(top.textContent));
+        return ruledOut.get(top);
+    };
     const probe = top => {
         if (!probed.has(top)) {
             const inner = top.innerText;
@@ -149,6 +153,7 @@ function(text, mode, inScope = () => true) {
             }
             continue;
         }
+        if (!el.value && rulesOut(tops[i])) continue;
         // One that holds no other candidate is only read, below.
         const around = tops[i] !== el || probed.has(el) ? probe(tops[i]) : null;
         const shown = !around || around.shown;

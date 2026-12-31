@@ -32,6 +32,10 @@ All notable changes to this project will be documented in this file.
 - Finding elements on a very large page that stays as it is takes a tenth of the
   time from the second look on, and about half on the first: with 50,000 elements
   1 to 4 ms for a CSS locator, was 10 to 50. Each poll of a wait is such a look.
+- A search by role and name, label or text on a very large page reads only the
+  elements that can show the name: with 25,000 buttons a role locator takes about
+  60 ms instead of 250, a label among 16,000 fields 30 ms instead of 190, and a
+  text half of what it took.
 
 ### Fixed
 
