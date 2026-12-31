@@ -27,6 +27,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A click or drag presses a target that slides slowly, such as a marquee's link or
+  a floating button, in a distant Chrome too. Each look and move takes a round trip
+  there, the target was never quite where the pointer went, and the action ran into
+  its deadline: always at 50 ms and 7 pixels a second.
 - `back` and `forward` right after a click that navigates no longer fail with "Not
   attached to an active page".
 - `Locator::element` and the reads of an `Element` no longer fail with Chrome's

@@ -1027,8 +1027,11 @@ async fn follow(
         // The middle is where it is; anywhere else a button may have shown up.
         let clear =
             async { Ok(!press || aim.offset == (0.0, 0.0) || node.still_clear(aim.offset).await?) };
-        let (still, clear) = try_join(unmoved(page, node, press, &before, centre), clear).await?;
-        if still && clear {
+        let ((still, drift), clear) =
+            try_join(drifted(page, node, press, &before, centre), clear).await?;
+        if (still && clear)
+            || (press && attempt > 0 && stays_under(node, aim.offset, drift).await?)
+        {
             dispatch.note_blocker(None);
             dispatch.note("input dispatch");
             return Ok(Some((x, y)));
@@ -1071,18 +1074,19 @@ async fn human_click(
 /// target's size away from its edges, so the pointer is still on it.
 const DRIFT: f64 = 2.0;
 
-/// Whether the target still takes input where it did: at the point its
-/// properties `before` name in its own frame, and at `centre` on the page. Its
-/// own place is read last, one round trip before the press.
-async fn unmoved(
+/// How far the target has moved from where it took input: from the point its
+/// properties `before` name in its own frame, and from `centre` on the page. And
+/// whether that is little enough. Its own place is read last, one round trip
+/// before the press.
+async fn drifted(
     page: &Page,
     node: &Node,
     require_enabled: bool,
     before: &Value,
     centre: (f64, f64),
-) -> Result<bool> {
+) -> Result<(bool, (f64, f64))> {
     let Some(local) = before["x"].as_f64().zip(before["y"].as_f64()) else {
-        return Ok(false);
+        return Ok((false, (f64::NAN, f64::NAN)));
     };
     let (on_page, now) = match read_together(node, local, require_enabled).await? {
         Some(read) => read,
@@ -1092,7 +1096,25 @@ async fn unmoved(
         ),
     };
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= DRIFT;
-    Ok(near(local, now) && near(centre, on_page))
+    let drift = (
+        now.0 - local.0 + on_page.0 - centre.0,
+        now.1 - local.1 + on_page.1 - centre.1,
+    );
+    Ok((near(local, now) && near(centre, on_page), drift))
+}
+
+/// Whether a press at `offset` from where the target was will hit it although it
+/// has moved by `drift` since, and goes on while the press is on its way. Without
+/// this a target that slides slowly is never pressed in a distant Chrome, where
+/// each look and move takes a round trip.
+async fn stays_under(node: &Node, offset: (f64, f64), drift: (f64, f64)) -> Result<bool> {
+    if !(drift.0.is_finite() && drift.1.is_finite()) {
+        return Ok(false);
+    }
+    let behind = |times: f64| (offset.0 - times * drift.0, offset.1 - times * drift.1);
+    let (now, then) =
+        try_join(node.still_clear(behind(1.0)), node.still_clear(behind(2.0))).await?;
+    Ok(now && then)
 }
 
 /// How long a press waits for pointer input to reach a cross-site frame.
@@ -1465,13 +1487,25 @@ async fn read_together(
     .await
 }
 
-/// Whether the target still takes a press where it did: at `local` in its own
-/// frame, and at `centre` on the page.
-async fn stayed(page: &Page, node: &Node, local: (f64, f64), centre: (f64, f64)) -> Result<bool> {
-    Ok(match read_together(node, local, true).await? {
-        Some((on_page, now)) => same_point(local, now) && same_point(centre, on_page),
-        None => same_point(centre, point(page, node, true).await?),
-    })
+/// How far the target has moved from where it took a press: from `local` in its
+/// own frame, and from `centre` on the page. `None` if it has not.
+async fn moved_by(
+    page: &Page,
+    node: &Node,
+    local: (f64, f64),
+    centre: (f64, f64),
+) -> Result<Option<(f64, f64)>> {
+    let Some((on_page, now)) = read_together(node, local, true).await? else {
+        let now = point(page, node, true).await?;
+        let drift = (now.0 - centre.0, now.1 - centre.1);
+        return Ok((!same_point(centre, now)).then_some(drift));
+    };
+    let same = same_point(local, now) && same_point(centre, on_page);
+    let drift = (
+        on_page.0 - centre.0 + now.0 - local.0,
+        on_page.1 - centre.1 + now.1 - local.1,
+    );
+    Ok((!same).then_some(drift))
 }
 
 /// How long the documents around a cross-site frame get to follow a scroll
@@ -1682,8 +1716,10 @@ async fn aim_press(
     let (x, y) = shown_point(page, node, local, true, dispatch).await?;
     unless_gone(page, node, input.move_to(dispatch, x, y)).await?;
     reach(page, node, input, dispatch, x, y).await?;
-    if !stayed(page, node, local, (x, y)).await? {
-        return Err(moved());
+    if let Some(drift) = moved_by(page, node, local, (x, y)).await? {
+        if !dispatch.missed_again() || !stays_under(node, (0.0, 0.0), drift).await? {
+            return Err(moved());
+        }
     }
     Ok((x, y))
 }

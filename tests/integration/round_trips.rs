@@ -337,3 +337,25 @@ async fn a_fill_over_other_text_looks_at_the_field_no_more_often() {
     assert_eq!(held, empty, "over other text and into an empty field");
     distant.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_target_that_slides_slowly_is_pressed_from_afar() {
+    let fixture = HttpFixture::html(
+        "<style>@keyframes slide { to { translate: 300px 0 } }
+             button { width: 120px; height: 40px; animation: slide 30s linear }</style>
+         <button onclick='clicks++' onmousedown='pressed++'>Go</button>
+         <script>let clicks = 0, pressed = 0; onmousedown = () => downs++; let downs = 0</script>",
+    )
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let quick = std::time::Duration::from_secs(10);
+    let button = page.locator("button");
+    button.click().timeout(quick).await.unwrap();
+    button.click().human().timeout(quick).await.unwrap();
+    button.drag(5.0, 0.0).timeout(quick).await.unwrap();
+    let seen: (u32, u32, u32) = page.eval("[clicks, pressed, downs]").await.unwrap();
+    assert_eq!((seen.0 >= 2, seen.1, seen.2), (true, 3, 3), "{seen:?}");
+    distant.close().await;
+}
