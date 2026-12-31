@@ -88,6 +88,34 @@ pub(super) async fn type_text(
     }
 }
 
+/// `text` up to and with its first tab, and what follows.
+pub(super) fn split_at_tab(text: &str) -> (&str, &str) {
+    let end = text.find('\t').map_or(text.len(), |at| at + 1);
+    text.split_at_checked(end).unwrap_or((text, ""))
+}
+
+/// Type `text`, which follows a Tab key, to where that and each further one
+/// moved the focus. A Tab alone passes over what takes no text.
+pub(super) async fn type_on(
+    page: &Page,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+    mode: InputMode,
+) -> Result<()> {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (part, next) = split_at_tab(rest);
+        if part == "\t" {
+            input.key(dispatch, "Tab").await?;
+        } else {
+            type_text(page, input, dispatch, part, mode).await?;
+        }
+        rest = next;
+    }
+    Ok(())
+}
+
 /// Why text inserted without keys is refused for a grid's cell.
 pub(super) fn keys_only() -> Error {
     Error::input_state("Only a key press opens the editor of a grid cell; type key by key")
@@ -136,7 +164,7 @@ async fn type_over_cell(
 
 #[cfg(test)]
 mod tests {
-    use super::split_cell;
+    use super::{split_at_tab, split_cell};
 
     #[test]
     fn text_is_split_after_each_key_that_leaves_a_cell() {
@@ -145,5 +173,12 @@ mod tests {
         assert_eq!(split_cell("5"), ("5", ""));
         assert_eq!(split_cell("\té"), ("\t", "é"));
         assert_eq!(split_cell(""), ("", ""));
+    }
+
+    #[test]
+    fn text_is_split_after_a_tab() {
+        assert_eq!(split_at_tab("é\n1\t2\t3"), ("é\n1\t", "2\t3"));
+        assert_eq!(split_at_tab("\t3"), ("\t", "3"));
+        assert_eq!(split_at_tab("3"), ("3", ""));
     }
 }

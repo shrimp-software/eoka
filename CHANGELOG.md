@@ -31,6 +31,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `type_text("a\tb")` on a locator types `b` into the field that the Tab key moved
+  to. It used to press Tab and then fail with `actionability_changed`.
 - `fill` with a code into boxes of one character each works when they still hold
   an earlier code. It empties them first; it used to stop after one character.
 - `Expectation::network_idle` no longer holds because the link to a distant Chrome

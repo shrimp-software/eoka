@@ -1850,8 +1850,14 @@ pub(super) async fn perform(
             }
             let human = mode == crate::InputMode::Human;
             focus_to_append(page, node, input, dispatch, human).await?;
-            let boxes = Boxes::new(page, node, text);
-            type_into(&boxes, input, dispatch, text, mode, Tab::Key).await?;
+            let (here, rest) = match mode {
+                // Inserted at once, a tab presses no key.
+                crate::InputMode::Bulk => (&**text, ""),
+                _ => super::typed_focus::split_at_tab(text),
+            };
+            let boxes = Boxes::new(page, node, here);
+            type_into(&boxes, input, dispatch, here, mode, Tab::Key).await?;
+            super::typed_focus::type_on(page, input, dispatch, rest, mode).await?;
             Ok(Verification::Explicit)
         }
         Action::Type {
