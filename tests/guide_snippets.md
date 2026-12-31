@@ -99,7 +99,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:404
+docs/actions.md:406
 
 ```rust,no_run
 #![allow(unused)]
@@ -142,7 +142,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:443
+docs/actions.md:445
 
 ```rust,no_run
 #![allow(unused)]
@@ -157,7 +157,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:464
+docs/actions.md:466
 
 ```rust,no_run
 #![allow(unused)]
@@ -175,7 +175,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:481
+docs/actions.md:483
 
 ```rust,no_run
 #![allow(unused)]
@@ -194,7 +194,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:552
+docs/actions.md:554
 
 ```rust,no_run
 #![allow(unused)]
@@ -210,7 +210,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:610
+docs/actions.md:612
 
 ```rust,no_run
 #![allow(unused)]
@@ -242,7 +242,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:672
+docs/actions.md:674
 
 ```rust,no_run
 #![allow(unused)]
@@ -269,7 +269,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:711
+docs/actions.md:713
 
 ```rust,no_run
 #![allow(unused)]
@@ -298,7 +298,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:754
+docs/actions.md:756
 
 ```rust,no_run
 #![allow(unused)]
@@ -317,7 +317,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/actions.md:793
+docs/actions.md:795
 
 ```rust,no_run
 #![allow(unused)]

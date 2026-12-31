@@ -7,14 +7,7 @@ function(by, fx, fy, from, aimed) {
     // see `hoverRoute`. With `aimed`, an offset it gave before, whether that one
     // still will do: many a card shows its buttons once the pointer is on it.
     const found = spot(this, by, true);
-    const { x, y, halfWidth, halfHeight, at, up } = found;
-    // Many a page marks a control by its cursor alone.
-    const pressable = `${otherControl},label,[tabindex],[onclick]`;
-    const controlAt = ({ hit }) => {
-        let el = hit;
-        while (el && el !== this && !el.matches(pressable)) el = up(el);
-        return [el, getComputedStyle(hit).cursor];
-    };
+    const { x, y, halfWidth, halfHeight, at, controlAt } = found;
     const [control, cursor] = found.hit ? controlAt(found) : [];
     // Input goes to whole pixels, so those around the point count too.
     const fits = ([dx, dy]) => [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].every(([px, py]) => {

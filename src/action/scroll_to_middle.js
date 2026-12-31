@@ -1,5 +1,7 @@
 // Scrolls `el` to the middle of the viewport and of every scroller around it.
 function scrollToMiddle(el) {
+    // Since when `spot` has looked for a place on it in vain.
+    if (globalThis.__eoka_sought?.el.deref() !== el) globalThis.__eoka_sought = { el: new WeakRef(el), since: performance.now() };
     const shown = drawnBy(el);
     shown.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     if (el.localName !== 'area' || shown === el) return;

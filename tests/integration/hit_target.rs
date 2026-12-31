@@ -594,6 +594,53 @@ async fn a_link_that_only_its_content_shows_is_pressed_there() {
     browser.close().await.unwrap();
 }
 
+/// A slice of a ring, a pin half behind another, a row wider than its list, a
+/// card half under a panel with a button beside its middle, and a button whose
+/// middle is covered for a moment.
+const PARTS: &str = "<!doctype html><style>body{margin:0}.pin{position:absolute;width:30px;height:40px;background:red}</style>
+<svg width=200 height=200 style='display:block'><rect width=200 height=200 fill=#eee /><path id=slice d='M100 10A90 90 0 1 1 10 100L40 100A60 60 0 1 0 100 40Z' fill=#48c /></svg>
+<div style='position:relative;height:60px'><i id=pin class=pin style='left:20px'></i><i class=pin style='left:32px'></i></div>
+<div style='width:220px;overflow:auto'><div id=row style='width:2500px;height:30px;background:#def'>src/action/perform.rs</div></div>
+<div style='position:relative;width:300px;height:90px'><div id=card style='height:90px;background:#dfd'><button style='position:absolute;left:120px;top:20px;width:20px;height:50px'></button></div>
+<div style='position:absolute;left:140px;top:0;width:160px;height:90px;background:#999'></div></div>
+<div style='position:relative;width:200px;height:40px'><button id=late style='width:200px;height:40px'>Send</button><div id=toast style='position:absolute;left:80px;top:0;width:120px;height:40px;background:#fd8'></div></div>
+<p id=log></p><script>addEventListener('click', e => { log.textContent = `${e.target.id} ${e.clientX}`; });</script>";
+
+// Regression: only the middle and the lines of a target were tried, so these
+// counted as covered until the deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_target_whose_middle_is_covered_is_pressed_beside_it() {
+    let server = HttpFixture::html(PARTS).await;
+    for mode in [eoka::Mode::Plain, eoka::Mode::default()] {
+        let native = matches!(mode, eoka::Mode::Plain);
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        for id in ["slice", "pin", "row", "card"] {
+            page.locator(format!("#{id}").as_str())
+                .click()
+                .expect(Expectation::text_contains("#log", id))
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+        }
+        // What leaves soon is waited for.
+        page.eval("setTimeout(() => toast.remove(), 150)")
+            .discard()
+            .await
+            .unwrap();
+        page.locator("#late")
+            .click()
+            .expect(Expectation::text_contains("#log", "late"))
+            .await
+            .unwrap();
+        if native {
+            let log = page.eval::<String>("log.textContent").await.unwrap();
+            assert_eq!(log, "late 100");
+        }
+        browser.close().await.unwrap();
+    }
+}
+
 // Regression: a drag pressed where the target had been before the pointer
 // came, and dragged what lay there instead.
 #[tokio::test]

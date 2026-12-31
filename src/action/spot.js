@@ -77,18 +77,25 @@ function spot(target, by, visible) {
         const inView = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
         return { hit, taker: visible && inView ? takes(hit) : null };
     };
+    // The control inside the target that a point is on, or the target itself, and
+    // the cursor there: many a page marks a control by that alone.
+    const controlAt = ({ hit }) => {
+        let el = hit;
+        while (el && el !== target && !el.matches(`${otherControl},label,[tabindex],[onclick]`)) el = up(el);
+        return [el, getComputedStyle(hit).cursor];
+    };
     const probe = (box) => {
         const left = Math.max(0, box.left), right = Math.min(innerWidth, box.right);
         const top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom);
         const x = (left + right) / 2, y = (top + bottom) / 2;
-        return { x, y, halfWidth: (right - left) / 2, halfHeight: (bottom - top) / 2, at, up, ...at(x, y) };
+        return { x, y, halfWidth: (right - left) / 2, halfHeight: (bottom - top) / 2, at, up, controlAt, ...at(x, y) };
     };
     const [clear, centred] = withoutArrows(target, boxOf(target));
     // Input goes to whole pixels, which an iframe may shift by a part of one, so
     // the target has to take those around the point too. Between two lines of a
     // link there may be less than a pixel.
-    const sure = ({ x, y, taker }) => taker && at(Math.round(x), Math.round(y)).taker
-        && [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]].every(([dx, dy]) => at(x + dx, y + dy).taker);
+    const sure = ({ x, y, taker }, room = 0.5) => taker && at(Math.round(x), Math.round(y)).taker
+        && [[-room, -room], [room, -room], [-room, room], [room, room]].every(([dx, dy]) => at(x + dx, y + dy).taker);
     // The first box with such a middle, else the first whose very middle will do.
     const pick = (boxes) => {
         let found = middle;
@@ -101,6 +108,7 @@ function spot(target, by, visible) {
     };
     let middle = probe(clear);
     if (!middle.taker && centred && visible) middle = probe(centred);
+    if (middle.taker && globalThis.__eoka_sought?.el.deref() === target) delete globalThis.__eoka_sought;
     if (!visible || sure(middle)) return middle;
     if (target.localName === 'area') return pick(areaShape(target).parts());
     let boxes = Array.from(target.getClientRects());
@@ -114,7 +122,27 @@ function spot(target, by, visible) {
         }
         boxes = boxes.filter(box => box.width >= 4 && box.height >= 4);
     } else if (boxes.length < 2) {
-        return middle;
+        boxes = [];
     }
-    return pick(boxes.slice(0, 64));
+    const found = pick(boxes.slice(0, 64));
+    const sought = globalThis.__eoka_sought;
+    if (sure(found) || (!found.taker && (sought?.el.deref() !== target || performance.now() - sought.since < 500))) return found;
+    // The middle is on the very edge of the target, or it is covered or cut off
+    // after scrolling too: a region of a map or a slice of a ring, a pin half
+    // behind another, a row wider than its list. After half a second, in which
+    // what is on its way in or out has gone, any other place on it will do, the
+    // nearest first, but not one on another control inside it.
+    const ROWS = 9, { x, y, halfWidth, halfHeight } = middle;
+    const width = 2 * halfWidth / ROWS, height = 2 * halfHeight / ROWS;
+    const steps = Array.from({ length: ROWS }, (_, i) => i - (ROWS - 1) / 2);
+    const cells = steps.flatMap(row => steps.map(column => [column * width, row * height]))
+        .sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+    const places = cells.map(([dx, dy]) => probe(new DOMRect(x + dx - width / 2, y + dy - height / 2, width, height)))
+        .filter(place => {
+            if (place.taker !== 'target') return false;
+            const [control, cursor] = controlAt(place);
+            return control === target && (target instanceof SVGElement || cursor === getComputedStyle(target).cursor);
+        });
+    // Rather not at an edge: many a target moves a little under the pointer.
+    return places.find(place => sure(place, 4)) || places.find(place => sure(place)) || found;
 }

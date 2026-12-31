@@ -34,6 +34,10 @@ All notable changes to this project will be documented in this file.
   once the pointer is on it, unless it shows in the very middle.
 - `drag` presses the target where it is once the pointer has come to it. One that
   moved aside on hover was missed, and what lay there was dragged instead.
+- A click, hover or drag reaches a target whose middle is covered or cut off: a
+  region of a map, a slice of a ring chart, a pin half behind another, a row wider
+  than its list. It waited until the deadline. Now it goes to the free place
+  nearest to the middle, after half a second.
 - A link with `display: contents`, or one that holds only floats or a layer over
   its card, no longer counts as hidden: role locators find it, clicks and hovers go
   to what it shows, and `state` and `Expectation::visible` tell whether that shows.
