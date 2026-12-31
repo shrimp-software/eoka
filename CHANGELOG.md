@@ -27,6 +27,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Expectation::network_idle` no longer holds because the link to a distant Chrome
+  stood still for that long while the page went on asking. eoka now has Chrome
+  confirm it, for one more round trip.
 - A click or drag presses a target that slides slowly, such as a marquee's link or
   a floating button, in a distant Chrome too. Each look and move takes a round trip
   there, the target was never quite where the pointer went, and the action ran into

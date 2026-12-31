@@ -359,3 +359,34 @@ async fn a_target_that_slides_slowly_is_pressed_from_afar() {
     assert_eq!((seen.0 >= 2, seen.1, seen.2), (true, 3, 3), "{seen:?}");
     distant.close().await;
 }
+
+/// A link that delivers nothing for a while looks like a page that asks for nothing.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_stalled_link_is_no_idle_network() {
+    let fixture = HttpFixture::start(|request| async move {
+        Response::html(match request.target.as_str() {
+            "/" => "<script>setInterval(() => fetch('/poll'), 100)</script>",
+            _ => "",
+        })
+    })
+    .await;
+    let owner = support::launch(|config| config.mode = eoka::Mode::Plain).await;
+    let address = owner.endpoint().unwrap().split('/').nth(2).unwrap();
+    let link = tunnel(address.to_owned()).await;
+    let browser = Browser::connect(link.port).await.unwrap();
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let ms = std::time::Duration::from_millis;
+    let stall = async {
+        tokio::time::sleep(ms(300)).await;
+        link.one_way.store(1000, Ordering::Relaxed);
+    };
+    let idle = async {
+        let idle = Expectation::network_idle(ms(500));
+        page.wait_until(idle).timeout(ms(6000)).await
+    };
+    let (idle, ()) = tokio::join!(idle, stall);
+    assert!(idle.is_err(), "the page asks ten times a second");
+    browser.disconnect().await.unwrap();
+    owner.close().await.unwrap();
+}

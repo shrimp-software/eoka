@@ -129,6 +129,25 @@ async fn answer_caught_up(peer: &mut Peer) {
     reply(peer, &caught_up, json!({"result":{"value":true}})).await;
 }
 
+/// `monitor.wait`, whose question whether all has arrived Chrome answers.
+async fn wait_answered(
+    monitor: &NetworkMonitor,
+    peer: &mut Peer,
+    idle: Duration,
+    timeout: Duration,
+) -> crate::Result<()> {
+    let answers = async {
+        loop {
+            let asked = expect(peer, "Browser.getVersion").await;
+            reply(peer, &asked, json!({})).await;
+        }
+    };
+    tokio::select! {
+        waited = monitor.wait(idle, timeout) => waited,
+        () = answers => unreachable!("answers go on"),
+    }
+}
+
 /// Whether the next command is one sent only now.
 async fn nothing_sent(transport: &Transport, peer: &mut Peer) {
     let marker = json!({});
@@ -165,7 +184,9 @@ async fn few_messages_or_large_replies_leave_a_distant_chrome_alone() {
     }
     let large = json!({"requestId":"x".repeat(1024 * 1024)});
     own_event(&mut peer, "Network.dataReceived", &large).await;
-    monitor.wait(SHORT, LONG).await.unwrap();
+    wait_answered(&monitor, &mut peer, SHORT, LONG)
+        .await
+        .unwrap();
     nothing_sent(&transport, &mut peer).await;
 }
 
@@ -181,7 +202,9 @@ async fn messages_that_hold_nothing_up_open_no_hidden_page() {
         for _ in 0..4 {
             flood(&mut peer).await;
         }
-        monitor.wait(SHORT, LONG).await.unwrap();
+        wait_answered(&monitor, &mut peer, SHORT, LONG)
+            .await
+            .unwrap();
         nothing_sent(&transport, &mut peer).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -193,7 +216,9 @@ async fn a_chrome_that_may_open_a_tab_instead_is_not_asked_for_a_hidden_page() {
         let (transport, mut peer, monitor) = monitored(Some(DISTANCE)).await;
         first_message(&mut peer, product).await;
         flood(&mut peer).await;
-        monitor.wait(SHORT, LONG).await.unwrap();
+        wait_answered(&monitor, &mut peer, SHORT, LONG)
+            .await
+            .unwrap();
         nothing_sent(&transport, &mut peer).await;
     }
 }
@@ -288,14 +313,19 @@ async fn a_chrome_without_hidden_pages_is_watched_as_before() {
     flood(&mut peer).await;
     own_event(&mut peer, "Network.requestWillBeSent", &request("1.2")).await;
     let seen = async {
-        while monitor.wait(Duration::ZERO, SHORT).await.is_ok() {
+        while wait_answered(&monitor, &mut peer, Duration::ZERO, SHORT)
+            .await
+            .is_ok()
+        {
             tokio::time::sleep(SHORT).await;
         }
     };
     tokio::time::timeout(LONG, seen).await.unwrap();
     let end = json!({"requestId":"1.2"});
     own_event(&mut peer, "Network.loadingFinished", &end).await;
-    monitor.wait(SHORT, LONG).await.unwrap();
+    wait_answered(&monitor, &mut peer, SHORT, LONG)
+        .await
+        .unwrap();
     let more = tokio::time::timeout(Duration::from_millis(100), peer.next()).await;
     assert!(more.is_err(), "{more:?}");
 }
@@ -334,7 +364,10 @@ async fn a_lost_hidden_page_never_looks_like_an_idle_network() {
                 own_event(&mut peer, "Page.frameNavigated", &frame).await;
                 own_event(&mut peer, "Page.lifecycleEvent", &loaded).await;
                 tokio::time::sleep(SHORT).await;
-                if monitor.wait(Duration::ZERO, SHORT).await.is_ok() {
+                if wait_answered(&monitor, &mut peer, Duration::ZERO, SHORT)
+                    .await
+                    .is_ok()
+                {
                     return;
                 }
             }
