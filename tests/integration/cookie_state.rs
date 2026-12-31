@@ -451,6 +451,47 @@ async fn restored_storage_is_there_before_the_pages_scripts_run() {
     }
 }
 
+/// Regression: storage was written again in every document until the restore had
+/// ended. A page that renewed the saved login and sent itself on, or reloaded
+/// once, lost what it had changed, and one that reloads until its note is in
+/// storage never stopped.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_restore_writes_storage_only_once_when_the_page_goes_on() {
+    let next = [
+        "location.href = '?next'",
+        "location.replace('?next')",
+        "location.reload()",
+    ];
+    for go in next {
+        let server = support::HttpFixture::start(move |_| async move {
+            support::Response::html(&format!(
+                "<meta name=referrer content=no-referrer><script>\
+             if (!sessionStorage.getItem('noted')) {{\
+             sessionStorage.setItem('noted', localStorage.getItem('token'));\
+             localStorage.setItem('token', 'renewed'); {go}; }}</script>"
+            ))
+        })
+        .await;
+        let browser = support::browser().await;
+        for hash in ["", "#/inbox"] {
+            let context = browser.new_context().await.unwrap();
+            let page = context.new_blank_page().await.unwrap();
+            let mut state = state_for(&format!("{}{hash}", server.url), vec![]);
+            state.local_storage.insert("token".into(), "saved".into());
+            page.restore_state(&state).await.unwrap();
+            let found: Vec<Option<String>> = page
+                .eval("[localStorage.getItem('token'), sessionStorage.getItem('noted')]")
+                .await
+                .unwrap();
+            let kept = ["renewed", "saved"].map(|value| Some(value.to_owned()));
+            assert_eq!(found, kept, "{go} {hash}");
+            context.close().await.unwrap();
+        }
+        browser.close().await.unwrap();
+    }
+}
+
 /// Regression: a captured storage lacked the entries named like something a
 /// `Storage` object has itself, and a restored one the entry `__proto__`.
 #[tokio::test]

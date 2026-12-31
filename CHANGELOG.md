@@ -36,6 +36,8 @@ All notable changes to this project will be documented in this file.
   the page once instead of twice. A page that writes its state back when it is left
   used to replace the restored session with an empty one, and a page with a hash in
   its URL (`/app#/inbox`) never saw it, both without an error.
+  It writes storage once: a page that renews the saved login and then redirects or
+  reloads itself keeps what it changed.
 - `Page::capture_state` and `restore_state` keep storage entries named like a member
   of the storage itself, such as `key`, `length` or `__proto__`.
 - A proxy that refuses its login gets it three times for an HTTPS request, not 32
