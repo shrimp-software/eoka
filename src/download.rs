@@ -117,6 +117,8 @@ pub struct DownloadWatch {
     members: HashSet<String>,
     events: broadcast::Receiver<Arc<CdpEvent>>,
     permit: Option<OwnedSemaphorePermit>,
+    /// Whether [`Transport::download_watches`] counts this watch.
+    counted: bool,
     openers: HashMap<String, String>,
     /// The last targets that closed, oldest first; older ones are forgotten.
     closed: VecDeque<String>,
@@ -167,7 +169,7 @@ impl DownloadWatch {
                 "Download directory is not a directory",
             ));
         }
-        let watch = Self {
+        let mut watch = Self {
             events: transport.events(),
             transport,
             context,
@@ -175,6 +177,7 @@ impl DownloadWatch {
             unresolved: None,
             members: HashSet::new(),
             permit: Some(permit),
+            counted: false,
             openers: HashMap::new(),
             closed: VecDeque::new(),
         };
@@ -185,10 +188,15 @@ impl DownloadWatch {
         if let Some(context) = &watch.context {
             behavior["browserContextId"] = context.as_str().into();
         }
-        watch
-            .transport
-            .send::<_, Value>("Browser.setDownloadBehavior", &behavior)
-            .await?;
+        {
+            let mut watches = watch.transport.download_watches.lock().await;
+            *watches += 1;
+            watch.counted = true;
+            watch
+                .transport
+                .send::<_, Value>("Browser.setDownloadBehavior", &behavior)
+                .await?;
+        }
         Ok(watch)
     }
 
@@ -371,7 +379,7 @@ impl DownloadWatch {
 
     /// Restore default browser download behavior and release exclusive ownership.
     pub async fn stop(mut self) -> Result<()> {
-        let result = restore(&self.transport, self.context.as_deref()).await;
+        let result = restore(&self.transport, self.context.as_deref(), &mut self.counted).await;
         if let Some(permit) = self.permit.take() {
             if result.is_err() {
                 permit.semaphore().close();
@@ -388,8 +396,13 @@ fn frame_tree_has(tree: &Value, frame: &str) -> bool {
             .is_some_and(|children| children.iter().any(|child| frame_tree_has(child, frame)))
 }
 
-async fn restore(transport: &Transport, context: Option<&str>) -> Result<()> {
-    let mut behavior = json!({"behavior": "default", "eventsEnabled": false});
+/// `counted` is whether [`Transport::download_watches`] counts the watch that ends.
+async fn restore(transport: &Transport, context: Option<&str>, counted: &mut bool) -> Result<()> {
+    let mut watches = transport.download_watches.lock().await;
+    if std::mem::take(counted) {
+        *watches = watches.saturating_sub(1);
+    }
+    let mut behavior = json!({"behavior": "default", "eventsEnabled": *watches > 0});
     if let Some(context) = context {
         behavior["browserContextId"] = context.into();
     }
@@ -425,9 +438,13 @@ impl Drop for DownloadWatch {
         };
         let transport = self.transport.clone();
         let context = self.context.take();
+        let mut counted = self.counted;
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if restore(&transport, context.as_deref()).await.is_err() {
+                if restore(&transport, context.as_deref(), &mut counted)
+                    .await
+                    .is_err()
+                {
                     permit.semaphore().close();
                 }
                 drop(permit);

@@ -231,6 +231,10 @@ fn is_blocked(method: &str) -> bool {
 /// connected to keeps running.
 pub struct Transport {
     target_discovery: tokio::sync::OnceCell<()>,
+    /// The [`DownloadWatch`](crate::DownloadWatch)es that read Chrome's download
+    /// events. It sends them to a connection or not, whatever the context, so
+    /// one that stops must leave them on for the others.
+    pub(crate) download_watches: tokio::sync::Mutex<usize>,
     /// The Chrome child process (None when connecting to an existing instance
     /// or once owned cleanup has reaped it).
     child: std::sync::Mutex<Option<Child>>,

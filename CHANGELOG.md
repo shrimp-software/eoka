@@ -27,6 +27,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A `DownloadWatch` that stops or is dropped no longer silences the watches of other
+  contexts of the same browser. Their downloads were never reported.
 - A click on a link that wraps no longer goes between its lines when there is less
   than a pixel between them and their middle is there. The page got the click
   beside the link, and it was reported as sent: 8 of 150 links of random size.
