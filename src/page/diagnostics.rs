@@ -160,10 +160,18 @@ impl Page {
             .await
     }
 
-    /// Get page text content (body innerText)
+    /// Get page text content (body innerText). An SVG document has no body:
+    /// its `<text>` and `<foreignObject>` elements are read, one per line.
     pub async fn text(&self) -> Result<String> {
-        self.read_document("() => document.body?.innerText || ''")
-            .await
+        self.read_document(
+            "() => { \
+             if (document.body) return document.body.innerText || ''; \
+             const texts = 'text, foreignObject'; \
+             return [...document.querySelectorAll(texts)] \
+               .filter((e) => !e.parentElement?.closest(texts)) \
+               .map((e) => e.textContent).join('\\n'); }",
+        )
+        .await
     }
 
     /// A string read from the top document in eoka's isolated world, so a

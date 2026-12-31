@@ -36,8 +36,8 @@ const RESTORE_STORAGE: &str = "(url, local, session, replace) => {
     return { written: true, saved, actual };
 }";
 
-/// A script in eoka's own world of each document the page loads, which has it
-/// write storage before the page's scripts run. Removed when dropped.
+/// A script in eoka's own world of the first document the page loads next, which
+/// has it write storage before the page's scripts run. Removed when dropped.
 struct StorageScript {
     session: crate::cdp::Session,
     identifier: Option<String>,
@@ -48,37 +48,83 @@ struct StorageScript {
 impl StorageScript {
     async fn install(session: &crate::cdp::Session, restore: &str) -> Result<Self> {
         let mark = format!("restored{:x}", fastrand::u64(..));
-        // Without its mark the caller writes storage itself, and reports why not.
+        let before = Self::entry(session).await;
+        // Chrome runs it in every document until it is removed, but a page that
+        // sends itself on, or reloads, may have changed what was restored.
         let source = format!(
-            "if (window === window.top) {{ try {{ globalThis.{mark} = ({restore}).written; }} catch {{}} }}"
+            "if (window === window.top) {{ \
+             const from = globalThis.navigation?.activation?.from?.id ?? {before}; \
+             if (from === {before} && !document.referrer) {{ \
+             try {{ globalThis.{mark} = ({restore}).written; }} catch {{ globalThis.{mark} = false; }} }} }}"
         );
-        let mut script = Self {
-            session: session.clone(),
-            identifier: None,
-            mark,
-        };
-        script.identifier = Some(session.add_document_script(&source).await?);
-        Ok(script)
+        let (sender, installed) = tokio::sync::oneshot::channel();
+        let session = session.clone();
+        // On its own, so that a caller that gives up cannot leave it behind.
+        crate::util::spawn_detached(async move {
+            let script = session.add_document_script(&source).await.map(|id| Self {
+                session,
+                identifier: Some(id),
+                mark,
+            });
+            drop(sender.send(script));
+        });
+        installed.await.map_err(|_| Error::transport("closed"))?
     }
 
-    /// Whether the script wrote storage in the current document.
-    async fn has_run(&self) -> bool {
-        let frame = self.session.target_id().as_str();
-        let Ok(world) = self.session.create_isolated_world(frame).await else {
-            return false;
-        };
-        let mark = format!("globalThis.{} === true", self.mark);
-        self.session
-            .evaluate(&mark, Some(world), false)
-            .await
-            .is_ok_and(|reply| reply.result.value == Some(true.into()))
+    /// The id of the page's history entry, as a JavaScript literal.
+    async fn entry(session: &crate::cdp::Session) -> String {
+        let id = Self::in_world(session, "globalThis.navigation?.currentEntry?.id").await;
+        serde_json::Value::from(id.as_ref().and_then(|id| id.as_str())).to_string()
     }
 
-    async fn remove(mut self) -> Result<()> {
-        match self.identifier.take() {
-            Some(identifier) => self.session.remove_document_script(&identifier).await,
-            None => Ok(()),
+    async fn in_world(session: &crate::cdp::Session, source: &str) -> Option<serde_json::Value> {
+        let frame = session.target_id().as_str();
+        let world = session.create_isolated_world(frame).await.ok()?;
+        let reply = session.evaluate(source, Some(world), false).await.ok()?;
+        reply.result.value
+    }
+
+    /// Whether the script wrote storage in the current document; `None` when it
+    /// has not run there.
+    async fn wrote(&self) -> Option<bool> {
+        Self::in_world(&self.session, &format!("globalThis.{}", self.mark))
+            .await?
+            .as_bool()
+    }
+
+    /// Removes the script once the page has loaded a document, whose origin it
+    /// returns.
+    async fn remove_after_first(
+        &mut self,
+        mut events: tokio::sync::broadcast::Receiver<
+            std::sync::Arc<crate::cdp::transport::CdpEvent>,
+        >,
+    ) -> Result<String> {
+        use tokio::sync::broadcast::error::RecvError;
+        let origin = loop {
+            match events.recv().await {
+                Ok(event)
+                    if event.method == "Page.frameNavigated"
+                        && event.session_id.as_ref() == Some(self.session.session_id())
+                        && event.params["frame"]["parentId"].is_null() =>
+                {
+                    let origin = &event.params["frame"]["securityOrigin"];
+                    break origin.as_str().unwrap_or_default().to_owned();
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return Ok(String::new()),
+            }
+        };
+        self.remove().await?;
+        Ok(origin)
+    }
+
+    async fn remove(&mut self) -> Result<()> {
+        if let Some(identifier) = &self.identifier {
+            self.session.remove_document_script(identifier).await?;
+            self.identifier = None;
         }
+        Ok(())
     }
 }
 
@@ -228,6 +274,42 @@ impl Page {
         })
     }
 
+    /// Loads a document that has `restore` run first. Returns whether that wrote
+    /// storage, or `None` if no document was loaded.
+    async fn load_restoring(
+        &self,
+        restore: &str,
+        url: &str,
+        load: crate::Action,
+    ) -> Result<Option<bool>> {
+        use futures_util::future::{select, Either};
+        let mut script = StorageScript::install(&self.session, restore).await?;
+        let mut first = None;
+        {
+            let events = self.session.transport().events();
+            let removed = script.remove_after_first(events);
+            let load = std::future::IntoFuture::into_future(self.act(load));
+            match select(std::pin::pin!(removed), std::pin::pin!(load)).await {
+                Either::Left((origin, load)) => {
+                    first = Some(origin?);
+                    load.await?;
+                }
+                Either::Right((loaded, _)) => {
+                    loaded?;
+                }
+            }
+        }
+        let wrote = script.wrote().await;
+        script.remove().await?;
+        // The page has since gone on by itself if its document has no answer.
+        let there = |origin: &String| {
+            let rest = url.strip_prefix(origin.as_str());
+            !origin.is_empty()
+                && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+        };
+        Ok(wrote.or_else(|| first.as_ref().map(there)))
+    }
+
     /// Restore a captured browser state and load its saved URL.
     ///
     /// Cookies are restored first, so the first request to the saved URL already
@@ -268,16 +350,14 @@ impl Page {
 
         // Before the page's own scripts, which may otherwise act on empty
         // storage, or write what they found there back when the page reloads.
-        let script = StorageScript::install(&self.session, &restore).await?;
-        self.goto(&state.url).await?;
-        let mut written = script.has_run().await;
-        if !written && state.url.contains('#') {
-            // The page may have been there: Chrome then only scrolls to the hash.
-            self.act(crate::Action::reload()).await?;
-            written = script.has_run().await;
+        let load = crate::Action::navigate(&state.url);
+        let mut written = self.load_restoring(&restore, &state.url, load).await?;
+        if written.is_none() && state.url.contains('#') {
+            // The page was there already: Chrome then only scrolls to the hash.
+            let reload = crate::Action::reload();
+            written = self.load_restoring(&restore, &state.url, reload).await?;
         }
-        script.remove().await?;
-        if written {
+        if written == Some(true) {
             return Ok(());
         }
 

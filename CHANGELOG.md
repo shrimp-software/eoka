@@ -29,13 +29,31 @@ All notable changes to this project will be documented in this file.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.
+- Finding elements on a very large page that stays as it is takes about a third of
+  the time from the second look on: with 50,000 elements 3 to 5 ms for a CSS
+  locator, was 11 to 15. Each poll of a wait is such a look.
+- A search by role and name, label or text on a very large page reads only the
+  elements that can show the name: with 50,000 elements a role locator takes about
+  50 ms instead of 134, a label 58 ms instead of 217, and a text half of what it took.
+- Waiting for something to go from a page with closed shadow roots asks Chrome for
+  each root once, not on every poll.
 
 ### Fixed
 
+- A `goto(..).headers(..)` that timed out on a silent server no longer locks the
+  tab: the next command waited 5 s and every one after it failed until the
+  headers were cleared by hand. After any timed-out `goto`, the next one is no
+  longer aborted by the late stop of the first.
+- Behind `serve_cdp` in its default mode, Playwright's and Puppeteer's exposed
+  functions (`exposeFunction`, `exposeBinding`) work after a navigation, and
+  Playwright's `setContent` no longer waits until it times out.
+- `Page::text` returns the text of an SVG document; it was empty.
 - `Page::restore_state` writes storage before the page's own scripts run, and loads
   the page once instead of twice. A page that writes its state back when it is left
   used to replace the restored session with an empty one, and a page with a hash in
   its URL (`/app#/inbox`) never saw it, both without an error.
+  It writes storage once: a page that renews the saved login and then redirects or
+  reloads itself keeps what it changed.
 - `Page::capture_state` and `restore_state` keep storage entries named like a member
   of the storage itself, such as `key`, `length` or `__proto__`.
 - A proxy that refuses its login gets it three times for an HTTPS request, not 32

@@ -237,7 +237,7 @@ async fn a_role_search_reads_each_element_once_and_most_not_at_all() {
                     const original = window.getComputedStyle;
                     let styles = 0;
                     window.getComputedStyle = (...args) => {{ styles++; return original.apply(window, args); }};
-                    const found = ({search})({{ kind: 'role', role: '{role}', name: '{name}', exact: false }}, null, null, []);
+                    const found = ({search})({{ kind: 'role', role: '{role}', name: '{name}', exact: false }}, null, null);
                     window.getComputedStyle = original;
                     return {{ styles, found: Array.isArray(found) ? found.length : found }};
                 }})()"

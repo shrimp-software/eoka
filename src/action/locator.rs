@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -2082,19 +2082,26 @@ async fn run_query(
     // larger than the 32 KB that compression looks back, so every frame and every
     // page of a distant Chrome would get it whole.
     static FUNCTIONS: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
-    let (function, text, names) = match query["kind"].as_str() {
+    let (function, text, names, roles) = match query["kind"].as_str() {
         Some("text") => (
             &FUNCTIONS[1],
             include_str!("../page/text_candidates.js"),
             "null",
+            "",
         ),
-        Some("role") => (&FUNCTIONS[2], "null", include_str!("exposed_names.js")),
-        _ => (&FUNCTIONS[0], "null", "null"),
+        Some("role") => (
+            &FUNCTIONS[2],
+            "null",
+            include_str!("exposed_names.js"),
+            include_str!("role_names.js"),
+        ),
+        _ => (&FUNCTIONS[0], "null", "null", ""),
     };
     let function = function.get_or_init(|| {
         include_str!("resolve.js")
             .replace("TEXT_CANDIDATES", text)
             .replace("EXPOSED_NAMES", names)
+            .replace("ROLE_NAMES;", roles)
             .replace("DRAWN_BY;", include_str!("drawn_by.js"))
             .replace("UNSEEN_TEXT;", include_str!("unseen.js"))
             .replace("SPELLED_IN;", include_str!("spelled_in.js"))
@@ -2103,8 +2110,8 @@ async fn run_query(
     });
     let roots = if closed {
         match closed_shadow_roots(node, &world).await {
-            Ok(roots) if roots.is_empty() => return Ok(Attempt::Done(None)),
-            Ok(roots) => roots,
+            Ok(None) => return Ok(Attempt::Done(None)),
+            Ok(Some(roots)) => roots,
             Err(error) if classify::is_stale_world(&error) => {
                 return Ok(Attempt::Stale(Some(error)))
             }
@@ -2122,8 +2129,10 @@ async fn run_query(
         // What the declarations below keep the node under.
         arguments.push(json!({ "value": node.group }));
     }
+    let mut query = query.clone();
+    query["closed"] = json!(closed);
     arguments.extend([json!({ "value": query }), json!({ "value": pick }), scope]);
-    arguments.extend(roots.iter().map(|root| json!({"objectId":root})));
+    arguments.extend(roots.iter().map(|(_, root)| json!({"objectId":root})));
     let look = node.look.as_ref().filter(|_| !by_value);
     let declaration = if look.is_some() {
         world.kept.checked_and_held(function)
@@ -2156,6 +2165,7 @@ async fn run_query(
             let reply = result?;
             world.kept.note_claim();
             world.kept.note(function);
+            note_handed(&world, &roots);
             Ok(Attempt::Done(Some(Reply {
                 result: reply,
                 kept: world.kept,

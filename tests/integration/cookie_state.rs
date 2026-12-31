@@ -423,12 +423,28 @@ async fn restored_storage_is_there_before_the_pages_scripts_run() {
     .await;
     for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
         let browser = support::launch(|c| c.mode = mode).await;
-        for (hash, visited) in [("", false), ("#/inbox", false), ("#/inbox", true)] {
+        let cases = [
+            ("", ""),
+            ("#/inbox", ""),
+            ("#/inbox", "goto"),
+            ("#/inbox", "link"),
+        ];
+        for (hash, visited) in cases {
             let url = format!("{}{hash}", server.url);
             let context = browser.new_context().await.unwrap();
             let page = context.new_blank_page().await.unwrap();
-            if visited {
+            if visited == "goto" {
                 page.goto(&url).await.unwrap();
+            }
+            if visited == "link" {
+                page.goto(format!("{}?start", server.url)).await.unwrap();
+                let follow = format!("location.href = {url:?}");
+                page.eval(&follow).discard().await.unwrap();
+                page.wait_until(eoka::Expectation::url_contains("#/inbox"))
+                    .await
+                    .unwrap();
+                let from: String = page.eval("document.referrer").await.unwrap();
+                assert!(from.contains("start"), "{from:?}");
             }
             let mut state = state_for(&url, vec![]);
             state.local_storage.insert("token".into(), "saved".into());
@@ -445,6 +461,47 @@ async fn restored_storage_is_there_before_the_pages_scripts_run() {
             page.act(eoka::Action::reload()).await.unwrap();
             let found: Vec<Option<String>> = page.eval(read).await.unwrap();
             assert_eq!(found[0].as_deref(), Some("later"));
+            context.close().await.unwrap();
+        }
+        browser.close().await.unwrap();
+    }
+}
+
+/// Regression: storage was written again in every document until the restore had
+/// ended. A page that renewed the saved login and sent itself on, or reloaded
+/// once, lost what it had changed, and one that reloads until its note is in
+/// storage never stopped.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_restore_writes_storage_only_once_when_the_page_goes_on() {
+    let next = [
+        "location.href = '?next'",
+        "location.replace('?next')",
+        "location.reload()",
+    ];
+    for go in next {
+        let server = support::HttpFixture::start(move |_| async move {
+            support::Response::html(&format!(
+                "<meta name=referrer content=no-referrer><script>\
+             if (!sessionStorage.getItem('noted')) {{\
+             sessionStorage.setItem('noted', localStorage.getItem('token'));\
+             localStorage.setItem('token', 'renewed'); {go}; }}</script>"
+            ))
+        })
+        .await;
+        let browser = support::browser().await;
+        for hash in ["", "#/inbox"] {
+            let context = browser.new_context().await.unwrap();
+            let page = context.new_blank_page().await.unwrap();
+            let mut state = state_for(&format!("{}{hash}", server.url), vec![]);
+            state.local_storage.insert("token".into(), "saved".into());
+            page.restore_state(&state).await.unwrap();
+            let found: Vec<Option<String>> = page
+                .eval("[localStorage.getItem('token'), sessionStorage.getItem('noted')]")
+                .await
+                .unwrap();
+            let kept = ["renewed", "saved"].map(|value| Some(value.to_owned()));
+            assert_eq!(found, kept, "{go} {hash}");
             context.close().await.unwrap();
         }
         browser.close().await.unwrap();

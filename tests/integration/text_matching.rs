@@ -13,6 +13,10 @@ fn resolver(matcher: &str) -> String {
             "EXPOSED_NAMES",
             include_str!("../../src/action/exposed_names.js"),
         )
+        .replace(
+            "ROLE_NAMES;",
+            include_str!("../../src/action/role_names.js"),
+        )
         .replace("DRAWN_BY;", include_str!("../../src/action/drawn_by.js"))
         .replace("UNSEEN_TEXT;", include_str!("../../src/action/unseen.js"))
         .replace(
@@ -221,7 +225,7 @@ async fn a_text_search_does_not_read_the_page_once_per_wrapper() {
                 const search = {current};
                 const found = [['Absent', false], ['Open 50', false], ['Open 50', true], ['Open', true], ['Saved', false]].map(([text, exact]) => {{
                     read = 0;
-                    search({{ kind: 'text', text, exact }}, null, null, []);
+                    search({{ kind: 'text', text, exact }}, null, null);
                     return Math.ceil(read / size);
                 }});
                 // Nor for each custom element around the items of a list.
@@ -238,7 +242,7 @@ async fn a_text_search_does_not_read_the_page_once_per_wrapper() {
                 const again = document.body.innerText.length;
                 return found.concat([['Absent', 0], ['Item Absent', 0], ['Open Item Item', 1]].map(([text, most]) => {{
                     read = 0;
-                    search({{ kind: 'text', text, exact: false }}, null, null, []);
+                    search({{ kind: 'text', text, exact: false }}, null, null);
                     return read <= most * again ? 0 : 100;
                 }}));
             }})()"
@@ -249,6 +253,129 @@ async fn a_text_search_does_not_read_the_page_once_per_wrapper() {
     assert!(
         page_reads.iter().all(|reads| *reads <= 6),
         "the page's text was read {page_reads:?} times"
+    );
+    browser.close().await.unwrap();
+}
+
+/// Listing a large page costs more than the search, and a wait searches on every
+/// poll. The list is used again until the page changes, and never after.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_large_page_is_listed_once_until_it_changes() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page("data:text/html,<!doctype html><body>")
+        .await
+        .unwrap();
+    let current = current();
+    let looks: Value = page
+        .eval(&format!(
+            "(() => {{
+                document.body.innerHTML = '<p>Item</p>'.repeat(3000) + '<div id=host></div><p class=t id=last></p>';
+                const query = Document.prototype.querySelectorAll;
+                let listed = 0;
+                Document.prototype.querySelectorAll = function (selector) {{
+                    listed += selector === '*';
+                    return query.call(this, selector);
+                }};
+                const search = {current};
+                const look = (...closed) => {{
+                    listed = 0;
+                    const found = search({{ kind: 'css', selector: '.t' }}, null, null, ...closed) || [];
+                    return [listed, found.map(el => el.id).join(' ')];
+                }};
+                const looks = [look(), look()];
+                const make = id => Object.assign(document.createElement('section'), {{ id, className: 't' }});
+                const host = document.getElementById('host');
+                const root = host.attachShadow({{ mode: 'open' }});
+                looks.push(look());
+                root.append(make('inner'));
+                looks.push(look());
+                const inner = root.firstChild.attachShadow({{ mode: 'closed' }});
+                inner.append(make('closed'));
+                looks.push(look(), look(inner));
+                document.body.prepend(make('first'));
+                looks.push(look(), look());
+                document.body.append(host);
+                looks.push(look());
+                document.getElementById('first').remove();
+                looks.push(look());
+                document.open();
+                document.write('<b class=t id=new></b>');
+                document.close();
+                looks.push(look());
+                return looks;
+            }})()"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        looks,
+        serde_json::json!([
+            [1, "last"],
+            [0, "last"],
+            [0, "last"],
+            [0, "inner last"],
+            [0, "inner last"],
+            [0, "inner closed last"],
+            [1, "first inner last"],
+            [0, "first inner last"],
+            [1, "first last inner"],
+            [1, "last inner"],
+            [1, "new"],
+        ])
+    );
+    browser.close().await.unwrap();
+}
+
+/// `innerText` costs several times what `textContent` does, which already tells
+/// that most buttons, labels and rows of a large page show another text.
+#[tokio::test]
+#[ignore = "requires Chrome; local document"]
+async fn a_search_reads_only_elements_that_may_show_the_text() {
+    let browser = support::browser().await;
+    let page = browser
+        .new_page("data:text/html,<!doctype html><body>")
+        .await
+        .unwrap();
+    let current = current();
+    let reads: Value = page
+        .eval(&format!(
+            "(() => {{
+                document.body.innerHTML = '<div><button>Open</button> <label>Name <input></label></div>'.repeat(1000)
+                    + '<button id=b>S<i hidden>x</i>end</button><label>Ci<i hidden>x</i>ty <input id=c></label>'
+                    + '<button id=t title=Print></button>';
+                const inner = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText');
+                let read = 0;
+                Object.defineProperty(HTMLElement.prototype, 'innerText', {{ get() {{
+                    read++;
+                    return inner.get.call(this);
+                }} }});
+                const search = {current};
+                return [
+                    {{ kind: 'role', role: 'button', name: 'send' }},
+                    {{ kind: 'role', role: 'button', name: 'print' }},
+                    {{ kind: 'label', text: 'city' }},
+                    {{ kind: 'text', text: 'send' }},
+                    {{ kind: 'text', text: 'city' }},
+                ].map(query => {{
+                    read = 0;
+                    const found = search(query, null, null) || [];
+                    return [found.map(el => el.id || el.localName).join(' '), read < 100 || read];
+                }});
+            }})()"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        reads,
+        serde_json::json!([
+            ["b", true],
+            ["t", true],
+            ["c", true],
+            ["b", true],
+            ["label", true],
+        ])
     );
     browser.close().await.unwrap();
 }

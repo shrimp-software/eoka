@@ -11,11 +11,16 @@
 //!   `Page.addScriptToEvaluateOnNewDocument` with `worldName`) are re-created
 //!   after each navigation;
 //! - `Page.frameNavigated` / `Page.frameDetached` retire the old contexts;
+//! - `Runtime.addBinding`, which Chrome applies to later contexts only while
+//!   Runtime is enabled, is repeated in each new context before the client
+//!   hears of it;
+//! - Playwright's `setContent` waits for a console message of its own, which is
+//!   answered here;
 //! - the first announcement waits for the replies to the client's earlier
 //!   commands on that session, as Chrome's would: Playwright ignores a context
 //!   whose frame it has not yet read from its own `Page.getFrameTree`.
 //!
-//! Console and exception events are not delivered in this mode, and worker
+//! Other console and exception events are not delivered in this mode, and worker
 //! sessions keep the real `Runtime.enable`.
 
 use std::collections::{BTreeSet, HashMap};
@@ -74,6 +79,23 @@ impl Own {
             return None;
         }
         Some(reply["result"].clone())
+    }
+
+    /// Queue a command and drop its reply. Chrome runs a session's commands in
+    /// order, so it is done before any command queued later.
+    fn post(&self, session: &str, method: &str, params: &Value) {
+        let id = take_wrapping_id(&self.next, OWN_ID_START, i32::MAX as u64);
+        // `take` finds the id and removes it; nobody waits for the reply.
+        let (sender, _) = oneshot::channel();
+        self.pending.lock_unpoisoned().insert(id, sender);
+        let command = json!({ "id": id, "method": method, "params": params, "sessionId": session });
+        if self
+            .upstream
+            .send(Message::text(command.to_string()))
+            .is_err()
+        {
+            self.pending.lock_unpoisoned().remove(&id);
+        }
     }
 
     /// Route a reply to one of the proxy's own pending commands. True when
@@ -137,6 +159,13 @@ impl SessionKind {
     }
 }
 
+/// A function name a client bound, and the one world it is for, if it named one.
+#[derive(PartialEq, Eq)]
+struct Binding {
+    name: String,
+    world: Option<String>,
+}
+
 /// Per client connection.
 pub(super) struct Emulator {
     own: Arc<Own>,
@@ -146,6 +175,8 @@ pub(super) struct Emulator {
     sessions: Mutex<HashMap<String, SessionState>>,
     /// Session types from `Target.attachedToTarget`, so workers keep the real domain.
     kinds: Mutex<HashMap<String, SessionKind>>,
+    /// Client `Runtime.addBinding`s per session.
+    bindings: Mutex<HashMap<String, Vec<Binding>>>,
     /// Client `Page.createIsolatedWorld` ids: (session, frame, world).
     worlds_pending: Mutex<HashMap<u64, (String, String, String)>>,
     /// Client commands forwarded on a session and not yet answered.
@@ -169,6 +200,7 @@ impl Emulator {
             tasks: Mutex::default(),
             sessions: Mutex::default(),
             kinds: Mutex::default(),
+            bindings: Mutex::default(),
             worlds_pending: Mutex::default(),
             in_flight: Mutex::default(),
             answered: Notify::new(),
@@ -295,6 +327,20 @@ impl Emulator {
                 self.reply(command).await;
                 Client::Answered
             }
+            Some("Runtime.addBinding") if self.is_page_session(session) => {
+                self.add_binding(session, &command["params"]);
+                Client::Forward
+            }
+            Some("Runtime.removeBinding") => {
+                if let Some(known) = self.bindings.lock_unpoisoned().get_mut(session) {
+                    known.retain(|binding| command["params"]["name"] != binding.name.as_str());
+                }
+                Client::Forward
+            }
+            Some("Runtime.callFunctionOn") => {
+                self.answer_set_content(session, command).await;
+                Client::Forward
+            }
             Some("Page.addScriptToEvaluateOnNewDocument") => {
                 if let Some(world) = command["params"]["worldName"].as_str() {
                     self.add_world(session, world);
@@ -316,6 +362,51 @@ impl Emulator {
             }
             _ => Client::Forward,
         }
+    }
+
+    /// Remember a client's `Runtime.addBinding`. With a context id it is for
+    /// that context alone.
+    fn add_binding(&self, session: &str, params: &Value) {
+        let Some(name) = params["name"].as_str() else {
+            return;
+        };
+        if params.get("executionContextId").is_some() {
+            return;
+        }
+        let binding = Binding {
+            name: name.to_owned(),
+            world: params["executionContextName"].as_str().map(str::to_owned),
+        };
+        let mut bindings = self.bindings.lock_unpoisoned();
+        let known = bindings.entry(session.to_owned()).or_default();
+        if !known.contains(&binding) {
+            known.push(binding);
+        }
+    }
+
+    /// Send the console message a Playwright `setContent` waits for. It goes
+    /// out before the call itself: at this message the client starts waiting
+    /// for the new content's load events.
+    async fn answer_set_content(&self, session: &str, command: &Value) {
+        let Some(tag) = set_content_tag(command) else {
+            return;
+        };
+        let context = command["params"]["objectId"]
+            .as_str()
+            .and_then(context_of_object);
+        let emulated = self.sessions.lock_unpoisoned().contains_key(session);
+        let (Some(context), true) = (context, emulated) else {
+            return;
+        };
+        let message = json!({
+            "type": "debug",
+            "args": [{ "type": "string", "value": tag }],
+            "executionContextId": context,
+            "timestamp": 0,
+            "stackTrace": { "callFrames": [] },
+        });
+        self.emit(session, "Runtime.consoleAPICalled", &message)
+            .await;
     }
 
     fn add_world(&self, session: &str, world: &str) {
@@ -444,6 +535,7 @@ impl Emulator {
                 if let Some(session) = params["sessionId"].as_str() {
                     self.sessions.lock_unpoisoned().remove(session);
                     self.kinds.lock_unpoisoned().remove(session);
+                    self.bindings.lock_unpoisoned().remove(session);
                     self.in_flight.lock_unpoisoned().remove(session);
                     self.answered.notify_waiters();
                 }
@@ -557,6 +649,27 @@ impl Emulator {
         context
     }
 
+    /// Give a new context the client's bindings, as Chrome does while Runtime
+    /// is enabled.
+    fn install_bindings(&self, session: &str, context: i64, world: &str) {
+        let names: Vec<String> = self
+            .bindings
+            .lock_unpoisoned()
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter(|binding| binding.world.as_deref().is_none_or(|only| only == world))
+            .map(|binding| binding.name.clone())
+            .collect();
+        for name in names {
+            self.own.post(
+                session,
+                "Runtime.addBinding",
+                &json!({ "name": name, "executionContextId": context }),
+            );
+        }
+    }
+
     async fn announce(
         &self,
         session: &str,
@@ -587,6 +700,7 @@ impl Emulator {
                 .or_default()
                 .push(context);
         }
+        self.install_bindings(session, context, world);
         let default = world.is_empty();
         self.emit(
             session,
@@ -621,6 +735,19 @@ fn collect_frames(tree: &Value, top: bool, out: &mut Vec<(String, bool, String)>
             collect_frames(child, false, out);
         }
     }
+}
+
+/// The tag Playwright's `setContent` logs with `console.debug` and then waits
+/// for, if `command` is that call.
+fn set_content_tag(command: &Value) -> Option<&str> {
+    command["params"]["arguments"]
+        .as_array()?
+        .iter()
+        .filter_map(|argument| argument["value"]["o"].as_array())
+        .flatten()
+        .filter(|entry| entry["k"] == "tag")
+        .find_map(|entry| entry["v"].as_str())
+        .filter(|tag| tag.starts_with("--playwright--set--content--"))
 }
 
 /// An empty success reply to a client command.
@@ -662,6 +789,46 @@ mod tests {
         assert!(own.take(&json!({ "id": command["id"], "result": { "ok": true } })));
         assert_eq!(reply.await.unwrap(), Some(json!({ "ok": true })));
         assert!(own.pending.lock_unpoisoned().is_empty());
+    }
+
+    #[test]
+    fn finds_the_tag_of_a_playwright_set_content() {
+        let call = |tag: &str| {
+            json!({"method":"Runtime.callFunctionOn","params":{"arguments":[
+                {"objectId":"1.2.3"},{"value":true},
+                {"value":{"o":[{"k":"html","v":"<p>"},{"k":"tag","v":tag}],"id":1}}]}})
+        };
+        let own = call("--playwright--set--content--ab--");
+        assert_eq!(
+            set_content_tag(&own),
+            Some("--playwright--set--content--ab--")
+        );
+        assert_eq!(set_content_tag(&call("mine")), None);
+        assert_eq!(set_content_tag(&json!({"params":{}})), None);
+    }
+
+    #[tokio::test]
+    async fn answers_the_message_a_playwright_set_content_waits_for() {
+        let (upstream, _sent) = mpsc::unbounded_channel();
+        let (to_client, mut client) = mpsc::channel(8);
+        let emulator = Emulator::new(Own::new(upstream), to_client);
+        let enable = json!({"id":1,"method":"Runtime.enable","sessionId":"S"});
+        emulator.on_client(&enable).await;
+        let call = json!({"id":2,"method":"Runtime.callFunctionOn","sessionId":"S","params":{
+            "objectId":"12.7.40",
+            "arguments":[{"value":{"o":[{"k":"tag","v":"--playwright--set--content--a--"}]}}]}});
+        assert!(matches!(emulator.on_client(&call).await, Client::Forward));
+        client.recv().await.unwrap();
+        let Some(Message::Text(event)) = client.recv().await else {
+            panic!("no console message");
+        };
+        let event: Value = serde_json::from_str(&event).unwrap();
+        assert_eq!(event["method"], "Runtime.consoleAPICalled");
+        assert_eq!(event["params"]["executionContextId"], 7);
+        assert_eq!(
+            event["params"]["args"][0]["value"],
+            "--playwright--set--content--a--"
+        );
     }
 
     #[test]

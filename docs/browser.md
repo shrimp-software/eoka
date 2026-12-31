@@ -303,7 +303,9 @@ them after the client disconnects. A viewport the client sets (Playwright's
 `set_viewport_size`) replaces eoka's on that page, and clearing it restores
 eoka's. The default `RuntimeMode::Emulate` keeps
 `Runtime.enable` off Chrome and synthesizes the execution-context events those
-clients need; console and page-error events are not delivered. Set
+clients need; console and page-error events are not delivered, and a function
+the client exposes reaches a new document a moment after its first scripts ran.
+Set
 `options.mode = ProxyMode::Stealth { runtime: RuntimeMode::Forward }` to get
 them, at the cost of a `Runtime.enable` detectors can see, or
 `ProxyMode::PassThrough` to forward all traffic unchanged. Run
