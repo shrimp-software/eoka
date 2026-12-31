@@ -77,7 +77,7 @@ const PAGES: [(&str, &str); 12] = [
     ),
     (
         "inert",
-        "<script async type=text/plain src=/never.js></script><script async nomodule src=/never2.js></script><script defer src=/app.js></script>",
+        "<link rel=modulepreload media=print href=/never3.js><script async type=text/plain src=/never.js></script><script async nomodule src=/never2.js></script><script defer src=/app.js></script>",
     ),
     (
         "image",

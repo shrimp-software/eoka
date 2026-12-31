@@ -151,6 +151,9 @@ All notable changes to this project will be documented in this file.
 - A click, or typing into a grid cell, no longer runs into its deadline when an
   iframe loads a new page while the pointer is on its way there. Chrome never
   answers that move; after 2 s the action now starts over in the new page.
+- The first click or fill on a page no longer waits up to 5 s for a module
+  preloaded for another medium (`<link rel=modulepreload media=print>`), which
+  Chrome never loads.
 
 ## [0.27.3] - 2026-12-29
 
