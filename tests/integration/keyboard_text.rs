@@ -662,6 +662,30 @@ async fn a_timeout_among_machine_speed_capitals_leaves_no_key_down() {
     browser.close().await.unwrap();
 }
 
+// A plain fill of 15,000 characters, a key press each, missed the default deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_plain_fill_of_very_long_text_presses_no_keys() {
+    let browser = support::pinned(|config| config.mode = eoka::Mode::Plain)
+        .await
+        .unwrap();
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<textarea id=e>old</textarea>';window.keys=0;e.onkeydown=()=>keys++")
+        .discard()
+        .await
+        .unwrap();
+    let text = "A paragraph, \u{e9} & <b>. ".repeat(300);
+    let receipt = page.locator("#e").fill(text.clone()).await.unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    let (keys, value): (usize, String) = page
+        .eval("[keys, document.querySelector('#e').value]")
+        .await
+        .unwrap();
+    assert_eq!(keys, 0);
+    assert_eq!(value, text);
+    browser.close().await.unwrap();
+}
+
 // 800 lines of text, a key press per character, missed the default deadline.
 #[tokio::test]
 #[ignore = "requires Chrome"]

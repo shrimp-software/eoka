@@ -1644,6 +1644,10 @@ async fn require_focused_editable(page: &Page, node: &Node) -> Result<()> {
 /// Up to this many line breaks, `Input.insertText` alone is quick enough.
 const FEW_LINES: usize = 200;
 
+/// A fill of a textarea with more than this presses no keys unless asked to:
+/// each takes about 3 ms, so 10,000 come close to the default deadline.
+const MANY_CHARACTERS: usize = 5000;
+
 fn many_lines(text: &str) -> bool {
     text.matches(['\n', '\r']).nth(FEW_LINES).is_some()
 }
@@ -2395,8 +2399,9 @@ async fn fill(
         Some(props) => props.clone(),
         None => node.properties().await?,
     };
-    // A key press per character takes 800 lines past the default deadline.
-    let mode = if input_mode.is_none() && props["type"] == "textarea" && many_lines(value) {
+    // A key press per character takes such a text past the default deadline.
+    let long = || many_lines(value) || value.chars().nth(MANY_CHARACTERS).is_some();
+    let mode = if input_mode.is_none() && props["type"] == "textarea" && long() {
         crate::InputMode::Bulk
     } else {
         mode(input_mode)
