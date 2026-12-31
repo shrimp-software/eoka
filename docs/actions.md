@@ -520,6 +520,7 @@ is selected. The first key opens the cell's editor and replaces what the
 cell held, and a tab or line break goes on to the next cell. If the first key
 opens no editor and changes nothing, or the cell says that it is read-only, the
 action fails with `input_state`.
+
 A field that is read-only until it gets the focus, as some pages have it to keep
 password managers off, is clicked after 0.3s and then filled. One that
 stays read-only runs into the action's deadline.

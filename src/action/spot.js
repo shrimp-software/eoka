@@ -10,9 +10,10 @@ function withoutArrows(target, box) {
     const { left, right, top, bottom } = box;
     const size = flat ? box.width : box.height, css = (flat ? target.offsetWidth : target.offsetHeight) || size;
     // Chrome makes the arrows 15 pixels wide and tells no script where, or
-    // whether, it draws them. A tiny field still has its first pixels.
-    const taken = 18 + parseFloat(style.paddingInlineEnd) + parseFloat(style.borderInlineEndWidth);
-    const free = Math.max(Math.min(4, css), css - taken) * size / css;
+    // whether, it draws them. A tiny field still has its first pixels, and one
+    // that the page has taken out has no style.
+    const taken = 18 + (parseFloat(style.paddingInlineEnd) || 0) + (parseFloat(style.borderInlineEndWidth) || 0);
+    const free = Math.max(Math.min(4, css), css - taken) * size / (css || 1);
     const part = (from, to) => {
         // Where the text runs to the left or upwards, it starts at the far edge.
         const back = style.writingMode === 'sideways-lr' ? !rtl : rtl;

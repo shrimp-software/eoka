@@ -159,6 +159,8 @@ All notable changes to this project will be documented in this file.
 - `type_text` puts its text behind the old one, not before it, in a window that is
   not in front, at machine speed, and in an `<input autofocus>` that nobody has
   touched.
+- An action on an `<input type=number>` that the page replaces meanwhile no longer
+  fails with `javascript_error`.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.

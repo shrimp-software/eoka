@@ -1456,3 +1456,22 @@ async fn a_field_that_is_read_only_until_it_has_the_focus_is_filled() {
     assert!(error.to_string().contains("readonly"), "{error}");
     browser.close().await.unwrap();
 }
+
+// A node without a style has no paddings to reckon with.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_number_field_replaced_on_focus_is_filled() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<input id=t type=number value=12>';t.addEventListener('focus',()=>setTimeout(()=>{const n=t.cloneNode();t.replaceWith(n);n.focus()},30),{once:true});0")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("#t").fill("5").human().await.unwrap();
+    let held: String = page
+        .eval("document.querySelector('#t').value")
+        .await
+        .unwrap();
+    assert_eq!(held, "5");
+    browser.close().await.unwrap();
+}
