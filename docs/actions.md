@@ -504,7 +504,9 @@ without key presses.
 `.human()` asks for a person's pace there too. Human typing shares the action's
 one deadline, 30s by default: text too long to type at a person's pace in time
 (past roughly 100 characters) types faster, down to machine speed, so it still
-finishes. Give long text a larger deadline to keep a person's pace, for example
+finishes. A fill of a textarea with a text that no typing can finish in time
+(past about 3,500 characters in 30s, fewer in a distant Chrome) clicks the field
+and puts the text in at once, as a person pastes it. Give long text a larger deadline to keep a person's pace, for example
 `.timeout(Duration::from_secs(120))`.
 
 In `Mode::Plain`, a `fill` of a rich-text or code editor with text of several

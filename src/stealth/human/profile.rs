@@ -612,6 +612,23 @@ pub(crate) fn fit_typing(chars: usize, end: std::time::Instant) -> f64 {
     ((budget.as_secs_f64() - chars * KEYSTROKE_OVERHEAD) / pauses).clamp(0.0, 1.0)
 }
 
+/// Whether `chars` characters can be typed by `end` at machine speed, of which a
+/// Chrome that is `distance` away takes one a round trip.
+pub(crate) fn typing_fits(
+    chars: usize,
+    distance: Option<Duration>,
+    end: std::time::Instant,
+) -> bool {
+    let each = distance.map_or(KEYSTROKE_OVERHEAD, |trip| trip.as_secs_f64());
+    let budget = end.saturating_duration_since(std::time::Instant::now());
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a character count far below 2^52"
+    )]
+    let chars = chars as f64;
+    chars * each.max(KEYSTROKE_OVERHEAD) <= budget.as_secs_f64()
+}
+
 /// CSS layout viewport size from `Page.getLayoutMetrics`; a desktop default
 /// when metrics are unavailable.
 pub(crate) fn viewport_size(metrics: Option<&serde_json::Value>) -> Point {
@@ -630,6 +647,14 @@ pub(crate) fn viewport_size(metrics: Option<&serde_json::Value>) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_fits_at_a_key_each_eight_milliseconds_or_a_round_trip() {
+        let end = typing_end(std::time::Instant::now() + Duration::from_secs(30));
+        assert!(typing_fits(3400, None, end) && !typing_fits(3600, None, end));
+        let trip = Some(Duration::from_millis(150));
+        assert!(typing_fits(180, trip, end) && !typing_fits(190, trip, end));
+    }
 
     #[test]
     fn typing_keeps_a_persons_pace_unless_the_deadline_is_too_close() {

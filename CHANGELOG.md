@@ -40,6 +40,10 @@ All notable changes to this project will be documented in this file.
   of the storage itself, such as `key`, `length` or `__proto__`.
 - A proxy that refuses its login gets it three times for an HTTPS request, not 32
   times. With 150 ms for each answer the load fails after 0.6 s instead of 4.9.
+- A `fill` of a textarea with a text that cannot be typed before the deadline (past
+  about 3,500 characters in 30 s, or 190 in a Chrome 150 ms away) clicks the field
+  and puts the text in at once, as a person pastes it. It used to fail with a part of
+  the text in the field.
 - In `Mode::Plain`, a `fill` of a textarea with more than 5,000 characters and no
   `input_mode` puts the text in at once, as one with more than 200 line breaks did
   already. 5,000 took 12 s of key presses, and 15,000 missed the 30 s deadline.

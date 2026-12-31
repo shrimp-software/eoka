@@ -686,6 +686,33 @@ async fn a_plain_fill_of_very_long_text_presses_no_keys() {
     browser.close().await.unwrap();
 }
 
+// At a person's pace, sped up to the machine's, it stopped at the deadline with
+// a part of the text in the field.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_text_that_cannot_be_typed_in_time_is_pasted_after_a_click() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<textarea id=e>old</textarea>';window.seen=[];e.onclick=()=>seen.push('click');e.onkeypress=()=>seen.push('key')")
+        .discard()
+        .await
+        .unwrap();
+    let text = "A paragraph, \u{e9} & <b>. ".repeat(500);
+    let fill = page.locator("#e").fill(text.clone());
+    let receipt = fill
+        .timeout(std::time::Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, eoka::ActionOutcome::VerifiedComplete);
+    let (seen, value): (Vec<String>, String) = page
+        .eval("[seen, document.querySelector('#e').value]")
+        .await
+        .unwrap();
+    assert_eq!(seen, ["click"]);
+    assert_eq!(value, text);
+    browser.close().await.unwrap();
+}
+
 // 800 lines of text, a key press per character, missed the default deadline.
 #[tokio::test]
 #[ignore = "requires Chrome"]
