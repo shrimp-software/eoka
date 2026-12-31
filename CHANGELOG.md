@@ -43,6 +43,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `new_page` and `new_blank_page` close their tab when the caller gives up on
+  them, with a `tokio::time::timeout` for example. Each one left a tab open that
+  the caller had no handle to.
 - A GET or HEAD `fetch` whose future is dropped, by a `tokio::time::timeout` for
   example, is aborted in Chrome. It held one of Chrome's six connections to the
   site for up to 25 s, so a few pages that never answer held up all others there.

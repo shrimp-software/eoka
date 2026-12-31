@@ -188,12 +188,9 @@ impl Page {
         }));
         let ticket = unfinished.0.as_ref().map(|running| running.ticket.clone());
         let arguments = [serde_json::to_value(request)?, ticket.into()];
-        let response = crate::action::call_in_top_world(
-            self.session(),
-            include_str!("fetch.js"),
-            &arguments,
-        )
-        .await;
+        let response =
+            crate::action::call_in_top_world(self.session(), include_str!("fetch.js"), &arguments)
+                .await;
         unfinished.0 = None;
         Ok(serde_json::from_value(response?)?)
     }

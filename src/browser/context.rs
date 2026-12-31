@@ -7,7 +7,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::geo::{self, Geolocation};
-use super::{discard_target, open_blank_page, Browser, ContextSetups, ProxyRoute, SessionSetup};
+use super::{
+    discard_target, load_new_page, open_blank_page, Browser, ContextSetups, ProxyRoute,
+    SessionSetup,
+};
 use crate::cdp::Connection;
 use crate::error::{Error, ErrorCode, Result};
 use crate::page::Page;
@@ -444,12 +447,7 @@ impl BrowserContext {
     /// closed before the error is returned.
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
-        if let Err(error) = page.goto(url).await {
-            discard_target(&self.connection, page.target_id().as_str()).await;
-            return Err(error);
-        }
-        page.forget_blank_entry().await;
-        Ok(page)
+        load_new_page(&self.connection, page, url).await
     }
 
     /// Create a page in this context without navigation (at about:blank).
