@@ -1696,7 +1696,7 @@ pub(super) async fn perform(
                         && !dispatch.prepared()
                         && dispatch.state() == DispatchState::NotSent =>
                 {
-                    missing_option(node, values, *by, error).await
+                    missing_option(node, dispatch, values, *by, error).await
                 }
                 result => result,
             }
@@ -1988,6 +1988,7 @@ fn options_unavailable() -> Error {
 /// do once a country is chosen. If not, `error` is the answer.
 async fn missing_option(
     node: &Node,
+    dispatch: &Dispatch,
     entries: &[String],
     by: OptionMatch,
     error: Error,
@@ -1998,7 +1999,15 @@ async fn missing_option(
         json!(by != OptionMatch::Value),
     ];
     match node.call(OPTIONS_LOADED, args).await? {
-        Value::Bool(loaded) => Ok(Verification::NoOption { error, loaded }),
+        Value::Bool(loaded) => {
+            // Some lists load once they get the focus. One that has it notices
+            // nothing.
+            if loaded {
+                dispatch.announce(true).await?;
+                node.call(TAKE_FOCUS, vec![json!(false)]).await?;
+            }
+            Ok(Verification::NoOption { error, loaded })
+        }
         _ => Err(error),
     }
 }

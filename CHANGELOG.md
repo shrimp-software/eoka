@@ -151,6 +151,7 @@ All notable changes to this project will be documented in this file.
   labels, all options that had one of the values were chosen.
 - `select` by label finds an option by its `label` attribute, which is what Chrome
   shows.
+- `select` finds options that load only once the drop-down gets the focus.
 - Clicks and boxes in an iframe that goes on changing size are measured again
   for up to 10 s, not 2, and a recording no longer shows black pictures while such
   a page is drawn anew.

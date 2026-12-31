@@ -1373,3 +1373,18 @@ async fn select_finds_an_option_by_its_label_attribute() {
     }
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn select_waits_for_options_that_load_on_focus() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval("document.body.innerHTML='<select id=s><option>Choose</select>';window.loads=0;s.onfocus=()=>{loads++;setTimeout(()=>s.add(new Option('Beta','b')),100)};0")
+        .discard()
+        .await
+        .unwrap();
+    page.locator("#s").select_by_label(["Beta"]).await.unwrap();
+    let held: (String, u32) = page.eval("[s.value,loads]").await.unwrap();
+    assert_eq!(held, ("b".into(), 1));
+    browser.close().await.unwrap();
+}
