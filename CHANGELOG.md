@@ -17,14 +17,13 @@ All notable changes to this project will be documented in this file.
 - A launched Chrome no longer keeps a hidden page for the address bar's AI Mode
   box (`WebUIOmniboxAimPopup`): with one tab open it takes about 35 MB less
   memory, with seven about 100 MB less.
-- On a page that draws all the time, and on a distant Chrome, `fill` and
-  `type_text` at machine speed take two answers of the page for each character
-  instead of three, and `select` a third fewer. With 50 ms of work in each frame
-  16 characters take 1.75 s instead of 2.7.
+- On a page that draws all the time, `fill` and `type_text` at machine speed take
+  two answers of the page for each character instead of three, and `select` a third
+  fewer. With 50 ms of work in each frame 16 characters take 1.75 s instead of 2.7.
 - `fill` and `type_text` on a distant Chrome (20 ms or more away) take one round
-  trip for each character, not two at machine speed or three at a person's pace.
-  From 150 ms away, 100 characters missed the 30 s deadline; now they take 17 s
-  at machine speed.
+  trip for each character instead of three. From 150 ms away, 100 characters missed
+  the 30 s deadline; now they take 17 s at machine speed and 29 s at a person's pace.
+  `select` takes a third fewer round trips there.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.
