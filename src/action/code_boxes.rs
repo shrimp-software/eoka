@@ -28,14 +28,15 @@ const FOLLOW: &str = concat!(
 );
 /// `TAKES_TEXT`, and how many trusted key releases the document's window has
 /// seen, which no page can tell was asked. With `key`, the key of the next
-/// character, it also watches over that, see `stray_key.js`.
+/// character, it also watches over that, see `stray_key.js`, which `underWay`
+/// is for too: the keys of the character before may still be on their way.
 const TAKES_TEXT: &str = concat!(
-    "function(key){",
+    "function(key,underWay){",
     include_str!("focus.js"),
     include_str!("stray_key.js"),
     "const takes=(",
     include_str!("input_target.js"),
-    ").call(this);watchKey(this,takes===false?null:key);",
+    ").call(this);watchKey(this,takes===false?null:key,underWay);",
     "return JSON.stringify([takes,performance.eventCounts?.get('keyup')??null])}"
 );
 /// What the `count` boxes from this one on hold together.
@@ -147,11 +148,16 @@ impl<'a> Boxes<'a> {
     }
 
     /// What `focus.js` answers for the current box, and the key releases seen.
-    async fn look(&self, at: &At) -> Result<(Value, Option<u64>)> {
+    /// `under_way` says that the last character's keys may not have come yet.
+    async fn look(&self, at: &At, under_way: bool) -> Result<(Value, Option<u64>)> {
         let object = at.followed.as_ref().unwrap_or(&self.node.object);
         let answer = self
             .node
-            .call_at(object, TAKES_TEXT, vec![self.next_key(at)])
+            .call_at(
+                object,
+                TAKES_TEXT,
+                vec![self.next_key(at), json!(under_way)],
+            )
             .await?;
         Ok(serde_json::from_str(
             answer["value"].as_str().unwrap_or_default(),
@@ -163,7 +169,7 @@ impl<'a> Boxes<'a> {
             let focused = if let Some(focused) = at.ahead.take() {
                 focused
             } else {
-                let (focused, keyups) = self.look(at).await?;
+                let (focused, keyups) = self.look(at, false).await?;
                 at.keyups = keyups;
                 focused
             };
@@ -214,7 +220,7 @@ impl Typist for &Boxes<'_> {
             return;
         };
         // An error, too, is left to the look that comes without it.
-        let Ok((focused, Some(seen))) = self.look(&at).await else {
+        let Ok((focused, Some(seen))) = self.look(&at, true).await else {
             return;
         };
         // The keys and the look go to the page by different ways.
