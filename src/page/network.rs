@@ -41,6 +41,7 @@ const RESTORE_STORAGE: &str = "(url, local, session, replace) => {
 struct StorageScript {
     session: crate::cdp::Session,
     identifier: Option<String>,
+    removing: bool,
     /// What the script leaves in its world, so that no other one's counts.
     mark: String,
 }
@@ -63,6 +64,7 @@ impl StorageScript {
             let script = session.add_document_script(&source).await.map(|id| Self {
                 session,
                 identifier: Some(id),
+                removing: false,
                 mark,
             });
             drop(sender.send(script));
@@ -114,7 +116,13 @@ impl StorageScript {
 
     async fn remove(&mut self) -> Result<()> {
         if let Some(identifier) = &self.identifier {
-            self.session.remove_document_script(identifier).await?;
+            let again = std::mem::replace(&mut self.removing, true);
+            let removed = self.session.remove_document_script(identifier).await;
+            // One given up while it waited, as the load ended, may be done:
+            // Chrome then knows no such script.
+            if !again {
+                removed?;
+            }
             self.identifier = None;
         }
         Ok(())

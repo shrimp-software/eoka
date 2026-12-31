@@ -56,6 +56,8 @@ All notable changes to this project will be documented in this file.
   reloads itself keeps what it changed.
   A tab that is still open on a page is emptied first (`about:blank`): one that kept
   changing its URL could make the restore write nothing and still report success.
+  It no longer fails now and then with `Script not found` when the page has loaded
+  before eoka has cleaned up.
 - `Page::capture_state` and `restore_state` keep storage entries named like a member
   of the storage itself, such as `key`, `length` or `__proto__`.
 - A proxy that refuses its login gets it three times for an HTTPS request, not 32
