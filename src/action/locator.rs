@@ -2082,19 +2082,26 @@ async fn run_query(
     // larger than the 32 KB that compression looks back, so every frame and every
     // page of a distant Chrome would get it whole.
     static FUNCTIONS: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
-    let (function, text, names) = match query["kind"].as_str() {
+    let (function, text, names, roles) = match query["kind"].as_str() {
         Some("text") => (
             &FUNCTIONS[1],
             include_str!("../page/text_candidates.js"),
             "null",
+            "",
         ),
-        Some("role") => (&FUNCTIONS[2], "null", include_str!("exposed_names.js")),
-        _ => (&FUNCTIONS[0], "null", "null"),
+        Some("role") => (
+            &FUNCTIONS[2],
+            "null",
+            include_str!("exposed_names.js"),
+            include_str!("role_names.js"),
+        ),
+        _ => (&FUNCTIONS[0], "null", "null", ""),
     };
     let function = function.get_or_init(|| {
         include_str!("resolve.js")
             .replace("TEXT_CANDIDATES", text)
             .replace("EXPOSED_NAMES", names)
+            .replace("ROLE_NAMES;", roles)
             .replace("DRAWN_BY;", include_str!("drawn_by.js"))
             .replace("UNSEEN_TEXT;", include_str!("unseen.js"))
             .replace("SPELLED_IN;", include_str!("spelled_in.js"))

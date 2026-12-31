@@ -13,6 +13,10 @@ fn resolver(matcher: &str) -> String {
             "EXPOSED_NAMES",
             include_str!("../../src/action/exposed_names.js"),
         )
+        .replace(
+            "ROLE_NAMES;",
+            include_str!("../../src/action/role_names.js"),
+        )
         .replace("DRAWN_BY;", include_str!("../../src/action/drawn_by.js"))
         .replace("UNSEEN_TEXT;", include_str!("../../src/action/unseen.js"))
         .replace(
