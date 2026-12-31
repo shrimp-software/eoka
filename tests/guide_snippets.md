@@ -777,7 +777,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:193
+docs/pages.md:198
 
 ```rust,no_run
 #![allow(unused)]
@@ -799,7 +799,7 @@ Ok(())
 fn main() {}
 ```
 
-docs/pages.md:225
+docs/pages.md:230
 
 ```rust,no_run
 #![allow(unused)]

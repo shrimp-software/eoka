@@ -175,6 +175,11 @@ explicitly changed. Overrides persist across navigation. `set_viewport(None)` cl
 and restores native window content dimensions/device scale; it does not resize
 the window or restore the configured launch override.
 
+Set the scale here or in `BrowserConfig::viewport`, not with
+`--force-device-scale-factor` or `--screen-info` in `extra_args`: at a fractional
+one such as 1.25, headless Chrome 159 can hang for good as a native `<select>`
+opens.
+
 Fractional host display scaling can quantize effective CSS dimensions and DPR.
 Use measured DOM layout as the authority; Eoka does not mask those native values.
 Fractional capture boundaries follow Chrome's native rasterization, including
