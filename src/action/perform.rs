@@ -281,7 +281,8 @@ pub(super) enum Verification {
         loaded: bool,
     },
     /// The page replaced the target as it was pressed, before anything was
-    /// chosen or typed, so the action may start over.
+    /// chosen or typed, or as the pointer came to it for a hover, so the action
+    /// may start over.
     StartOver(Error),
     /// The text went one character each into boxes, the target first.
     Boxes {
@@ -1718,6 +1719,17 @@ pub(super) async fn perform(
             {
                 pause().await;
                 input.hover(dispatch, x, y).await?;
+            }
+            // Many a list draws the row under the pointer anew.
+            let now = node.properties().await.unwrap_or_default();
+            if now["connected"] == false {
+                return Ok(Verification::StartOver(Error::coded(
+                    ErrorCode::TargetStale,
+                    "the page replaced the target as the pointer came to it",
+                )));
+            }
+            if now["hovered"] == true {
+                return Ok(Verification::Seen(Evidence::Hovered));
             }
             Ok(property(Evidence::Hovered, json!(true)))
         }

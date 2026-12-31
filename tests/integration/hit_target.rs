@@ -540,3 +540,21 @@ onmousedown = e => { log.textContent = `${e.target.id} `; }; onmouseup = e => { 
         .unwrap();
     browser.close().await.unwrap();
 }
+
+// Regression: a hover at machine speed failed on a row that the page draws anew
+// once the pointer is on it.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_hover_goes_on_with_what_the_page_puts_in_place_of_its_target() {
+    let server = HttpFixture::html(
+        "<!doctype html><div id=row>Ann</div><script>row.onmouseover = () => {
+  const drawn = row.cloneNode(true); drawn.dataset.drawn = 1; row.replaceWith(drawn); };</script>",
+    )
+    .await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let receipt = page.locator("#row").hover().await.unwrap();
+    assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+    assert!(page.locator("#row[data-drawn]").exists().await.unwrap());
+    browser.close().await.unwrap();
+}

@@ -29,6 +29,8 @@ All notable changes to this project will be documented in this file.
 
 - `drag` presses the target where it is once the pointer has come to it. One that
   moved aside on hover was missed, and what lay there was dragged instead.
+- `hover` at machine speed no longer fails with `target_stale` on a row that the
+  page draws anew once the pointer is on it: it goes on with the new one, once.
 - Clients that share one Chrome (`Browser::connect` with stealth) no longer keep a
   session on each other's pages. With 200 of them, closing a page kept Chrome busy
   for half a second, and every client with it; now 10 ms.
