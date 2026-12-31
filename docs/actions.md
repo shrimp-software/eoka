@@ -498,8 +498,9 @@ In `Mode::Stealth`, the default, a fill or typing with no `input_mode` types
 like a person (`InputMode::Human`): it clicks the field, then types about four
 characters a second (Dhakal et al. press-to-press timing, plus Shift for
 capitals). In `Mode::Plain` it types at machine speed (`InputMode::Sequential`),
-about 3ms a character. A fill of a textarea with over 200 line breaks that names
-no `input_mode` goes in at once there (`InputMode::Bulk`), without key presses.
+about 3ms a character. A fill of a textarea with over 200 line breaks or 5,000
+characters that names no `input_mode` goes in at once there (`InputMode::Bulk`),
+without key presses.
 `.human()` asks for a person's pace there too. Human typing shares the action's
 one deadline, 30s by default: text too long to type at a person's pace in time
 (past roughly 100 characters) types faster, down to machine speed, so it still
