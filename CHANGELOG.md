@@ -27,6 +27,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `select` no longer sends the page options that it was not asked for when the
+  drop-down closes while keys are on their way to it, as a click in another
+  headed window makes it. The page got the keys and a `change` for each option on
+  the way: 1 in 9 selects with eight windows at once.
 - A click on a link that wraps no longer goes between its lines when there is less
   than a pixel between them and their middle is there. The page got the click
   beside the link, and it was reported as sent: 8 of 150 links of random size.
