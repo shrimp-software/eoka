@@ -850,6 +850,18 @@ impl Node {
         }
     }
 
+    /// Scrolls to the iframe the node is in, if any. Chrome lays nothing out in
+    /// one in a part of the page it skips (`content-visibility: auto`).
+    pub(super) async fn show_frame(&self, page: &Page) {
+        let Some(frame) = &self.frame_id else {
+            return;
+        };
+        let shown = async { self.route(page, frame).await?.show().await };
+        if let Err(error) = shown.await {
+            tracing::debug!("frame {frame} was not scrolled to: {error}");
+        }
+    }
+
     /// `local`, a point of the node's frame, on the page. Fails unless every
     /// document on the way hits its iframe there.
     pub(super) async fn on_page(

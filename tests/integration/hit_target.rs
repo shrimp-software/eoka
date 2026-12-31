@@ -541,6 +541,34 @@ onmousedown = e => { log.textContent = `${e.target.id} `; }; onmouseup = e => { 
     browser.close().await.unwrap();
 }
 
+// Regression: Chrome lays out nothing in such an iframe until it is scrolled to,
+// so its button counted as hidden and nothing scrolled there.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_target_in_an_iframe_that_chrome_skips_is_scrolled_to() {
+    let server = HttpFixture::start(|request| async move {
+        let port = request.headers["host"].rsplit(':').next().unwrap();
+        Response::html(&match request.target.as_str() {
+            "/inner" => "<button onclick='textContent=`Paid`'>Pay</button>".to_owned(),
+            host => format!("<!doctype html><div style='height:9000px'></div>
+<div style='content-visibility:auto;contain-intrinsic-size:auto 300px'><iframe src=http:/{host}:{port}/inner></iframe></div>"),
+        })
+    })
+    .await;
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    for host in ["/127.0.0.1", "/other.test"] {
+        let url = format!("{}{host}", server.url.trim_end_matches('/'));
+        page.goto(url).await.unwrap();
+        page.locator("button")
+            .click()
+            .expect(Expectation::visible("text:Paid"))
+            .await
+            .unwrap();
+    }
+    browser.close().await.unwrap();
+}
+
 // Regression: a hover at machine speed failed on a row that the page draws anew
 // once the pointer is on it.
 #[tokio::test]

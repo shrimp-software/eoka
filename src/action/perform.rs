@@ -390,6 +390,7 @@ pub(super) async fn prepare(
     // The same for a target found only among unusual elements.
     let mut unusual: Option<(Instant, u64)> = None;
     let mut leaving = None;
+    let mut frame_shown = false;
     let scripts_until = scripts_until(dispatch);
     loop {
         // Kept only by a tab just shown: any other wait lets the next tab act.
@@ -418,22 +419,20 @@ pub(super) async fn prepare(
         };
         missing = None;
         let mut props = pressable(&mut node, action).await?;
-        let upload = matches!(action, Action::Upload { .. });
         let cell = is_cell(action, &props);
         let editable = !cell && matches!(action, Action::Fill { .. } | Action::Type { .. });
         if editable {
             refuse_unsupported(action, &props)?;
         }
         let pointer = needs_pointer(action, &props);
-        if props["connected"] != true
-            || (props["disabled"] == true
-                && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. }))
-            || (!upload && props["boxed"] != true)
-            || (editable && props["editable"] != true)
-        {
+        if !actionable(action, &props, editable) {
             dispatch.note(not_actionable(&props));
             if wait.is_none() {
                 return Err(Error::element_not_visible("Action target"));
+            }
+            if props["boxed"] != true && !std::mem::replace(&mut frame_shown, true) {
+                dispatch.prepare().await?;
+                node.show_frame(page).await;
             }
             pause().await;
             continue;
@@ -487,6 +486,14 @@ pub(super) async fn prepare(
         *turn = held;
         return Ok(Some(node));
     }
+}
+
+/// Whether the target could take the action where it is, by its own properties.
+fn actionable(action: &Action, props: &Value, editable: bool) -> bool {
+    let disabled = props["disabled"] == true
+        && !matches!(action, Action::Hover { .. } | Action::ScrollIntoView { .. });
+    let boxed = props["boxed"] == true || matches!(action, Action::Upload { .. });
+    props["connected"] == true && !disabled && boxed && (!editable || props["editable"] == true)
 }
 
 /// [`SETTLED`]'s two answers. For a pointer, which needs the target's place on

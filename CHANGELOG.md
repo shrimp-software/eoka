@@ -29,6 +29,9 @@ All notable changes to this project will be documented in this file.
 
 - `drag` presses the target where it is once the pointer has come to it. One that
   moved aside on hover was missed, and what lay there was dragged instead.
+- An action on a CSS locator scrolls to the iframe of its target if that is inside a
+  section with `content-visibility: auto` which has not been on screen. The target
+  counted as hidden until the deadline.
 - `hover` at machine speed no longer fails with `target_stale` on a row that the
   page draws anew once the pointer is on it: it goes on with the new one, once.
 - Clients that share one Chrome (`Browser::connect` with stealth) no longer keep a
