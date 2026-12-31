@@ -27,6 +27,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `reload`, `back` and `forward` fail with `navigation_failed` when the page does not
+  load and the tab shows Chrome's error page. They were reported as done.
 - `back` and `forward` no longer run into the deadline when the history entry they
   go to was made by an iframe: Chrome moves that iframe, and the page stays.
 - A `DownloadWatch` that stops or is dropped no longer silences the watches of other

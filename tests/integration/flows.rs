@@ -1,7 +1,11 @@
 //! What happens between actions: history, new tabs and downloads.
 
 use crate::support;
-use eoka::{Action, DownloadEvent, Expectation, Page};
+use eoka::{Action, DownloadEvent, ErrorCode, Expectation, Page};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 async fn who(page: &Page) -> String {
@@ -95,4 +99,40 @@ async fn back_and_forward_through_what_an_iframe_visited() {
         assert_eq!(who(&page).await, "start");
         browser.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn reload_and_back_fail_on_a_page_that_does_not_load() {
+    let down = Arc::new(AtomicBool::new(false));
+    let is_down = Arc::clone(&down);
+    // An empty reply with an error status makes Chrome show its own page.
+    let fixture = support::HttpFixture::start(move |request| {
+        let down = is_down.load(Ordering::SeqCst) && request.target == "/";
+        async move {
+            let mut response = support::Response::html("<p id=who>up</p>");
+            if down {
+                response.status = "503 Service Unavailable";
+                response.body.clear();
+            }
+            response
+                .headers
+                .push(("Cache-Control".into(), "no-store".into()));
+            response
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    down.store(true, Ordering::SeqCst);
+    let error = page.act(Action::reload()).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::NavigationFailed, "{error}");
+    down.store(false, Ordering::SeqCst);
+    page.act(Action::reload()).await.unwrap();
+    assert_eq!(who(&page).await, "up");
+    page.goto(format!("{}other", fixture.url)).await.unwrap();
+    down.store(true, Ordering::SeqCst);
+    let error = page.act(Action::back()).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::NavigationFailed, "{error}");
+    browser.close().await.unwrap();
 }

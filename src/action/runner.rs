@@ -1028,6 +1028,11 @@ impl Page {
                     && loader.is_none()
                     && params["frameId"] == main_frame)
             {
+                if let Some(url) = params["frame"]["unreachableUrl"].as_str() {
+                    return Err(Error::navigation(format!(
+                        "{url} did not load, so the tab shows Chrome's error page"
+                    )));
+                }
                 break;
             }
         }

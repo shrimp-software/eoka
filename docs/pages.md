@@ -24,7 +24,9 @@ page.act(Action::forward()).await?;
 ```
 
 `back` and `forward` fail with `history_unavailable` when there is no entry to
-go to; nothing is dispatched.
+go to; nothing is dispatched. An entry that only an iframe made moves that iframe
+and leaves the page as it is. A reload, `back` or `forward` that ends at Chrome's
+error page (the server is gone) fails with `navigation_failed`, as `goto` does.
 
 Until a navigation commits, Chrome holds every command the page's renderer
 answers. Actions and `wait_until` wait for a slow server until their own
