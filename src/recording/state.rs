@@ -118,11 +118,23 @@ impl RecordingState {
         let mut events = transport.events();
         let weak = Arc::downgrade(state);
         tokio::spawn(async move {
+            let mut crashed = false;
             loop {
                 let event = tokio::time::timeout(Duration::from_millis(100), events.recv()).await;
                 let Some(state) = weak.upgrade() else { break };
                 if state.finished.load(Ordering::Acquire) {
                     break;
+                }
+                if let Ok(Ok(event)) = &event {
+                    if event.session_id.as_ref().map(crate::SessionId::as_str)
+                        == Some(state.session_id.as_str())
+                    {
+                        match event.method.as_str() {
+                            "Inspector.targetCrashed" => crashed = true,
+                            "Inspector.targetReloadedAfterCrash" => crashed = false,
+                            _ => {}
+                        }
+                    }
                 }
                 let error = if let Err(error) = state.check_loss() {
                     Some(error)
@@ -136,11 +148,13 @@ impl RecordingState {
                             && params["targetId"] == state.target_id)
                             || (method == "Target.detachedFromTarget"
                                 && params["sessionId"] == state.session_id)
-                            || (matches!(
-                                method.as_str(),
-                                "Inspector.detached" | "Inspector.targetCrashed"
-                            ) && session_id.as_ref().map(crate::SessionId::as_str)
-                                == Some(state.session_id.as_str())) =>
+                            // Chrome's browser process records, so a crashed tab
+                            // still has its video. Chrome detaches its inspector
+                            // later, but the session lives on.
+                            || (method == "Inspector.detached"
+                                && session_id.as_ref().map(crate::SessionId::as_str)
+                                    == Some(state.session_id.as_str())
+                                && !crashed) =>
                         {
                             Some(error::precondition(format!(
                                 "recording target lost: {method}"
