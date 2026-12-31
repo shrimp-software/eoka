@@ -1,5 +1,7 @@
-async function (request) {
+async function (request, ticket) {
     const controller = new AbortController();
+    const running = globalThis.__eoka_fetches ??= new Map();
+    if (ticket !== null) running.set(ticket, controller);
     const timer = setTimeout(() => controller.abort(), 25000);
     try {
         let response;
@@ -60,6 +62,7 @@ async function (request) {
         return result;
     } finally {
         clearTimeout(timer);
+        running.delete(ticket);
         controller.abort();
     }
 }

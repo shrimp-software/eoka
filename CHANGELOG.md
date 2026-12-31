@@ -43,6 +43,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A GET or HEAD `fetch` whose future is dropped, by a `tokio::time::timeout` for
+  example, is aborted in Chrome. It held one of Chrome's six connections to the
+  site for up to 25 s, so a few pages that never answer held up all others there.
 - A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
   give the video, which goes on if the page is loaded again. It was lost before.
 - A recording ends with what the page shows when it is stopped. The last change,
