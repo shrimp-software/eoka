@@ -434,6 +434,7 @@ impl Session {
             children.settings.insert(method, Arc::new(params.clone()));
             children.listeners == 0
         };
+        let params = &params;
         if unheard {
             let nothing = ChildSetup {
                 frame: Vec::new(),
@@ -441,17 +442,32 @@ impl Session {
                 proxy_auth: None,
                 worker: Vec::new(),
             };
-            self.set_up_children(Arc::new(nothing)).await?;
+            // On a task of its own: once Chrome attaches, it holds every new
+            // iframe and worker until the listener resumes it, also when the
+            // caller gives up here.
+            let session = self.clone();
+            tokio::spawn(async move { session.set_up_children(Arc::new(nothing)).await })
+                .await
+                .map_err(|error| Error::transport(format!("Child setup failed: {error}")))??;
         }
         let told: Vec<_> = {
             let children = self.target.child_frames.lock_unpoisoned();
             let told = children.sessions.iter().filter(|(_, child)| child.told);
-            told.map(|(session, child)| (session.clone(), child.kind))
+            told.map(|(session, child)| (session.clone(), child.kind, child.silent))
                 .collect()
         };
-        join_all(told.iter().map(|(session, kind)| {
-            let told = tell_child(&self.transport, session, *kind, method, &params);
-            tokio::time::timeout(CHILD_PATIENCE, told)
+        join_all(told.iter().map(|(session, kind, silent)| async move {
+            let patience = if *silent || self.transport.is_silent(session) {
+                SILENT_CHILD_PATIENCE
+            } else {
+                CHILD_PATIENCE
+            };
+            let told = tell_child(&self.transport, session, *kind, method, params);
+            let answered = tokio::time::timeout(patience, told).await.is_ok();
+            let mut children = self.target.child_frames.lock_unpoisoned();
+            if let Some(child) = children.sessions.get_mut(session) {
+                child.silent = !answered;
+            }
         }))
         .await;
         Ok(())
@@ -742,6 +758,8 @@ struct Child {
     /// It has the current settings; one that is not told yet gets them with
     /// its setup.
     told: bool,
+    /// It left the last setting unanswered.
+    silent: bool,
 }
 
 /// Settings of a page that Chrome applies to one session, and so not to the
@@ -763,6 +781,9 @@ const USER_AGENT: &str = "Emulation.setUserAgentOverride";
 /// How long a page setting waits for an iframe or worker that hangs. The
 /// command is on its way then.
 const CHILD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The same for one that hung at the setting before.
+const SILENT_CHILD_PATIENCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Send a page setting to a child, if its kind has that.
 async fn tell_child(
@@ -809,6 +830,7 @@ impl Children {
             parent: parent.to_owned(),
             kind,
             told: false,
+            silent: false,
         };
         self.sessions.insert(session.to_owned(), child);
     }

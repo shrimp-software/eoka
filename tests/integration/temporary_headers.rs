@@ -293,3 +293,61 @@ async fn scripts_are_off_in_iframes_of_other_sites_too() {
         browser.close().await.unwrap();
     }
 }
+
+/// Once Chrome attaches to iframes and workers, it holds each new one until eoka
+/// lets it go. A caller that gives up halfway must not leave them held.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn workers_run_after_set_extra_headers_was_given_up() {
+    let fixture = family().await;
+    let url = format!("http://a.test:{}/frame", fixture.port());
+    let [_, plain] = support::site_isolated_modes();
+    let browser = plain.await.unwrap();
+    for polls in 1.. {
+        let page = browser.new_page("about:blank").await.unwrap();
+        let headers = [("X-Extra".into(), "given up".into())].into();
+        let mut set = Box::pin(page.set_extra_headers(headers));
+        let mut left = polls;
+        let finished = std::future::poll_fn(|context| {
+            left -= 1;
+            match std::future::Future::poll(set.as_mut(), context) {
+                std::task::Poll::Pending if left > 0 => std::task::Poll::Pending,
+                poll => std::task::Poll::Ready(poll.is_ready()),
+            }
+        })
+        .await;
+        drop(set);
+        page.goto(&url).await.unwrap();
+        let answers = page.eval::<Vec<String>>("ask('/ask')");
+        let answers = tokio::time::timeout(Duration::from_secs(10), answers).await;
+        assert!(answers.is_ok(), "given up after {polls} polls: {answers:?}");
+        browser.close_tab(page.target_id()).await.unwrap();
+        if finished {
+            break;
+        }
+    }
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_iframe_that_hangs_holds_up_one_setting_only() {
+    let fixture = family().await;
+    let url = format!("http://a.test:{}/page", fixture.port());
+    let browser = support::site_isolated_browser().await;
+    let page = browser.new_page(&url).await.unwrap();
+    sent(&page).await;
+    let hang = "setTimeout(() => { const end = Date.now() + 20000; while (Date.now() < end); }); 1";
+    in_iframe(&page, hang).await;
+    let started = std::time::Instant::now();
+    for round in 0..8 {
+        let headers = [("X-Extra".into(), round.to_string())].into();
+        page.set_extra_headers(headers).await.unwrap();
+    }
+    // The iframe is waited for once, 2 s; eight times would be 16.
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let answers: Vec<String> = page.eval("ask('/ask')").await.unwrap();
+    assert!(answers.iter().all(|a| a.starts_with("7 ")), "{answers:?}");
+    browser.close().await.unwrap();
+}
