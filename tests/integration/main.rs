@@ -22,6 +22,8 @@ mod binary_post;
 mod canvas_consistency;
 mod cdp_lifecycle;
 mod cdp_proxy;
+#[cfg(target_os = "linux")]
+mod certificates;
 mod click_effects;
 mod compression;
 mod contexts;

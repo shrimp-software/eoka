@@ -779,6 +779,18 @@ pub(super) async fn child_listener(
     frames.lock_unpoisoned().detached(&root);
 }
 
+/// Ignore TLS certificate errors in the whole browser, for as long as this
+/// connection lasts.
+pub(crate) async fn ignore_cert_errors_everywhere(transport: &Transport) -> Result<()> {
+    transport
+        .send::<_, serde_json::Value>(
+            "Security.setIgnoreCertificateErrors",
+            &SecuritySetIgnoreCertificateErrors { ignore: true },
+        )
+        .await?;
+    Ok(())
+}
+
 /// Give every shared worker in the browser the worker identity. Shared
 /// workers belong to no page, so only browser-level auto-attach reaches
 /// them; it pauses each one until its setup is sent.

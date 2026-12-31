@@ -157,7 +157,9 @@ Actions that open a dialog end when it opens; see
 
 To accept bad certificates (self-signed, or an `.onion` service redirecting
 `http://` to untrusted `https://`), set `BrowserConfig::ignore_cert_errors`:
-it applies to every page from creation, before its first navigation.
+it applies to every page from creation, before its first navigation. A Chrome
+that eoka launched accepts them in popups and service workers too; one that it
+only connected to refuses those, since others may be using it.
 
 ## Viewport and device scale
 

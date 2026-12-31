@@ -841,6 +841,12 @@ impl Browser {
         } else if geo_align {
             browser.align_geo().await;
         }
+        if spawned && browser.setup.config.ignore_cert_errors {
+            // Popups load before eoka reaches their session, and service
+            // workers are on none. A Chrome that others use is left alone.
+            crate::cdp::connection::ignore_cert_errors_everywhere(browser.connection.transport())
+                .await?;
+        }
         if spawned {
             browser.set_up_new_targets().await?;
         }

@@ -27,6 +27,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `BrowserConfig::ignore_cert_errors` works in pop-ups and service workers of a
+  launched Chrome too. A link that opened a tab with a self-signed certificate
+  ended at Chrome's warning, and a service worker of such a site did not register.
 - `Expectation::network_idle` no longer holds because the link to a distant Chrome
   stood still for that long while the page went on asking. eoka now has Chrome
   confirm it, for one more round trip.
