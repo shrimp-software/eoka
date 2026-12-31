@@ -27,6 +27,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A click on a link that wraps no longer goes between its lines when there is less
+  than a pixel between them and their middle is there. The page got the click
+  beside the link, and it was reported as sent: 8 of 150 links of random size.
 - `drag` presses the target where it is once the pointer has come to it. One that
   moved aside on hover was missed, and what lay there was dragged instead.
 - A link with `display: contents`, or one that holds only floats or a layer over

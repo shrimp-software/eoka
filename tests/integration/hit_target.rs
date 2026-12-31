@@ -520,6 +520,39 @@ async fn a_human_click_beside_the_middle_presses_nothing_else_in_the_target() {
     browser.close().await.unwrap();
 }
 
+/// Links of two lines with less than a pixel between them, only those whose
+/// middle is on the link while the whole pixel next to it is not.
+const NARROW_GAPS: &str = "<!doctype html><style>body{margin:0}p{position:absolute;left:20px;width:190px;margin:0}</style>
+<p id=missed style='top:0'></p><script>
+let top_ = 30;
+for (const size of [13, 14, 15, 16, 17, 18]) for (const line of [1.2, 1.25, 1.3, 1.4]) for (let part = 0; part < 1; part += 0.125) {
+  const p = document.createElement('p');
+  p.style.cssText = `font:${size}px/${line} sans-serif;top:${top_ + part}px`;
+  p.innerHTML = '<a href=#x>Orders of the winter season and spring</a> and more';
+  document.body.append(p);
+  const { x, y, width, height } = p.firstChild.getBoundingClientRect(), at = [x + width / 2, y + height / 2];
+  const on = (x, y) => document.elementFromPoint(x, y) === p.firstChild;
+  if (top_ < 500 && on(...at) && !on(...at.map(Math.round))) top_ += 60; else p.remove();
+}
+addEventListener('mousedown', e => { if (e.target.localName !== 'a') missed.append(`${e.clientX},${e.clientY} `); });</script>";
+
+// Regression: the press went between the lines, and the click was a success.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_click_on_a_link_of_two_lines_does_not_go_between_them() {
+    let server = HttpFixture::html(NARROW_GAPS).await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    let links = page.locator("a").all().await.unwrap();
+    assert!(!links.is_empty());
+    for link in links {
+        link.click().await.unwrap();
+    }
+    let missed = page.eval::<String>("missed.textContent").await.unwrap();
+    assert_eq!(missed, "");
+    browser.close().await.unwrap();
+}
+
 /// Links without a box of their own, and two boxes that show nothing.
 const WITHOUT_BOX: &str = "<!doctype html><style>.card{position:relative;width:240px;height:60px;background:#def}</style>
 <div style='height:2000px'></div>

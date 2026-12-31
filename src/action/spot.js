@@ -84,16 +84,25 @@ function spot(target, by, visible) {
         return { x, y, halfWidth: (right - left) / 2, halfHeight: (bottom - top) / 2, at, up, ...at(x, y) };
     };
     const [clear, centred] = withoutArrows(target, boxOf(target));
+    // Input goes to whole pixels, which an iframe may shift by a part of one, so
+    // the target has to take those around the point too. Between two lines of a
+    // link there may be less than a pixel.
+    const sure = ({ x, y, taker }) => taker && at(Math.round(x), Math.round(y)).taker
+        && [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]].every(([dx, dy]) => at(x + dx, y + dy).taker);
+    // The first box with such a middle, else the first whose very middle will do.
+    const pick = (boxes) => {
+        let found = middle;
+        for (const box of boxes) {
+            const next = probe(box);
+            if (sure(next)) return next;
+            if (!found.taker) found = next;
+        }
+        return found.taker ? found : middle;
+    };
     let middle = probe(clear);
     if (!middle.taker && centred && visible) middle = probe(centred);
-    if (middle.taker || !visible) return middle;
-    if (target.localName === 'area') {
-        for (const box of areaShape(target).parts()) {
-            const found = probe(box);
-            if (found.taker) return found;
-        }
-        return middle;
-    }
+    if (!visible || sure(middle)) return middle;
+    if (target.localName === 'area') return pick(areaShape(target).parts());
     let boxes = Array.from(target.getClientRects());
     // The lines of a label in a drawing are parts of one box, too.
     if (by === 'part' || target instanceof SVGTextElement) {
@@ -107,9 +116,5 @@ function spot(target, by, visible) {
     } else if (boxes.length < 2) {
         return middle;
     }
-    for (const box of boxes.slice(0, 64)) {
-        const found = probe(box);
-        if (found.taker) return found;
-    }
-    return middle;
+    return pick(boxes.slice(0, 64));
 }
