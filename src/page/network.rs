@@ -25,15 +25,75 @@ fn session_cookie(c: crate::cdp::types::Cookie) -> SessionCookie {
 }
 
 /// Writes storage only when the page is on the saved URL's (non-opaque) origin.
+/// Entries come as pairs: an object literal has no room for a `__proto__` key.
 const RESTORE_STORAGE: &str = "(url, local, session, replace) => {
     const saved = new URL(url, location.href).origin;
     const actual = location.origin;
     if (saved === 'null' || saved !== actual) return { written: false, saved, actual };
     if (replace) { localStorage.clear(); sessionStorage.clear(); }
-    for (const [key, value] of Object.entries(local)) localStorage.setItem(key, value);
-    for (const [key, value] of Object.entries(session)) sessionStorage.setItem(key, value);
+    for (const [key, value] of local) localStorage.setItem(key, value);
+    for (const [key, value] of session) sessionStorage.setItem(key, value);
     return { written: true, saved, actual };
 }";
+
+/// A script in eoka's own world of each document the page loads, which has it
+/// write storage before the page's scripts run. Removed when dropped.
+struct StorageScript {
+    session: crate::cdp::Session,
+    identifier: Option<String>,
+    /// What the script leaves in its world, so that no other one's counts.
+    mark: String,
+}
+
+impl StorageScript {
+    async fn install(session: &crate::cdp::Session, restore: &str) -> Result<Self> {
+        let mark = format!("restored{:x}", fastrand::u64(..));
+        // Without its mark the caller writes storage itself, and reports why not.
+        let source = format!(
+            "if (window === window.top) {{ try {{ globalThis.{mark} = ({restore}).written; }} catch {{}} }}"
+        );
+        let mut script = Self {
+            session: session.clone(),
+            identifier: None,
+            mark,
+        };
+        script.identifier = Some(session.add_document_script(&source).await?);
+        Ok(script)
+    }
+
+    /// Whether the script wrote storage in the current document.
+    async fn has_run(&self) -> bool {
+        let frame = self.session.target_id().as_str();
+        let Ok(world) = self.session.create_isolated_world(frame).await else {
+            return false;
+        };
+        let mark = format!("globalThis.{} === true", self.mark);
+        self.session
+            .evaluate(&mark, Some(world), false)
+            .await
+            .is_ok_and(|reply| reply.result.value == Some(true.into()))
+    }
+
+    async fn remove(mut self) -> Result<()> {
+        match self.identifier.take() {
+            Some(identifier) => self.session.remove_document_script(&identifier).await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for StorageScript {
+    fn drop(&mut self) {
+        if let Some(identifier) = self.identifier.take() {
+            let session = self.session.clone();
+            crate::util::spawn_detached(async move {
+                if let Err(error) = session.remove_document_script(&identifier).await {
+                    tracing::debug!(%error, "The script that restores storage stays");
+                }
+            });
+        }
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct StorageRestore {
@@ -154,8 +214,8 @@ impl Page {
     /// captures empty storage.
     pub async fn capture_state(&self) -> Result<BrowserState> {
         let cookies = self.all_cookies().await?;
-        let local_storage = self.eval(&storage_entries("localStorage")).await?;
-        let session_storage = self.eval(&storage_entries("sessionStorage")).await?;
+        let local_storage = self.storage_entries("localStorage").await?;
+        let session_storage = self.storage_entries("sessionStorage").await?;
         let user_agent = self.eval("navigator.userAgent").await?;
         let url = self.url().await?;
 
@@ -168,7 +228,7 @@ impl Page {
         })
     }
 
-    /// Restore a captured browser state and reload its saved URL.
+    /// Restore a captured browser state and load its saved URL.
     ///
     /// Cookies are restored first, so the first request to the saved URL already
     /// carries them. This replaces the browser context's whole cookie jar, so
@@ -176,7 +236,7 @@ impl Page {
     /// browser is never wiped, because it may be someone else's: saved cookies and storage entries are added
     /// or overwritten, and its other cookies and storage entries stay.
     ///
-    /// Storage is written only when the saved URL loads on its own origin. If it
+    /// Storage is written before the page's own scripts run, and only when the saved URL loads on its own origin. If it
     /// redirects elsewhere (to a login page, say) and there is storage to restore,
     /// this fails after restoring cookies and writes no storage.
     ///
@@ -190,24 +250,38 @@ impl Page {
             self.clear_all_cookies().await?;
         }
         self.set_cookies(state.cookies.clone()).await?;
-        self.goto(&state.url).await?;
 
         let has_storage = !state.local_storage.is_empty() || !state.session_storage.is_empty();
         let replace = !self.config.is_plain();
         if !has_storage && !replace {
-            return Ok(());
+            return self.goto(&state.url).await.map(drop);
         }
         // Inlined as JSON literals rather than function arguments, which are
         // capped at 1 MiB; origin storage can hold several megabytes.
         let arguments = serde_json::to_string(&serde_json::json!([
             state.url,
-            state.local_storage,
-            state.session_storage,
+            state.local_storage.iter().collect::<Vec<_>>(),
+            state.session_storage.iter().collect::<Vec<_>>(),
             replace,
         ]))?;
-        let landed: StorageRestore = self
-            .eval(&format!("({RESTORE_STORAGE})(...{arguments})"))
-            .await?;
+        let restore = format!("({RESTORE_STORAGE})(...{arguments})");
+
+        // Before the page's own scripts, which may otherwise act on empty
+        // storage, or write what they found there back when the page reloads.
+        let script = StorageScript::install(&self.session, &restore).await?;
+        self.goto(&state.url).await?;
+        let mut written = script.has_run().await;
+        if !written && state.url.contains('#') {
+            // The page may have been there: Chrome then only scrolls to the hash.
+            self.act(crate::Action::reload()).await?;
+            written = script.has_run().await;
+        }
+        script.remove().await?;
+        if written {
+            return Ok(());
+        }
+
+        let landed: StorageRestore = self.eval(&restore).await?;
         match landed {
             StorageRestore { written: true, .. } => self.goto(&state.url).await.map(drop),
             StorageRestore { saved, actual, .. } if has_storage => Err(Error::navigation(format!(
@@ -215,6 +289,18 @@ impl Page {
             ))),
             _ => Ok(()),
         }
+    }
+
+    /// The entries of `storage`, none where the document has no storage of its
+    /// own (an opaque origin such as `about:blank` throws `SecurityError`).
+    /// Read by key: a property of a storage named `key` or `length` is its own.
+    async fn storage_entries(&self, storage: &str) -> Result<HashMap<String, String>> {
+        let entries: Vec<(String, String)> = self
+            .eval(&format!(
+                "(() => {{ try {{ const area = {storage}; return Array.from({{ length: area.length }}, (_, index) => [area.key(index), area.getItem(area.key(index))]); }} catch (e) {{ if (e instanceof DOMException && e.name === 'SecurityError') return []; throw e; }} }})()"
+            ))
+            .await?;
+        Ok(entries.into_iter().collect())
     }
 
     /// Apply a saved user agent without discarding client-hint metadata.
@@ -284,12 +370,4 @@ fn same_site(value: &str) -> Result<&'static str> {
                 "same_site must be Strict, Lax or None, not {value:?}"
             ))
         })
-}
-
-/// An expression for the entries of `storage`, empty where the document has no
-/// storage of its own (an opaque origin such as `about:blank` throws `SecurityError`).
-fn storage_entries(storage: &str) -> String {
-    format!(
-        "(() => {{ try {{ return Object.fromEntries(Object.entries({storage})); }} catch (e) {{ if (e instanceof DOMException && e.name === 'SecurityError') return {{}}; throw e; }} }})()"
-    )
 }

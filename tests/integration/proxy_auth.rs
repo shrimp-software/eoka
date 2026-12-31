@@ -276,6 +276,42 @@ async fn uploads_survive_a_proxy_that_asks_for_its_login_again() {
     browser.close().await.unwrap();
 }
 
+/// Regression: a proxy that no longer took the login got it 32 times for each
+/// request, which can lock an account and takes 32 round trips.
+#[tokio::test]
+#[ignore = "requires Chrome; local proxy only"]
+async fn a_refused_login_is_not_sent_over_and_over() {
+    let logins = Arc::new(Mutex::new(0));
+    let seen = Arc::clone(&logins);
+    let proxy = HttpFixture::start(move |request| {
+        if request.target.starts_with("eoka-fixture.invalid")
+            && request.headers.contains_key("proxy-authorization")
+        {
+            *seen.lock().unwrap() += 1;
+        }
+        async move {
+            let mut response = Response::html("authenticate");
+            response.status = "407 Proxy Authentication Required";
+            response
+                .headers
+                .push(("Proxy-Authenticate".into(), "Basic realm=\"proxy\"".into()));
+            response
+        }
+    })
+    .await;
+    let server = proxy.url.trim_end_matches('/');
+    let login = eoka::Proxy::new(server).with_credentials("user", "expired");
+    let browser = support::launch(|c| c.proxy = Some(login)).await;
+    let page = browser.new_blank_page().await.unwrap();
+    let error = page
+        .goto("https://eoka-fixture.invalid/")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::NavigationFailed, "{error}");
+    assert_eq!(*logins.lock().unwrap(), 3);
+    browser.close().await.unwrap();
+}
+
 /// Chrome's event about this upload is over the 256 MiB a message may have:
 /// a zero byte takes six there, and one and a third again as base64.
 #[cfg(unix)]

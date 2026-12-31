@@ -56,6 +56,35 @@ impl Session {
         Ok(result.model)
     }
 
+    /// Has every document this session loads run `source` first, in the world
+    /// of [`create_isolated_world`](Self::create_isolated_world). Returns the
+    /// identifier that [`remove_document_script`](Self::remove_document_script) takes.
+    pub(crate) async fn add_document_script(&self, source: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Script {
+            identifier: String,
+        }
+
+        // Chrome runs scripts only for a session with Page on.
+        self.send_void("Page.enable", &serde_json::json!({}))
+            .await?;
+        let script: Script = self
+            .send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                &serde_json::json!({ "source": source, "worldName": "eoka" }),
+            )
+            .await?;
+        Ok(script.identifier)
+    }
+
+    pub(crate) async fn remove_document_script(&self, identifier: &str) -> Result<()> {
+        self.send_void(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            &serde_json::json!({ "identifier": identifier }),
+        )
+        .await
+    }
+
     pub(crate) async fn create_isolated_world(&self, frame_id: &str) -> Result<i64> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
