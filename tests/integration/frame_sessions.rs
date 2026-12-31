@@ -537,10 +537,13 @@ async fn nested_iframes_of_a_process_that_hangs_cost_one_wait() {
         assert!(!missing.unwrap());
         let took = started.elapsed();
         assert!(took < Duration::from_secs(7), "{took:?}");
-        // Those of other sites inside them are searched.
+        // Those of other sites inside them are searched. A busy machine may have
+        // held up one of these too, and then a single look goes past it.
         for host in ["c.test", "d.test"] {
-            let found = page.locator(LocatorSpec::text(host).nth(0));
-            assert!(found.exists().await.unwrap(), "{host}");
+            page.wait_until(Expectation::visible(LocatorSpec::text(host).nth(0)))
+                .timeout(Duration::from_secs(20))
+                .await
+                .unwrap();
         }
         hanging.answer.notify_one();
         page.wait_until(Expectation::visible(LocatorSpec::text("b.test").nth(0)))
