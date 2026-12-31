@@ -987,10 +987,10 @@ async fn call_on_remembered(
     if world.fresh {
         return Ok(None);
     }
-    let mut arguments = vec![json!({ "value": world.token })];
+    let mut arguments = vec![json!({ "value": world.token }), json!({ "value": key })];
     arguments.extend(args.iter().map(|arg| json!({ "value": arg })));
     let params = json!({
-        "functionDeclaration":world.kept.on_remembered(body, key),
+        "functionDeclaration":world.kept.on_remembered(body),
         "arguments":arguments,
         "executionContextId":world.context,
         "returnByValue":true,
@@ -2078,20 +2078,20 @@ async fn run_query(
         || json!({ "value": null }),
         |object| json!({ "objectId": object }),
     );
-    let mut arguments = vec![
-        json!({"value":world.token}),
-        json!({"value":query}),
-        json!({"value":pick}),
-        scope,
-    ];
+    let mut arguments = vec![json!({ "value": world.token })];
+    if !by_value {
+        // What the declarations below keep the node under.
+        arguments.push(json!({ "value": node.group }));
+    }
+    arguments.extend([json!({ "value": query }), json!({ "value": pick }), scope]);
     arguments.extend(roots.iter().map(|root| json!({"objectId":root})));
     let look = node.look.as_ref().filter(|_| !by_value);
     let declaration = if look.is_some() {
-        world.kept.checked_and_held(function, &node.group)
+        world.kept.checked_and_held(function)
     } else if by_value {
         world.kept.checked(function)
     } else {
-        world.kept.checked_and_remembered(function, &node.group)
+        world.kept.checked_and_remembered(function)
     };
     let params = json!({
         "functionDeclaration":declaration,
@@ -2130,10 +2130,13 @@ async fn run_query(
 /// `None` if there is none, or if the look failed: [`Node::look`] then asks
 /// again, and reports why.
 async fn look_at_held(node: &Node, world: &World, look: &Look) -> Option<Value> {
-    let mut arguments = vec![json!({ "value": world.token })];
+    let mut arguments = vec![
+        json!({ "value": world.token }),
+        json!({ "value": node.group }),
+    ];
     arguments.extend(look.args.iter().map(|arg| json!({ "value": arg })));
     let params = json!({
-        "functionDeclaration":world.kept.on_held(look.script, &node.group),
+        "functionDeclaration":world.kept.on_held(look.script),
         "arguments":arguments,
         "executionContextId":world.context,
         "returnByValue":true,
