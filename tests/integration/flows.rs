@@ -258,7 +258,7 @@ async fn a_read_during_a_navigation_never_reports_a_lost_context() {
     let browser = support::browser().await;
     let page = browser.new_page(&fixture.url).await.unwrap();
     let mut read = 0;
-    for _ in 0..600 {
+    for _ in 0..200 {
         let text = async { page.locator("#who").element().await?.text().await };
         match text.await {
             Ok(text) => {

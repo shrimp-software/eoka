@@ -1060,7 +1060,7 @@ pub(crate) async fn first_element(page: &Page, spec: LocatorSpec) -> Result<Opti
 /// after it, so a handle is never pinned to a count from before a navigation
 /// that committed while it was being found, and again if the document went away
 /// under it. After three tries the last result stands: its handles fail with
-/// `target_stale` rather than guess.
+/// `target_stale` rather than guess, and so does a search whose document went.
 async fn in_one_document<T, F, Fut>(page: &Page, find: F) -> Result<T>
 where
     F: Fn(u64) -> Fut,
@@ -1075,8 +1075,11 @@ where
             Ok(_) => page.document() != document,
             Err(error) => classify::is_navigation_race(error),
         };
-        if tries == 3 || !left {
+        if !left {
             return found;
+        }
+        if tries == 3 {
+            return found.map_err(|_| super::stale());
         }
     }
 }
