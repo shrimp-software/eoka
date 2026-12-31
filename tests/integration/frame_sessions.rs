@@ -80,6 +80,24 @@ async fn frame(page: &Page, host: &str, path: &str) -> FrameId {
         .unwrap_or_else(|_| panic!("no frame on {host}"))
 }
 
+/// Waits until the pages around `frame` have given it a place. One that hangs
+/// before then never does, and nothing in the frame is visible.
+async fn laid_out(page: &Page, frame: &FrameId) {
+    let wait = async {
+        while !page
+            .eval::<bool>("document.querySelector('#host').getClientRects().length > 0")
+            .frame(Frame::Id(frame.clone()))
+            .await
+            .is_ok_and(|placed| placed)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("the frame was never laid out");
+}
+
 async fn element(page: &Page, frame: &FrameId, selector: &str) -> Element {
     page.locator(selector)
         .in_frame(frame.clone())
@@ -528,7 +546,8 @@ async fn nested_iframes_of_a_process_that_hangs_cost_one_wait() {
     .await;
     for browser in browsers().await {
         let page = browser.new_page(&hanging.url()).await.unwrap();
-        frame(&page, "c.test", "/deep?").await;
+        let innermost = frame(&page, "c.test", "/deep?").await;
+        laid_out(&page, &innermost).await;
         let stuck = frame(&page, "b.test", "/deep?d,b,d,b,c").await;
         hanging.hang(&page, &stuck, "").await;
 
