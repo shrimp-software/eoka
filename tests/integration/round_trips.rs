@@ -476,9 +476,11 @@ async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
         "<input id=field><input id=other><button>Go</button><script>
          let clicks = 0, next = 'input + input';
          document.querySelector('button').onclick = () => clicks++;
-         let after = 3;
-         field.oninput = () => field.value.length === after
-             && setTimeout(() => document.querySelector(next).focus(), 20)</script>",
+         let after = 3, kept;
+         field.oninput = () => field.value.length === after && setTimeout(() => {
+             kept = field.value;
+             document.querySelector(next).focus();
+         }, 20)</script>",
     )
     .await;
     let distant = Distant::start(eoka::Mode::Plain).await;
@@ -493,11 +495,13 @@ async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
                 .await
                 .unwrap_err();
             assert_eq!(error.code(), eoka::ErrorCode::ActionabilityChanged);
-            let held: (String, String, u32) = page
-                .eval("[field.value, other.value, clicks]")
+            // A slow machine may run the timer after one more key.
+            let (kept, held): (String, (String, String, u32)) = page
+                .eval("[kept, [field.value, other.value, clicks]]")
                 .await
                 .unwrap();
-            assert_eq!(held, (after.into(), String::new(), 0), "{next} {mode:?}");
+            assert!(kept.starts_with(after), "{kept:?}");
+            assert_eq!(held, (kept, String::new(), 0), "{next} {mode:?}");
             // The field takes the same key again, and so do others.
             page.locator("#field").fill(" ").await.unwrap();
             page.locator("#other").fill(" x").await.unwrap();

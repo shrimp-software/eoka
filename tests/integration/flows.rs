@@ -295,7 +295,14 @@ async fn back_to_an_iframe_that_goes_on_by_itself_ends() {
     page.wait_until(there.clone()).await.unwrap();
     // The iframe goes back, and on again before eoka looks.
     let quick = Duration::from_secs(10);
-    page.act(Action::back()).timeout(quick).await.unwrap();
+    if let Err(error) = page.act(Action::back()).timeout(quick).await {
+        // Once on a Windows runner the tab had no entry to go back to.
+        let session = page.session();
+        let history = session
+            .send::<_, serde_json::Value>("Page.getNavigationHistory", &serde_json::json!({}))
+            .await;
+        panic!("{error}; the history now: {history:?}");
+    }
     page.wait_until(there).await.unwrap();
     assert_eq!(who(&page).await, "outer");
     browser.close().await.unwrap();
