@@ -2926,11 +2926,19 @@ impl Drop for StopUnfinished {
             {
                 return;
             }
-            crate::util::spawn_detached(async move {
-                if let Err(error) = session
-                    .send::<_, Value>("Page.stopLoading", &json!({}))
-                    .await
-                {
+            // Straight to the transport: commands of the session wait until a
+            // navigation's own headers are cleared, and Chrome clears them
+            // only once this navigation has stopped.
+            crate::util::spawn_started(async move {
+                let stopped = session
+                    .transport()
+                    .send_to_session_str::<_, Value>(
+                        session.session_id().as_str(),
+                        "Page.stopLoading",
+                        &json!({}),
+                    )
+                    .await;
+                if let Err(error) = stopped {
                     tracing::debug!("stopping an abandoned navigation failed: {error}");
                 }
             });

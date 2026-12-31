@@ -164,3 +164,17 @@ async fn a_failed_eval_leaves_nothing_behind() {
     assert!(nodes < 1_000, "{nodes} nodes left of 20,000");
     browser.close().await.unwrap();
 }
+
+/// An SVG document has no body, but its text is on the screen.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn reads_the_text_of_an_svg_document() {
+    let browser = support::browser().await;
+    let svg = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'>\
+               <title>Name</title><style>text{fill:red}</style>\
+               <text y='20'>One <tspan>two</tspan></text><g><text y='40'>Three</text></g>\
+               <foreignObject width='90' height='20'><p xmlns='http://www.w3.org/1999/xhtml'>Four</p></foreignObject></svg>";
+    let page = browser.new_page(svg).await.unwrap();
+    assert_eq!(page.text().await.unwrap(), "One two\nThree\nFour");
+    browser.close().await.unwrap();
+}

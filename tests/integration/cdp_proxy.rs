@@ -48,3 +48,48 @@ async fn client_viewport_survives_cross_site_navigation() {
     assert_eq!(size(&page).await, (own.width, own.height));
     client.disconnect().await.unwrap();
 }
+
+/// Chrome adds a client's binding (`exposeFunction` in Playwright and
+/// Puppeteer) to later documents only while Runtime is enabled, which the
+/// proxy keeps off Chrome: it must add the binding itself.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn client_bindings_survive_navigation() {
+    let site = support::HttpFixture::html("<iframe src=/frame></iframe>").await;
+    let host = support::launch(|c| {
+        c.launch.extra_args.push("--remote-debugging-port=0".into());
+    })
+    .await;
+    let proxy = host.serve_cdp(CdpProxyOptions::default()).await.unwrap();
+    let client = Browser::connect(proxy.ws_url())
+        .cdp_timeout(Duration::from_secs(10))
+        .await
+        .unwrap();
+    let page = client.new_page("about:blank").await.unwrap();
+    for (method, params) in [
+        ("Runtime.enable", serde_json::json!({})),
+        (
+            "Runtime.addBinding",
+            serde_json::json!({"name": "clientBinding"}),
+        ),
+    ] {
+        page.session()
+            .send::<_, serde_json::Value>(method, &params)
+            .await
+            .unwrap();
+    }
+    let bound = "new Promise((done) => {
+        const until = Date.now() + 5000;
+        const look = () => {
+            const both = [window, frames[0]].every((w) => typeof w?.clientBinding === 'function');
+            if (both || Date.now() > until) done(both); else setTimeout(look, 10);
+        };
+        look();
+    })";
+    let other_site = format!("http://localhost:{}/", site.port());
+    for url in [site.url.as_str(), other_site.as_str(), site.url.as_str()] {
+        page.goto(url).await.unwrap();
+        assert!(page.eval::<bool>(bound).await.unwrap(), "after {url}");
+    }
+    client.disconnect().await.unwrap();
+}

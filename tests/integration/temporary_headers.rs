@@ -122,3 +122,25 @@ async fn duplicate_attachments_serialize_navigation_and_header_changes() {
     assert_eq!(page.text().await.unwrap().trim(), "absent");
     browser.close().await.unwrap();
 }
+
+/// Chrome clears a navigation's headers only once that navigation is over, so
+/// one given up on must be stopped first, however long its server stays silent.
+#[tokio::test]
+#[ignore = "requires Chrome; local header fixture"]
+async fn a_silent_server_does_not_lock_the_tab() {
+    let (fixture, _requests, _gate) = fixture().await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&fixture.url).await.unwrap();
+    let error = page
+        .goto(format!("{}slow", fixture.url))
+        .headers([("X-Fixture-Secret", "fixture-only")])
+        .timeout(Duration::from_millis(500))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ActionTimeout);
+    for _ in 0..3 {
+        page.goto(&fixture.url).await.unwrap();
+        assert_eq!(page.text().await.unwrap().trim(), "absent");
+    }
+    browser.close().await.unwrap();
+}
