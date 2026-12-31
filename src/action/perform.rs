@@ -1,5 +1,5 @@
 use super::{
-    code_boxes::Boxes,
+    code_boxes::{self, Boxes},
     dispatch::Dispatch,
     locator::{
         is_pinned, resolve, resolve_settled, scripts_pending, Look, Miss, Node, Pick, Press,
@@ -2434,6 +2434,9 @@ async fn fill(
             mutation(node, dispatch, SET_VALUE, vec![expected.clone()], false).await?;
         }
     } else {
+        if may_be_full_box(&props, value) {
+            code_boxes::empty(page, node, input, dispatch, value).await?;
+        }
         if mode == crate::InputMode::Human {
             if let Err(error) = click_to_focus(page, node, input, dispatch, false).await {
                 return untyped(node, dispatch, error).await;
@@ -2483,6 +2486,17 @@ async fn fill(
         });
     }
     Ok(refilled(&props, expected, mode))
+}
+
+/// Whether the field may be one of a row of boxes for `value` of which some
+/// hold a character; only then is it worth asking the page.
+fn may_be_full_box(props: &Value, value: &str) -> bool {
+    const LONGEST_CODE: usize = 16;
+    let narrow = props["rect"][2].as_f64().is_some_and(|width| width <= 80.0);
+    let held = props["value"].as_str().map_or(0, str::len);
+    props["input"] == true
+        && (held == 1 || (held == 0 && narrow))
+        && (2..=LONGEST_CODE).contains(&value.chars().count())
 }
 
 /// What it means that a fill failed with `error` before it typed a character.

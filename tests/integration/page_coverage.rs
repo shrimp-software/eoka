@@ -664,6 +664,66 @@ async fn a_code_follows_the_focus_from_box_to_box() {
     browser.close().await.unwrap();
 }
 
+// Regression: the second box was full, so the fill stopped after one character.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_code_replaces_the_one_that_the_boxes_hold() {
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    // Every code that the page would take, as many pages submit it.
+    let taken = "if (all.every(b => b.value)) taken.push(all.map(b => b.value).join(''));";
+    let next = "if (b.value) all[i + 1]?.focus()";
+    let always = "all[i + 1]?.focus()";
+    let one = "maxlength=1";
+    for (attributes, advance, human, old, new, held) in [
+        (one, next, false, "999999", "123456", "123456|"),
+        (one, always, false, "999999", "123456", "123456|"),
+        (
+            "maxlength=1 onfocus=select()",
+            next,
+            false,
+            "999999",
+            "123456",
+            "123456|",
+        ),
+        (
+            "maxlength=1 type=tel",
+            next,
+            true,
+            "999999",
+            "123456",
+            "123456|",
+        ),
+        // One left over from the old code, and a shorter new one.
+        (one, next, false, "--9---", "123456", "123456|"),
+        (one, next, false, "999999", "1234", "1234--|"),
+    ] {
+        let advance = format!("{taken} {advance}");
+        code_boxes(&page, attributes, &advance).await;
+        page.eval(&format!(
+            "taken = []; document.querySelectorAll('.box').forEach((b, i) => b.value = '{old}'[i].replace('-', ''))"
+        ))
+        .discard()
+        .await
+        .unwrap();
+        let fill = Action::Fill {
+            target: LocatorSpec::css("#first"),
+            value: new.into(),
+            input_mode: human.then_some(eoka::InputMode::Human),
+        };
+        let receipt = page.act(fill).await.unwrap();
+        assert_eq!(receipt.outcome, ActionOutcome::VerifiedComplete);
+        let seen: (String, Vec<String>) = page.eval("[code(), taken]").await.unwrap();
+        let whole = if new.len() == 6 {
+            vec![new.into()]
+        } else {
+            vec![]
+        };
+        assert_eq!(seen, (held.into(), whole), "{attributes} {advance}");
+    }
+    browser.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Chrome"]
 async fn typing_follows_the_focus_nowhere_else() {

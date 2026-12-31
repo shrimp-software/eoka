@@ -3,8 +3,12 @@
 //! follows it there. It follows nowhere else: only from a box that holds just
 //! the character typed into it, to the empty box after it in the same row.
 
-use super::{locator::Node, perform};
-use crate::{page::Typist, util::LockExt, Error, ErrorCode, Page, Result};
+use super::{dispatch::Dispatch, locator::Node, perform};
+use crate::{
+    page::{ActionInput, Typist},
+    util::LockExt,
+    Error, ErrorCode, Page, Result,
+};
 use serde_json::{json, Value};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::Instant;
@@ -34,6 +38,22 @@ const HELD: &str = concat!(
     include_str!("box_row.js"),
     "const row=boxRow(this,count-1);if(!row)return null;const at=row.indexOf(this);",
     "return row.slice(at,at+count).map(box=>box.value).join('')}"
+);
+
+/// Focuses the last box after this one that holds something, with its content
+/// selected. Answers where it is in the row and what `focus.js` says of it, or
+/// null if there is none or this is no row that takes `count` characters.
+const LAST_FULL: &str = concat!(
+    "function(count){",
+    include_str!("focus.js"),
+    include_str!("box_row.js"),
+    "const row=boxRow(this,count-1)??[],here=row.indexOf(this);",
+    // Of a crossword, only what the text covers.
+    "const boxes=row.length>16?row.slice(0,here+count):row;",
+    "const at=boxes.findLastIndex(box=>box.value!=='');",
+    "if(at<=here)return null;",
+    "row[at].focus({preventScroll:true});row[at].select();",
+    "return [at,focused(row[at])]}"
 );
 
 /// How long a full box may keep the focus before the page counts as one that
@@ -180,6 +200,30 @@ impl Typist for &Boxes<'_> {
             at.keyups = Some(seen);
             at.ahead = Some(focused);
         }
+    }
+}
+
+/// Empties the boxes after `node`, the last one first, if `text` goes into a row
+/// of them: typing does not follow the focus into a full box. They are emptied
+/// before the first character, since a page may take full boxes for a code.
+pub(super) async fn empty(
+    page: &Page,
+    node: &Node,
+    input: &mut ActionInput,
+    dispatch: &Dispatch,
+    text: &str,
+) -> Result<()> {
+    let args = vec![json!(text.chars().count())];
+    let mut last = None;
+    loop {
+        let full = perform::mutation(node, dispatch, LAST_FULL, args.clone(), true).await?;
+        let at = full[0].as_u64();
+        // One that stays full stops the typing.
+        if at.is_none() || at == last || !node.has_focus(page, &full[1]).await? {
+            return Ok(());
+        }
+        input.key(dispatch, "Delete").await?;
+        last = at;
     }
 }
 

@@ -31,6 +31,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `fill` with a code into boxes of one character each works when they still hold
+  an earlier code. It empties them first; it used to stop after one character.
 - `Expectation::network_idle` no longer holds because the link to a distant Chrome
   stood still for that long while the page went on asking. eoka now has Chrome
   confirm it, for one more round trip.
