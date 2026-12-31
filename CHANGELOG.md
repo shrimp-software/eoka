@@ -36,6 +36,8 @@ All notable changes to this project will be documented in this file.
   its URL (`/app#/inbox`) never saw it, both without an error.
 - `Page::capture_state` and `restore_state` keep storage entries named like a member
   of the storage itself, such as `key`, `length` or `__proto__`.
+- A proxy that refuses its login gets it three times for an HTTPS request, not 32
+  times. With 150 ms for each answer the load fails after 0.6 s instead of 4.9.
 - `type_text("a\tb")` on a locator types `b` into the field that the Tab key moved
   to. It used to press Tab and then fail with `actionability_changed`.
 - `fill` with a code into boxes of one character each works when they still hold
