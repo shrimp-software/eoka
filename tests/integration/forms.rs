@@ -348,15 +348,10 @@ async fn select_as_its_popup_closes(headless: bool) {
         // The next key is the page's again.
         page.eval("t.focus()").discard().await.unwrap();
         page.act(Action::press_key("ArrowDown")).await.unwrap();
+        // It chooses the next option, but on macOS it opens the list.
         assert_eq!(
-            page.eval::<Vec<Vec<String>>>("log.slice(2,5)")
-                .await
-                .unwrap(),
-            [
-                ["keydown", "e", "ArrowDown"],
-                ["input", "f", ""],
-                ["change", "f", ""]
-            ]
+            page.eval::<Vec<String>>("log[2]").await.unwrap(),
+            ["keydown", "e", "ArrowDown"]
         );
     }
     browser.close().await.unwrap();
