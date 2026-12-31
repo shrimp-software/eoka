@@ -40,6 +40,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Page::set_extra_headers` and `Page::set_user_agent` also apply to iframes of other
+  sites and to workers, those there are and those that start later. Before, what such
+  an iframe or a worker loaded went out without the headers and with the old user
+  agent. `Page::set_javascript_enabled` also applies to iframes of other sites. In
+  plain mode, eoka attaches to a page's iframes and workers from the first of these
+  calls on. The headers of one `goto` still stay with the page itself.
+- Looking for something that is not there on a very large page no longer has Chrome
+  describe the whole page first: with 50,000 elements the first miss takes about
+  0.1 s instead of 0.5 to 1, and 3 KB instead of 17 MB.
 - A `goto(..).headers(..)` that timed out on a silent server no longer locks the
   tab: the next command waited 5 s and every one after it failed until the
   headers were cleared by hand. After any timed-out `goto`, the next one is no

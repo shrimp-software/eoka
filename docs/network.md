@@ -29,7 +29,8 @@ page.delete_cookie("name", None).await?;
 page.clear_all_cookies().await?;
 page.set_cookies(every_site).await?;
 
-// Persistent extra headers for every request from this tab.
+// Persistent extra headers for every request from this tab, its iframes and its
+// workers, whatever site it goes to.
 page.set_extra_headers(headers).await?;
 page.set_extra_headers(std::collections::HashMap::new()).await?;   // clear
 

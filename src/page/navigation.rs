@@ -56,13 +56,13 @@ impl Page {
         self.session.set_bypass_csp(enabled).await
     }
 
-    /// Enable or disable JavaScript execution for the current page.
+    /// Enable or disable JavaScript execution for the current page and its iframes.
     /// Must be called before navigation to take effect.
     pub async fn set_javascript_enabled(&self, enabled: bool) -> Result<()> {
         self.session.set_script_execution_disabled(!enabled).await
     }
 
-    /// Override the User-Agent string for this page.
+    /// Override the User-Agent string for this page, its iframes and its workers.
     pub async fn set_user_agent(&self, user_agent: &str) -> Result<()> {
         if user_agent.chars().any(char::is_control) {
             return Err(crate::Error::invalid_argument(

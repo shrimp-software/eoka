@@ -1,6 +1,7 @@
 //! Page commands on a CDP session.
 
-use std::collections::{HashMap, HashSet};
+use futures_util::future::{join, join3, join_all};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::{capture::capture, Session};
@@ -271,7 +272,13 @@ impl Session {
             "Emulation.setScriptExecutionDisabled",
             &EmulationSetScriptExecutionDisabled { value: disabled },
         )
-        .await
+        .await?;
+        let params = serde_json::json!({ "value": disabled });
+        if disabled {
+            self.tell_children(SCRIPTS_OFF, params).await
+        } else {
+            self.reset_children(SCRIPTS_OFF, params).await
+        }
     }
 
     pub(crate) async fn set_viewport(
@@ -366,16 +373,23 @@ impl Session {
 
     /// Override the User-Agent string.
     pub(crate) async fn set_user_agent(&self, user_agent: &str) -> Result<()> {
-        self.send_void(
-            "Emulation.setUserAgentOverride",
-            &EmulationSetUserAgentOverride {
-                user_agent: user_agent.to_string(),
-                accept_language: None,
-                platform: None,
-                user_agent_metadata: None,
-            },
-        )
+        self.replace_user_agent(EmulationSetUserAgentOverride {
+            user_agent: user_agent.to_string(),
+            accept_language: None,
+            platform: None,
+            user_agent_metadata: None,
+        })
         .await
+    }
+
+    /// [`Self::set_user_agent_full`] for the page's iframes and workers too.
+    pub(crate) async fn replace_user_agent(
+        &self,
+        override_opts: EmulationSetUserAgentOverride,
+    ) -> Result<()> {
+        let params = serde_json::json!(override_opts);
+        self.set_user_agent_full(override_opts).await?;
+        self.tell_children(USER_AGENT, params).await
     }
 
     /// Override the User-Agent together with its client-hint metadata.
@@ -396,6 +410,7 @@ impl Session {
         let events = self.transport().subscribe_attachments();
         self.send_void("Target.setAutoAttach", &auto_attach(PAGE_CHILDREN))
             .await?;
+        self.target.child_frames.lock_unpoisoned().listeners += 1;
         tokio::spawn(child_listener(
             events,
             Arc::downgrade(self.transport()),
@@ -403,6 +418,59 @@ impl Session {
             setup,
             Arc::clone(&self.target.child_frames),
         ));
+        Ok(())
+    }
+
+    /// Give a setting of this page to its out-of-process iframes and workers
+    /// too, those there are and those to come. Without child setup, as in plain
+    /// mode, this starts to attach to them.
+    pub(super) async fn tell_children(
+        &self,
+        method: &'static str,
+        params: serde_json::Value,
+    ) -> Result<()> {
+        let unheard = {
+            let mut children = self.target.child_frames.lock_unpoisoned();
+            children.settings.insert(method, Arc::new(params.clone()));
+            children.listeners == 0
+        };
+        if unheard {
+            let nothing = ChildSetup {
+                frame: Vec::new(),
+                own_proxy: false,
+                proxy_auth: None,
+                worker: Vec::new(),
+            };
+            self.set_up_children(Arc::new(nothing)).await?;
+        }
+        let told: Vec<_> = {
+            let children = self.target.child_frames.lock_unpoisoned();
+            let told = children.sessions.iter().filter(|(_, child)| child.told);
+            told.map(|(session, child)| (session.clone(), child.kind))
+                .collect()
+        };
+        join_all(told.iter().map(|(session, kind)| {
+            let told = tell_child(&self.transport, session, *kind, method, &params);
+            tokio::time::timeout(CHILD_PATIENCE, told)
+        }))
+        .await;
+        Ok(())
+    }
+
+    /// Take a setting back from this page's iframes and workers, if it was given.
+    pub(super) async fn reset_children(
+        &self,
+        method: &'static str,
+        params: serde_json::Value,
+    ) -> Result<()> {
+        let given = {
+            let children = self.target.child_frames.lock_unpoisoned();
+            let given = children.settings.get(method);
+            given.is_some_and(|given| **given != params)
+        };
+        if given {
+            self.tell_children(method, params).await?;
+        }
         Ok(())
     }
 
@@ -416,9 +484,9 @@ impl Session {
     /// page without child setup.
     pub(crate) fn held_frame(&self, frame_id: &str) -> Option<HeldFrame> {
         let frames = self.target.child_frames.lock_unpoisoned();
-        let frame = frames.0.get(frame_id)?;
+        let frame = frames.frames.get(frame_id)?;
         let parent = frames
-            .0
+            .frames
             .iter()
             .find(|(_, parent)| parent.session == frame.parent_session);
         Some(HeldFrame {
@@ -655,10 +723,30 @@ pub(crate) struct HeldFrame {
     pub(crate) parent: Session,
 }
 
-/// The out-of-process iframes a page's child setup is attached to, by target
-/// id.
+/// The out-of-process iframes and the workers a page's child setup is attached
+/// to, and what the page was told to pass on to them.
 #[derive(Default)]
-pub(crate) struct ChildFrames(HashMap<String, ChildFrame>);
+pub(crate) struct Children {
+    /// The iframes, by target id.
+    frames: HashMap<String, ChildFrame>,
+    /// Every child that takes settings, by session.
+    sessions: HashMap<String, Child>,
+    settings: PageSettings,
+    /// How many listeners attach to this page's children.
+    listeners: usize,
+}
+
+struct Child {
+    parent: String,
+    kind: ChildKind,
+    /// It has the current settings; one that is not told yet gets them with
+    /// its setup.
+    told: bool,
+}
+
+/// Settings of a page that Chrome applies to one session, and so not to the
+/// iframes and workers that have their own: by command, with its parameters.
+type PageSettings = BTreeMap<&'static str, Arc<serde_json::Value>>;
 
 struct ChildFrame {
     session: String,
@@ -668,22 +756,91 @@ struct ChildFrame {
     ready: bool,
 }
 
-impl ChildFrames {
-    fn set_up(&mut self, session: &str) {
-        for frame in self.0.values_mut().filter(|f| f.session == session) {
+pub(super) const EXTRA_HEADERS: &str = "Network.setExtraHTTPHeaders";
+const SCRIPTS_OFF: &str = "Emulation.setScriptExecutionDisabled";
+const USER_AGENT: &str = "Emulation.setUserAgentOverride";
+
+/// How long a page setting waits for an iframe or worker that hangs. The
+/// command is on its way then.
+const CHILD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Send a page setting to a child, if its kind has that.
+async fn tell_child(
+    transport: &Transport,
+    session: &str,
+    kind: ChildKind,
+    method: &'static str,
+    params: &serde_json::Value,
+) {
+    let method = match (kind, method) {
+        (ChildKind::Iframe | ChildKind::Worker, EXTRA_HEADERS)
+            if params["headers"] != serde_json::json!({}) =>
+        {
+            // Queued with the headers: a paused worker answers neither yet.
+            let network = transport.network_use(session);
+            let (enabled, set) = join(
+                network.for_headers(transport, session),
+                transport.send_to_session_str::<_, serde_json::Value>(session, method, params),
+            )
+            .await;
+            if let Err(error) = enabled.and(set) {
+                tracing::debug!("{} did not take headers: {error}", kind.name());
+            }
+            return;
+        }
+        (ChildKind::Worker, USER_AGENT) => "Network.setUserAgentOverride",
+        (ChildKind::Iframe, _) | (ChildKind::Worker, EXTRA_HEADERS) => method,
+        _ => return,
+    };
+    if let Err(error) = transport
+        .send_to_session_str::<_, serde_json::Value>(session, method, params)
+        .await
+    {
+        tracing::debug!("{} did not take {method}: {error}", kind.name());
+    }
+}
+
+impl Children {
+    fn attached(&mut self, session: &str, parent: &str, kind: ChildKind) {
+        if kind == ChildKind::Other {
+            return;
+        }
+        let child = Child {
+            parent: parent.to_owned(),
+            kind,
+            told: false,
+        };
+        self.sessions.insert(session.to_owned(), child);
+    }
+
+    /// The setup of `session` is done, with the settings in `sent`. Returns
+    /// what has changed since, which it does not have yet.
+    fn set_up(&mut self, session: &str, sent: &PageSettings) -> Option<PageSettings> {
+        for frame in self.frames.values_mut().filter(|f| f.session == session) {
             frame.ready = true;
         }
+        let child = self.sessions.get_mut(session)?;
+        let changed: PageSettings = self
+            .settings
+            .iter()
+            .filter(|(method, params)| sent.get(*method) != Some(params))
+            .map(|(method, params)| (*method, Arc::clone(params)))
+            .collect();
+        child.told = changed.is_empty();
+        (!child.told).then_some(changed)
     }
 
     /// Forget `session` and the sessions attached through it, which end with it.
     fn detached(&mut self, session: &str) {
         let mut gone = vec![session.to_owned()];
         while let Some(session) = gone.pop() {
-            self.0.retain(|_, frame| {
-                if frame.parent_session == session {
-                    gone.push(frame.session.clone());
+            self.frames.retain(|_, frame| frame.session != session);
+            self.sessions.remove(&session);
+            self.sessions.retain(|child, Child { parent, .. }| {
+                if *parent == session {
+                    gone.push(child.clone());
                 }
-                frame.session != session && frame.parent_session != session
+                *parent != session
             });
         }
     }
@@ -723,7 +880,7 @@ pub(super) async fn child_listener(
     transport: Weak<Transport>,
     root: String,
     setup: Arc<ChildSetup>,
-    frames: Arc<Mutex<ChildFrames>>,
+    frames: Arc<Mutex<Children>>,
 ) {
     use crate::cdp::CdpEvent;
     let parents: Parents = Arc::new(Mutex::new(HashSet::from([root.clone()])));
@@ -745,7 +902,7 @@ pub(super) async fn child_listener(
                     break;
                 };
                 if let (ChildKind::Iframe, Some(target)) = (kind, info["targetId"].as_str()) {
-                    frames.lock_unpoisoned().0.insert(
+                    frames.lock_unpoisoned().frames.insert(
                         target.to_owned(),
                         ChildFrame {
                             session: child.clone(),
@@ -755,11 +912,30 @@ pub(super) async fn child_listener(
                         },
                     );
                 }
+                frames
+                    .lock_unpoisoned()
+                    .attached(&child, source.as_str(), kind);
                 let (setup, parents) = (Arc::clone(&setup), Arc::clone(&parents));
                 let frames = Arc::clone(&frames);
                 tokio::spawn(async move {
-                    set_up_child(transport, child.clone(), kind, setup, parents).await;
-                    frames.lock_unpoisoned().set_up(&child);
+                    let mut sent = frames.lock_unpoisoned().settings.clone();
+                    set_up_child(
+                        Arc::clone(&transport),
+                        child.clone(),
+                        kind,
+                        setup,
+                        parents,
+                        &sent,
+                    )
+                    .await;
+                    loop {
+                        let changed = frames.lock_unpoisoned().set_up(&child, &sent);
+                        let Some(changed) = changed else { break };
+                        for (method, params) in changed {
+                            tell_child(&transport, &child, kind, method, &params).await;
+                            sent.insert(method, params);
+                        }
+                    }
                 });
             }
             Some(CdpEvent { method, params, .. }) if method == "Target.detachedFromTarget" => {
@@ -776,7 +952,9 @@ pub(super) async fn child_listener(
             None => break,
         }
     }
-    frames.lock_unpoisoned().detached(&root);
+    let mut frames = frames.lock_unpoisoned();
+    frames.detached(&root);
+    frames.listeners = frames.listeners.saturating_sub(1);
 }
 
 /// Ignore TLS certificate errors in the whole browser, for as long as this
@@ -911,13 +1089,12 @@ async fn shared_worker_listener(
                 let info = &params["targetInfo"];
                 // A worker of a context with its own identity gets that one.
                 if let Some(setup) = owner.setup_for(info) {
-                    tokio::spawn(set_up_child(
-                        transport,
-                        child,
-                        ChildKind::Worker,
-                        setup,
-                        Arc::clone(&parents),
-                    ));
+                    let parents = Arc::clone(&parents);
+                    tokio::spawn(async move {
+                        let none = PageSettings::new();
+                        set_up_child(transport, child, ChildKind::Worker, setup, parents, &none)
+                            .await;
+                    });
                 } else if let (true, Some(target)) = (
                     // Not for the session `leave_shared_worker` itself attaches.
                     params["waitingForDebugger"] == true,
@@ -1068,6 +1245,7 @@ async fn set_up_popup(transport: Arc<Transport>, session: String, setup: Arc<Chi
         ChildKind::Iframe,
         setup,
         Parents::default(),
+        &PageSettings::new(),
     )
     .await;
 }
@@ -1078,6 +1256,7 @@ async fn set_up_child(
     kind: ChildKind,
     setup: Arc<ChildSetup>,
     parents: Parents,
+    settings: &PageSettings,
 ) {
     let commands: &[(&'static str, serde_json::Value)] = match kind {
         ChildKind::Worker => &setup.worker,
@@ -1091,26 +1270,40 @@ async fn set_up_child(
         ChildKind::Other => &[],
     };
     let attach_grandchildren = auto_attach(PAGE_CHILDREN);
-    let resume = serde_json::json!({});
-    let mut queue: Vec<(&str, &serde_json::Value)> = commands
-        .iter()
-        .map(|(method, params)| (*method, params))
-        .collect();
+    let nothing = serde_json::json!({});
+    let mut last: Vec<(&str, &serde_json::Value)> = Vec::new();
     if kind == ChildKind::Iframe {
-        queue.push(("Target.setAutoAttach", &attach_grandchildren));
+        last.push(("Target.setAutoAttach", &attach_grandchildren));
     }
     // Always resume, or the child never starts.
-    queue.push(("Runtime.runIfWaitingForDebugger", &resume));
+    last.push(("Runtime.runIfWaitingForDebugger", &nothing));
+    let send = |(method, params)| {
+        let (transport, child) = (&transport, &child);
+        async move {
+            if let Err(error) = transport
+                .send_to_session_str::<_, serde_json::Value>(child, method, params)
+                .await
+            {
+                tracing::debug!("{} setup {method} failed: {error}", kind.name());
+            }
+        }
+    };
     // Every command is queued before any reply is awaited, in order. A paused
     // service worker answers nothing until it is resumed, then runs the queued
     // commands before its own script, so awaiting each reply would deadlock.
-    let replies = futures_util::future::join_all(queue.iter().map(|(method, params)| {
-        transport.send_to_session_str::<_, serde_json::Value>(&child, method, *params)
-    }))
+    join3(
+        join_all(
+            commands
+                .iter()
+                .map(|(method, params)| send((*method, params))),
+        ),
+        // What the page was told goes over its identity.
+        join_all(
+            settings
+                .iter()
+                .map(|(method, params)| tell_child(&transport, &child, kind, method, params)),
+        ),
+        join_all(last.into_iter().map(send)),
+    )
     .await;
-    for ((method, _), reply) in queue.iter().zip(replies) {
-        if let Err(error) = reply {
-            tracing::debug!("{} setup {method} failed: {error}", kind.name());
-        }
-    }
 }
