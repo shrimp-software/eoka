@@ -1,5 +1,3 @@
-// Shared by properties.js, aim.js, stand_in.js and tucked_in.js; see `Node::script`.
-const otherControl = 'a,button,input,select,textarea,summary,iframe,audio,video,[contenteditable],[role="button"],[role="link"]';
 // The box of a number field without the arrows at its end, which change the
 // number when pressed, and the box around its middle that keeps clear of them,
 // if there is one, for when something covers the start. Any other box is itself.

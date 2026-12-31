@@ -1,7 +1,7 @@
 // The box of `el` in the viewport, and that of the part of its image that an
 // <area> of an image map takes; see `drawnBy`.
 function boxOf(el) {
-    return el.localName === 'area' ? areaShape(el).box : el.getBoundingClientRect();
+    return el.localName === 'area' ? areaShape(el).box : drawnBy(el).getBoundingClientRect();
 }
 // That box, and the smaller boxes to look for a free spot in when its middle
 // is not the area's: an odd shape, or another area before it in the map. Chrome

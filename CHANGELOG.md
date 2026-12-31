@@ -29,6 +29,9 @@ All notable changes to this project will be documented in this file.
 
 - `drag` presses the target where it is once the pointer has come to it. One that
   moved aside on hover was missed, and what lay there was dragged instead.
+- A link with `display: contents`, or one that holds only floats or a layer over
+  its card, no longer counts as hidden: role locators find it, clicks and hovers go
+  to what it shows, and `state` and `Expectation::visible` tell whether that shows.
 - An action on a CSS locator scrolls to the iframe of its target if that is inside a
   section with `content-visibility: auto` which has not been on screen. The target
   counted as hidden until the deadline.

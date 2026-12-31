@@ -2,7 +2,7 @@
 function scrollToMiddle(el) {
     const shown = drawnBy(el);
     shown.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-    if (shown === el) return;
+    if (el.localName !== 'area' || shown === el) return;
     // The middle of a large image may be far from the area.
     for (let e = shown; e && getComputedStyle(e).position !== 'fixed';) {
         e = e.assignedSlot || e.parentElement || e.getRootNode().host;

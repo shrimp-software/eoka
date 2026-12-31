@@ -520,6 +520,47 @@ async fn a_human_click_beside_the_middle_presses_nothing_else_in_the_target() {
     browser.close().await.unwrap();
 }
 
+/// Links without a box of their own, and two boxes that show nothing.
+const WITHOUT_BOX: &str = "<!doctype html><style>.card{position:relative;width:240px;height:60px;background:#def}</style>
+<div style='height:2000px'></div>
+<a id=contents href=#1 style='display:contents'><span hidden>New</span><span style='display:block;width:200px;height:30px'>First report</span></a>
+<div class=card><a id=layer href=#2 aria-label='Second report'><span style='position:absolute;inset:0'></span></a><button style='position:absolute;right:0'>Save</button></div>
+<a id=floats href=#3><b style='float:left;width:60px;height:40px'>Third</b><b style='float:right;width:60px;height:40px'>report</b></a>
+<x-go id=host style='display:contents'></x-go>
+<a id=gone href=#5 style='display:contents'><span hidden>Fifth report</span></a>
+<div id=closed style='height:0;overflow:hidden'><p>Sixth report</p></div><p id=log></p>
+<script>host.attachShadow({ mode: 'open' }).innerHTML = '<button>Fourth report</button>';
+addEventListener('click', e => { log.textContent = e.target.closest('[id]').id; });</script>";
+
+// Regression: these counted as hidden, so nothing pressed them.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_link_that_only_its_content_shows_is_pressed_there() {
+    let server = HttpFixture::html(WITHOUT_BOX).await;
+    let browser = support::launch(|c| c.mode = eoka::Mode::Plain).await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    for (target, id) in [
+        ("#contents", "contents"),
+        ("role:link:Second report", "layer"),
+        ("role:link:First report", "contents"),
+        ("#floats", "floats"),
+        ("text:First report", "contents"),
+        ("#host", "host"),
+    ] {
+        page.locator(target)
+            .click()
+            .expect(Expectation::text("#log", id))
+            .await
+            .unwrap_or_else(|error| panic!("{target}: {error}"));
+        page.locator(target).hover().await.unwrap();
+    }
+    for (id, visible) in [("contents", true), ("gone", false), ("closed", false)] {
+        let state = page.locator(format!("#{id}").as_str()).state().await;
+        assert_eq!(state.unwrap().unwrap().visible, visible, "{id}");
+    }
+    browser.close().await.unwrap();
+}
+
 // Regression: a drag pressed where the target had been before the pointer
 // came, and dragged what lay there instead.
 #[tokio::test]
