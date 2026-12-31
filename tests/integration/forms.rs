@@ -576,6 +576,35 @@ async fn an_upload_that_cannot_be_proven_is_not_reported_as_done() {
     browser.close().await.unwrap();
 }
 
+// A site checks the name, and the file behind a link may have no ending at all.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_upload_of_a_link_keeps_the_name_of_the_link() {
+    let dir = support::Directory::new();
+    let link = dir.0.join("photo.png");
+    std::fs::write(dir.0.join("blob-7f3a"), "test").unwrap();
+    std::os::unix::fs::symlink("blob-7f3a", &link).unwrap();
+    let browser = support::browser().await;
+    let page = browser.new_blank_page().await.unwrap();
+    page.eval(&format!(
+        "document.body.innerHTML='<input type=file id=f>';const f=document.querySelector('#f');{TAKE};f.onchange=async()=>{{take(f);took.push(await f.files[0].text())}}"
+    ))
+    .discard()
+    .await
+    .unwrap();
+    page.locator("#f").upload([&link]).await.unwrap();
+    page.wait_until(eoka::Expectation::value("#f", "C:\\fakepath\\photo.png"))
+        .await
+        .unwrap();
+    let took: Vec<String> = page
+        .eval("new Promise(done=>{const look=()=>took.length>1?done(took):setTimeout(look,5);look()})")
+        .await
+        .unwrap();
+    assert_eq!(took, ["photo.png:4", "test"]);
+    browser.close().await.unwrap();
+}
+
 // focus() is synchronous: an element that cannot take focus fails at once
 // rather than waiting out the action deadline in verification.
 #[tokio::test]

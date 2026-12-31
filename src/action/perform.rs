@@ -19,7 +19,7 @@ use crate::{
 };
 use futures_util::{future::try_join, FutureExt};
 use serde_json::{json, Value};
-use std::{future::Future, sync::LazyLock, time::Duration};
+use std::{future::Future, path::Path, sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 
 /// Focuses the target; see `take_focus.js`. `focus()` is synchronous, so false
@@ -2700,24 +2700,30 @@ async fn upload(node: &Node, dispatch: &Dispatch, files: &[String]) -> Result<Ve
     })
 }
 
-/// Canonicalizes upload paths (regular UTF-8 files only) and returns them with
-/// the `{name, size}` list the input's `files` must report afterwards.
+/// Makes upload paths absolute (regular UTF-8 files only) and returns them with
+/// the `{name, size}` list the input's `files` must report afterwards. A link
+/// keeps its own name, as in a file picker: what it leads to may have another.
 fn inspect_upload_files(paths: Vec<String>) -> Result<(Vec<String>, Value)> {
     let mut paths_out = Vec::new();
     let mut evidence = Vec::new();
     let not_utf8 = || Error::invalid_argument("upload path is not UTF-8");
     for path in paths {
-        let path = std::fs::canonicalize(path)?;
-        let metadata = path.metadata()?;
+        let metadata = std::fs::metadata(&path)?;
         if !metadata.is_file() {
             return Err(Error::invalid_argument("upload requires regular files"));
         }
-        let path = path
+        let path = Path::new(&path);
+        let mut absolute = std::fs::canonicalize(match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        })?;
+        absolute.push(path.file_name().ok_or_else(not_utf8)?);
+        let path = absolute
             .into_os_string()
             .into_string()
             .map_err(|_| not_utf8())?;
         // A component of a UTF-8 path is UTF-8 too.
-        let name = std::path::Path::new(&path)
+        let name = Path::new(&path)
             .file_name()
             .ok_or_else(not_utf8)?
             .to_string_lossy();
@@ -3073,6 +3079,19 @@ mod tests {
     }
 
     #[tokio::test]
+        #[cfg(unix)]
+        {
+            let link = directory.join("photo.png");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            let (paths, evidence) =
+                inspect_upload_files(vec![link.to_str().unwrap().into()]).unwrap();
+            assert_eq!(
+                paths,
+                [canonical.with_file_name("photo.png").to_str().unwrap()]
+            );
+            assert_eq!(evidence, json!([{"name": "photo.png", "size": 3}]));
+        }
+
     async fn history_waits_out_the_moment_between_two_documents() {
         use crate::cdp::{test_peer, Connection};
         use std::{sync::Arc, time::Duration};
