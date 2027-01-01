@@ -751,7 +751,7 @@ fn set_content_tag(command: &Value) -> Option<&str> {
 }
 
 /// An empty success reply to a client command.
-fn empty_reply(command: &Value) -> String {
+pub(super) fn empty_reply(command: &Value) -> String {
     let mut reply = json!({ "id": command["id"], "result": {} });
     if let Some(session) = command.get("sessionId") {
         reply["sessionId"] = session.clone();

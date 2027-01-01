@@ -106,11 +106,22 @@ pub(crate) type ViewportMirror = Arc<
         + Sync,
 >;
 
+/// Gives a page the timezone a client asked for (`None`: eoka's own again), on
+/// the session of eoka that holds its timezone. Chrome lets one session alone
+/// set a renderer's timezone and refuses the client, which Playwright does not
+/// report.
+pub(crate) type TimezoneSetter = Arc<
+    dyn Fn(String, Option<String>) -> futures_util::future::BoxFuture<'static, Result<()>>
+        + Send
+        + Sync,
+>;
+
 /// What eoka does to the pages a client drives.
 #[derive(Clone)]
 pub(crate) struct PageHooks {
     pub(crate) adopt: Adopter,
     pub(crate) viewport: ViewportMirror,
+    pub(crate) timezone: TimezoneSetter,
 }
 
 /// Upper bound on holding a client's commands while eoka sets up its page.
@@ -485,6 +496,25 @@ type PageTargets = Arc<std::sync::Mutex<HashMap<String, String>>>;
 /// them. See [`ViewportMirror`].
 type MetricsCommands = Arc<std::sync::Mutex<HashMap<u64, (String, Option<Value>)>>>;
 
+/// Client timezone commands on those sessions, by command id: the target and
+/// the timezone (`None` for a clear). See [`TimezoneSetter`].
+type TimezoneCommands = Arc<std::sync::Mutex<HashMap<u64, (String, Option<String>)>>>;
+
+/// The target and timezone of a client timezone command on a page eoka set up,
+/// if `command` is one.
+fn timezone_command(command: &Value, pages: &PageTargets) -> Option<(u64, String, Option<String>)> {
+    if command["method"] != "Emulation.setTimezoneOverride" {
+        return None;
+    }
+    let target = pages
+        .lock_unpoisoned()
+        .get(command["sessionId"].as_str()?)?
+        .clone();
+    let timezone = command["params"]["timezoneId"].as_str()?;
+    let timezone = (!timezone.is_empty()).then(|| timezone.to_owned());
+    Some((command["id"].as_u64()?, target, timezone))
+}
+
 /// The target and metrics of a client device-metrics command on a page eoka
 /// set up, if `command` is one.
 fn metrics_command(command: &Value, pages: &PageTargets) -> Option<(u64, String, Option<Value>)> {
@@ -557,6 +587,7 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
     let held: Held = Arc::default();
     let page_targets: PageTargets = Arc::default();
     let metrics_commands: MetricsCommands = Arc::default();
+    let timezone_commands: TimezoneCommands = Arc::default();
     let mut writers = JoinSet::new();
     let log_shared = Arc::clone(shared);
     writers.spawn(async move {
@@ -588,6 +619,7 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
         let emulator = emulator.clone();
         let page_targets = Arc::clone(&page_targets);
         let metrics_commands = Arc::clone(&metrics_commands);
+        let timezone_commands = Arc::clone(&timezone_commands);
         readers.spawn(async move {
             while let Some(Ok(mut message)) = client_rx.next().await {
                 let close = message.is_close();
@@ -604,6 +636,13 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                             metrics_commands
                                 .lock_unpoisoned()
                                 .insert(id, (target, metrics));
+                        }
+                        if let Some((id, target, timezone)) =
+                            timezone_command(&value, &page_targets)
+                        {
+                            timezone_commands
+                                .lock_unpoisoned()
+                                .insert(id, (target, timezone));
                         }
                         if value["method"] == "Target.attachToTarget" {
                             if let (Some(id), Some(target)) =
@@ -637,7 +676,7 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
         let to_client = to_client.clone();
         let emulator = emulator.clone();
         readers.spawn(async move {
-            while let Some(Ok(message)) = upstream_rx.next().await {
+            while let Some(Ok(mut message)) = upstream_rx.next().await {
                 let close = message.is_close();
                 let mut observed = None;
                 if let Message::Text(text) = &message {
@@ -688,6 +727,14 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                                 // Before the reply, so the client's next
                                 // command sees one viewport on both sessions.
                                 mirror_viewport(&shared, target, metrics).await;
+                            }
+                            let timezone = timezone_commands.lock_unpoisoned().remove(&id);
+                            if let Some((target, timezone)) = timezone {
+                                // A clear is accepted but leaves eoka's as it is.
+                                let wanted = timezone.is_none() || value.get("error").is_some();
+                                if wanted && set_timezone(&shared, target, timezone).await {
+                                    message = Message::text(runtime::empty_reply(&value));
+                                }
                             }
                         }
                         log_upstream(&shared, connection, &value, &methods);
@@ -795,6 +842,25 @@ async fn mirror_viewport(shared: &Shared, target: String, metrics: Option<Value>
     if let Err(error) = mirror(target, metrics).await {
         tracing::debug!("CDP proxy could not mirror a client viewport: {error}");
         shared.log(serde_json::json!({"kind":"viewport-error","error":error.to_string()}));
+    }
+}
+
+/// Run the [`TimezoneSetter`] for a client; whether the page has the timezone.
+async fn set_timezone(shared: &Shared, target: String, timezone: Option<String>) -> bool {
+    let Some(set) = shared
+        .pages
+        .as_ref()
+        .map(|pages| Arc::clone(&pages.timezone))
+    else {
+        return false;
+    };
+    match set(target, timezone).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::debug!("CDP proxy could not set a client timezone: {error}");
+            shared.log(serde_json::json!({"kind":"timezone-error","error":error.to_string()}));
+            false
+        }
     }
 }
 
@@ -1049,6 +1115,7 @@ mod tests {
             Some(PageHooks {
                 adopt: adopter,
                 viewport: Arc::new(|_, _| Box::pin(async { Ok(()) })),
+                timezone: Arc::new(|_, _| Box::pin(async { Ok(()) })),
             }),
         )
         .await

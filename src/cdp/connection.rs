@@ -194,6 +194,30 @@ impl Connection {
         }
     }
 
+    /// Replace eoka's timezone on a page and in its out-of-process iframes.
+    /// `holder` is the session that holds it, if not the page's own.
+    #[cfg(feature = "cdp-proxy")]
+    pub(crate) async fn replace_timezone(
+        &self,
+        target_id: &str,
+        holder: Option<&str>,
+        timezone: &str,
+    ) -> Result<()> {
+        let missing = || Error::transport("eoka holds no session on this page");
+        let state = self.targets.lock_unpoisoned().get(target_id).cloned();
+        let state = state.ok_or_else(missing)?;
+        let own = page::viewport_session(&state.viewport).await;
+        let session_id = holder.map(Arc::from).or(own).ok_or_else(missing)?;
+        let session = Session {
+            transport: Arc::clone(&self.transport),
+            session_id: SessionId::from(&*session_id),
+            target_id: TargetId::from(target_id),
+            target: state,
+            targets: Arc::clone(&self.targets),
+        };
+        session.replace_timezone(timezone).await
+    }
+
     /// Get a reference to the transport
     pub fn transport(&self) -> &Arc<Transport> {
         &self.transport
