@@ -334,9 +334,39 @@ impl SessionSetup {
         fresh: bool,
         preset: bool,
     ) -> Result<crate::cdp::Session> {
+        self.attach_and_tell(connection, target_id, (fresh, preset), None)
+            .await
+    }
+
+    /// [`Self::attach`]. `sent` hears when Chrome has every setup command, which
+    /// a page paused before its first document answers only once it runs.
+    async fn attach_and_tell(
+        &self,
+        connection: &Connection,
+        target_id: &str,
+        (fresh, preset): (bool, bool),
+        sent: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<crate::cdp::Session> {
         let attached = async {
             let session = connection.attach_to_target(target_id).await?;
-            let applied = self.apply(&session, fresh, preset).await;
+            let told = async {
+                let Some(sent) = sent else { return };
+                // Chrome's browser process answers this one for a paused page.
+                let window = session
+                    .transport()
+                    .send_to_session_str::<_, serde_json::Value>(
+                        session.session_id().as_str(),
+                        "Browser.getWindowForTarget",
+                        &serde_json::json!({}),
+                    )
+                    .await;
+                if let Err(error) = window {
+                    tracing::debug!("no window for a client's popup: {error}");
+                }
+                let _ = sent.send(());
+            };
+            // `apply` is polled first, so its commands are queued first.
+            let (applied, ()) = join(self.apply(&session, fresh, preset), told).await;
             Ok::<_, Error>((session, applied))
         };
         let (attached, monitored) =
@@ -486,12 +516,30 @@ impl PageSetups {
             return Ok(());
         }
         let (setup, preset) = self.for_target(&info["targetInfo"]);
-        if let Err(error) = setup.attach(&connection, &target_id, fresh, preset).await {
-            // Forgetting the target lets a later attach retry.
-            connection.forget_target(&target_id).await;
-            return Err(error);
+        // A popup without access to its opener (`target=_blank`) has no document
+        // until the client resumes it, and answers the setup only then. Waiting
+        // for that holds the client's resume: be content that Chrome has it all.
+        let info = &info["targetInfo"];
+        let paused = fresh
+            && info["canAccessOpener"] != true
+            && info["openerId"].as_str().is_some_and(|id| !id.is_empty());
+        let (sent, all_sent) = tokio::sync::oneshot::channel();
+        let sent = paused.then_some(sent);
+        let setting_up = tokio::spawn(async move {
+            let attached = setup.attach_and_tell(&connection, &target_id, (fresh, preset), sent);
+            if let Err(error) = attached.await {
+                // Forgetting the target lets a later attach retry.
+                connection.forget_target(&target_id).await;
+                return Err(error);
+            }
+            Ok(())
+        });
+        if all_sent.await.is_ok() {
+            return Ok(());
         }
-        Ok(())
+        setting_up
+            .await
+            .map_err(|_| Error::transport("the setup of a client's page stopped"))?
     }
 
     /// Give eoka's session on a client's page the metrics the client set, or
