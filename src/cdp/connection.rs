@@ -142,6 +142,8 @@ async fn target_is_gone(transport: &Weak<Transport>, target_id: &str) -> bool {
 
 /// How long a close waits for Chrome's storage process.
 const STORAGE_WAIT: Duration = Duration::from_secs(2);
+/// How long a Chrome whose profile is thrown away has to answer `Browser.close`.
+const CLOSE_ANSWER: Duration = Duration::from_secs(5);
 
 /// A CDP connection to Chrome
 #[derive(Clone)]
@@ -422,10 +424,18 @@ impl Connection {
         if durable {
             self.settle_storage().await;
         }
-        if let Err(error) = self.send_void("Browser.close", &Empty {}).await {
+        let told = self.send_void("Browser.close", &Empty {});
+        let told = if durable {
+            Ok(told.await)
+        } else {
+            tokio::time::timeout(CLOSE_ANSWER, told).await
+        };
+        match told {
+            Ok(Ok(())) => {}
             // Chrome may close the socket before acknowledging Browser.close.
             // Transport::close still terminates and reaps managed Chrome.
-            tracing::debug!("Browser.close command did not complete: {}", error);
+            Ok(Err(error)) => tracing::debug!("Browser.close command did not complete: {error}"),
+            Err(_) => tracing::warn!("Chrome did not answer Browser.close"),
         }
         let exited = self
             .transport
