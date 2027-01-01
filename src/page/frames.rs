@@ -223,15 +223,12 @@ impl Snapshot {
     async fn capture(page: &Page) -> Result<Self> {
         for attempt in 0..3 {
             match Self::capture_once(page, attempt == 2).await {
-                Err(error) if frame_discovery_raced(&error) && attempt < 2 => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Ok(snapshot) if attempt < 2 && snapshot.lacks_a_child(page) => {
-                    drop(snapshot);
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                result => return result,
+                Err(error) if frame_discovery_raced(&error) && attempt < 2 => {}
+                Ok(None) => {}
+                Ok(Some(snapshot)) => return Ok(snapshot),
+                Err(error) => return Err(error),
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         unreachable!()
     }
@@ -244,11 +241,37 @@ impl Snapshot {
         page.session.has_child_frame_outside(has)
     }
 
-    async fn capture_once(page: &Page, leave_out_removed: bool) -> Result<Self> {
-        Discovery::read(&page.session)
-            .await?
-            .walk(&page.session, leave_out_removed)
-            .await
+    /// `None` when an iframe is missing, except the `last` time.
+    async fn capture_once(page: &Page, last: bool) -> Result<Option<Self>> {
+        let discovery = Discovery::read(&page.session).await?;
+        let ids = discovery.targets.iter().map(|t| t.target_id.clone());
+        let known: HashSet<String> = ids.collect();
+        let snapshot = discovery.walk(&page.session, last).await?;
+        if last {
+            return Ok(Some(snapshot));
+        }
+        let lacks_one = if page.session.hears_children() {
+            snapshot.lacks_a_child(page)
+        } else {
+            // Without child setup, as in plain mode, only Chrome's list tells.
+            // It is one more round trip, so only for a page that has iframes in
+            // other processes: those take long enough to read.
+            snapshot.0.iter().any(|entry| entry.attachment.is_some())
+                && snapshot.lacks_a_new_target(page, &known).await?
+        };
+        Ok((!lacks_one).then_some(snapshot))
+    }
+
+    /// Whether Chrome lists an iframe of this page now that is not in `known`,
+    /// its list from before the walk, and that the walk did not find either.
+    async fn lacks_a_new_target(&self, page: &Page, known: &HashSet<String>) -> Result<bool> {
+        let has = |id: &str| self.0.iter().any(|entry| entry.info.id.as_str() == id);
+        let targets = iframe_targets(&page.session).await?;
+        Ok(targets.iter().any(|target| {
+            !known.contains(&target.target_id)
+                && !has(&target.target_id)
+                && target.parent_frame_id.as_deref().is_some_and(has)
+        }))
     }
 }
 
@@ -260,20 +283,8 @@ struct Discovery {
 
 impl Discovery {
     async fn read(page: &Session) -> Result<Self> {
-        let (targets, root) = try_join(
-            page.transport()
-                .send::<_, Targets>("Target.getTargets", &Empty {}),
-            page.get_frame_tree(),
-        )
-        .await?;
-        Ok(Self {
-            targets: targets
-                .target_infos
-                .into_iter()
-                .filter(|t| t.r#type == "iframe")
-                .collect(),
-            root,
-        })
+        let (targets, root) = try_join(iframe_targets(page), page.get_frame_tree()).await?;
+        Ok(Self { targets, root })
     }
 
     /// Attach to every out-of-process frame and read the trees below them.
@@ -316,6 +327,17 @@ impl Discovery {
             };
         }
     }
+}
+
+/// The iframes of any page that Chrome lists as targets of their own.
+async fn iframe_targets(page: &Session) -> Result<Vec<FrameTarget>> {
+    let listed: Targets = page
+        .transport()
+        .send("Target.getTargets", &Empty {})
+        .await?;
+    let mut targets = listed.target_infos;
+    targets.retain(|target| target.r#type == "iframe");
+    Ok(targets)
 }
 
 /// The parent of the frame `id` in `tree`.
@@ -1548,6 +1570,14 @@ mod tests {
         }
     }
 
+    /// Answer the second list, which a page without child setup asks for.
+    async fn answer_list(peer: &mut Peer, iframes: &[(&str, &str)]) {
+        let info = |(id, parent): &(&str, &str)| json!({"targetId":id,"type":"iframe","url":"","parentFrameId":parent});
+        let infos: Vec<_> = iframes.iter().map(info).collect();
+        let again = commands(peer, "Target.getTargets", 1).await;
+        reply(peer, &again[0], json!({"targetInfos":infos})).await;
+    }
+
     async fn detached(peer: &mut Peer, count: usize) -> Vec<String> {
         let mut sessions = Vec::new();
         while sessions.len() < count {
@@ -1581,6 +1611,7 @@ mod tests {
         ];
         answer_attaches(&mut peer, 2, &trees).await;
         answer_attaches(&mut peer, 1, &trees).await;
+        answer_list(&mut peer, &[]).await;
         let frames = frames.await.unwrap().unwrap();
         let shape: Vec<_> = frames
             .iter()
@@ -1627,6 +1658,7 @@ mod tests {
 
         answer_discovery(&mut peer, &[("a", "main")], root).await;
         answer_attaches(&mut peer, 1, &[tree("a", &[])]).await;
+        answer_list(&mut peer, &[("a", "main")]).await;
         let frames = frames.await.unwrap().unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[1].info.id.as_str(), "a");
@@ -1678,6 +1710,27 @@ mod tests {
 
         answer_discovery(&mut peer, &[("a", "main"), ("inner", "a")], root).await;
         answer_attaches(&mut peer, 2, &[tree("a", &[]), tree("inner", &[])]).await;
+        let frames = frames.await.unwrap().unwrap();
+        let ids: Vec<_> = frames.iter().map(|f| f.info.id.as_str()).collect();
+        assert_eq!(ids, ["main", "a", "inner"]);
+    }
+
+    /// The same without child setup, as in plain mode: only a second list tells.
+    #[tokio::test]
+    async fn plain_mode_finds_an_iframe_that_changes_process_meanwhile() {
+        let (page, mut peer) = page().await;
+        let frames = tokio::spawn(async move { page.frames().await });
+        let root = tree("main", &[]);
+        answer_discovery(&mut peer, &[("a", "main")], root.clone()).await;
+        answer_attaches(&mut peer, 1, &[tree("a", &[])]).await;
+        // One of another page is none of this one's.
+        let now = [("a", "main"), ("inner", "a"), ("other", "elsewhere")];
+        answer_list(&mut peer, &now).await;
+        assert_eq!(detached(&mut peer, 1).await, ["s-a"]);
+
+        answer_discovery(&mut peer, &[("a", "main"), ("inner", "a")], root).await;
+        answer_attaches(&mut peer, 2, &[tree("a", &[]), tree("inner", &[])]).await;
+        answer_list(&mut peer, &now).await;
         let frames = frames.await.unwrap().unwrap();
         let ids: Vec<_> = frames.iter().map(|f| f.info.id.as_str()).collect();
         assert_eq!(ids, ["main", "a", "inner"]);
@@ -1768,6 +1821,9 @@ mod tests {
                     reply(&mut peer, &command, json!({"frameTree":tree("a", &[])})).await;
                 }
                 (_, "s-dead") => {}
+                ("Target.getTargets", _) => {
+                    reply(&mut peer, &command, json!({"targetInfos":[]})).await;
+                }
                 _ => reply(&mut peer, &command, json!({})).await,
             }
         }
