@@ -39,6 +39,9 @@ struct TargetState {
     recording: crate::recording::RecordingSlot,
     child_frames: Arc<Mutex<page::Children>>,
     silent_frames: Mutex<crate::page::SilentFrames>,
+    /// A garbage collection of this tab is not answered yet.
+    #[cfg(any(target_os = "linux", test))]
+    collecting: std::sync::atomic::AtomicBool,
     /// The window this tab takes turns in, once it had to.
     window: tokio::sync::OnceCell<super::window_turns::Window>,
 }
@@ -60,6 +63,8 @@ fn state_for_target(
         viewport: page::viewport_for_target(transport.browser_endpoint(), target_id),
         recording: crate::recording::recording_for_target(transport.browser_endpoint(), target_id),
         child_frames: Arc::default(),
+        #[cfg(any(target_os = "linux", test))]
+        collecting: std::sync::atomic::AtomicBool::default(),
         silent_frames: Mutex::default(),
         window: tokio::sync::OnceCell::new(),
     });
@@ -530,6 +535,11 @@ impl Session {
     }
     pub(crate) async fn navigation_guard(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         self.target.headers.lock().await
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn collecting(&self) -> &std::sync::atomic::AtomicBool {
+        &self.target.collecting
     }
 
     pub(crate) fn action_state(&self) -> Arc<crate::action::ActionState> {

@@ -24,6 +24,12 @@ pub(crate) fn make_room(session: &Session) {
 
 #[cfg(any(target_os = "linux", test))]
 fn collect(session: &Session) {
+    use std::sync::atomic::Ordering;
+    // A page that hangs, shows a dialog or has a huge heap has not answered the
+    // last one yet: another would only add to what it has to do.
+    if session.collecting().swap(true, Ordering::Relaxed) {
+        return;
+    }
     let session = session.clone();
     crate::util::spawn_started(async move {
         let collected = session
@@ -34,6 +40,7 @@ fn collect(session: &Session) {
                 &serde_json::json!({}),
             )
             .await;
+        session.collecting().store(false, Ordering::Relaxed);
         if let Err(error) = collected {
             tracing::debug!("collecting a page's garbage failed: {error}");
         }
@@ -116,8 +123,8 @@ mod tests {
     use crate::cdp::Connection;
     use serde_json::json;
 
-    #[tokio::test]
-    async fn the_page_is_asked_before_the_next_command_and_not_waited_for() {
+    /// A tab on a fake Chrome.
+    async fn tab() -> (Session, crate::cdp::test_peer::Peer) {
         let (transport, mut peer) = connect(None, std::time::Duration::from_secs(5), true).await;
         let attach = tokio::spawn(async move {
             let connection = Connection::new(transport);
@@ -129,7 +136,14 @@ mod tests {
             json!({"id":command["id"],"result":{"sessionId":"s-main"}}),
         )
         .await;
-        let session = attach.await.unwrap();
+        (attach.await.unwrap(), peer)
+    }
+
+    #[tokio::test]
+    async fn the_page_is_asked_before_the_next_command_and_not_waited_for() {
+        let (session, mut peer) = tab().await;
+        collect(&session);
+        // The page has not answered yet: no second one.
         collect(&session);
         let next = session.clone();
         tokio::spawn(async move {
