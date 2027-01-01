@@ -39,6 +39,9 @@ struct TargetState {
     recording: crate::recording::RecordingSlot,
     child_frames: Arc<Mutex<page::Children>>,
     silent_frames: Mutex<crate::page::SilentFrames>,
+    /// A garbage collection of this tab is not answered yet.
+    #[cfg(any(target_os = "linux", test))]
+    collecting: std::sync::atomic::AtomicBool,
     /// The window this tab takes turns in, once it had to.
     window: tokio::sync::OnceCell<super::window_turns::Window>,
 }
@@ -60,6 +63,8 @@ fn state_for_target(
         viewport: page::viewport_for_target(transport.browser_endpoint(), target_id),
         recording: crate::recording::recording_for_target(transport.browser_endpoint(), target_id),
         child_frames: Arc::default(),
+        #[cfg(any(target_os = "linux", test))]
+        collecting: std::sync::atomic::AtomicBool::default(),
         silent_frames: Mutex::default(),
         window: tokio::sync::OnceCell::new(),
     });
@@ -192,6 +197,30 @@ impl Connection {
             }
             None => Ok(()),
         }
+    }
+
+    /// Replace eoka's timezone on a page and in its out-of-process iframes.
+    /// `holder` is the session that holds it, if not the page's own.
+    #[cfg(feature = "cdp-proxy")]
+    pub(crate) async fn replace_timezone(
+        &self,
+        target_id: &str,
+        holder: Option<&str>,
+        timezone: &str,
+    ) -> Result<()> {
+        let missing = || Error::transport("eoka holds no session on this page");
+        let state = self.targets.lock_unpoisoned().get(target_id).cloned();
+        let state = state.ok_or_else(missing)?;
+        let own = page::viewport_session(&state.viewport).await;
+        let session_id = holder.map(Arc::from).or(own).ok_or_else(missing)?;
+        let session = Session {
+            transport: Arc::clone(&self.transport),
+            session_id: SessionId::from(&*session_id),
+            target_id: TargetId::from(target_id),
+            target: state,
+            targets: Arc::clone(&self.targets),
+        };
+        session.replace_timezone(timezone).await
     }
 
     /// Get a reference to the transport
@@ -506,6 +535,11 @@ impl Session {
     }
     pub(crate) async fn navigation_guard(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         self.target.headers.lock().await
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn collecting(&self) -> &std::sync::atomic::AtomicBool {
+        &self.target.collecting
     }
 
     pub(crate) fn action_state(&self) -> Arc<crate::action::ActionState> {

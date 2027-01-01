@@ -85,6 +85,16 @@ impl ViewportState {
     }
 }
 
+/// The session that set this tab's viewport, if any.
+#[cfg(feature = "cdp-proxy")]
+pub(super) async fn viewport_session(
+    state: &Arc<tokio::sync::Mutex<ViewportState>>,
+) -> Option<Arc<str>> {
+    let viewport = state.lock().await;
+    let controller = viewport.controller.as_ref()?;
+    Some(Arc::clone(&controller.session_id))
+}
+
 /// Apply `metrics` (`Emulation.setDeviceMetricsOverride` parameters, as a
 /// CDP-proxy client sent them) on the session that set this tab's viewport,
 /// if any, and record them for its screenshots.
@@ -513,6 +523,14 @@ impl Session {
         .await
     }
 
+    /// [`Self::set_timezone_override`] for the page's iframes too.
+    #[cfg(feature = "cdp-proxy")]
+    pub(super) async fn replace_timezone(&self, timezone_id: &str) -> Result<()> {
+        self.set_timezone_override(timezone_id).await?;
+        let params = serde_json::json!({ "timezoneId": timezone_id });
+        self.tell_children(TIMEZONE, params).await
+    }
+
     /// Set the browser-native ICU locale (`Intl` defaults) for this session.
     pub(crate) async fn set_locale_override(&self, locale: &str) -> Result<()> {
         self.send_void(
@@ -757,6 +775,8 @@ struct ChildFrame {
 }
 
 const SCRIPTS_OFF: &str = "Emulation.setScriptExecutionDisabled";
+#[cfg(feature = "cdp-proxy")]
+const TIMEZONE: &str = "Emulation.setTimezoneOverride";
 const USER_AGENT: &str = "Emulation.setUserAgentOverride";
 
 /// How long a page setting waits for an iframe or worker that hangs. The

@@ -301,7 +301,7 @@ println!("{}", proxy.ws_url()); // connectOverCDP / puppeteer.connect / Browser(
 Pages the client opens get eoka's fingerprint, evasions and viewport, and keep
 them after the client disconnects. A viewport the client sets (Playwright's
 `set_viewport_size`) replaces eoka's on that page, and clearing it restores
-eoka's. The default `RuntimeMode::Emulate` keeps
+eoka's; a timezone it sets does the same. The default `RuntimeMode::Emulate` keeps
 `Runtime.enable` off Chrome and synthesizes the execution-context events those
 clients need; console and page-error events are not delivered, and a function
 the client exposes reaches a new document a moment after its first scripts ran.

@@ -518,6 +518,32 @@ impl PageSetups {
         };
         connection.mirror_viewport(&target_id, metrics).await
     }
+
+    /// Give a client's page the timezone the client asked for, or eoka's own
+    /// when it cleared it; see [`crate::cdp::proxy::TimezoneSetter`].
+    #[cfg(feature = "cdp-proxy")]
+    async fn set_timezone(
+        self,
+        connection: Connection,
+        target_id: String,
+        timezone: Option<String>,
+    ) -> Result<()> {
+        let timezone = if let Some(timezone) = timezone {
+            timezone
+        } else {
+            let info = connection.transport().target_info(&target_id).await?;
+            let setup = self.for_target(&info["targetInfo"]).0;
+            let Some(fingerprint) = setup.fingerprint else {
+                return Ok(());
+            };
+            fingerprint.timezone
+        };
+        // A popup's timezone is held by the session that set it up first.
+        let popup = self.popups.lock_unpoisoned().get(&target_id).cloned();
+        connection
+            .replace_timezone(&target_id, popup.as_deref(), &timezone)
+            .await
+    }
 }
 
 /// Connect to an existing `DevTools` endpoint with `config`'s proxy
@@ -666,7 +692,18 @@ impl Browser {
                     )
                 },
             );
-            crate::cdp::proxy::PageHooks { adopt, viewport }
+            let timezone: crate::cdp::proxy::TimezoneSetter = {
+                let (connection, setups) = (self.connection.clone(), self.page_setups());
+                Arc::new(move |target_id: String, timezone: Option<String>| {
+                    let (setups, connection) = (setups.clone(), connection.clone());
+                    Box::pin(setups.set_timezone(connection, target_id, timezone))
+                })
+            };
+            crate::cdp::proxy::PageHooks {
+                adopt,
+                viewport,
+                timezone,
+            }
         });
         crate::cdp::proxy::serve(endpoint, options, pages).await
     }

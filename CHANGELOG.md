@@ -43,6 +43,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Playwright through `serve_cdp`: `goBack` and `goForward` to a page Chrome still
+  holds work at once instead of timing out after 30 s, and the page's iframes of
+  the same site are there. Chrome reports no load for such a page; the proxy now does.
+- Puppeteer through `serve_cdp`: a script run right after a navigation no longer
+  fails with "Execution context was destroyed".
+- A timezone set through `serve_cdp` (Playwright's `timezoneId`, Puppeteer's
+  `emulateTimezone`) applies. Playwright ran on with eoka's timezone without a word.
+- While memory is nearly out, `goto` asks a page that has not answered the last
+  garbage collection for no other one.
 - On Linux, `goto` in a container or on a machine that is nearly out of memory asks
   the page to free the documents it has left before it loads the next one. Chrome
   does not see a container's limit, so the kernel killed tabs (`target_crashed`)
