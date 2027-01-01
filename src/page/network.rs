@@ -36,6 +36,9 @@ const RESTORE_STORAGE: &str = "(url, local, session, replace) => {
     return { written: true, saved, actual };
 }";
 
+/// How long a page may take to leave by itself, its `pagehide` handlers included.
+const LEAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// A script in eoka's own world of the first document the page loads next, which
 /// has it write storage before the page's scripts run. Removed when dropped.
 struct StorageScript {
@@ -275,6 +278,27 @@ impl Page {
         })
     }
 
+    /// Have a page of the site of `url` leave for `about:blank` by itself.
+    ///
+    /// On eoka's own navigation Chrome shows the blank page from another process
+    /// while the old page still runs its `pagehide` handlers, for up to half a
+    /// second. What they store could land on top of what is restored. A page that
+    /// leaves by itself stays in its process, which ends its scripts first.
+    /// One that does not go in time is left by the navigation that follows.
+    async fn leave_by_script(&self, url: &str) {
+        let leave = format!(
+            "(url => {{ const same = new URL(url, location.href).origin === origin && origin !== 'null'; \
+             if (same) location.href = 'about:blank'; return same; }})({})",
+            serde_json::json!(url)
+        );
+        if matches!(self.eval::<bool>(&leave).await, Ok(true)) {
+            let gone = self.wait_until(crate::Expectation::url("about:blank"));
+            if let Err(error) = gone.timeout(LEAVE_LIMIT).await {
+                tracing::debug!(%error, "The page to restore into did not leave by itself");
+            }
+        }
+    }
+
     /// Loads `url`, with `restore` run first in its document. Returns whether that wrote
     /// storage, or `None` if no document was loaded.
     async fn load_restoring(&self, restore: &str, url: &str) -> Result<Option<bool>> {
@@ -353,6 +377,7 @@ impl Page {
         // One that a page made empty keeps that page's origin.
         let empty = "location.href === 'about:blank' && origin === 'null'";
         if !self.eval::<bool>(empty).await.unwrap_or(false) {
+            self.leave_by_script(&state.url).await;
             self.goto("about:blank").await?;
         }
         if self.load_restoring(&restore, &state.url).await? == Some(true) {
