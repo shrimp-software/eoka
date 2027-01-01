@@ -43,6 +43,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A page that keeps replacing its iframes of other sites, as some with
+  advertisements do, no longer fails searches, waits and `frames()` with "No
+  target with given id found". An iframe removed while the page's frames are read
+  is read again twice, then left out.
 - `Page::set_user_agent` also applies to iframes of other sites and to workers, those
   there are and those that start later. Before, what such an iframe or a worker loaded
   went out with the old user agent. `Page::set_javascript_enabled` also applies to
