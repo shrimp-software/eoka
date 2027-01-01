@@ -64,6 +64,29 @@ async fn open(distant: &Distant, fixture: &HttpFixture) -> Page {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn a_stealth_connection_does_not_ask_in_turn_what_it_can_ask_at_once() {
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let address = distant.owner.endpoint().unwrap().split('/').nth(2).unwrap();
+    let link = tunnel(address.to_owned()).await;
+    let tabs = distant.owner.tabs().await.unwrap().len();
+    let mut fewest = usize::MAX;
+    for _ in 0..3 {
+        link.trips.store(0, Ordering::Relaxed);
+        let browser = Browser::connect(link.port)
+            .stealth(eoka::Stealth::default(), eoka::Viewport::default())
+            .await
+            .unwrap();
+        fewest = fewest.min(link.trips.load(Ordering::Relaxed));
+        assert!(browser.native_languages().is_some());
+        assert_eq!(browser.tabs().await.unwrap().len(), tabs, "its own tab");
+        browser.disconnect().await.unwrap();
+    }
+    assert!(fewest <= 6, "{fewest} round trips");
+    distant.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn a_navigation_does_not_ask_the_old_document() {
     let fixture = HttpFixture::html("<p>Text</p>").await;
     let distant = Distant::start(eoka::Mode::Plain).await;
@@ -115,6 +138,25 @@ async fn a_look_finds_and_reads_in_one_round_trip() {
         }
         distant.close().await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_saved_session_is_read_all_at_once() {
+    let fixture = HttpFixture::html(
+        "<script>document.cookie = 'c=1'; localStorage.l = 2; sessionStorage.s = 3</script>",
+    )
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let trips = distant.trips(async || page.capture_state().await).await;
+    assert!(trips <= 3, "{trips} round trips");
+    let state = page.capture_state().await.unwrap();
+    assert!(state.cookies.iter().any(|cookie| cookie.name == "c"));
+    assert_eq!(state.local_storage["l"], "2");
+    assert_eq!(state.session_storage["s"], "3");
+    assert_eq!(state.url, page.url().await.unwrap());
+    distant.close().await;
 }
 
 #[tokio::test]

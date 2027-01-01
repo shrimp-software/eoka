@@ -129,17 +129,22 @@ fn locale_override(fp: &Fingerprint) -> Option<&str> {
 /// languages moves `Accept-Language` from last to right after `User-Agent`,
 /// an order no browser sends and one Akamai refuses. `None` when the probe
 /// fails; the override then names them.
-async fn running_languages(transport: &Transport) -> Option<Arc<[String]>> {
-    let created: serde_json::Value = transport
-        .send(
+/// Also returns the tab, for [`close_probe`].
+async fn running_languages(transport: &Transport) -> (Option<Arc<[String]>>, Option<String>) {
+    let created = transport
+        .send::<_, serde_json::Value>(
             "Target.createTarget",
             &serde_json::json!({"url": "about:blank", "background": true}),
         )
-        .await
-        .ok()?;
-    let target = created["targetId"].as_str()?;
+        .await;
+    let Some(target) = created
+        .ok()
+        .and_then(|created| created["targetId"].as_str().map(str::to_owned))
+    else {
+        return (None, None);
+    };
     let languages = async {
-        let session = transport.attach_to_target(target).await.ok()?;
+        let session = transport.attach_to_target(&target).await.ok()?;
         let reply: serde_json::Value = transport
             .send_to_session_str(
                 &session,
@@ -151,13 +156,20 @@ async fn running_languages(transport: &Transport) -> Option<Arc<[String]>> {
         serde_json::from_value::<Vec<String>>(reply["result"]["value"].clone()).ok()
     }
     .await;
-    let _ = transport
-        .send::<_, serde_json::Value>(
-            "Target.closeTarget",
-            &serde_json::json!({"targetId": target}),
-        )
-        .await;
-    languages.filter(|list| !list.is_empty()).map(Arc::from)
+    let languages = languages.filter(|list| !list.is_empty()).map(Arc::from);
+    (languages, Some(target))
+}
+
+/// Close the tab [`running_languages`] opened.
+async fn close_probe(transport: &Transport, target: Option<String>) {
+    if let Some(target) = target {
+        let _ = transport
+            .send::<_, serde_json::Value>(
+                "Target.closeTarget",
+                &serde_json::json!({"targetId": target}),
+            )
+            .await;
+    }
 }
 
 /// The `Emulation.setGeolocationOverride` payload.
@@ -922,8 +934,11 @@ impl Browser {
             None => return Err(Error::launch("Browser launch was already used")),
         };
         let fingerprint = prepared.fingerprint.clone();
-        let mut browser = Self::from_transport(
-            transport,
+        let connection = Connection::new(transport);
+        let version = connection.version().await?;
+        let mut browser = Self::from_connection(
+            connection,
+            &version,
             config,
             Some(fingerprint),
             !spawned,
@@ -931,8 +946,7 @@ impl Browser {
                 prepared.native_identity,
                 prepared.accept_languages.take().map(Arc::from),
             ),
-        )
-        .await?;
+        );
         if let (true, Some(country)) = (spawned, proxy_country) {
             browser.adopt_country(&country)?;
         } else if geo_align {
@@ -976,15 +990,14 @@ impl Browser {
 
     /// Finish a launch or connect: log the Chrome version and build the
     /// session setup for `fingerprint` (none without one).
-    async fn from_transport(
-        transport: Transport,
+    fn from_connection(
+        connection: Connection,
+        version: &crate::cdp::types::BrowserGetVersionResult,
         config: Arc<BrowserConfig>,
         mut fingerprint: Option<Fingerprint>,
         reused: bool,
         (native_identity, native_languages): (bool, Option<Arc<[String]>>),
-    ) -> Result<Self> {
-        let connection = Connection::new(transport);
-        let version = connection.version().await?;
+    ) -> Self {
         tracing::info!("Connected to Chrome: {}", version.product);
         // An identity that follows the installed Chrome claims the version
         // actually running, also when it could not be read before launch.
@@ -1001,7 +1014,7 @@ impl Browser {
             }
         }
         let route = ProxyRoute::Browser(config.proxy_credentials());
-        Ok(Self {
+        Self {
             connection,
             download_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reused,
@@ -1016,7 +1029,7 @@ impl Browser {
             popups: Arc::default(),
             client_contexts: Arc::default(),
             shells: shells::Shells::default(),
-        })
+        }
     }
 
     /// Take timezone, languages and geolocation from `country` (the
@@ -1072,27 +1085,25 @@ impl Browser {
             crate::stealth::fingerprint::check_user_agent(user_agent)?;
         }
         let config = Arc::new(config);
-        let transport = connect_transport(&ws_url, &config).await?;
+        let connection = Connection::new(connect_transport(&ws_url, &config).await?);
         // Without a configured agent, the identity follows the Chrome being
         // driven: its own user agent names the platform it really runs on.
-        let running_user_agent = match config.stealth() {
-            Some(stealth) if stealth.user_agent.is_none() => transport
-                .send::<_, crate::cdp::types::BrowserGetVersionResult>(
-                    "Browser.getVersion",
-                    &crate::cdp::types::Empty {},
-                )
-                .await
-                .ok()
-                .map(|version| version.user_agent.replace("HeadlessChrome/", "Chrome/"))
-                .filter(|agent| agent.contains("Chrome/")),
-            _ => None,
-        };
         let known_languages = known_languages.filter(|list| !list.is_empty());
-        let native_languages = match known_languages {
-            _ if config.stealth().is_none() => None,
-            Some(languages) => Some(languages.into()),
-            None => running_languages(&transport).await,
+        let languages = async {
+            match known_languages {
+                _ if config.stealth().is_none() => (None, None),
+                Some(languages) => (Some(languages.into()), None),
+                None => running_languages(connection.transport()).await,
+            }
         };
+        // Asked together, so a remote Chrome costs fewer round trips.
+        let (version, (native_languages, probe)) = join(connection.version(), languages).await;
+        let version = version?;
+        let running_user_agent = config
+            .stealth()
+            .filter(|stealth| stealth.user_agent.is_none())
+            .map(|_| version.user_agent.replace("HeadlessChrome/", "Chrome/"))
+            .filter(|agent| agent.contains("Chrome/"));
         // Skip the evasion script and fingerprint for plain sessions. The
         // identity takes the running Chrome's languages: overriding them
         // moves `Accept-Language` out of Chrome's header order.
@@ -1112,18 +1123,23 @@ impl Browser {
         let geo_align = config
             .stealth()
             .is_some_and(|stealth| stealth.timezone == crate::Timezone::GeoAligned);
-        let mut browser = Self::from_transport(
-            transport,
+        let mut browser = Self::from_connection(
+            connection,
+            &version,
             config,
             fingerprint,
             true,
             (false, native_languages),
-        )
-        .await?;
-        if geo_align {
-            browser.align_geo().await;
-        }
-        browser.set_up_new_targets().await?;
+        );
+        // Polled first, so it is sent first: no later command finds the tab.
+        let transport = Arc::clone(browser.connection.transport());
+        let set_up = async {
+            if geo_align {
+                browser.align_geo().await;
+            }
+            browser.set_up_new_targets().await
+        };
+        join(close_probe(&transport, probe), set_up).await.1?;
         Ok(browser)
     }
 

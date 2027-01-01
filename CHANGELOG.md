@@ -12,6 +12,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- A stealth connection to a Chrome 50 ms away takes 0.38 s instead of 0.58.
+- `Page::capture_state` asks a distant Chrome for cookies, storage and the rest at
+  once: two round trips instead of six.
 - The first search on each page and in each frame sends a distant Chrome about a
   tenth of the bytes for a CSS or text locator (1 KB, was 11).
 - A launched Chrome no longer keeps a hidden page for the address bar's AI Mode
@@ -55,6 +58,8 @@ All notable changes to this project will be documented in this file.
   `emulateTimezone`) applies. Playwright ran on with eoka's timezone without a word.
 - Typing into an iframe that the page replaces meanwhile always fails soon with
   `target_stale`. Now and then it ran into the action's deadline (30 s).
+- `Browser::close` with a temporary profile ends a Chrome that hangs after 10 s, not
+  35 s.
 - While memory is nearly out, `goto` asks a page that has not answered the last
   garbage collection for no other one.
 - On Linux, `goto` in a container or on a machine that is nearly out of memory asks

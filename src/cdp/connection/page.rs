@@ -1028,25 +1028,26 @@ pub(crate) async fn set_up_shared_workers(
     (contexts, client_contexts): (ContextChildSetups, ClientContexts),
     popups: PopupTargets,
 ) -> Result<()> {
-    let default_context = transport
-        .send::<_, serde_json::Value>("Target.getBrowserContexts", &serde_json::json!({}))
-        .await?["defaultBrowserContextId"]
+    // Subscribe first: attach events can arrive before the reply.
+    let events = transport.subscribe_attachments();
+    // Sent together, so a remote Chrome costs one round trip.
+    let nothing = serde_json::json!({});
+    let auto_attach = auto_attach(&["shared_worker", "page"]);
+    let (known, attached) = futures_util::future::join(
+        transport.send::<_, serde_json::Value>("Target.getBrowserContexts", &nothing),
+        transport.send::<_, serde_json::Value>("Target.setAutoAttach", &auto_attach),
+    )
+    .await;
+    let default_context = known?["defaultBrowserContextId"]
         .as_str()
         .map(str::to_owned);
+    attached?;
     let owner = TargetOwner {
         browser: setup,
         default_context,
         contexts,
         client_contexts,
     };
-    // Subscribe first: attach events can arrive before the reply.
-    let events = transport.subscribe_attachments();
-    transport
-        .send::<_, serde_json::Value>(
-            "Target.setAutoAttach",
-            &auto_attach(&["shared_worker", "page"]),
-        )
-        .await?;
     // Chrome attached to the pages that were open before it replied.
     let open_before = events.len();
     tokio::spawn(shared_worker_listener(
