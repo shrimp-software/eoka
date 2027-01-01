@@ -2,7 +2,7 @@
 
 use crate::support;
 use eoka::cdp::CdpProxyOptions;
-use eoka::{Browser, Page, Viewport};
+use eoka::{Browser, Mode, Page, SessionId, Stealth, Timezone, Viewport};
 use std::time::Duration;
 
 async fn size(page: &Page) -> (u32, u32) {
@@ -234,4 +234,72 @@ async fn restored_page(
     })
     .await
     .expect("the restored page, its load and its contexts")
+}
+
+/// Regression: a popup without access to its opener, as every `target=_blank`
+/// link opens, answers eoka's setup only once the client resumes it, and the
+/// client's resume waited for that setup: the popup stood still for 10 s.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_client_resumes_a_popup_without_an_opener() {
+    let site = support::HttpFixture::html("<p>x</p>").await;
+    let host = support::launch(|c| {
+        c.launch.extra_args.push("--remote-debugging-port=0".into());
+        let mut stealth = Stealth::default();
+        stealth.timezone = Timezone::Fixed("Asia/Tokyo".into());
+        c.mode = Mode::Stealth(stealth);
+    })
+    .await;
+    let proxy = host.serve_cdp(CdpProxyOptions::default()).await.unwrap();
+    // Half the time the proxy holds a client's commands at most.
+    let client = Browser::connect(proxy.ws_url())
+        .cdp_timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+    let context = client.new_context().await.unwrap();
+    let page = context.new_page(site.url.as_str()).await.unwrap();
+    let transport = page.session().transport();
+    let mut events = transport.subscribe();
+    let on = serde_json::json!({
+        "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+    });
+    let _: serde_json::Value = transport.send("Target.setAutoAttach", &on).await.unwrap();
+    let open = serde_json::json!({
+        "expression": "void window.open('/popup', '_blank', 'noopener')", "userGesture": true,
+    });
+    send(&page, "Runtime.evaluate", open).await;
+    let popup = loop {
+        let event = events.recv().await.unwrap();
+        let info = &event.params["targetInfo"];
+        if event.method == "Target.attachedToTarget"
+            && info["openerId"] == *page.target_id().as_str()
+        {
+            break SessionId::from(event.params["sessionId"].as_str().unwrap().to_owned());
+        }
+    };
+    let none = serde_json::json!({});
+    let _: serde_json::Value = transport
+        .send_to_session(&popup, "Runtime.runIfWaitingForDebugger", &none)
+        .await
+        .unwrap();
+    let ask = serde_json::json!({
+        "expression": "location.pathname + Intl.DateTimeFormat().resolvedOptions().timeZone",
+    });
+    // No answer while the popup goes from its empty document to the site's.
+    let shown = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let answer = transport
+                .send_to_session::<_, serde_json::Value>(&popup, "Runtime.evaluate", &ask)
+                .await
+                .unwrap_or_default();
+            match answer["result"]["value"].as_str() {
+                Some(value) if value.starts_with("/popup") => return value.to_owned(),
+                _ => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("the popup's document");
+    assert_eq!(shown, "/popupAsia/Tokyo");
+    client.disconnect().await.unwrap();
 }

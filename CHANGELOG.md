@@ -43,6 +43,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Through the CDP proxy, Playwright hears at once of a page that a
+  `target=_blank` link or a `noopener` popup opens. It took 10 s, and in a context
+  Playwright made, the page then ran without eoka's identity.
 - Playwright through `serve_cdp`: `goBack` and `goForward` to a page Chrome still
   holds work at once instead of timing out after 30 s, and the page's iframes of
   the same site are there. Chrome reports no load for such a page; the proxy now does.

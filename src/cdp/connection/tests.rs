@@ -2,6 +2,7 @@ use super::*;
 use crate::test_support::launch_chrome;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -422,7 +423,10 @@ mod new_targets {
         set_up_shared_workers(
             connection.transport(),
             setup,
-            Arc::new(move |context| (context == "own").then(|| Arc::clone(&own))),
+            (
+                Arc::new(move |context| (context == "own").then(|| Arc::clone(&own))),
+                Arc::new(Mutex::new(HashSet::from(["client".to_owned()]))),
+            ),
             PopupTargets::default(),
         )
         .await
@@ -486,6 +490,18 @@ mod new_targets {
                 // Its owner never came.
                 (Some("s-theirs-linked"), RESUME),
                 left,
+            ],
+        )
+        .await;
+        // Of a client of the CDP proxy: its own resume waits for this one.
+        open("proxied", "client", false);
+        let proxied = Some("s-proxied");
+        expect(
+            &mut commands,
+            &[
+                (proxied, "Setup.frame"),
+                (proxied, "Target.setAutoAttach"),
+                (proxied, RESUME),
             ],
         )
         .await;

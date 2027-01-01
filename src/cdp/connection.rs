@@ -9,7 +9,7 @@ mod network;
 pub(crate) use capture::LastPicture;
 mod page;
 pub(crate) use page::{
-    ignore_cert_errors_everywhere, set_up_shared_workers, ChildSetup, PopupTargets,
+    ignore_cert_errors_everywhere, set_up_shared_workers, ChildSetup, ClientContexts, PopupTargets,
 };
 
 use futures_util::{
