@@ -6,6 +6,9 @@ use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+/// What a [`mock`] returns for a command that it leaves unanswered.
+const UNANSWERED: &str = "unanswered";
+
 /// A mock Chrome that answers commands through `answer` and reports them.
 /// Events are injected through the returned sender.
 async fn mock(
@@ -26,6 +29,10 @@ async fn mock(
                     let Some(Ok(Message::Text(text))) = message else { break };
                     let command: Value = serde_json::from_str(&text).unwrap();
                     let reply = match answer(&command) {
+                        Ok(result) if result == UNANSWERED => {
+                            let _ = seen.send(command);
+                            continue;
+                        }
                         Ok(result) => json!({"id":command["id"],"result":result}),
                         Err(error) => json!({"id":command["id"],"error":error}),
                     };
@@ -283,6 +290,45 @@ async fn the_child_listener_sets_up_attached_children_and_ends_with_its_route() 
         .await
         .expect("a closed route ends the listener")
         .unwrap();
+}
+
+/// Chrome can apply this setting after a resume that was sent behind it, and the
+/// iframe's first scripts then run.
+#[tokio::test]
+async fn an_iframe_starts_once_it_has_answered_that_scripts_are_off() {
+    const OFF: &str = "Emulation.setScriptExecutionDisabled";
+    let (connection, mut commands, inject) = mock(|command| {
+        if command["sessionId"] == "child" && command["method"] == OFF {
+            return Ok(UNANSWERED.into());
+        }
+        attach_answer(command)
+    })
+    .await;
+    let page = connection.attach_to_target("main").await.unwrap();
+    page.set_up_children(child_setup()).await.unwrap();
+    page.set_script_execution_disabled(true).await.unwrap();
+    inject
+        .send(iframe_attached("session-main", "frame", "child", "main"))
+        .unwrap();
+    let off = loop {
+        let command = commands.recv().await.unwrap();
+        if command["sessionId"] == "child" {
+            break command;
+        }
+    };
+    assert_eq!(off["method"], OFF);
+    // Whatever was sent with it comes before this.
+    connection.transport().target_info("alive").await.unwrap();
+    assert_eq!(
+        commands.recv().await.unwrap()["method"],
+        "Target.getTargetInfo"
+    );
+    inject.send(json!({"id": off["id"], "result": {}})).unwrap();
+    for method in ["Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"] {
+        let command = commands.recv().await.unwrap();
+        assert_eq!(command["sessionId"], "child");
+        assert_eq!(command["method"], method);
+    }
 }
 
 /// An attach event for the iframe `target`, whose owner element is in the

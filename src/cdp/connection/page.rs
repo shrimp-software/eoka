@@ -1329,7 +1329,16 @@ async fn set_up_child(
             }
         }
     };
-    // Every command is queued before any reply is awaited, in order. A paused
+    // Chrome hands this one to the renderer by another way than the rest, so it
+    // can come after the resume: the iframe's first scripts ran. Once it is
+    // answered it holds. An iframe answers it while it is paused.
+    if let (ChildKind::Iframe, Some(off)) = (kind, settings.get(SCRIPTS_OFF)) {
+        let told = tell_child(&transport, &child, kind, SCRIPTS_OFF, off);
+        if tokio::time::timeout(CHILD_PATIENCE, told).await.is_err() {
+            tracing::debug!("an iframe is resumed without an answer to {SCRIPTS_OFF}");
+        }
+    }
+    // Every other command is queued before any reply is awaited, in order. A paused
     // service worker answers nothing until it is resumed, then runs the queued
     // commands before its own script, so awaiting each reply would deadlock.
     join3(
@@ -1342,6 +1351,7 @@ async fn set_up_child(
         join_all(
             settings
                 .iter()
+                .filter(|(method, _)| **method != SCRIPTS_OFF)
                 .map(|(method, params)| tell_child(&transport, &child, kind, method, params)),
         ),
         join_all(last.into_iter().map(send)),
