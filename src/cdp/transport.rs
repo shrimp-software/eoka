@@ -388,6 +388,12 @@ impl Transport {
             .is_some_and(|asked| asked.elapsed() < NAVIGATION_STARTS)
     }
 
+    /// Whether this is a Chrome eoka started, so one on this machine.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn owns_chrome(&self) -> bool {
+        self.child.lock_unpoisoned().is_some()
+    }
+
     /// The JavaScript dialog open on `session`, if any.
     pub(crate) fn dialog(&self, session: &str) -> Option<crate::JavaScriptDialog> {
         self.sessions.lock_unpoisoned().dialog(session)

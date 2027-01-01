@@ -43,6 +43,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- On Linux, `goto` in a container or on a machine that is nearly out of memory asks
+  the page to free the documents it has left before it loads the next one. Chrome
+  does not see a container's limit, so the kernel killed tabs (`target_crashed`)
+  over memory that nobody used: with 8 tabs in 1.5 GB, 16 of 480 visits.
 - A page that keeps replacing its iframes of other sites, as some with
   advertisements do, no longer fails searches, waits and `frames()` with "No
   target with given id found". An iframe removed while the page's frames are read
