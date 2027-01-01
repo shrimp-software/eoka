@@ -282,24 +282,43 @@ impl Page {
         })
     }
 
-    /// Have a page of the site of `url` leave for `about:blank` by itself.
+    /// Have a page of the origin of `url`, or one whose iframes may be of it, leave
+    /// for `about:blank` by itself.
     ///
     /// On eoka's own navigation Chrome shows the blank page from another process
     /// while the old page still runs its `pagehide` handlers, for up to half a
     /// second. What they store could land on top of what is restored. A page that
     /// leaves by itself stays in its process, which ends its scripts first.
     /// One that does not go in time is left by the navigation that follows.
-    async fn leave_by_script(&self, url: &str) {
-        let leave = format!(
-            "(url => {{ const same = new URL(url, location.href).origin === origin && origin !== 'null'; \
-             if (same) location.href = 'about:blank'; return same; }})({})",
-            serde_json::json!(url)
-        );
-        if matches!(self.eval::<bool>(&leave).await, Ok(true)) {
-            let gone = self.wait_until(crate::Expectation::url("about:blank"));
-            if let Err(error) = gone.timeout(LEAVE_LIMIT).await {
-                tracing::debug!(%error, "The page to restore into did not leave by itself");
+    ///
+    /// It runs in eoka's own world: a page may have an `origin` or `URL` of its own.
+    /// Fails when the page asks whether to leave, as the navigation would.
+    async fn leave_by_script(&self, url: &str) -> Result<()> {
+        use futures_util::future::{select, Either};
+        const LEAVE: &str = "url => { \
+             const same = new URL(url, location.href).origin === origin || length > 0; \
+             const leaves = same && origin !== 'null'; \
+             if (leaves) location.href = 'about:blank'; return leaves; }";
+        let args = [url.into()];
+        let left = async {
+            let leaves = crate::action::call_in_top_world(&self.session, LEAVE, &args).await?;
+            if leaves == true {
+                let gone = self.wait_until(crate::Expectation::url("about:blank"));
+                gone.timeout(LEAVE_LIMIT).await?;
             }
+            Ok::<_, Error>(())
+        };
+        let session = self.session.session_id().as_str();
+        let asked = self.session.transport().dialog_opened(session);
+        let (left, asked) = (std::pin::pin!(left), std::pin::pin!(asked));
+        match select(left, asked).await {
+            Either::Left((left, _)) => {
+                if let Err(error) = left {
+                    tracing::debug!(%error, "The page to restore into did not leave by itself");
+                }
+                Ok(())
+            }
+            Either::Right((dialog, _)) => Err(dialog.blocks(true)),
         }
     }
 
@@ -381,7 +400,7 @@ impl Page {
         // One that a page made empty keeps that page's origin.
         let empty = "location.href === 'about:blank' && origin === 'null'";
         if !self.eval::<bool>(empty).await.unwrap_or(false) {
-            self.leave_by_script(&state.url).await;
+            self.leave_by_script(&state.url).await?;
             self.goto("about:blank").await?;
         }
         if self.load_restoring(&restore, &state.url).await? == Some(true) {

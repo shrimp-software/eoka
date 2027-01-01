@@ -46,6 +46,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- With scripts turned off (`Page::set_javascript_enabled`), an iframe of another
+  site could still run its first scripts: Chrome can apply the setting after it
+  has let the iframe start. The iframe now starts once the setting holds there.
+- `Page::restore_state` into a page that asks before it is left (`beforeunload`)
+  fails with `dialog_open` at once, not after 10 s.
+- `Page::restore_state` no longer loses the restored storage to the page that is
+  left when that page has a variable named `origin` or `URL`, or when an iframe
+  of the saved site on it stores something as it goes.
+
 - Through the CDP proxy, Playwright hears at once of a page that a
   `target=_blank` link or a `noopener` popup opens. It took 10 s, and in a context
   Playwright made, the page then ran without eoka's identity.
