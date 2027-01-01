@@ -53,6 +53,8 @@ All notable changes to this project will be documented in this file.
   fails with "Execution context was destroyed".
 - A timezone set through `serve_cdp` (Playwright's `timezoneId`, Puppeteer's
   `emulateTimezone`) applies. Playwright ran on with eoka's timezone without a word.
+- Typing into an iframe that the page replaces meanwhile always fails soon with
+  `target_stale`. Now and then it ran into the action's deadline (30 s).
 - While memory is nearly out, `goto` asks a page that has not answered the last
   garbage collection for no other one.
 - On Linux, `goto` in a container or on a machine that is nearly out of memory asks
