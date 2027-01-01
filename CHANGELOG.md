@@ -65,6 +65,8 @@ All notable changes to this project will be documented in this file.
   fails with "Execution context was destroyed".
 - A timezone set through `serve_cdp` (Playwright's `timezoneId`, Puppeteer's
   `emulateTimezone`) applies. Playwright ran on with eoka's timezone without a word.
+- Typing into an iframe that the page replaces meanwhile always fails soon with
+  `target_stale`. Now and then it ran into the action's deadline (30 s).
 - `Browser::close` with a temporary profile ends a Chrome that hangs after 10 s, not
   35 s.
 - While memory is nearly out, `goto` asks a page that has not answered the last

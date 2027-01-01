@@ -184,7 +184,7 @@ pub async fn site_isolated_browser() -> eoka::Browser {
 }
 
 /// [`site_isolated_browser`] in `mode`.
-fn site_isolated(mode: eoka::Mode) -> eoka::Launch {
+pub fn site_isolated(mode: eoka::Mode) -> eoka::Launch {
     pinned(|c| {
         c.mode = mode;
         c.launch.extra_args.extend([

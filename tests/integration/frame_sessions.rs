@@ -1039,11 +1039,9 @@ async fn a_press_chrome_keeps_from_an_iframe_is_refused() {
     browser.close().await.unwrap();
 }
 
-// Regression: the session that went with the iframe read as a closed tab.
-#[tokio::test]
-#[ignore = "requires Chrome"]
-async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() {
-    let server = HttpFixture::start(|request| async move {
+/// A page that replaces its iframe once four characters are typed into it.
+async fn replacing_server() -> HttpFixture {
+    HttpFixture::start(|request| async move {
         let port = request.headers["host"].rsplit(':').next().unwrap();
         Response::html(&match request.target.as_str() {
             "/" => format!(
@@ -1059,7 +1057,74 @@ async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() 
             _ => "<input>".to_owned(),
         })
     })
-    .await;
+    .await
+}
+
+/// A relay to Chrome's debugging port that swallows the answer to the fourth
+/// character typed through it.
+async fn swallowing_an_answer(chrome: String) -> u16 {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{accept_async, connect_async};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (client, _) = listener.accept().await.unwrap();
+        let (mut to_client, mut from_client) = accept_async(client).await.unwrap().split();
+        let (chrome, _) = connect_async(chrome).await.unwrap();
+        let (mut to_chrome, mut from_chrome) = chrome.split();
+        let mut swallowed = None;
+        loop {
+            tokio::select! {
+                Some(Ok(message)) = from_client.next() => {
+                    let text = message.to_text().unwrap_or_default();
+                    if let Ok(command) = serde_json::from_str::<Value>(text) {
+                        if command["method"] == "Input.dispatchKeyEvent"
+                            && command["params"]["text"] == "d"
+                        {
+                            swallowed = swallowed.or(Some(command["id"].clone()));
+                        }
+                    }
+                    to_chrome.send(message).await.unwrap();
+                }
+                Some(Ok(message)) = from_chrome.next() => {
+                    let text = message.to_text().unwrap_or_default();
+                    let reply = serde_json::from_str::<Value>(text).unwrap_or_default();
+                    if swallowed.is_none() || swallowed.as_ref() != reply.get("id") {
+                        to_client.send(message).await.unwrap();
+                    }
+                }
+                else => break,
+            }
+        }
+    });
+    port
+}
+
+// Regression: now and then Chrome never answers a key that goes to an iframe
+// just as the page replaces it. Typing waited for it until the deadline.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn typing_ends_when_its_iframe_took_the_answer_to_a_key_with_it() {
+    let server = replacing_server().await;
+    let owner = support::site_isolated(eoka::Mode::Plain).await.unwrap();
+    let port = swallowing_an_answer(owner.endpoint().unwrap().to_owned()).await;
+    let browser = eoka::Browser::connect(format!("ws://127.0.0.1:{port}/"))
+        .await
+        .unwrap();
+    let url = format!("http://a.test:{}/", server.port());
+    let page = browser.new_page(&url).await.unwrap();
+    let text = "abcdefgh".repeat(2);
+    let fill = page.locator("input").fill(&text).human();
+    let error = fill.timeout(Duration::from_secs(60)).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TargetStale, "{error}");
+    owner.close().await.unwrap();
+}
+
+// Regression: the session that went with the iframe read as a closed tab.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_iframe_replaced_while_it_is_filled_is_stale_unless_the_tab_closed() {
+    let server = replacing_server().await;
     let url = format!("http://a.test:{}/", server.port());
     let text = "abcdefgh".repeat(8);
     for launch in support::site_isolated_modes() {

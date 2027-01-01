@@ -17,7 +17,10 @@ use crate::{
     },
     Error, ErrorCode, Page, Result,
 };
-use futures_util::{future::try_join, FutureExt};
+use futures_util::{
+    future::{select, try_join, Either},
+    FutureExt,
+};
 use serde_json::{json, Value};
 use std::{future::Future, path::Path, sync::LazyLock, time::Duration};
 use tokio::time::Instant;
@@ -951,39 +954,44 @@ pub(super) async fn kept_focus(page: &Page, node: &Node, mut focused: Value) -> 
     }
 }
 
-/// How long a pointer may be on its way before the target is looked for: longer
-/// than any path at a person's pace takes.
+/// How often a target is looked for while the pointer is on its way or text is
+/// typed: longer than any path at a person's pace takes.
 const MOVE_ANSWERS_SOON: Duration = Duration::from_secs(2);
 
+/// Resolves once the node's document is gone, with Chrome's word for it. Chrome
+/// may never answer a move or a key that a document took with it, as an iframe
+/// that loads anew or is replaced does.
+async fn until_gone(page: &Page, node: &Node) -> Error {
+    loop {
+        tokio::time::sleep(MOVE_ANSWERS_SOON).await;
+        if let Err(error) = node.call("function(){}", vec![]).await {
+            if document_gone(&error) || node.out_of_process(page) && target_left(&error) {
+                return error;
+            }
+        }
+    }
+}
+
 /// `moving`, a pointer move to the node, unless the node's document goes away
-/// meanwhile. Chrome never answers a move that a document took with it, as an
-/// iframe that loads anew does, and nothing has been pressed yet: the error lets
-/// the action start over in the new document.
+/// meanwhile. Nothing has been pressed yet: the error lets the action start over
+/// in the new document.
 async fn unless_gone(
     page: &Page,
     node: &Node,
     moving: impl Future<Output = Result<()>>,
 ) -> Result<()> {
-    let gone = async {
-        loop {
-            tokio::time::sleep(MOVE_ANSWERS_SOON).await;
-            match node.call("function(){}", vec![]).await {
-                Err(error) if document_gone(&error) => return Err(error),
-                // Its iframe shows a page in another process now.
-                Err(error) if node.out_of_process(page) && target_left(&error) => {
-                    return Err(actionability_changed(
-                        "the target's iframe loaded a new page",
-                    ));
-                }
-                _ => {}
-            }
-        }
-    };
-    let (moving, gone) = (std::pin::pin!(moving), std::pin::pin!(gone));
-    futures_util::future::select(moving, gone)
-        .await
-        .factor_first()
-        .0
+    let (moving, gone) = (
+        std::pin::pin!(moving),
+        std::pin::pin!(until_gone(page, node)),
+    );
+    match select(moving, gone).await {
+        Either::Left((moved, _)) => moved,
+        Either::Right((error, _)) if document_gone(&error) => Err(error),
+        // Its iframe shows a page in another process now.
+        Either::Right(_) => Err(actionability_changed(
+            "the target's iframe loaded a new page",
+        )),
+    }
 }
 
 /// How often the pointer goes after a target that moves before giving up.
@@ -1735,7 +1743,12 @@ async fn type_into(
     if mode == crate::InputMode::Bulk {
         insert_lines_at_once(boxes.page, boxes.node, text).await;
     }
-    input.text(dispatch, text, mode, tab, boxes).await
+    let typing = std::pin::pin!(input.text(dispatch, text, mode, tab, boxes));
+    let gone = std::pin::pin!(until_gone(boxes.page, boxes.node));
+    match select(typing, gone).await {
+        Either::Left((typed, _)) => typed,
+        Either::Right((error, _)) => Err(document_replaced(error, "during input")),
+    }
 }
 
 /// Moves the pointer to the target and returns the point to press.
