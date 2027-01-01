@@ -43,6 +43,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `Page::frames` right after a page loads could leave out an iframe inside another
+  site's iframe that was just moving to a process of its own (stealth mode).
 - On Linux, `goto` in a container or on a machine that is nearly out of memory asks
   the page to free the documents it has left before it loads the next one. Chrome
   does not see a container's limit, so the kernel killed tabs (`target_crashed`)

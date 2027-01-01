@@ -497,6 +497,14 @@ impl Session {
         })
     }
 
+    /// Whether the child setup is attached to an iframe that is not `listed`
+    /// though the frame around it is.
+    pub(crate) fn has_child_frame_outside(&self, listed: impl Fn(&str) -> bool) -> bool {
+        let children = self.target.child_frames.lock_unpoisoned();
+        let mut frames = children.frames.iter();
+        frames.any(|(id, frame)| !listed(id) && frame.parent_frame.as_deref().is_some_and(&listed))
+    }
+
     fn held(&self, target_id: &str, frame: &ChildFrame) -> Option<Session> {
         (frame.ready && !self.transport.is_crashed(&frame.session))
             .then(|| self.on_target(target_id, &frame.session))

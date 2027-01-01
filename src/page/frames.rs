@@ -226,10 +226,22 @@ impl Snapshot {
                 Err(error) if frame_discovery_raced(&error) && attempt < 2 => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
+                Ok(snapshot) if attempt < 2 && snapshot.lacks_a_child(page) => {
+                    drop(snapshot);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 result => return result,
             }
         }
         unreachable!()
+    }
+
+    /// Whether an iframe the page's child setup is attached to is missing. One
+    /// that changes process is no target yet when Chrome lists those, and may
+    /// have left the document around it when that is read.
+    fn lacks_a_child(&self, page: &Page) -> bool {
+        let has = |id: &str| self.0.iter().any(|entry| entry.info.id.as_str() == id);
+        page.session.has_child_frame_outside(has)
     }
 
     async fn capture_once(page: &Page, leave_out_removed: bool) -> Result<Self> {
@@ -1618,6 +1630,57 @@ mod tests {
         let frames = frames.await.unwrap().unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[1].info.id.as_str(), "a");
+    }
+
+    /// Regression: an iframe that changed process between the target list and
+    /// the tree of the iframe around it was in neither, and `frames` left it out.
+    #[tokio::test]
+    async fn an_iframe_that_changes_process_meanwhile_is_not_left_out() {
+        let (page, mut peer) = page().await;
+        let session = page.session.clone();
+        let setup = tokio::spawn(async move {
+            let nothing = crate::cdp::connection::ChildSetup {
+                frame: Vec::new(),
+                own_proxy: false,
+                proxy_auth: None,
+                worker: Vec::new(),
+            };
+            session.set_up_children(Arc::new(nothing)).await
+        });
+        let command = next_command(&mut peer).await;
+        assert_eq!(command["method"], "Target.setAutoAttach");
+        reply(&mut peer, &command, json!({})).await;
+        setup.await.unwrap().unwrap();
+        for (source, id, parent) in [("s-main", "a", "main"), ("auto-a", "inner", "a")] {
+            let info = json!({"targetId":id,"type":"iframe","parentFrameId":parent});
+            let params = json!({"sessionId":format!("auto-{id}"),"targetInfo":info});
+            send_json(
+                &mut peer,
+                json!({"method":"Target.attachedToTarget","sessionId":source,"params":params}),
+            )
+            .await;
+            while page.session.held_frame(id).is_none() {
+                let soon = Duration::from_millis(20);
+                if let Ok(command) = tokio::time::timeout(soon, next_command(&mut peer)).await {
+                    reply(&mut peer, &command, json!({})).await;
+                }
+            }
+        }
+
+        let frames = tokio::spawn(async move { page.frames().await });
+        let root = tree("main", &[]);
+        answer_discovery(&mut peer, &[("a", "main")], root.clone()).await;
+        let attach = commands(&mut peer, "Target.attachToTarget", 1).await;
+        reply(&mut peer, &attach[0], json!({"sessionId":"s-a"})).await;
+        let read = commands(&mut peer, "Page.getFrameTree", 1).await;
+        reply(&mut peer, &read[0], json!({"frameTree":tree("a", &[])})).await;
+        assert_eq!(detached(&mut peer, 1).await, ["s-a"]);
+
+        answer_discovery(&mut peer, &[("a", "main"), ("inner", "a")], root).await;
+        answer_attaches(&mut peer, 2, &[tree("a", &[]), tree("inner", &[])]).await;
+        let frames = frames.await.unwrap().unwrap();
+        let ids: Vec<_> = frames.iter().map(|f| f.info.id.as_str()).collect();
+        assert_eq!(ids, ["main", "a", "inner"]);
     }
 
     /// Regression: a page that kept replacing its iframes, as those with
