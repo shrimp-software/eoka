@@ -142,6 +142,25 @@ async fn a_look_finds_and_reads_in_one_round_trip() {
 
 #[tokio::test]
 #[ignore = "requires Chrome"]
+async fn a_saved_session_is_read_all_at_once() {
+    let fixture = HttpFixture::html(
+        "<script>document.cookie = 'c=1'; localStorage.l = 2; sessionStorage.s = 3</script>",
+    )
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let trips = distant.trips(async || page.capture_state().await).await;
+    assert!(trips <= 3, "{trips} round trips");
+    let state = page.capture_state().await.unwrap();
+    assert!(state.cookies.iter().any(|cookie| cookie.name == "c"));
+    assert_eq!(state.local_storage["l"], "2");
+    assert_eq!(state.session_storage["s"], "3");
+    assert_eq!(state.url, page.url().await.unwrap());
+    distant.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
 async fn an_action_asks_once_for_what_it_knows() {
     let fixture = HttpFixture::html(
         "<button onclick='done.textContent = ++clicks'>Go</button><p id=done></p>
