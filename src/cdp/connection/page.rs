@@ -705,6 +705,10 @@ pub(crate) type ContextChildSetups = Arc<dyn Fn(&str) -> Option<Arc<ChildSetup>>
 /// no second evasion script.
 pub(crate) type PopupTargets = Arc<Mutex<HashMap<String, String>>>;
 
+/// Contexts that clients of eoka's CDP proxy created, by `browserContextId`.
+/// Their pages get the browser's identity once the client attaches.
+pub(crate) type ClientContexts = Arc<Mutex<HashSet<String>>>;
+
 /// What eoka sends to a page's out-of-process iframes, dedicated workers and
 /// service workers.
 pub(crate) struct ChildSetup {
@@ -1016,7 +1020,7 @@ pub(crate) async fn ignore_cert_errors_everywhere(transport: &Transport) -> Resu
 pub(crate) async fn set_up_shared_workers(
     transport: &Arc<Transport>,
     setup: Arc<ChildSetup>,
-    contexts: ContextChildSetups,
+    (contexts, client_contexts): (ContextChildSetups, ClientContexts),
     popups: PopupTargets,
 ) -> Result<()> {
     let default_context = transport
@@ -1028,6 +1032,7 @@ pub(crate) async fn set_up_shared_workers(
         browser: setup,
         default_context,
         contexts,
+        client_contexts,
     };
     // Subscribe first: attach events can arrive before the reply.
     let events = transport.subscribe_attachments();
@@ -1056,6 +1061,7 @@ struct TargetOwner {
     /// every context but this browser's own gets the browser's identity).
     default_context: Option<String>,
     contexts: ContextChildSetups,
+    client_contexts: ClientContexts,
 }
 
 impl TargetOwner {
@@ -1072,6 +1078,17 @@ impl TargetOwner {
             Some(default) if default != context => None,
             _ => Some(Arc::clone(&self.browser)),
         }
+    }
+
+    /// The setup for a popup without access to its opener in a context that a
+    /// client of the CDP proxy created. It answers no command before it is
+    /// resumed, so setting it up on another session than the one that resumes
+    /// it is a race its first document can win.
+    fn setup_for_client_popup(&self, info: &serde_json::Value) -> Option<Arc<ChildSetup>> {
+        let context = info["browserContextId"].as_str()?;
+        (info["canAccessOpener"] != true
+            && self.client_contexts.lock_unpoisoned().contains(context))
+        .then(|| Arc::clone(&self.browser))
     }
 }
 
@@ -1143,7 +1160,10 @@ async fn shared_worker_listener(
                 let popup = info["openerId"]
                     .as_str()
                     .is_some_and(|opener| !opener.is_empty());
-                match (owner.setup_for(info), info["targetId"].as_str()) {
+                let setup = owner
+                    .setup_for(info)
+                    .or_else(|| owner.setup_for_client_popup(info));
+                match (setup, info["targetId"].as_str()) {
                     (Some(setup), Some(target)) if popup => {
                         popups
                             .lock_unpoisoned()

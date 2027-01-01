@@ -690,6 +690,8 @@ pub struct Browser {
     contexts: ContextSetups,
     /// Popups set up when they opened (see `set_up_shared_workers`).
     popups: crate::cdp::connection::PopupTargets,
+    /// Contexts that clients of [`Browser::serve_cdp`] opened.
+    client_contexts: crate::cdp::connection::ClientContexts,
     /// Hidden pages [`fetch`](Self::fetch) sends requests from.
     shells: shells::Shells,
 }
@@ -747,10 +749,20 @@ impl Browser {
                     Box::pin(setups.set_timezone(connection, target_id, timezone))
                 })
             };
+            let client_contexts = Arc::clone(&self.client_contexts);
+            let context: crate::cdp::proxy::ContextTracker = Arc::new(move |id: &str, open| {
+                let mut contexts = client_contexts.lock_unpoisoned();
+                if open {
+                    contexts.insert(id.to_owned());
+                } else {
+                    contexts.remove(id);
+                }
+            });
             crate::cdp::proxy::PageHooks {
                 adopt,
                 viewport,
                 timezone,
+                context,
             }
         });
         crate::cdp::proxy::serve(endpoint, options, pages).await
@@ -948,12 +960,15 @@ impl Browser {
         crate::cdp::connection::set_up_shared_workers(
             self.connection.transport(),
             Arc::clone(children),
-            Arc::new(move |context: &str| {
-                contexts
-                    .lock_unpoisoned()
-                    .get(context)
-                    .and_then(|setup| setup.children.clone())
-            }),
+            (
+                Arc::new(move |context: &str| {
+                    contexts
+                        .lock_unpoisoned()
+                        .get(context)
+                        .and_then(|setup| setup.children.clone())
+                }),
+                Arc::clone(&self.client_contexts),
+            ),
             Arc::clone(&self.popups),
         )
         .await
@@ -999,6 +1014,7 @@ impl Browser {
             ),
             contexts: Arc::default(),
             popups: Arc::default(),
+            client_contexts: Arc::default(),
             shells: shells::Shells::default(),
         })
     }

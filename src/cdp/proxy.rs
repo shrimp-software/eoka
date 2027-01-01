@@ -116,12 +116,17 @@ pub(crate) type TimezoneSetter = Arc<
         + Sync,
 >;
 
+/// Hears of a context that a client opens (`true`) or closes, by
+/// `browserContextId`, before the client has the reply.
+pub(crate) type ContextTracker = Arc<dyn Fn(&str, bool) + Send + Sync>;
+
 /// What eoka does to the pages a client drives.
 #[derive(Clone)]
 pub(crate) struct PageHooks {
     pub(crate) adopt: Adopter,
     pub(crate) viewport: ViewportMirror,
     pub(crate) timezone: TimezoneSetter,
+    pub(crate) context: ContextTracker,
 }
 
 /// Upper bound on holding a client's commands while eoka sets up its page.
@@ -230,6 +235,13 @@ pub(crate) async fn serve(
 }
 
 impl Shared {
+    /// Tell the [`ContextTracker`] of the context that `params` names, if any.
+    fn track_context(&self, params: &Value, open: bool) {
+        if let (Some(pages), Some(id)) = (&self.pages, params["browserContextId"].as_str()) {
+            (pages.context)(id, open);
+        }
+    }
+
     fn proxy_ws(&self, upstream_path: &str) -> String {
         format!(
             "ws://127.0.0.1:{}/{}{}",
@@ -644,6 +656,9 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                                 .lock_unpoisoned()
                                 .insert(id, (target, timezone));
                         }
+                        if value["method"] == "Target.disposeBrowserContext" {
+                            shared.track_context(&value["params"], false);
+                        }
                         if value["method"] == "Target.attachToTarget" {
                             if let (Some(id), Some(target)) =
                                 (value["id"].as_u64(), value["params"]["targetId"].as_str())
@@ -708,6 +723,8 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                                 page_targets.lock_unpoisoned().remove(session);
                             }
                         } else if let Some(id) = value["id"].as_u64() {
+                            // Only `Target.createBrowserContext` replies with one.
+                            shared.track_context(&value["result"], true);
                             let target = attaches.lock_unpoisoned().remove(&id);
                             if let (Some(target), Some(session)) =
                                 (target, value["result"]["sessionId"].as_str())
@@ -1119,6 +1136,7 @@ mod tests {
                 adopt: adopter,
                 viewport: Arc::new(|_, _| Box::pin(async { Ok(()) })),
                 timezone: Arc::new(|_, _| Box::pin(async { Ok(()) })),
+                context: Arc::new(|_, _| {}),
             }),
         )
         .await
