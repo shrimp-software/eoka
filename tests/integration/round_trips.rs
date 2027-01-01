@@ -620,3 +620,30 @@ async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
     assert_eq!(held, ("ab".into(), String::new()));
     distant.close().await;
 }
+
+/// A page adds entries whenever it likes, also between two commands.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_new_page_keeps_the_history_it_adds_after_loading() {
+    let fixture = HttpFixture::start(|request| async move {
+        let after = request.target.rsplit('/').next().unwrap_or("0");
+        Response::html(&format!(
+            "<script>onload = () => setTimeout(() => history.pushState(0, '', '/added'), {after})</script>"
+        ))
+    })
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let mut lost = Vec::new();
+    for after in (0..640).step_by(40) {
+        let url = format!("{}{after}", fixture.url);
+        let page = distant.browser.new_page(&url).await.unwrap();
+        let added = Expectation::url_contains("/added");
+        page.wait_until(added).await.unwrap();
+        if page.act(Action::back()).await.is_err() {
+            lost.push(after);
+        }
+        distant.browser.close_tab(page.target_id()).await.unwrap();
+    }
+    assert!(lost.is_empty(), "no way back after {lost:?} ms");
+    distant.close().await;
+}
