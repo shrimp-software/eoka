@@ -198,7 +198,12 @@ impl Page {
     ///
     /// Chrome can only drop every entry but the current one, so a page that has
     /// added entries of its own while it loaded keeps them, and the blank one.
+    /// So does any page of a distant Chrome: one that added an entry while the
+    /// answer travels would lose its way back.
     pub(crate) async fn forget_blank_entry(&self) {
+        if self.session().transport().distance().is_some() {
+            return;
+        }
         let nothing = serde_json::json!({});
         let forgotten = async {
             let history: serde_json::Value = self

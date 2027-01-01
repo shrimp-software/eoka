@@ -47,6 +47,9 @@ All notable changes to this project will be documented in this file.
   advertisements do, no longer fails searches, waits and `frames()` with "No
   target with given id found". An iframe removed while the page's frames are read
   is read again twice, then left out.
+- `new_page` in a distant Chrome no longer loses the way back from an entry
+  that the page adds just after it loads. It leaves the blank entry a new tab
+  starts with, and takes two round trips less.
 - `Page::set_user_agent` also applies to iframes of other sites and to workers, those
   there are and those that start later. Before, what such an iframe or a worker loaded
   went out with the old user agent. `Page::set_javascript_enabled` also applies to
