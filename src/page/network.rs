@@ -263,11 +263,15 @@ impl Page {
     /// A page without storage of its own, such as `about:blank` or a `data:` URL,
     /// captures empty storage.
     pub async fn capture_state(&self) -> Result<BrowserState> {
-        let cookies = self.all_cookies().await?;
-        let local_storage = self.storage_entries("localStorage").await?;
-        let session_storage = self.storage_entries("sessionStorage").await?;
-        let user_agent = self.eval("navigator.userAgent").await?;
-        let url = self.url().await?;
+        let (cookies, local_storage, session_storage, user_agent, url) =
+            futures_util::future::try_join5(
+                self.all_cookies(),
+                self.storage_entries("localStorage"),
+                self.storage_entries("sessionStorage"),
+                std::future::IntoFuture::into_future(self.eval("navigator.userAgent")),
+                self.url(),
+            )
+            .await?;
 
         Ok(BrowserState {
             cookies,
