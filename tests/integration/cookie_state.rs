@@ -473,16 +473,23 @@ async fn restored_storage_is_there_before_the_pages_scripts_run() {
 #[tokio::test]
 #[ignore = "requires Chrome; local HTTP fixture"]
 async fn a_page_that_leaves_slowly_does_not_store_over_what_is_restored() {
+    // The second page has names of its own where a script would look for Chrome's.
     let server = support::HttpFixture::html(
         "<script>window.found = localStorage.getItem('token');\
          if (found !== 'saved') addEventListener('pagehide', () => {\
          const end = Date.now() + 400; while (Date.now() < end);\
-         localStorage.setItem('left', '1'); localStorage.setItem('token', 'old'); });</script>",
+         localStorage.setItem('left', '1'); localStorage.setItem('token', 'old'); });\
+         if (location.search) { window.origin = 'own'; window.URL = class {}; }</script>",
     )
     .await;
-    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+    for (mode, names) in [
+        (eoka::Mode::default(), ""),
+        (eoka::Mode::default(), "?own"),
+        (eoka::Mode::Plain, "?own"),
+    ] {
         let browser = support::launch(|c| c.mode = mode).await;
-        let page = browser.new_page(&server.url).await.unwrap();
+        let open = format!("{}{names}", server.url);
+        let page = browser.new_page(&open).await.unwrap();
         let mut state = state_for(&server.url, vec![]);
         state.local_storage.insert("token".into(), "saved".into());
         page.restore_state(&state).await.unwrap();
@@ -497,6 +504,81 @@ async fn a_page_that_leaves_slowly_does_not_store_over_what_is_restored() {
         assert_eq!(token, "saved");
         browser.close().await.unwrap();
     }
+}
+
+/// A page that asks whether to leave is told of at once, with its question open.
+/// The restore waited 2 s for it to leave and then 10 s for an answer.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_restore_into_a_page_that_asks_before_leaving_says_so() {
+    let server =
+        support::HttpFixture::html("<input oninput='onbeforeunload = e => e.preventDefault()'>")
+            .await;
+    let browser = support::browser().await;
+    let page = browser.new_page(&server.url).await.unwrap();
+    page.locator("input").fill("abc").await.unwrap();
+    let mut state = state_for(&server.url, vec![]);
+    state.local_storage.insert("token".into(), "saved".into());
+    let error = page.restore_state(&state).await.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::DialogOpen, "{error}");
+    let message = error.to_string();
+    assert!(message.contains("The action opened"), "{message}");
+    page.handle_dialog(eoka::DialogResponse::Accept)
+        .await
+        .unwrap();
+    page.wait_until(eoka::Expectation::url("about:blank"))
+        .await
+        .unwrap();
+    page.restore_state(&state).await.unwrap();
+    let token: String = page.eval("localStorage.getItem('token')").await.unwrap();
+    assert_eq!(token, "saved");
+    browser.close().await.unwrap();
+}
+
+/// An iframe of the saved site stored over the restored login as well when its
+/// page, of another host of that site, was left.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn an_iframe_that_is_left_does_not_store_over_what_is_restored() {
+    let server = support::HttpFixture::start(|request| async move {
+        let host = &request.headers["host"];
+        support::Response::html(&if host.starts_with("www.") {
+            "<script>if (window !== top) addEventListener('pagehide', () => {\
+             const end = Date.now() + 400; while (Date.now() < end);\
+             localStorage.setItem('token', 'old'); });</script>"
+                .to_owned()
+        } else {
+            format!("<iframe src='http://www.{host}/'></iframe>")
+        })
+    })
+    .await;
+    let browser = support::launch(|c| {
+        c.launch.extra_args.extend([
+            "--host-resolver-rules=MAP *.test 127.0.0.1".into(),
+            "--no-proxy-server".into(),
+        ]);
+    })
+    .await;
+    let port = server.port();
+    let page = browser
+        .new_page(&format!("http://app.test:{port}/"))
+        .await
+        .unwrap();
+    let loaded = "new Promise(done => document.readyState === 'complete' ? done(true)\
+                  : addEventListener('load', () => done(true)))";
+    assert!(page.eval::<bool>(loaded).await.unwrap());
+    let mut state = state_for(&format!("http://www.app.test:{port}/"), vec![]);
+    state.local_storage.insert("token".into(), "saved".into());
+    page.restore_state(&state).await.unwrap();
+    let token: String = page
+        .eval(
+            "new Promise(done => { addEventListener('storage', () => done('overwritten'));\
+             setTimeout(() => done(localStorage.getItem('token')), 1000); })",
+        )
+        .await
+        .unwrap();
+    assert_eq!(token, "saved");
+    browser.close().await.unwrap();
 }
 
 /// Regression: storage was written again in every document until the restore had
