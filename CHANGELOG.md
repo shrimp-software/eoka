@@ -43,8 +43,6 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- `Page::frames` right after a page loads could leave out an iframe inside another
-  site's iframe that was just moving to a process of its own (stealth mode).
 - On Linux, `goto` in a container or on a machine that is nearly out of memory asks
   the page to free the documents it has left before it loads the next one. Chrome
   does not see a container's limit, so the kernel killed tabs (`target_crashed`)
@@ -60,6 +58,8 @@ All notable changes to this project will be documented in this file.
 - `new_page` in a distant Chrome no longer loses the way back from an entry
   that the page adds just after it loads. It leaves the blank entry a new tab
   starts with, and takes two round trips less.
+- `Page::frames` right after a page loads could leave out an iframe inside another
+  site's iframe that was just moving to a process of its own (stealth mode).
 - `Page::set_user_agent` also applies to iframes of other sites and to workers, those
   there are and those that start later. Before, what such an iframe or a worker loaded
   went out with the old user agent. `Page::set_javascript_enabled` also applies to
