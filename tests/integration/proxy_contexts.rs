@@ -7,6 +7,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::future::IntoFuture;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What a document or worker reports: timezone, `Intl` locale,
 /// `navigator.languages` and the January UTC offset in minutes.
@@ -324,6 +325,27 @@ async fn a_proxy_that_cannot_be_located_fails_with_proxy_unavailable() {
 
     let error = browser.new_context().country("ZZ").await.unwrap_err();
     assert_eq!(error.code(), eoka::ErrorCode::InvalidArgument);
+    browser.close().await.unwrap();
+}
+
+/// Regression: behind a proxy that takes connections and never answers, each
+/// geo service in turn took a time limit of its own.
+#[tokio::test]
+#[ignore = "requires Chrome; local proxy only"]
+async fn a_silent_proxy_fails_both_geo_services_within_one_limit() {
+    // The system takes the connections; nobody answers them.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", silent.local_addr().unwrap());
+    let browser = support::launch(|config| {
+        keep_webrtc_behind_proxies(config);
+        config.cdp_timeout = Duration::from_secs(9);
+    })
+    .await;
+    let opening = browser.new_context().proxy(eoka::Proxy::new(proxy)).await;
+    let error = opening.unwrap_err();
+    assert_eq!(error.code(), eoka::ErrorCode::ProxyUnavailable, "{error}");
+    let shared = "No geo service answered within 9s";
+    assert!(error.message().contains(shared), "{error}");
     browser.close().await.unwrap();
 }
 

@@ -1,9 +1,18 @@
 //! Timezone, language and geolocation alignment with a browser's or
 //! context's apparent public IP, or with a country's defaults.
 
-use serde_json::Value;
+use std::future::Future;
+use std::pin::pin;
+use std::time::Duration;
 
-use crate::error::{Error, Result};
+use futures_util::future::{select, Either};
+use serde_json::Value;
+use tokio::sync::OnceCell;
+use tokio::time::timeout;
+
+use super::{discard_target, open_blank_page, SessionSetup};
+use crate::cdp::Connection;
+use crate::error::{Error, ErrorCode, Result};
 use crate::page::Page;
 
 /// One-shot navigation targets for geo alignment. The API returns JSON with
@@ -207,22 +216,65 @@ pub(super) fn languages_for_country(country: &str) -> Vec<String> {
     languages.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// Navigate a page to `url` and return the body text.
-async fn read_remote_text(page: &Page, url: &str) -> Result<String> {
+/// How long the lookup takes at most, unless commands have less time.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// Navigate `page` to `url` and parse the body text.
+async fn ask(page: &Page, url: &str, parse: fn(&str) -> Option<GeoInfo>) -> Result<GeoInfo> {
     page.goto(url).await?;
-    page.text().await
+    parse(&page.text().await?).ok_or_else(|| Error::decode("geo response missing the country"))
 }
 
-pub(super) async fn lookup(page: &Page) -> Result<GeoInfo> {
-    if let Some(geo) = read_remote_text(page, GEO_API_URL)
-        .await
-        .ok()
-        .and_then(|text| parse_geo_api(&text))
-    {
-        return Ok(geo);
+/// The first answer, or the last error.
+async fn either(
+    first: impl Future<Output = Result<GeoInfo>>,
+    other: impl Future<Output = Result<GeoInfo>>,
+) -> Result<GeoInfo> {
+    match select(pin!(first), pin!(other)).await {
+        Either::Left((Ok(geo), _)) | Either::Right((Ok(geo), _)) => Ok(geo),
+        Either::Left((Err(_), other)) => other.await,
+        Either::Right((Err(_), first)) => first.await,
     }
-    let text = read_remote_text(page, GEO_TRACE_URL).await?;
-    parse_geo_trace(&text).ok_or_else(|| Error::decode("geo response missing loc"))
+}
+
+/// Locate the exit IP of the browser, or of `browser_context`.
+///
+/// The fallback is asked when the API fails, or beside it once it has taken a
+/// third of the time. A proxy that takes connections and never answers then
+/// fails after one time limit, not after one for each service.
+pub(super) async fn lookup(
+    connection: &Connection,
+    setup: &SessionSetup,
+    browser_context: Option<&str>,
+) -> Result<GeoInfo> {
+    let page = open_blank_page(connection, setup, browser_context).await?;
+    let beside = OnceCell::new();
+    let limit = LIMIT.min(connection.transport().command_timeout());
+    let patience = limit / 3;
+    let geo = {
+        let mut asking = pin!(ask(&page, GEO_API_URL, parse_geo_api));
+        match timeout(patience, &mut asking).await {
+            Ok(Ok(geo)) => Ok(geo),
+            Ok(Err(_)) => ask(&page, GEO_TRACE_URL, parse_geo_trace).await,
+            Err(_) => {
+                let fallback = async {
+                    let open = || open_blank_page(connection, setup, browser_context);
+                    let page = beside.get_or_try_init(open).await?;
+                    ask(page, GEO_TRACE_URL, parse_geo_trace).await
+                };
+                timeout(limit.saturating_sub(patience), either(asking, fallback))
+                    .await
+                    .unwrap_or_else(|_| {
+                        let took = format!("No geo service answered within {limit:?}");
+                        Err(Error::coded(ErrorCode::Timeout, took))
+                    })
+            }
+        }
+    };
+    for page in [Some(&page), beside.get()].into_iter().flatten() {
+        discard_target(connection, page.target_id().as_str()).await;
+    }
+    geo
 }
 
 #[cfg(test)]

@@ -967,15 +967,7 @@ impl Browser {
     /// Align timezone and languages with the browser's apparent public IP.
     /// Lookup failure preserves the current fingerprint.
     async fn align_geo(&mut self) {
-        let outcome = async {
-            let page = self.new_blank_page().await?;
-            let result = geo::lookup(&page).await;
-            discard_target(&self.connection, page.target_id().as_str()).await;
-            result
-        }
-        .await;
-
-        match outcome {
+        match geo::lookup(&self.connection, &self.setup, None).await {
             Ok(geo) => {
                 if let Some(fp) = &self.setup.fingerprint {
                     let defaults = geo::country_defaults(&geo.country);

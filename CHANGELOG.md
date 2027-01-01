@@ -46,6 +46,9 @@ All notable changes to this project will be documented in this file.
 - `Page::frames` in plain mode no longer leaves out an iframe inside another
   site's iframe that is just changing process. A page with iframes of other sites
   takes one more round trip for it.
+- A context or browser whose proxy takes connections but never answers fails its
+  geo lookup after 30 s instead of 60: the second service is asked when the first
+  has not answered for 10 s, not only after its 30.
 - Playwright through `serve_cdp`: `goBack` and `goForward` to a page Chrome still
   holds work at once instead of timing out after 30 s, and the page's iframes of
   the same site are there. Chrome reports no load for such a page; the proxy now does.

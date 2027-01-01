@@ -290,9 +290,7 @@ impl<'a> NewContext<'a> {
     /// Locate the context's exit IP with a page that has the context's proxy.
     async fn look_up(&self, base: &SessionSetup, id: &BrowserContextId) -> Result<Identity> {
         let connection = &self.browser.connection;
-        let page = open_blank_page(connection, base, Some(id.as_str())).await?;
-        let lookup = geo::lookup(&page).await;
-        discard_target(connection, page.target_id().as_str()).await;
+        let lookup = geo::lookup(connection, base, Some(id.as_str())).await;
         let info = lookup.map_err(|error| {
             Error::coded(
                 ErrorCode::ProxyUnavailable,
