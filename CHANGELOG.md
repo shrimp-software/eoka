@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- A stealth connection to a Chrome 50 ms away takes 0.38 s instead of 0.58.
 - The first search on each page and in each frame sends a distant Chrome about a
   tenth of the bytes for a CSS or text locator (1 KB, was 11).
 - A launched Chrome no longer keeps a hidden page for the address bar's AI Mode
