@@ -47,6 +47,10 @@ All notable changes to this project will be documented in this file.
   the page to free the documents it has left before it loads the next one. Chrome
   does not see a container's limit, so the kernel killed tabs (`target_crashed`)
   over memory that nobody used: with 8 tabs in 1.5 GB, 16 of 480 visits.
+- Playwright and Puppeteer behind `serve_cdp` are about as fast as on Chrome's own
+  port. The proxy held back a small message sent right after another for about
+  40 ms, several times per step: reading a text took 42 ms instead of 2, a click
+  200 instead of 40, and ten pages clicked through 2.2 s instead of 1.0.
 - A page that keeps replacing its iframes of other sites, as some with
   advertisements do, no longer fails searches, waits and `frames()` with "No
   target with given id found". An iframe removed while the page's frames are read
