@@ -2948,6 +2948,7 @@ impl Drop for StopUnfinished {
 
 async fn navigate(page: &Page, dispatch: &Dispatch, params: Value) -> Result<Verification> {
     dispatch.note("navigation");
+    crate::page::memory::make_room(page.session());
     let mut unfinished = StopUnfinished(Some(page.session().clone()));
     let result = dispatch
         .send(page.session(), "Page.navigate", params, false)

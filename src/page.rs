@@ -7,6 +7,7 @@ mod elements;
 mod evaluate;
 mod frames;
 mod input;
+pub(crate) mod memory;
 mod navigation;
 mod network;
 mod response_capture;
