@@ -507,6 +507,11 @@ impl Session {
         })
     }
 
+    /// Whether the page has a child setup, which attaches to its iframes.
+    pub(crate) fn hears_children(&self) -> bool {
+        self.target.child_frames.lock_unpoisoned().listeners > 0
+    }
+
     /// Whether the child setup is attached to an iframe that is not `listed`
     /// though the frame around it is.
     pub(crate) fn has_child_frame_outside(&self, listed: impl Fn(&str) -> bool) -> bool {

@@ -69,6 +69,12 @@ All notable changes to this project will be documented in this file.
   starts with, and takes two round trips less.
 - `Page::frames` right after a page loads could leave out an iframe inside another
   site's iframe that was just moving to a process of its own (stealth mode).
+- `Page::frames` in plain mode no longer leaves out an iframe inside another
+  site's iframe that is just changing process. A page with iframes of other sites
+  takes one more round trip for it.
+- A context or browser whose proxy takes connections but never answers fails its
+  geo lookup after 30 s instead of 60: the second service is asked when the first
+  has not answered for 10 s, not only after its 30.
 - `Page::set_user_agent` also applies to iframes of other sites and to workers, those
   there are and those that start later. Before, what such an iframe or a worker loaded
   went out with the old user agent. `Page::set_javascript_enabled` also applies to
