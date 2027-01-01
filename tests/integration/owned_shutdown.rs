@@ -212,3 +212,49 @@ async fn a_storage_process_that_never_answers_does_not_keep_the_browser_open() {
     signal_storage(&profile, "-CONT");
     assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }
+
+/// The main processes of the Chromes that run under `root`.
+#[cfg(target_os = "linux")]
+fn chromes_under(root: &std::path::Path) -> Vec<String> {
+    let profile = format!("--user-data-dir={}", root.display());
+    let mut found = Vec::new();
+    for process in std::fs::read_dir("/proc").unwrap().flatten() {
+        let command = std::fs::read(process.path().join("cmdline")).unwrap_or_default();
+        let command = String::from_utf8_lossy(&command);
+        if command.contains(&profile) && !command.contains("--type=") {
+            found.push(process.file_name().into_string().unwrap());
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires Chrome; stops the owned Chrome"]
+async fn closing_a_chrome_that_hangs_does_not_wait_for_the_command_timeout() {
+    use std::time::Duration;
+    let root = support::Directory::new();
+    let browser = support::launch(|config| {
+        config.cdp_timeout = Duration::from_secs(3600);
+        config.launch.runtime_dir = Some(root.0.clone());
+    })
+    .await;
+    let _page = browser.new_blank_page().await.unwrap();
+    let chromes = chromes_under(&root.0);
+    assert_eq!(chromes.len(), 1, "{chromes:?}");
+    let stopped = std::process::Command::new("kill")
+        .args(["-STOP", &chromes[0]])
+        .status();
+    assert!(stopped.unwrap().success());
+
+    let closed = tokio::time::timeout(Duration::from_secs(120), browser.close()).await;
+    if closed.is_err() {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &chromes[0]])
+            .status();
+    }
+    closed.expect("close waited for a stopped Chrome").unwrap();
+    assert_eq!(chromes_under(&root.0), Vec::<String>::new());
+    let left: Vec<_> = std::fs::read_dir(&root.0).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
