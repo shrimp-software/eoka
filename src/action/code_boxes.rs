@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 /// See `code_boxes.js`, and `stray_key.js` for the `key` of the next character.
 const FOLLOW: &str = concat!(
-    "function(typed,followed,key){",
+    "function(typed,followed,key,nth){",
     include_str!("focus.js"),
     include_str!("stray_key.js"),
     include_str!("box_row.js"),
@@ -24,21 +24,26 @@ const FOLLOW: &str = concat!(
     "(this,",
     include_str!("input_target.js"),
     ",typed,followed);",
-    "watchKey(this,next===true?key:null);return next}"
+    "watchKey(this,next===true?key:null,false,nth);return next}"
 );
 /// `TAKES_TEXT`, and how many trusted key releases the document's window has
 /// seen, which no page can tell was asked. With `key`, the key of the next
 /// character, it also watches over that, see `stray_key.js`, which `underWay`
 /// is for too: the keys of the character before may still be on their way.
 const TAKES_TEXT: &str = concat!(
-    "function(key,underWay){",
+    "function(key,underWay,nth){",
     include_str!("focus.js"),
     include_str!("stray_key.js"),
     "const takes=(",
     include_str!("input_target.js"),
-    ").call(this);watchKey(this,takes===false?null:key,underWay);",
+    ").call(this);watchKey(this,takes===false?null:key,underWay,nth);",
     "return JSON.stringify([takes,performance.eventCounts?.get('keyup')??null])}"
 );
+/// Ends the watch over a key that was not sent: that of character `typed` or
+/// one after it. Left alone, it would take the next press of that key, even one
+/// that is meant for another element.
+const UNWATCH: &str =
+    "function(typed){if(globalThis.eokaKey?.nth>=typed)globalThis.eokaKey.stop()}";
 /// What the `count` boxes from this one on hold together.
 const HELD: &str = concat!(
     "function(count){",
@@ -82,6 +87,8 @@ struct At {
     /// Characters typed, in all and into the current box.
     typed: usize,
     here: usize,
+    /// The text goes in without keys.
+    keyless: bool,
     /// Key releases the last look saw.
     keyups: Option<u64>,
     /// What a look since the last character found, for the next one.
@@ -96,6 +103,12 @@ impl<'a> Boxes<'a> {
             text: text.chars().collect(),
             at: Mutex::default(),
         }
+    }
+
+    /// The text goes in at once: there is no key to watch over, and a watch
+    /// would take the next press that is meant for another element.
+    pub(super) fn without_keys(&self) {
+        self.at.lock_unpoisoned().keyless = true;
     }
 
     /// Whether the focus moved on from the node, and typing with it.
@@ -136,7 +149,7 @@ impl<'a> Boxes<'a> {
     /// The key of the next character, for a page so far away that the focus may
     /// move while that key is under way.
     fn next_key(&self, at: &At) -> Value {
-        if self.node.session.transport().distance().is_none() {
+        if at.keyless || self.node.session.transport().distance().is_none() {
             return Value::Null;
         }
         match self.text.get(at.typed) {
@@ -156,7 +169,7 @@ impl<'a> Boxes<'a> {
             .call_at(
                 object,
                 TAKES_TEXT,
-                vec![self.next_key(at), json!(under_way)],
+                vec![self.next_key(at), json!(under_way), json!(at.typed)],
             )
             .await?;
         Ok(serde_json::from_str(
@@ -191,7 +204,12 @@ impl<'a> Boxes<'a> {
         let moved = at.followed.is_some();
         let until = Instant::now() + FOCUS_MOVE;
         loop {
-            let args = vec![json!(typed.to_string()), json!(moved), self.next_key(at)];
+            let args = vec![
+                json!(typed.to_string()),
+                json!(moved),
+                self.next_key(at),
+                json!(at.typed),
+            ];
             let answer = self.node.call_at(object, FOLLOW, args).await;
             let answer = answer.map_err(replaced)?;
             if let Some(next) = answer["objectId"].as_str() {
@@ -204,6 +222,30 @@ impl<'a> Boxes<'a> {
                 _ => return Err(lost()),
             }
         }
+    }
+}
+
+/// Typing that failed or was given up sends no more keys to watch over.
+impl Drop for Boxes<'_> {
+    fn drop(&mut self) {
+        let At { typed, keyless, .. } = *self.at.lock_unpoisoned();
+        let session = &self.node.session;
+        if keyless || typed >= self.text.len() || session.transport().distance().is_none() {
+            return;
+        }
+        let call = json!({
+            "objectId": self.node.object,
+            "functionDeclaration": UNWATCH,
+            "arguments": [{"value": typed}],
+            "silent": true,
+        });
+        let session = session.clone();
+        crate::util::spawn_started(async move {
+            let ended: Result<Value> = session.send("Runtime.callFunctionOn", &call).await;
+            if let Err(error) = ended {
+                tracing::debug!("could not end the watch over a key: {error}");
+            }
+        });
     }
 }
 

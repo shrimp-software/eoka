@@ -621,6 +621,39 @@ async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
     distant.close().await;
 }
 
+// Regression: the watch over the next key of a text outlived text that went in
+// without keys and typing that was given up. For 3 s it took the first press of
+// that key meant for another element.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_press_after_an_insertion_or_an_abandoned_fill_arrives() {
+    let fixture = HttpFixture::html("<input id=field><input id=other>").await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let pressed = async || {
+        let focus =
+            "const other = document.querySelector('#other'); other.value = ''; other.focus()";
+        page.eval(&format!("{{ {focus} }}"))
+            .discard()
+            .await
+            .unwrap();
+        page.keyboard().press("x").await.unwrap();
+        page.eval::<String>("other.value").await.unwrap()
+    };
+    page.act(fill("xyz", InputMode::Bulk)).await.unwrap();
+    assert_eq!(pressed().await, "x");
+    for given_up in (300..1000).step_by(23) {
+        let wait = std::time::Duration::from_millis(given_up);
+        let typing = page.act(fill(
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            InputMode::Sequential,
+        ));
+        let _ = tokio::time::timeout(wait, typing).await;
+        assert_eq!(pressed().await, "x", "given up after {given_up} ms");
+    }
+    distant.close().await;
+}
+
 /// A page adds entries whenever it likes, also between two commands.
 #[tokio::test]
 #[ignore = "requires Chrome"]

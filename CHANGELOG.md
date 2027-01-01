@@ -29,6 +29,8 @@ All notable changes to this project will be documented in this file.
   one that types ten characters takes 3.3 s instead of 6.9.
   A key that is on its way when the page moves the focus is dropped instead of
   going into the next field or pressing a button there.
+  After text that was inserted at once, or typing that was given up, the next
+  press of a key in another element still arrives.
 - `Locator::all` on a distant Chrome takes three round trips instead of four when
   there are few matches.
 - Reading an element that `Locator::element` returned (`text`, `value`,
