@@ -101,6 +101,12 @@ pub(crate) fn frame_discovery_raced(error: &Error) -> bool {
     )
 }
 
+/// Whether the document asked about one of its iframes no longer has it. It
+/// still knows one that only moved to another process.
+pub(crate) fn frame_removed(error: &Error) -> bool {
+    cdp_message_contains(error, &["Frame with the given id was not found"])
+}
+
 /// Whether Chrome refused a call because the page's old document has left and
 /// the new one is not there yet. A tab that closed reads differently.
 pub(crate) fn between_documents(error: &Error) -> bool {

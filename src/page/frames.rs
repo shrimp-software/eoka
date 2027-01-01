@@ -217,9 +217,12 @@ impl Snapshot {
         Some(path)
     }
 
+    /// Read again when a frame goes away or moves in between, so that what
+    /// replaced it is not missed. A page may replace iframes faster than they
+    /// can be read, so the last time the frames that were removed are left out.
     async fn capture(page: &Page) -> Result<Self> {
         for attempt in 0..3 {
-            match Self::capture_once(page).await {
+            match Self::capture_once(page, attempt == 2).await {
                 Err(error) if frame_discovery_raced(&error) && attempt < 2 => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
@@ -229,10 +232,10 @@ impl Snapshot {
         unreachable!()
     }
 
-    async fn capture_once(page: &Page) -> Result<Self> {
+    async fn capture_once(page: &Page, leave_out_removed: bool) -> Result<Self> {
         Discovery::read(&page.session)
             .await?
-            .walk(&page.session)
+            .walk(&page.session, leave_out_removed)
             .await
     }
 }
@@ -262,9 +265,11 @@ impl Discovery {
     }
 
     /// Attach to every out-of-process frame and read the trees below them.
-    async fn walk(self, page: &Session) -> Result<Snapshot> {
+    /// A frame removed meanwhile fails the walk, or is left out.
+    async fn walk(self, page: &Session, leave_out_removed: bool) -> Result<Snapshot> {
         let walk = Walk {
             page,
+            leave_out_removed,
             targets: self.targets,
             seen: Mutex::default(),
             asked: Mutex::default(),
@@ -345,6 +350,7 @@ impl PathFrame {
 /// One walk down a page's frames. Sibling subtrees are walked together.
 struct Walk<'a> {
     page: &'a Session,
+    leave_out_removed: bool,
     targets: Vec<FrameTarget>,
     seen: Mutex<HashSet<String>>,
     /// The frames asked for their trees ahead of the walk.
@@ -379,7 +385,13 @@ impl Walk<'_> {
             }
             if *session.target_id() != id && self.targets.iter().any(|t| t.target_id == id) {
                 self.ask_below(&id);
-                let (attached, own) = self.own_tree(&id).await?;
+                let above = session;
+                let (attached, own) = match self.own_tree(&id).await {
+                    Err(error) if self.leaves_out(&id, &above, &error).await => {
+                        return Ok(Vec::new());
+                    }
+                    answer => answer?,
+                };
                 session = attached.0.clone();
                 attachment = Some(attached);
                 match own {
@@ -396,6 +408,9 @@ impl Walk<'_> {
                     // there is.
                     Err(error) if error.code() == ErrorCode::TargetCrashed => {
                         tracing::debug!("frame {id} has crashed");
+                    }
+                    Err(error) if self.leaves_out(&id, &above, &error).await => {
+                        return Ok(Vec::new());
                     }
                     Err(error) => return Err(error),
                 }
@@ -424,6 +439,23 @@ impl Walk<'_> {
             Ok(entries)
         }
         .boxed()
+    }
+
+    /// Whether the out-of-process frame `id`, which could not be read because of
+    /// `error`, is left out because it was removed. `above` is the session of
+    /// the document around it, which still knows a frame that only moved to
+    /// another process. When that document has left too, it took the frame along.
+    async fn leaves_out(&self, id: &str, above: &Session, error: &Error) -> bool {
+        if !self.leave_out_removed || !frame_discovery_raced(error) {
+            return false;
+        }
+        let owner: Result<Value> = above
+            .send("DOM.getFrameOwner", &json!({"frameId": id}))
+            .await;
+        owner.is_err_and(|error| {
+            let around = above.session_id() != self.page.session_id();
+            classify::frame_removed(&error) || (around && frame_left_session(&error))
+        })
     }
 
     /// Ask the out-of-process frames inside `id` that Chrome lists there, at
@@ -1038,7 +1070,7 @@ impl Page {
         let discovery = Discovery::read(&self.session).await?;
         let Some(mut path) = discovery.path(&self.session, id) else {
             // Only the frame tree of its own process can place this frame.
-            let snapshot = match discovery.walk(&self.session).await {
+            let snapshot = match discovery.walk(&self.session, false).await {
                 Err(error) if frame_discovery_raced(&error) => Snapshot::capture(self).await?,
                 result => result?,
             };
@@ -1586,6 +1618,63 @@ mod tests {
         let frames = frames.await.unwrap().unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[1].info.id.as_str(), "a");
+    }
+
+    /// Regression: a page that kept replacing its iframes, as those with
+    /// advertisements do, failed every search for something in the others.
+    #[tokio::test]
+    async fn iframes_that_keep_going_away_do_not_hide_the_others() {
+        // What the document around the lost iframe says about it.
+        for removed in [true, false] {
+            let (page, mut peer) = page().await;
+            let kept = page.clone();
+            let frames = tokio::spawn(async move { page.frames().await });
+            while !frames.is_finished() {
+                let next = next_command(&mut peer);
+                let Ok(command) = tokio::time::timeout(Duration::from_millis(50), next).await
+                else {
+                    continue;
+                };
+                let session = command["sessionId"].as_str().unwrap_or_default();
+                let refuse = |code: i32, message: &str| json!({"id":command["id"],"error":{"code":code,"message":message}});
+                let answer = match (command["method"].as_str().unwrap(), session) {
+                    ("Target.getTargets", _) => {
+                        let infos = ["ad", "pay"].map(|id| {
+                            json!({"targetId":id,"type":"iframe","url":"","parentFrameId":"main"})
+                        });
+                        json!({"id":command["id"],"result":{"targetInfos":infos}})
+                    }
+                    ("Target.attachToTarget", _) if command["params"]["targetId"] == "ad" => {
+                        refuse(-32602, "No target with given id found")
+                    }
+                    ("Target.attachToTarget", _) => {
+                        json!({"id":command["id"],"result":{"sessionId":"s-pay"}})
+                    }
+                    ("Page.getFrameTree", "s-pay") => {
+                        json!({"id":command["id"],"result":{"frameTree":tree("pay", &[])}})
+                    }
+                    ("Page.getFrameTree", _) => {
+                        json!({"id":command["id"],"result":{"frameTree":tree("main", &[])}})
+                    }
+                    ("DOM.getFrameOwner", "s-main") if removed => {
+                        assert_eq!(command["params"]["frameId"], "ad");
+                        refuse(-32000, "Frame with the given id was not found.")
+                    }
+                    _ => json!({"id":command["id"],"result":{"backendNodeId":1}}),
+                };
+                send_json(&mut peer, answer).await;
+            }
+            let frames = frames.await.unwrap();
+            drop(kept);
+            if removed {
+                let frames = frames.unwrap();
+                let ids: Vec<_> = frames.iter().map(|f| f.info.id.as_str()).collect();
+                assert_eq!(ids, ["main", "pay"]);
+            } else {
+                // It is still in the page: leaving it out would hide it.
+                assert!(frame_discovery_raced(&frames.unwrap_err()));
+            }
+        }
     }
 
     #[tokio::test]
