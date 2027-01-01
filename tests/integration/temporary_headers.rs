@@ -257,7 +257,7 @@ async fn a_user_agent_reaches_iframes_of_other_sites_and_workers_and_headers_do_
 async fn scripts_are_off_in_iframes_of_other_sites_too() {
     let fixture = family().await;
     let url = format!("http://a.test:{}/page", fixture.port());
-    for browser in support::site_isolated_modes() {
+    for (mode, browser) in support::site_isolated_modes().into_iter().enumerate() {
         let browser = browser.await.unwrap();
         let page = browser.new_blank_page().await.unwrap();
         page.set_javascript_enabled(false).await.unwrap();
@@ -265,7 +265,10 @@ async fn scripts_are_off_in_iframes_of_other_sites_too() {
         frame_loaded(&page).await;
         let on: bool = page.eval("typeof ask == 'function'").await.unwrap();
         let below = in_iframe(&page, "typeof ask == 'function'").await;
-        assert!(!on && below == false, "{on} {below}");
+        // Scripts ran in the iframe once on a Mac runner; say how it got there.
+        let how = "JSON.stringify([location.href, performance.now(), document.readyState])";
+        let how = in_iframe(&page, how).await;
+        assert!(!on && below == false, "{on} {below}, mode {mode}, {how}");
         page.set_javascript_enabled(true).await.unwrap();
         page.goto(&url).await.unwrap();
         assert_eq!(sent(&page).await.len(), 4);

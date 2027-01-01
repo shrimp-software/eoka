@@ -467,6 +467,38 @@ async fn restored_storage_is_there_before_the_pages_scripts_run() {
     }
 }
 
+/// Regression: Chrome shows the next page while the old one still runs its
+/// `pagehide` handlers in another process. What a slow one stored there came
+/// after the restore, and the restored login was gone.
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_page_that_leaves_slowly_does_not_store_over_what_is_restored() {
+    let server = support::HttpFixture::html(
+        "<script>window.found = localStorage.getItem('token');\
+         if (found !== 'saved') addEventListener('pagehide', () => {\
+         const end = Date.now() + 400; while (Date.now() < end);\
+         localStorage.setItem('left', '1'); localStorage.setItem('token', 'old'); });</script>",
+    )
+    .await;
+    for mode in [eoka::Mode::default(), eoka::Mode::Plain] {
+        let browser = support::launch(|c| c.mode = mode).await;
+        let page = browser.new_page(&server.url).await.unwrap();
+        let mut state = state_for(&server.url, vec![]);
+        state.local_storage.insert("token".into(), "saved".into());
+        page.restore_state(&state).await.unwrap();
+        // Until well after the old page's handler would have stored its own.
+        let token: String = page
+            .eval(
+                "new Promise(done => { addEventListener('storage', () => done('overwritten'));\
+                 setTimeout(() => done(localStorage.getItem('token')), 1000); })",
+            )
+            .await
+            .unwrap();
+        assert_eq!(token, "saved");
+        browser.close().await.unwrap();
+    }
+}
+
 /// Regression: storage was written again in every document until the restore had
 /// ended. A page that renewed the saved login and sent itself on, or reloaded
 /// once, lost what it had changed, and one that reloads until its note is in

@@ -111,6 +111,9 @@ All notable changes to this project will be documented in this file.
   changing its URL could make the restore write nothing and still report success.
   It no longer fails now and then with `Script not found` when the page has loaded
   before eoka has cleaned up.
+- `Page::restore_state` into a tab that shows a page of the same site: what that
+  page stored while it was left (`pagehide`) could land on top of the restored
+  login. Chrome runs such handlers while the next page already loads.
 - `Page::capture_state` and `restore_state` keep storage entries named like a member
   of the storage itself, such as `key`, `length` or `__proto__`.
 - A proxy that refuses its login gets it three times for an HTTPS request, not 32
