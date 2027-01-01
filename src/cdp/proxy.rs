@@ -29,6 +29,7 @@ use crate::util::LockExt;
 mod runtime;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::error::{Error, Result};
 
@@ -505,19 +506,40 @@ const CLIENT_QUEUE: usize = 1024;
 /// How long queued replies and close frames get to drain once one side ends.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[expect(clippy::too_many_lines, reason = "one select loop over both sockets")]
-async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) -> Result<()> {
-    let client = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config()))
+/// Complete a client's handshake. Both sockets send at once (`TCP_NODELAY`):
+/// clients and Chrome write small messages back to back, and with Nagle's
+/// algorithm each waits about 40 ms for the peer's delayed acknowledgement of
+/// the one before.
+async fn accept_client(stream: TcpStream) -> Result<WebSocketStream<TcpStream>> {
+    stream
+        .set_nodelay(true)
+        .map_err(|e| Error::transport_io("CDP proxy client socket", e))?;
+    tokio_tungstenite::accept_async_with_config(stream, Some(ws_config()))
         .await
-        .map_err(|e| Error::transport(format!("CDP proxy handshake: {e}")))?;
-    let upstream_url = format!(
-        "ws://{}{upstream_path}",
+        .map_err(|e| Error::transport(format!("CDP proxy handshake: {e}")))
+}
+
+/// Open a client's own connection to Chrome.
+async fn connect_upstream(
+    shared: &Shared,
+    path: &str,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>> {
+    let url = format!(
+        "ws://{}{path}",
         super::discover::host_port(&shared.upstream_host, shared.upstream_port)
     );
+    let disable_nagle = true;
     let (upstream, _) =
-        tokio_tungstenite::connect_async_with_config(&upstream_url, Some(ws_config()), false)
+        tokio_tungstenite::connect_async_with_config(&url, Some(ws_config()), disable_nagle)
             .await
             .map_err(|e| Error::transport(format!("CDP proxy upstream: {e}")))?;
+    Ok(upstream)
+}
+
+#[expect(clippy::too_many_lines, reason = "one select loop over both sockets")]
+async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) -> Result<()> {
+    let client = accept_client(stream).await?;
+    let upstream = connect_upstream(shared, upstream_path).await?;
     let connection = fastrand::u32(..);
     shared.log(serde_json::json!({"kind":"open","conn":connection,"path":upstream_path}));
     let (mut client_tx, mut client_rx) = client.split();
@@ -1104,6 +1126,41 @@ mod tests {
             .unwrap();
         let reply: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
         assert_eq!(reply["id"], 2);
+    }
+
+    /// Without this each small message sent right after another waits about
+    /// 40 ms, several times per Playwright call.
+    #[tokio::test]
+    async fn both_sockets_send_small_messages_at_once() {
+        let (upstream_port, _received) = fake_chrome().await;
+        let shared = Shared {
+            upstream_host: "127.0.0.1".into(),
+            upstream_port,
+            upstream_browser_path: "/devtools/browser/abc".into(),
+            token: String::new(),
+            port: 0,
+            log: None,
+            started: Instant::now(),
+            pages: None,
+            pass_through: true,
+            utility_alias: identifier_alias(),
+            runtime: RuntimeMode::Forward,
+        };
+        let upstream = connect_upstream(&shared, "/devtools/browser/abc")
+            .await
+            .unwrap();
+        let MaybeTlsStream::Plain(upstream) = upstream.get_ref() else {
+            panic!("the connection to Chrome is not plain TCP");
+        };
+        assert!(upstream.nodelay().unwrap());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let client = tokio::spawn(async move { tokio_tungstenite::connect_async(url).await });
+        let (stream, _) = listener.accept().await.unwrap();
+        let accepted = accept_client(stream).await.unwrap();
+        assert!(accepted.get_ref().nodelay().unwrap());
+        client.await.unwrap().unwrap();
     }
 
     #[tokio::test]
