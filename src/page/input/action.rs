@@ -566,7 +566,8 @@ impl ActionInput {
         arrows: i64,
     ) -> Result<()> {
         use crate::cdp::KeyEventType::{KeyDown, KeyUp};
-        use futures_util::stream::{self, StreamExt, TryStreamExt};
+        use futures_util::future::{BoxFuture, FutureExt};
+        use futures_util::stream::{FuturesUnordered, StreamExt};
         let named = |key: &str| {
             let (id, held) = held_key_from_combo(key);
             let events = [
@@ -587,17 +588,26 @@ impl ActionInput {
         // Held until every release is answered, so that cleanup can release
         // the keys of a cancelled action.
         self.state.keys.extend(keys);
-        // An observer may take its time over one key; the next must not pass it.
-        let in_flight = if dispatch.observed() {
-            1
-        } else {
-            POPUP_KEYS_IN_FLIGHT
-        };
-        stream::iter(events.into_iter().flatten())
-            .map(|event| self.send_key(dispatch, event))
-            .buffered(in_flight)
-            .try_collect::<()>()
-            .await?;
+        let session = &self.session;
+        let mut answers = FuturesUnordered::<BoxFuture<'_, Result<()>>>::new();
+        for event in events.into_iter().flatten() {
+            // An observer may take its time over one key; the next must not pass it.
+            dispatch.announce(false).await?;
+            if answers.len() >= POPUP_KEYS_IN_FLIGHT {
+                answers.next().await.transpose()?;
+            }
+            answers.push(Box::pin(Sink::Tracked(dispatch).send_announced(
+                session,
+                "Input.dispatchKeyEvent",
+                event,
+                false,
+            )));
+            // The first look for an answer writes the event.
+            answers.next().now_or_never().flatten().transpose()?;
+        }
+        while let Some(answer) = answers.next().await {
+            answer?;
+        }
         self.state.keys.clear();
         Ok(())
     }

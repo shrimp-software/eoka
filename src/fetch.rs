@@ -164,6 +164,9 @@ impl Page {
     /// retained text, not Chrome's native buffers. For several URLs, join the
     /// futures: each call is one independent `fetch` in the page.
     ///
+    /// Dropping the future (a `tokio::time::timeout` around it, say) aborts a
+    /// GET or HEAD. A request with another method runs on, for up to 25s.
+    ///
     /// ```no_run
     /// # async fn demo(page: &eoka::Page) -> eoka::Result<()> {
     /// let response = page.fetch(&eoka::FetchRequest::get("/api/me")).await?;
@@ -176,11 +179,50 @@ impl Page {
                 "max_bytes must not exceed {MAX_TEXT_FETCH_BYTES} bytes"
             )));
         }
-        let request = serde_json::to_value(request)?;
+        let reads = ["GET", "HEAD"]
+            .iter()
+            .any(|method| request.method.eq_ignore_ascii_case(method));
+        let mut unfinished = AbortUnfinished(reads.then(|| Running {
+            session: self.session().clone(),
+            ticket: format!("{:016x}", fastrand::u64(..)).into(),
+        }));
+        let ticket = unfinished.0.as_ref().map(|running| running.ticket.clone());
+        let arguments = [serde_json::to_value(request)?, ticket.into()];
         let response =
-            crate::action::call_in_top_world(self.session(), include_str!("fetch.js"), &[request])
-                .await?;
-        Ok(serde_json::from_value(response)?)
+            crate::action::call_in_top_world(self.session(), include_str!("fetch.js"), &arguments)
+                .await;
+        unfinished.0 = None;
+        Ok(serde_json::from_value(response?)?)
+    }
+}
+
+/// Aborts a request in its page when dropped while armed. Chrome opens six
+/// HTTP/1 connections to a site, and a request nobody waits for any more
+/// would hold one until `fetch.js` gives up on it. Only GET and HEAD are
+/// armed: a caller that stops waiting for a POST may still mean to send it.
+struct AbortUnfinished(Option<Running>);
+
+struct Running {
+    session: crate::cdp::Session,
+    ticket: serde_json::Value,
+}
+
+impl Drop for AbortUnfinished {
+    fn drop(&mut self) {
+        let Some(running) = self.0.take() else {
+            return;
+        };
+        crate::util::spawn_started(async move {
+            let aborted = crate::action::call_in_top_world(
+                &running.session,
+                "function (ticket) { globalThis.__eoka_fetches?.get(ticket)?.abort(); }",
+                &[running.ticket],
+            )
+            .await;
+            if let Err(error) = aborted {
+                tracing::debug!("aborting an abandoned request failed: {error}");
+            }
+        });
     }
 }
 

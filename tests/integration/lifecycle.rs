@@ -113,3 +113,57 @@ async fn tab_commands_for_a_closed_tab_are_target_closed() {
     assert_eq!(attach.code(), eoka::ErrorCode::TargetClosed, "{attach}");
     browser.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_new_page_given_up_while_it_opens_or_loads_leaves_no_tab() {
+    let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel();
+    let server = support::HttpFixture::start(move |_| {
+        let _ = asked.send(());
+        std::future::pending()
+    })
+    .await;
+    let browser = support::browser().await;
+    let context = browser.new_context().await.unwrap();
+    let kept = browser.new_page("about:blank").await.unwrap();
+    let kept_too = context.new_page("about:blank").await.unwrap();
+    // While it loads: the server has the request and never answers.
+    tokio::select! {
+        _ = browser.new_page(&server.url) => panic!("the server never answers"),
+        _ = asks.recv() => {}
+    }
+    tokio::select! {
+        _ = context.new_page(&server.url) => panic!("the server never answers"),
+        _ = asks.recv() => {}
+    }
+    // While it opens, at whatever step that is.
+    for wait in [0, 1, 5, 10, 20, 40, 80] {
+        let wait = std::time::Duration::from_millis(wait);
+        let _ = tokio::time::timeout(wait, browser.new_page(&server.url)).await;
+        let _ = tokio::time::timeout(wait, context.new_page(&server.url)).await;
+    }
+
+    // One opened after them all: those before it have their tabs by now.
+    let last = browser.new_page("about:blank").await.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let ids = |tabs: Vec<eoka::TabInfo>| {
+        let mut ids: Vec<_> = tabs.iter().map(|tab| tab.id.to_string()).collect();
+        ids.sort();
+        ids
+    };
+    // The browser lists its contexts' tabs too.
+    let mut expected = [&kept, &kept_too, &last].map(|page| page.target_id().to_string());
+    expected.sort();
+    loop {
+        let open = ids(browser.tabs().await.unwrap());
+        let inside = ids(context.tabs().await.unwrap());
+        if open == expected && inside == [kept_too.target_id().to_string()] {
+            break;
+        }
+        let late = std::time::Instant::now() > deadline;
+        assert!(!late, "tabs left: {open:?} and {inside:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    context.close().await.unwrap();
+    browser.close().await.unwrap();
+}

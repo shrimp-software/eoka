@@ -501,3 +501,64 @@ async fn requests_given_up_while_tabs_open_leave_one_tab_per_site_and_none_after
     }
     host.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Chrome; local HTTP fixture"]
+async fn a_read_nobody_waits_for_frees_its_connection_and_a_post_still_goes_out() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let body_gate = gate.clone();
+    let seen = Seen::default();
+    let log = seen.clone();
+    let server = support::HttpFixture::start(move |request| {
+        log.lock().unwrap().push(request.clone());
+        let gated = (request.target == "/hold").then(|| body_gate.clone());
+        async move {
+            support::Response {
+                body_gate: gated,
+                ..support::Response::html("<!doctype html><link rel=icon href=data:,>answer")
+            }
+        }
+    })
+    .await;
+    let browser = support::browser().await;
+    let page = Arc::new(browser.new_page(&server.url).await.unwrap());
+    let capture = page
+        .capture_requests(eoka::RequestCaptureOptions::default())
+        .await
+        .unwrap();
+    let send = |path: &str, method: &str| {
+        let page = page.clone();
+        let mut request = FetchRequest::get(format!("{}{path}", server.url));
+        request.method = method.into();
+        tokio::spawn(async move { page.fetch(&request).await })
+    };
+    // Chrome opens six connections to a site; these take them all.
+    let held: Vec<_> = (0..6).map(|_| send("hold", "GET")).collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while requests_to(&seen, "/hold").len() < 6 {
+        assert!(std::time::Instant::now() < deadline, "{seen:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let post = send("post", "POST");
+    capture
+        .wait_for(|r| r.url.ends_with("/post"), Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert!(requests_to(&seen, "/post").is_empty(), "no connection yet");
+    post.abort();
+    for request in held {
+        request.abort();
+    }
+
+    // Left alone, each would hold its connection for 25s.
+    let wait = Duration::from_secs(15);
+    let answer = tokio::time::timeout(wait, send("next", "GET")).await;
+    let answer = answer.expect("a connection is free").unwrap().unwrap();
+    assert!(answer.body.ends_with("answer"));
+    capture
+        .wait_for(|r| r.url.ends_with("/post") && r.complete, wait)
+        .await
+        .unwrap();
+    assert_eq!(requests_to(&seen, "/post").len(), 1);
+    browser.close().await.unwrap();
+}

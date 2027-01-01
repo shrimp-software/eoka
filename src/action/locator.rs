@@ -1093,7 +1093,25 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
     let Some(node) = sure(page, spec, Pick::All, None).await? else {
         return Ok(Vec::new());
     };
-    if let Some(ids) = batched_backend_ids(&node).await? {
+    // Indexed properties of the isolated-world array, in its object group so
+    // dropping `node` releases them too. An empty array has none.
+    let list = json!({"objectId":node.object,"ownProperties":true});
+    let list = node.session.send("Runtime.getProperties", &list);
+    // From afar both are asked for at once: few matches need the list.
+    let (ids, listed): (_, Option<Result<Value>>) = if node.session.transport().distance().is_some()
+    {
+        let (ids, listed) = futures_util::future::join(batched_backend_ids(&node), list).await;
+        (ids?, Some(listed))
+    } else {
+        let ids = batched_backend_ids(&node).await?;
+        let listed = if ids.is_none() {
+            Some(list.await)
+        } else {
+            None
+        };
+        (ids, listed)
+    };
+    if let Some(ids) = ids {
         return Ok(ids
             .into_iter()
             .map(|backend_node_id| Element {
@@ -1105,15 +1123,7 @@ async fn all_elements_in(page: &Page, spec: &LocatorSpec, document: u64) -> Resu
             })
             .collect());
     }
-    // Indexed properties of the isolated-world array, in its object group so
-    // dropping `node` releases them too. An empty array has none.
-    let properties: Value = node
-        .session
-        .send(
-            "Runtime.getProperties",
-            &json!({"objectId":node.object,"ownProperties":true}),
-        )
-        .await?;
+    let properties = listed.transpose()?.unwrap_or_default();
     let mut indexed: Vec<(usize, &str)> = properties["result"]
         .as_array()
         .into_iter()

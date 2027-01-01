@@ -3,8 +3,9 @@
 // distant page, and the page may move the focus meanwhile, even between the
 // press and the text it types. Any other key but a modifier ends the watch,
 // and so does the next look, unless the key is `underWay`: that look may
-// overtake it, and is asked again once the key has come.
-const watchKey = (el, key, underWay = false) => {
+// overtake it, and is asked again once the key has come. `nth` numbers the key
+// in the text, for `UNWATCH`.
+const watchKey = (el, key, underWay = false, nth = 0) => {
     if (underWay && globalThis.eokaKey?.waiting) return;
     globalThis.eokaKey?.stop();
     if (!key) return;
@@ -33,6 +34,6 @@ const watchKey = (el, key, underWay = false) => {
         for (const type of ['keydown', 'keypress', 'keyup']) view.removeEventListener(type, check, true);
     };
     for (const type of ['keydown', 'keypress', 'keyup']) view.addEventListener(type, check, true);
-    const watch = { waiting: true, stop };
+    const watch = { waiting: true, stop, nth };
     globalThis.eokaKey = watch;
 };

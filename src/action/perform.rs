@@ -1733,6 +1733,7 @@ async fn type_into(
     tab: Tab,
 ) -> Result<()> {
     if mode == crate::InputMode::Bulk {
+        boxes.without_keys();
         insert_lines_at_once(boxes.page, boxes.node, text).await;
     }
     input.text(dispatch, text, mode, tab, boxes).await

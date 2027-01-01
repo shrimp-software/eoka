@@ -145,6 +145,57 @@ async fn an_action_asks_once_for_what_it_knows() {
     distant.close().await;
 }
 
+struct Accept;
+
+impl eoka::DispatchObserver for Accept {
+    fn before_dispatch(&self, _: eoka::DispatchPhase) -> eoka::ObserverFuture<'_> {
+        Box::pin(async {
+            // Long enough that a key sent out of turn would pass this one.
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn an_observed_select_does_not_wait_for_each_key() {
+    let fixture = HttpFixture::html(
+        "<select id=s></select>
+         <script>for (let n = 0; n < 50; n++) s.add(new Option('Country ' + n))</script>",
+    )
+    .await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let turn = AtomicUsize::new(0);
+    let select = async || {
+        let next = ["Country 30", "Country 12", "Country 41"][turn.fetch_add(1, Ordering::Relaxed)];
+        let options = eoka::ActionOptions::default().with_observer(Arc::new(Accept));
+        page.act(Action::select("select", [next]))
+            .options(options)
+            .await?;
+        let chosen: String = page.eval("document.querySelector('select').value").await?;
+        assert_eq!(chosen, next);
+        Ok(())
+    };
+    let trips = distant.trips(select).await;
+    assert!(trips <= 22, "{trips} round trips");
+    distant.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_few_matches_are_listed_in_three_round_trips() {
+    let fixture = HttpFixture::html("<label>Name <input></label><p>1<p>2<p>3").await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let list = page.locator("p");
+    let trips = distant.trips(async || list.all().await).await;
+    assert_eq!(list.all().await.unwrap().len(), 3);
+    assert!(trips <= 3, "{trips} round trips");
+    distant.close().await;
+}
+
 /// Counts its clicks in the DOM: a frame is read from an isolated world.
 const FRAMED_BUTTON: &str = "<body data-clicks=0>
     <button onclick='document.body.dataset.clicks++'>Go</button>";
@@ -567,6 +618,39 @@ async fn a_key_under_way_does_not_follow_the_focus_elsewhere() {
     assert_eq!(error.code(), eoka::ErrorCode::ActionabilityChanged);
     let held: (String, String) = page.eval("[field.value, other.value]").await.unwrap();
     assert_eq!(held, ("ab".into(), String::new()));
+    distant.close().await;
+}
+
+// Regression: the watch over the next key of a text outlived text that went in
+// without keys and typing that was given up. For 3 s it took the first press of
+// that key meant for another element.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_press_after_an_insertion_or_an_abandoned_fill_arrives() {
+    let fixture = HttpFixture::html("<input id=field><input id=other>").await;
+    let distant = Distant::start(eoka::Mode::Plain).await;
+    let page = open(&distant, &fixture).await;
+    let pressed = async || {
+        let focus =
+            "const other = document.querySelector('#other'); other.value = ''; other.focus()";
+        page.eval(&format!("{{ {focus} }}"))
+            .discard()
+            .await
+            .unwrap();
+        page.keyboard().press("x").await.unwrap();
+        page.eval::<String>("other.value").await.unwrap()
+    };
+    page.act(fill("xyz", InputMode::Bulk)).await.unwrap();
+    assert_eq!(pressed().await, "x");
+    for given_up in (300..1000).step_by(23) {
+        let wait = std::time::Duration::from_millis(given_up);
+        let typing = page.act(fill(
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            InputMode::Sequential,
+        ));
+        let _ = tokio::time::timeout(wait, typing).await;
+        assert_eq!(pressed().await, "x", "given up after {given_up} ms");
+    }
     distant.close().await;
 }
 

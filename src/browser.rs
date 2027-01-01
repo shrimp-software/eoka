@@ -555,15 +555,77 @@ async fn open_blank_page(
     // Each page eoka opens in a browser it set up gets its own window, so
     // pages driven side by side all render; a user's own browser keeps tabs.
     let new_window = setup.config.stealth().is_some();
-    let target_id = connection
-        .create_target("about:blank", browser_context, new_window, false)
-        .await?;
-    match setup.attach(connection, &target_id, true, false).await {
-        Ok(session) => Ok(Page::new(session, Arc::clone(&setup.config))),
+    // A task of its own: a caller that gives up while Chrome opens the tab
+    // would never learn which one to close.
+    let creating = {
+        let connection = connection.clone();
+        let browser_context = browser_context.map(str::to_owned);
+        tokio::spawn(async move {
+            let id = connection
+                .create_target("about:blank", browser_context.as_deref(), new_window, false)
+                .await?;
+            Ok::<_, Error>(UnfinishedTab::new(&connection, id))
+        })
+    };
+    let tab = creating
+        .await
+        .map_err(|error| Error::transport(format!("Opening a tab was cut short: {error}")))??;
+    match setup.attach(connection, tab.id(), true, false).await {
+        Ok(session) => {
+            tab.keep();
+            Ok(Page::new(session, Arc::clone(&setup.config)))
+        }
         Err(error) => {
-            discard_target(connection, &target_id).await;
+            discard_target(connection, &tab.keep()).await;
             Err(error)
         }
+    }
+}
+
+/// Load `url` in the new tab `page`. The tab is closed when that fails or the
+/// caller gives up: nobody else knows of it.
+async fn load_new_page(connection: &Connection, page: Page, url: &str) -> Result<Page> {
+    let tab = UnfinishedTab::new(connection, page.target_id().as_str().to_owned());
+    if let Err(error) = page.goto(url).await {
+        discard_target(connection, &tab.keep()).await;
+        return Err(error);
+    }
+    page.forget_blank_entry().await;
+    tab.keep();
+    Ok(page)
+}
+
+/// A tab its caller has no handle to yet. Dropped before [`Self::keep`], when
+/// the caller gave up on opening it, it closes the tab.
+struct UnfinishedTab {
+    connection: Connection,
+    id: String,
+}
+
+impl UnfinishedTab {
+    fn new(connection: &Connection, id: String) -> Self {
+        let connection = connection.clone();
+        Self { connection, id }
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Leave the tab open and return its target id.
+    fn keep(mut self) -> String {
+        std::mem::take(&mut self.id)
+    }
+}
+
+impl Drop for UnfinishedTab {
+    fn drop(&mut self) {
+        let id = std::mem::take(&mut self.id);
+        if id.is_empty() || self.connection.transport().is_closed() {
+            return;
+        }
+        let connection = self.connection.clone();
+        crate::util::spawn_detached(async move { discard_target(&connection, &id).await });
     }
 }
 
@@ -1036,7 +1098,8 @@ impl Browser {
 
     /// Create a new page and navigate to URL. Navigation is verified the
     /// same way as [`Page::goto`]. When setup or navigation fails, the new
-    /// tab is closed before the error is returned.
+    /// tab is closed before the error is returned; when the future is dropped
+    /// (by a timeout around it, say), soon after.
     ///
     /// # Examples
     ///
@@ -1048,12 +1111,7 @@ impl Browser {
     /// ```
     pub async fn new_page(&self, url: &str) -> Result<Page> {
         let page = self.new_blank_page().await?;
-        if let Err(error) = page.goto(url).await {
-            discard_target(&self.connection, page.target_id().as_str()).await;
-            return Err(error);
-        }
-        page.forget_blank_entry().await;
-        Ok(page)
+        load_new_page(&self.connection, page, url).await
     }
 
     /// Create a new page without navigation (at about:blank). When setup

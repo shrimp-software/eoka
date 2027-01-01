@@ -116,7 +116,9 @@ assert!(response.bytes_read <= 8192);
 `MAX_TEXT_FETCH_BYTES` (16 MiB). Known binary MIME bodies are omitted. Reading
 cancels at the limit and reports conservative truncation; incomplete trailing
 UTF-8 is omitted. This bounds retained text, not Chrome's native buffers. For
-several URLs, join several `fetch` futures. `page.fetch` runs in an eoka
+several URLs, join several `fetch` futures. Dropping the future, as a
+`tokio::time::timeout` around it does, aborts a GET or HEAD; other methods run on
+for up to 25 s. `page.fetch` runs in an eoka
 isolated world, so page scripts that wrap `fetch` neither see nor change it.
 
 ## Downloads

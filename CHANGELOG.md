@@ -24,8 +24,15 @@ All notable changes to this project will be documented in this file.
   trip for each character instead of three. From 150 ms away, 100 characters missed
   the 30 s deadline; now they take 17 s at machine speed and 29 s at a person's pace.
   `select` takes a third fewer round trips there.
+  A `select` with a `DispatchObserver` sends its keys without waiting for each
+  answer too, still asking the observer about one after another: from 150 ms away
+  one that types ten characters takes 3.3 s instead of 6.9.
   A key that is on its way when the page moves the focus is dropped instead of
   going into the next field or pressing a button there.
+  After text that was inserted at once, or typing that was given up, the next
+  press of a key in another element still arrives.
+- `Locator::all` on a distant Chrome takes three round trips instead of four when
+  there are few matches.
 - Reading an element that `Locator::element` returned (`text`, `value`,
   `get_attribute`, `is_enabled` and the like) takes one answer of the page
   instead of two.
@@ -70,6 +77,12 @@ All notable changes to this project will be documented in this file.
   other sites and workers.
 - A recording survives a crash of its tab: `NativeRecording::stop` and `read_chunk`
   give the video, which goes on if the page is loaded again. It was lost before.
+- `new_page` and `new_blank_page` close their tab when the caller gives up on
+  them, with a `tokio::time::timeout` for example. Each one left a tab open that
+  the caller had no handle to.
+- A GET or HEAD `fetch` whose future is dropped, by a `tokio::time::timeout` for
+  example, is aborted in Chrome. It held one of Chrome's six connections to the
+  site for up to 25 s, so a few pages that never answer held up all others there.
 - A recording ends with what the page shows when it is stopped. The last change,
   such as the result of a click right before the stop, was often missing. The stop
   takes 100 ms more.
