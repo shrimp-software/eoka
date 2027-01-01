@@ -16,6 +16,9 @@
 //!   hears of it;
 //! - Playwright's `setContent` waits for a console message of its own, which is
 //!   answered here;
+//! - a page that Back takes out of Chrome's back/forward cache loads nothing, so
+//!   Chrome reports neither its load nor its frames: both are reported here,
+//!   or Playwright waits for the load until it times out;
 //! - the first announcement waits for the replies to the client's earlier
 //!   commands on that session, as Chrome's would: Playwright ignores a context
 //!   whose frame it has not yet read from its own `Page.getFrameTree`.
@@ -179,6 +182,8 @@ pub(super) struct Emulator {
     bindings: Mutex<HashMap<String, Vec<Binding>>>,
     /// Client `Page.createIsolatedWorld` ids: (session, frame, world).
     worlds_pending: Mutex<HashMap<u64, (String, String, String)>>,
+    /// Sessions whose client asked for `Page.lifecycleEvent`s.
+    lifecycle: Mutex<BTreeSet<String>>,
     /// Client commands forwarded on a session and not yet answered.
     in_flight: Mutex<HashMap<String, BTreeSet<u64>>>,
     /// Woken whenever a reply to a client command reaches the client.
@@ -202,6 +207,7 @@ impl Emulator {
             kinds: Mutex::default(),
             bindings: Mutex::default(),
             worlds_pending: Mutex::default(),
+            lifecycle: Mutex::default(),
             in_flight: Mutex::default(),
             answered: Notify::new(),
         })
@@ -337,6 +343,15 @@ impl Emulator {
                 }
                 Client::Forward
             }
+            Some("Page.setLifecycleEventsEnabled") => {
+                let mut lifecycle = self.lifecycle.lock_unpoisoned();
+                if command["params"]["enabled"] == true {
+                    lifecycle.insert(session.to_owned());
+                } else {
+                    lifecycle.remove(session);
+                }
+                Client::Forward
+            }
             Some("Runtime.callFunctionOn") => {
                 self.answer_set_content(session, command).await;
                 Client::Forward
@@ -418,8 +433,57 @@ impl Emulator {
         }
     }
 
+    /// Retire the contexts of a frame that navigated before the client hears of
+    /// the navigation, as Chrome does: a client that runs something at once must
+    /// not take the old context.
+    pub(super) async fn before_upstream(&self, value: &Value) {
+        if value["method"] != "Page.frameNavigated" {
+            return;
+        }
+        let Some(session) = value["sessionId"].as_str() else {
+            return;
+        };
+        let frame = &value["params"]["frame"];
+        let Some(frame_id) = frame["id"].as_str() else {
+            return;
+        };
+        let iframe_session = self
+            .kinds
+            .lock_unpoisoned()
+            .get(session)
+            .is_some_and(|kind| *kind == SessionKind::Iframe);
+        let top;
+        let mut destroyed = Vec::new();
+        {
+            let mut sessions = self.sessions.lock_unpoisoned();
+            let Some(state) = sessions.get_mut(session) else {
+                return;
+            };
+            // In an out-of-process iframe's session the root frame has a
+            // `parentId` too; any frame not known as a child is the root.
+            top = frame.get("parentId").is_none()
+                || state.root.as_deref() == Some(frame_id)
+                || (iframe_session && !state.children.contains(frame_id));
+            if top {
+                state.root = Some(frame_id.to_owned());
+            }
+            *state.generation.entry(frame_id.to_owned()).or_default() += 1;
+            if top {
+                state.contexts.clear();
+                state.announced.clear();
+            } else {
+                destroyed = state.forget_contexts(frame_id);
+            }
+        }
+        if top {
+            self.emit(session, "Runtime.executionContextsCleared", &json!({}))
+                .await;
+        } else {
+            self.destroy(session, destroyed).await;
+        }
+    }
+
     /// Observe an upstream message after it was forwarded to the client.
-    #[expect(clippy::too_many_lines, reason = "one match over upstream methods")]
     pub(super) async fn on_upstream(self: &Arc<Self>, value: &Value) {
         if let Some(id) = value["id"].as_u64() {
             if let Some(session) = value["sessionId"].as_str() {
@@ -463,43 +527,22 @@ impl Emulator {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                let iframe_session = self
-                    .kinds
-                    .lock_unpoisoned()
-                    .get(session)
-                    .is_some_and(|kind| *kind == SessionKind::Iframe);
-                let top;
-                let mut destroyed = Vec::new();
-                {
-                    let mut sessions = self.sessions.lock_unpoisoned();
-                    let Some(state) = sessions.get_mut(session) else {
+                // `before_upstream` has just made a top frame the root.
+                let top = {
+                    let sessions = self.sessions.lock_unpoisoned();
+                    let Some(state) = sessions.get(session) else {
                         return;
                     };
-                    // In an out-of-process iframe's session the root frame has a
-                    // `parentId` too; any frame not known as a child is the root.
-                    top = frame.get("parentId").is_none()
-                        || state.root.as_deref() == Some(frame_id)
-                        || (iframe_session && !state.children.contains(frame_id));
-                    if top {
-                        state.root = Some(frame_id.to_owned());
-                    }
-                    *state.generation.entry(frame_id.to_owned()).or_default() += 1;
-                    if top {
-                        state.contexts.clear();
-                        state.announced.clear();
-                    } else {
-                        destroyed = state.forget_contexts(frame_id);
-                    }
-                }
-                if top {
-                    self.emit(session, "Runtime.executionContextsCleared", &json!({}))
-                        .await;
-                } else {
-                    self.destroy(session, destroyed).await;
-                }
+                    state.root.as_deref() == Some(frame_id)
+                };
+                let restored = top && params["type"] == "BackForwardCacheRestore";
                 let this = Arc::clone(self);
                 let (session, frame_id) = (session.to_owned(), frame_id.to_owned());
                 self.spawn(async move {
+                    if restored {
+                        this.announce_restored(&session, &frame_id).await;
+                        return;
+                    }
                     this.announce_frame(&session, &frame_id, top, &origin).await;
                 });
             }
@@ -537,6 +580,7 @@ impl Emulator {
                     self.kinds.lock_unpoisoned().remove(session);
                     self.bindings.lock_unpoisoned().remove(session);
                     self.in_flight.lock_unpoisoned().remove(session);
+                    self.lifecycle.lock_unpoisoned().remove(session);
                     self.answered.notify_waiters();
                 }
             }
@@ -562,6 +606,57 @@ impl Emulator {
         }
         for (frame, top, origin) in frames {
             self.announce_frame(session, &frame, top, &origin).await;
+        }
+    }
+
+    /// Report the load and the frames of a page that came out of the
+    /// back/forward cache complete, then its contexts.
+    async fn announce_restored(&self, session: &str, root: &str) {
+        let generation = self.generation(session, root);
+        let Some(tree) = self.own.send(session, "Page.getFrameTree", json!({})).await else {
+            return;
+        };
+        let mut frames = Vec::new();
+        list_frames(&tree["frameTree"], &mut frames);
+        if generation.is_none() || self.generation(session, root) != generation {
+            return;
+        }
+        let lifecycle = self.lifecycle.lock_unpoisoned().contains(session);
+        for frame in &frames {
+            let Some(id) = frame["id"].as_str() else {
+                continue;
+            };
+            if id != root {
+                if let Some(state) = self.sessions.lock_unpoisoned().get_mut(session) {
+                    state.children.insert(id.to_owned());
+                }
+                let attached = json!({ "frameId": id, "parentFrameId": frame["parentId"] });
+                self.emit(session, "Page.frameAttached", &attached).await;
+                let navigated = json!({ "frame": frame, "type": "Navigation" });
+                self.emit(session, "Page.frameNavigated", &navigated).await;
+            }
+            if lifecycle {
+                for name in [
+                    "DOMContentLoaded",
+                    "load",
+                    "networkAlmostIdle",
+                    "networkIdle",
+                ] {
+                    let event = json!({
+                        "frameId": id,
+                        "loaderId": frame["loaderId"],
+                        "name": name,
+                        "timestamp": 0,
+                    });
+                    self.emit(session, "Page.lifecycleEvent", &event).await;
+                }
+            }
+        }
+        for frame in &frames {
+            if let Some(id) = frame["id"].as_str() {
+                let origin = frame["securityOrigin"].as_str().unwrap_or_default();
+                self.announce_frame(session, id, id == root, origin).await;
+            }
         }
     }
 
@@ -718,6 +813,14 @@ impl Emulator {
             }}),
         )
         .await;
+    }
+}
+
+/// The frames of a tree, parents before their children.
+fn list_frames<'a>(tree: &'a Value, out: &mut Vec<&'a Value>) {
+    out.push(&tree["frame"]);
+    for child in tree["childFrames"].as_array().into_iter().flatten() {
+        list_frames(child, out);
     }
 }
 

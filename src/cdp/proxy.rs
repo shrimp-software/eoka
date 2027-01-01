@@ -741,6 +741,9 @@ async fn proxy_ws(stream: TcpStream, shared: &Arc<Shared>, upstream_path: &str) 
                         observed = Some(value);
                     }
                 }
+                if let (Some(emulator), Some(value)) = (&emulator, &observed) {
+                    emulator.before_upstream(value).await;
+                }
                 if to_client.send(message).await.is_err() || close {
                     break;
                 }

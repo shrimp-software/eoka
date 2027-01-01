@@ -152,3 +152,86 @@ async fn a_client_sets_the_timezone() {
     assert_eq!(page.eval::<(String, String)>(zones).await.unwrap(), own);
     client.disconnect().await.unwrap();
 }
+
+/// Chrome reports no load for a page that Back restores complete, nor its
+/// iframes: Playwright's `goBack` then waits until it times out. And contexts
+/// end before the client hears of a navigation, as without the proxy.
+#[tokio::test]
+#[ignore = "requires Chrome"]
+async fn a_client_hears_of_a_restored_page() {
+    let site = support::HttpFixture::start(|request| async move {
+        support::Response::html(if request.target == "/" {
+            "<iframe src=/in></iframe>"
+        } else {
+            "<p>x</p>"
+        })
+    })
+    .await;
+    let (_host, _proxy, client) = start_proxy().await;
+    let page = client.new_page("about:blank").await.unwrap();
+    send(&page, "Runtime.enable", serde_json::json!({})).await;
+    let on = serde_json::json!({ "enabled": true });
+    send(&page, "Page.setLifecycleEventsEnabled", on).await;
+    // Chrome keeps a page for Back only when it is left at rest.
+    for round in 1.. {
+        page.goto(site.url.as_str()).await.unwrap();
+        let rest = "new Promise((done) => {
+            const look = () => document.readyState === 'complete' &&
+                frames[0]?.document.readyState === 'complete' ? done(true) : setTimeout(look, 20);
+            look();
+        })";
+        page.eval::<bool>(rest).await.unwrap();
+        page.goto(format!("{}next", site.url)).await.unwrap();
+        let mut events = page.session().transport().subscribe();
+        back(&page).await;
+        let seen = restored_page(&mut events).await;
+        if let Some(seen) = seen {
+            assert_eq!(seen, ["cleared", "restored", "load", "iframe", "load"]);
+            break;
+        }
+        assert!(round < 10, "Chrome never kept the page");
+    }
+    client.disconnect().await.unwrap();
+}
+
+async fn back(page: &Page) {
+    let history = send(page, "Page.getNavigationHistory", serde_json::json!({})).await;
+    let index = usize::try_from(history["currentIndex"].as_u64().unwrap()).unwrap();
+    let entry = serde_json::json!({ "entryId": history["entries"][index - 1]["id"] });
+    send(page, "Page.navigateToHistoryEntry", entry).await;
+}
+
+/// What a client hears of a page with one iframe that Chrome restores; `None`
+/// if Chrome loads it again.
+async fn restored_page(
+    events: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<eoka::cdp::CdpEvent>>,
+) -> Option<Vec<&'static str>> {
+    let (mut seen, mut contexts) = (Vec::new(), 0);
+    let mut main = String::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while contexts < 2 {
+            let event = events.recv().await.unwrap();
+            let params = &event.params;
+            let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+            match event.method.as_str() {
+                "Runtime.executionContextsCleared" => seen.push("cleared"),
+                "Page.frameNavigated" if main.is_empty() => {
+                    if params["type"] != "BackForwardCacheRestore" {
+                        return None;
+                    }
+                    main = text(&params["frame"]["id"]);
+                    seen.push("restored");
+                }
+                "Page.frameAttached" if params["parentFrameId"] == *main => seen.push("iframe"),
+                "Page.lifecycleEvent" if params["name"] == "load" && !main.is_empty() => {
+                    seen.push("load");
+                }
+                "Runtime.executionContextCreated" if !main.is_empty() => contexts += 1,
+                _ => {}
+            }
+        }
+        Some(seen)
+    })
+    .await
+    .expect("the restored page, its load and its contexts")
+}
